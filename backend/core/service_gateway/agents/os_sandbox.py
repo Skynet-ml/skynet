@@ -32,9 +32,12 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
 - A tool that is not in ``TOOL_PROJECT_FILES`` loads a file that a command wrote, such as ``.npmrc`` or ``.cargo``.
 - A program that the user or a git config starts also starts other code of the project: ``npm run``, ``npx``,
   ``make``, a script that calls a script.
-- A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``ruby tools``, a folder name with
-  a space, ``cd tools && ./x.sh``.
-- A folder that only an alias of git names. The files that an alias names are closed.
+- A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
+  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, or the chat's folder itself (``python3 .``).
+  After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
+  no dot and no slash is closed only when it is a file.
+- A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``). The other files
+  that an alias names are closed.
 - The system config of git, which is not read.
 - A repository that a command writes into a subfolder with a plain name and no ``.git``. git in the chat's folder does
   not look at it. A program that its config names starts when the user, a shell prompt or a chat runs git inside that
@@ -47,6 +50,15 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
   ``src/hooks``.
 - In a chat of the home folder, links and repositories more than two folders deep: a full search takes too long. The
   names themselves are closed at each depth.
+- A command that still runs changes a folder after the rules of the next command read it. The rules of each command
+  close the protected names themselves, also in a new folder.
+
+One limit is on normal work: git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
+case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
+files in one that is there.
+
+A read of the disk that fails never counts as "nothing is there". ``_load``, ``_follow`` and ``_list`` stop the
+command, or close the place when no command can open it. The questions of ``_may_be`` get the answer that closes more.
 """
 
 from __future__ import annotations
@@ -255,10 +267,15 @@ _VALUE_PIECE = re.compile(r"[^\s\"'\\;|&()<>=`!${}:,]+")
 _MAX_PATH_PIECES = 10
 # git stops at this level of includes too.
 _MAX_INCLUDE_LEVELS = 10
-# The folder that Python, Node or Bun starts, also a plain word: python3 -B tools.
-_FOLDER_PROGRAM = re.compile(r"\b(?:python[\d.]*|pypy[\d.]*|node|bun)[\"']?\s+(?:-\S+\s+)*[\"']?([^\s\"';|&]+)")
+# What follows a program that starts a file or a folder with any name: python3 -W ignore tools, sh hook. The text after
+# sh -c is a command and no file: its words would close normal folders.
+_INTERPRETER = re.compile(
+    r"(?:\b(?:python[\d.]*|pypy[\d.]*|node|bun)|(?<![\w.])(?:ba|da|k|z)?sh(?![\"']?\s+-\w*c\s))[\"']?\s+(.*)", re.DOTALL
+)
 # No file has such a path. Any other error can hide one.
 _MISSING = (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)
+# A command that still runs can change a folder during a read, so the read starts again.
+_MAX_READS = 20
 # The signs that the search for paths in one git value may read, all its nested commands together.
 _MAX_VALUE_WORK = 2_000_000
 # macOS follows at most 32 links in one path. All links are closed, so a longer chain cannot become shorter.
@@ -357,10 +374,11 @@ def _private_tmp() -> Path:
     Raises:
         OSError: When the path is a link or not a folder of this user's.
     """
-    folder = Path(tempfile.gettempdir()).resolve() / f"skynet-sandbox-{os.getuid()}"
+    folder = Path(tempfile.gettempdir()).resolve(strict=True) / f"skynet-sandbox-{os.getuid()}"
     folder.mkdir(mode=0o700, exist_ok=True)
     # A command may change this folder, so a link here could point the write rule at another folder.
-    if folder.is_symlink() or folder.stat().st_uid != os.getuid():
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise OSError(f"{folder} is not a private folder")
     return folder
 
@@ -377,7 +395,7 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
     Returns:
         The settings, in the runtime's own format.
     """
-    folder = folder.resolve()
+    folder = folder.resolve(strict=True)
     home = Path.home()
     private = [home / path for path in _CREDENTIAL_PATHS]
     private.append(Path(settings.local_state_dir))
@@ -386,7 +404,9 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
         private.append(Path(secrets_file).parent)
     # A user can link a credential folder to another place, so the rules name the target too.
     shared_git = [common] if (common := _worktree_common_dir(folder)) else []
-    denied = sorted({str(path) for entry in private for path in (entry.absolute(), entry.resolve())})
+    roots = [str(path) for path in (folder, tmp, *shared_git)]
+    names = [str(entry.absolute()) for entry in private]
+    denied = sorted({*names, *(_follow(name, roots)[1] for name in names)})
     rules, files = _protected(folder, tmp, shared_git)
     return {
         # An open localhost would let a command use every service of the user, the backend included.
@@ -394,7 +414,7 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
         "filesystem": {
             "denyRead": denied,
             "allowRead": [*(str(home / path) for path in _PUBLIC_SSH_FILES), str(attachments)],
-            "allowWrite": [{"path": str(path), "literal": True} for path in (folder, tmp, *shared_git)],
+            "allowWrite": [{"path": path, "literal": True} for path in roots],
             # The chat's folder can be the home folder, so the denied files are closed for writes too.
             "denyWrite": [
                 *sorted({*denied, *rules, *map(os.path.expanduser, _RUNTIME_FOLDERS)}),
@@ -404,50 +424,87 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
     }
 
 
-def _mode(path: str) -> int:
-    """Return the type and the rights of what a path leads to, or 0 when nothing is there.
+def _mode(path: str, follow: bool = True) -> int:
+    """Return the type and the rights of what is at a path, or 0 when nothing is there.
 
     Args:
         path: The path.
+        follow: Whether a link counts as the place that it leads to.
 
     Raises:
         OSError: When an error hides whether something is there.
     """
     try:
-        return os.stat(path).st_mode  # noqa: PTH116
+        return os.stat(path, follow_symlinks=follow).st_mode  # noqa: PTH116
     except OSError as error:
         if error.errno in _MISSING:
             return 0
         raise
 
 
-def _is_file(path: str, roots: Iterable[str]) -> bool:
-    """Tell whether a path leads to a file.
+def _may_be(kind: Callable[[int], bool], path: str, follow: bool = True) -> bool:
+    """Ask for the kind of a path. The answer is yes when an error hides it, so ask what a yes closes.
 
     Args:
+        kind: The check of the mode, which is 0 when nothing is there.
         path: The path.
-        roots: The folders that a command may write in.
-
-    Raises:
-        OSError: When an error hides whether there is one, as in :func:`_follow`.
+        follow: Whether a link counts as the place that it leads to.
     """
     try:
-        return stat.S_ISREG(_mode(path))
-    except PermissionError:
-        # This stops for a place that a command could open again. git cannot read any other one either.
-        _follow(path, roots)
-        return False
+        return kind(_mode(path, follow))
+    except OSError:
+        return True
 
 
-def _read(path: str, roots: Iterable[str]) -> str:
-    """Return the text of a git file, or nothing when there is no such file or no path can hold its text.
+def _is_no_folder(mode: int) -> bool:
+    """Tell whether a mode is of a file, of a link or of nothing.
+
+    Args:
+        mode: The mode.
+    """
+    return not stat.S_ISDIR(mode)
+
+
+def _load(path: str, roots: Collection[str] | None) -> bytes:
+    """Return what is in a git file, or nothing when there is no such file.
 
     Args:
         path: The file.
-        roots: The folders that a command may write in.
+        roots: As in :func:`_check_hidden`.
+
+    Raises:
+        OSError: When the file cannot be read, or when an error hides whether there is one.
     """
-    data = Path(path).read_bytes() if _is_file(path, roots) else b""
-    return "" if b"\0" in data else os.fsdecode(data)
+    try:
+        # One open for the check and the read, so that no other file comes between them. A pipe must not block it.
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except PermissionError as error:
+        if _follow(path, roots)[2] or not stat.S_ISREG(_mode(path)):
+            return b""
+        raise _unreadable(path) from error
+    except OSError as error:
+        # macOS opens no socket.
+        if error.errno in (*_MISSING, errno.EOPNOTSUPP):
+            return b""
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            return b""
+        with os.fdopen(handle, "rb", closefd=False) as file:
+            return file.read()
+    finally:
+        os.close(handle)
+
+
+def _text(path: str, roots: Collection[str] | None) -> str:
+    """Return the text of a git file that holds a path, or nothing when no path can hold it.
+
+    Args:
+        path: The file.
+        roots: As in :func:`_check_hidden`.
+    """
+    data = _load(path, roots)
+    return "" if b"\0" in data else os.fsdecode(data).strip()
 
 
 def _worktree_common_dir(folder: Path) -> Path | None:
@@ -459,18 +516,18 @@ def _worktree_common_dir(folder: Path) -> Path | None:
     Returns:
         The shared folder, or None when the chat's folder is not a linked worktree. The worktree's entry in
         the shared folder must name this folder too: a ``.git`` file alone could open any folder for writes.
+
+    Raises:
+        OSError: When a part of the way cannot be read.
     """
-    git_file = folder / ".git"
-    roots = [str(folder)]
-    text = _read(str(git_file), roots).strip()
-    if git_file.is_symlink() or not text.startswith("gitdir:"):
+    place = f"{folder}/.git"
+    links, git, common = _git_folders(place, [str(folder)])
+    if git == place or place in links:
         return None
-    entry = (folder / text.removeprefix("gitdir:").strip()).resolve()
-    common = (entry / (_read(str(entry / "commondir"), roots).strip() or ".")).resolve()
-    back = _read(str(entry / "gitdir"), roots).strip()
-    if entry.parent != common / "worktrees" or not back or (entry / back).resolve() != git_file:
+    back = _text(f"{git}/gitdir", None)
+    if os.path.dirname(git) != f"{common}/worktrees" or not back:  # noqa: PTH120
         return None
-    return common
+    return Path(common) if _follow(os.path.join(git, back), None)[1] == place else None  # noqa: PTH118
 
 
 def _closed_git_names(work_names: Sequence[str]) -> list[str]:
@@ -557,7 +614,19 @@ def _is_root(path: str, roots: Iterable[str]) -> bool:
     return _key(path) in map(_key, roots)
 
 
-def _check_hidden(path: str, error: OSError, roots: Iterable[str]) -> None:
+def _unreadable(path: str) -> OSError:
+    """Return the error for a place that nobody can read now.
+
+    Args:
+        path: The place.
+    """
+    return OSError(
+        f"{path} cannot be read, so the sandbox cannot protect what is in it. "
+        "Give yourself the right to read it (chmod u+rwx) and try again."
+    )
+
+
+def _check_hidden(path: str, error: OSError, roots: Collection[str] | None) -> None:
     """Stop when a command could open a place again that cannot be read now.
 
     A rule for the place is not enough: what it leads to stays unknown, and a command that still runs has no
@@ -566,37 +635,43 @@ def _check_hidden(path: str, error: OSError, roots: Iterable[str]) -> None:
     Args:
         path: The place.
         error: Why it cannot be read.
-        roots: The folders that a command may write in.
+        roots: The folders that a command may write in. None stops for each place, also outside them.
 
     Raises:
-        OSError: When the user owns the place and a command may write there.
+        OSError: When a command may write there, and the place is not closed by the rights of another user.
     """
-    if error.errno != errno.EACCES or not (_is_root(path, roots) or _inside(path, roots)):
+    if error.errno not in (errno.EACCES, errno.EPERM):
+        raise error
+    if roots is None:
+        raise _unreadable(path) from error
+    # macOS itself answers EPERM for a folder that it closes.
+    if error.errno == errno.EPERM or not (_is_root(path, roots) or _inside(path, roots)):
         return
     try:
-        owner = os.lstat(path).st_uid
+        info = os.lstat(path)
     except PermissionError:
         # The folder above gives no right to look into it.
         path = os.path.dirname(path)  # noqa: PTH120
-        owner = os.lstat(path).st_uid
-    if owner == os.getuid():
-        raise OSError(
-            f"{path} cannot be read, so the sandbox cannot protect what is in it. "
-            "Give yourself the right to read it (chmod u+rwx) and try again."
-        ) from error
+        info = os.lstat(path)
+    # When its own rights let this user in, the error came from a folder above, and a command can switch that one.
+    rights = 0o5 if stat.S_ISDIR(info.st_mode) else 0o4
+    if info.st_gid in os.getgroups():
+        rights <<= 3
+    if info.st_uid == os.getuid() or info.st_mode & rights == rights:
+        raise _unreadable(path) from error
 
 
-def _follow(path: str, roots: Iterable[str]) -> tuple[list[str], str]:
+def _follow(path: str, roots: Collection[str] | None) -> tuple[list[str], str, bool]:
     """Follow a path as macOS does, one name at a time.
 
     Args:
         path: An absolute path. Parts of it can be links, and can be missing.
-        roots: The folders that a command may write in.
+        roots: As in :func:`_check_hidden`.
 
     Returns:
-        Each link on the way, at its own true place, and the place where the path ends, or where the user's
-        rights end. A missing folder before a ``..`` counts as a link: a command could make a link there. For an
-        existing one, a file in it that is closed anyway keeps the folder in place.
+        Each link on the way, at its own true place, the place where the path ends, or where the user's rights
+        end, and whether they end there. A missing folder before a ``..`` counts as a link: a command could make
+        a link there. For an existing one, a file in it that is closed anyway keeps the folder in place.
 
     Raises:
         OSError: When an error hides a link, and a command could change that.
@@ -617,16 +692,20 @@ def _follow(path: str, roots: Iterable[str]) -> tuple[list[str], str]:
         except OSError as error:
             if error.errno not in (*_MISSING, errno.EINVAL):
                 _check_hidden(here, error, roots)
-                return links, here
-            if ".." in parts and not _is_root(here, roots):
-                links.append(f"{here}/.git" if stat.S_ISDIR(_mode(here)) else here)
+                return links, here, True
+            if ".." in parts and not _is_root(here, roots or ()):
+                links.append(here if _may_be(_is_no_folder, here) else f"{here}/.git")
             continue
         links.append(here)
         if len(links) == _MAX_LINKS:
             break
         parts += target.split("/")[::-1]
         here = "" if target.startswith("/") else here.rpartition("/")[0]
-    return links, here or "/"
+    return links, here or "/", False
+
+
+class _FolderChangedError(Exception):
+    """A folder changed while its entries were read."""
 
 
 class _Listing(NamedTuple):
@@ -649,14 +728,22 @@ def _list_version(folder: str, inode: int, mtime: int, ctime: int) -> _Listing:
         inode: Its number on the disk.
         mtime: The time of the last change of its entries.
         ctime: The same, which no program can set back.
+
+    Returns:
+        The entries.
+
+    Raises:
+        OSError: When the folder cannot be read.
+        _FolderChangedError: When the folder is no longer this version after the read.
     """
-    del inode, mtime, ctime
     folders, links, tools = [], [], []
     names = set()
     with os.scandir(folder) as entries:
         for entry in entries:
             name = entry.name.casefold()
-            names.add(name)
+            # git reads HEAD from a file or a link.
+            if name != "head" or not entry.is_dir(follow_symlinks=False):
+                names.add(name)
             if entry.is_symlink():
                 links.append(entry.name)
             elif name != ".git" and entry.is_dir(follow_symlinks=False):
@@ -666,6 +753,10 @@ def _list_version(folder: str, inode: int, mtime: int, ctime: int) -> _Listing:
             if _TOOL_NAME.match(name):
                 tools.append(entry.name)
     bare = "head" in names and "objects" in names
+    info = os.lstat(folder)
+    if (info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != (inode, mtime, ctime):
+        # The entries can be those of another folder, and the cache would keep them for this one.
+        raise _FolderChangedError
     return _Listing(tuple(folders), tuple(links), tuple(tools), ".git" in names, bare)
 
 
@@ -679,15 +770,21 @@ def _list(folder: str) -> _Listing | None:
         The entries, or None when no folder is there.
 
     Raises:
-        OSError: When the folder cannot be read.
+        OSError: When the folder cannot be read, or when it changes during each of the reads.
     """
-    try:
-        info = os.lstat(folder)
-        if stat.S_ISDIR(info.st_mode):
+    for _ in range(_MAX_READS):
+        try:
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode):
+                return None
             return _list_version(folder, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
-    except (FileNotFoundError, NotADirectoryError):
-        pass
-    return None
+        except _FolderChangedError:
+            continue
+        except OSError as error:
+            if error.errno in _MISSING:
+                return None
+            raise
+    raise OSError(errno.EAGAIN, "The folder changes all the time, so the sandbox cannot protect it. Try again", folder)
 
 
 def _check_size(folders: int) -> None:
@@ -725,7 +822,7 @@ def _every_path(names: Iterable[str], roots: Sequence[str], deep: bool = True) -
     while todo:
         path, is_name = todo.pop()
         if is_name:
-            links, path = _follow(path, roots)
+            links, path, _ = _follow(path, roots)
             paths.update(links, [path])
         # A name that leads to a folder above the project (a link to "..") protects nothing of its own.
         if path in searched or _is_root(path, roots) or _inside(roots[0], [path]):
@@ -776,7 +873,7 @@ def _config_values(files: Collection[str], roots: Sequence[str]) -> dict[str, li
     Raises:
         OSError: When a file cannot be read, or git does not read it.
     """
-    texts = {file: Path(file).read_bytes() for file in files if _is_file(file, roots)}
+    texts = {file: text for file in files if (text := _load(file, roots))}
     values: dict[str, list[tuple[str, str]]] = {file: [] for file in files}
     if not texts:
         return values
@@ -850,19 +947,6 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(words), frozenset(parts)
 
 
-def _may_be(kind: Callable[[int], bool], path: str) -> bool:
-    """Tell whether a path leads to something of one kind, or to something that cannot be read.
-
-    Args:
-        kind: The check of the mode.
-        path: The path.
-    """
-    try:
-        return kind(_mode(path))
-    except OSError:
-        return True
-
-
 def _named_places(key: str, value: str, worktree: str) -> list[str]:
     """Return the places that a value of a git config can start or load.
 
@@ -873,8 +957,9 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
 
     Returns:
         Each existing file whose path is in the value. Also each word that looks like a path to a missing
-        file, which a command could make, and each folder that is an argument (``python3 ./tools``). A place
-        that cannot be read counts too: ``_every_path`` decides about it.
+        file, which a command could make, and each folder that is an argument (``x ./tools``). After an
+        interpreter, each word: which one it starts depends on its options. A place that cannot be read
+        counts too: ``_every_path`` decides about it.
     """
     words, parts = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
     places = [place for text in words | parts if _may_be(stat.S_ISREG, place := _place(worktree, text))]
@@ -882,15 +967,15 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
         return places
     # One word that is a folder is data, such as safe.directory. The user starts an alias by its name.
     command = len(words) > 1 and not key.startswith("alias.")
-    if command:
-        folders = [_place(worktree, word) for word in _FOLDER_PROGRAM.findall(value)]
-        places += [place for place in folders if _may_be(stat.S_ISDIR, place)]
+    if command and (match := _INTERPRETER.search(value)):
+        later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])} - {""}
+        places += [_place(worktree, word) for word in later]
     for word in words:
         # A word with a colon is a URL or a refspec.
         if ":" in word or not re.search(r"[/.]", word):
             continue
         place = _place(worktree, word)
-        if not _may_be(bool, place) or (command and "/" in word and _may_be(stat.S_ISDIR, place)):
+        if (command and "/" in word) or _may_be(_is_no_folder, place):
             places.append(place)
     return places
 
@@ -955,13 +1040,18 @@ def _git_folders(place: str, roots: Sequence[str]) -> tuple[list[str], str, str]
     Returns:
         The links on the way, the git folder, and the folder that has its config and hooks. They differ in a
         linked worktree.
+
+    Raises:
+        OSError: When a part of the way cannot be read.
     """
-    links, git = _follow(place, roots)
-    text = _read(git, roots).strip()
-    if text.startswith("gitdir:"):
-        more, git = _follow(os.path.join(os.path.dirname(place), text.removeprefix("gitdir:").strip()), roots)  # noqa: PTH118, PTH120
+    links, git, _ = _follow(place, roots)
+    way: Sequence[str] | None = roots
+    if (text := _text(git, roots)).startswith("gitdir:"):
+        # The folder can be outside the roots, and its config counts all the same: no part of the way may stay hidden.
+        way = None
+        more, git, _ = _follow(os.path.join(os.path.dirname(place), text.removeprefix("gitdir:").strip()), way)  # noqa: PTH118, PTH120
         links += more
-    more, common = _follow(os.path.join(git, _read(f"{git}/commondir", roots).strip()), roots)  # noqa: PTH118
+    more, common, _ = _follow(os.path.join(git, _text(f"{git}/commondir", way)), way)  # noqa: PTH118
     return links + more, git, common
 
 
@@ -1040,7 +1130,7 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
     """
     top = str(folder)
     roots = [top, str(tmp), *map(str, shared_git)]
-    home = str(Path.home().resolve())
+    home = str(Path.home().resolve(strict=True))
     in_home = _is_root(home, [top]) or _inside(home, [top])
     rules = [f"{root}/**/{name}" for root in roots for name in _TOOL_NAMES]
     rules += [f"{root}/**/{name}" for root in roots[1:] for name in (".git", ".github")]
@@ -1056,8 +1146,9 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
     known += [f"{home}/{name}" for name in _TOOL_NAMES if "*" not in name]
     named: list[str] = []
     configs = [(f"{entry}/config.worktree", top) for git in shared_git for entry in _worktree_entries(git)]
-    # git takes a folder with HEAD, objects and refs for a repository, also with no .git in it.
-    rules.append(f"{top}/HEAD")
+    # git takes a folder with HEAD, objects and refs for a repository, also with no .git in it. HEAD is no folder there,
+    # and the rule for a name in such a folder keeps the folder in place.
+    rules.append(f"{top}/HEAD" if _may_be(_is_no_folder, f"{top}/HEAD", follow=False) else f"{top}/HEAD/.git")
     worktrees = {top, *bare}
     for repository in bare:
         # git starts the programs of a bare repository in it.
@@ -1067,12 +1158,12 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
     if top in bare:
         rules += [f"{top}/modules", f"{top}/worktrees"]
     # A repository above the chat's folder can name programs in it.
-    above = [f"{parent}/.git" for parent in folder.parents if os.path.lexists(parent / ".git")]
+    above = [place for parent in folder.parents if _may_be(bool, place := str(parent / ".git"), follow=False)]
     for place in [f"{top}/.git", *above, *gits]:
         worktree = place.removesuffix("/.git") or "/"
         links, git, common = _git_folders(place, roots)
         named += links
-        if place not in above and (os.path.islink(place) or not os.path.isdir(place)):  # noqa: PTH112, PTH114
+        if place not in above and _may_be(_is_no_folder, place, follow=False):
             # This file or link names the git folder, and so does one that a command makes.
             rules.append(place)
         for part in {git, common}:
@@ -1081,14 +1172,15 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
             if _inside(part, [top]) and os.path.basename(part) != ".git":  # noqa: PTH119
                 # A git folder with another name, which the rule for .git does not cover.
                 rules += [f"{part}/{name}" for name in _GIT_FILES]
-        if worktree == top and _inside(git, [top]) and os.path.isdir(git):  # noqa: PTH112
+        if worktree == top and _inside(git, [top]) and _may_be(stat.S_ISDIR, git):
             rules += _git_rules(Path(git), shared=False)
         worktrees.add(worktree)
     for config in (f"{home}/.gitconfig", f"{home}/.config/git/config"):
         named.append(config)
         configs += [(config, worktree) for worktree in worktrees]
     named += _config_places(configs, roots)
-    files = _every_path(known, roots, not in_home) - {name for name in known if not os.path.islink(name)}  # noqa: PTH114
+    files = _every_path(known, roots, not in_home)
+    files -= {name for name in known if not _may_be(stat.S_ISLNK, name, follow=False)}
     files |= _every_path([*named, *unreadable], roots, not in_home)
     if in_home:
         # Too many hidden files here start a program at the next login or in the next terminal to list them.
