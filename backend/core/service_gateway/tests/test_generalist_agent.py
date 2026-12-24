@@ -2965,7 +2965,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
         if "task" in kwargs["fields"]:
             prompts.append(kwargs["system_prompt"])
             return "child report"
-        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model=model)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", model=model, wait=True)
 
     async def nested_pi(program: AgentProgram, *_: Any, **__: Any) -> dict[str, Any]:
         """Record the nested Pi turn's prompt.
@@ -3380,7 +3380,7 @@ async def _run_cli_subagent(
         """
         if "task" in kwargs["fields"]:
             return await child(react, **kwargs)
-        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task=task, model=model)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task=task, model=model, wait=True)
 
     async def route(model: str | None, effort: str | None) -> Any:
         """Fail: a host CLI pick takes no route.

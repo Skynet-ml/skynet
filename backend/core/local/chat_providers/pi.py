@@ -123,7 +123,8 @@ _PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _SUBAGENT_DESCRIPTION = (
     "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
     "except the subagent tools and the tools that ask the user or move the chat, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
-    "the task. Pick a model and effort from the lists, or leave them out for your own."
+    "the task. Pick a model from the list, or leave it out for your own. Set an effort only when the user "
+    "asked for one; without it, the model's default runs."
 )
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
@@ -1951,7 +1952,7 @@ class PiChatSession:
         """Register the ``skynet_subagent`` tool with the models and efforts this Pi has.
 
         Args:
-            config: The turn's config; its model and effort are the subagents' default.
+            config: The turn's config; its model is the subagents' default.
         """
         self._catalog = None
         # Without Pi's model list the turn runs without subagents; the tool then refuses.

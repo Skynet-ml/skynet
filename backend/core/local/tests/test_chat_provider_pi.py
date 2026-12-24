@@ -1942,8 +1942,8 @@ async def test_a_plain_subagent_on_a_model_with_no_effort_control_runs(tmp_path:
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["medium"]
 
 
-async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, fake_pi: Path) -> None:
-    """``subagent(task)`` on the parent's model keeps thinking off when the parent runs with it off.
+async def test_a_plain_subagent_runs_at_the_default_level(tmp_path: Path, fake_pi: Path) -> None:
+    """``subagent(task)`` on the parent's model copies no level from the parent, also not thinking off.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1959,7 +1959,7 @@ async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, f
         await session.close()
     finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
     assert [is_error for _, is_error in finished] == [False]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off", "off"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off"]
 
 
 class _FakeChild:
@@ -2114,7 +2114,7 @@ async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Pa
     assert len(_starts(tmp_path)) == 2
     tiers = [m["message"] for m in _commands(tmp_path, "prompt") if m["message"].startswith("/skynet-service-tier")]
     assert tiers == [f"/{pi.SERVICE_TIER_COMMAND} fast"]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high", "high"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high"]
 
 
 # Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.

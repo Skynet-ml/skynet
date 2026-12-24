@@ -1109,6 +1109,15 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
     return picked, effort
 
 
+def helper_call() -> str | None:
+    """Return the call id of the subagent that runs here.
+
+    Returns:
+        The id, or ``None`` in the main agent.
+    """
+    return _PARENT_CALL.get()
+
+
 def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
     """Wrap a turn's emitter so a subagent's tool rows and requests to the user name the subagent.
 
