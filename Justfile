@@ -104,6 +104,19 @@ lint-frontend:
 
 lint: lint-backend lint-frontend
 
+# Prints one line per check with its time. Exits non-zero if a check fails.
+# Run every CI check in Docker, in one Dagger session
+ci:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log=$(mktemp "${TMPDIR:-/tmp}/skynet-ci.XXXXXX")
+    echo "Full log: $log"
+    dagger call --progress=plain skynet-ci run-all 2>&1 | tee "$log" \
+        | grep --line-buffered -aoE '(PASS|FAIL) [a-z0-9-]+ [0-9]+s$|(FAILED|ERROR) [^ ]+::.*|not ok [0-9]+ .*|[0-9]+ checks, [0-9]+ failed, [0-9]+s$' \
+        | awk '!seen[$0]++ { print; fflush() }'
+    # grep exits non-zero when no line matches, so report the exit code of dagger.
+    exit "${PIPESTATUS[0]}"
+
 format:
     cd backend && {{_run}}ruff format .
 
