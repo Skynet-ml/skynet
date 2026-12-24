@@ -1,0 +1,23 @@
+TAP version 13
+# Error: harmless
+# Subtest: error-then-signal.test.mts
+not ok 1 - error-then-signal.test.mts
+  ---
+  duration_ms: 62.480667
+  type: 'test'
+  location: '/src/error-then-signal.test.mts:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: ~
+  signal: 'SIGKILL'
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 69.099875

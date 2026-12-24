@@ -42,6 +42,20 @@ _CHILD = (
     "    run = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\n"
     "    assert run.returncode == 0, run.stderr\n"
 )
+_OWN_MESSAGE = (
+    "def test_a():\n"
+    "    log = ['ConnectionError: retry 1 of 3, trying again', *(f'step {n}' for n in range(12))]\n"
+    "    raise RuntimeError('scorer sandbox failed (exit 9):\\n' + '\\n'.join(log))\n"
+)
+_GROUP = (
+    "def test_a():\n"
+    "    raise ExceptionGroup('two parts failed', [ValueError('one'), KeyError('two')])\n"
+)
+_DEEP = (
+    "import warnings\n"
+    "def fail():\n    raise OSError('deep')\n"
+    "def test_a():\n    warnings.warn('old')\n    print('last words')\n    fail()\n"
+)
 _LOG = "import logging\ndef test_bad():\n    logging.error('ERROR a/test_a.py::test_log - x')\n    assert 1 == 2\n"
 
 
@@ -83,7 +97,10 @@ class _CommandError(RuntimeError):
         pytest.param(
             {"a/test_a.py": _LOG},
             [],
-            ["FAILED a/test_a.py::test_bad - "],
+            [
+                "1x assert 1 == 2\n",
+                "ERROR a/test_a.py::test_log - x\nFAILED a/test_a.py::test_bad - ",
+            ],
             id="captured-error-log",
         ),
         pytest.param(
@@ -142,8 +159,41 @@ class _CommandError(RuntimeError):
         pytest.param(
             {"a/test_a.py": _CHILD},
             [],
-            ["1x ValueError: child cause", "FAILED a/test_a.py::test_a - "],
+            ["\nValueError: child cause\n", "FAILED a/test_a.py::test_a - "],
             id="child-traceback",
+        ),
+        pytest.param(
+            {"a/test_a.py": _DEEP},
+            [],
+            ["\npytest\n1x OSError: deep\nlast words\nFAILED a/test_a.py::test_a - "],
+            id="stack-output-and-warning",
+        ),
+        pytest.param(
+            {"a/test_a.py": _DEEP},
+            ["--durations=1", "--disable-warnings"],
+            ["\npytest\n1x OSError: deep\nlast words\nFAILED a/test_a.py::test_a - "],
+            id="stack-output-and-durations",
+        ),
+        pytest.param(
+            {"a/test_a.py": _OWN_MESSAGE},
+            [],
+            [
+                "1x RuntimeError: scorer sandbox failed (exit 9):\n",
+                "\nstep 11\n",
+                "FAILED a/test_a.py::test_a - ",
+            ],
+            id="own-message-and-child-log",
+        ),
+        pytest.param(
+            {"a/test_a.py": _GROUP},
+            [],
+            [
+                "| ExceptionGroup: two parts failed (2 sub-exceptions)\n",
+                "| ValueError: one\n",
+                "| KeyError: 'two'\n",
+                "FAILED a/test_a.py::test_a - ",
+            ],
+            id="exception-group",
         ),
         pytest.param(
             {"conftest.py": "import no_such\n"},
@@ -241,7 +291,8 @@ def test_each_kind_of_pytest_failure_shows_its_cause(
 
     assert run.returncode != 0
     assert re.search(".*".join(map(re.escape, expected)), report, re.DOTALL), report
-    assert "test_log" not in report
+    # A captured log line is output, not the name of a failed test.
+    assert report.count("test_log") <= 1, report
     assert "\npytest\n" in report
     assert not re.search(r"^std\w+: *$", report, re.MULTILINE), report
     # The limits keep the cause of another command on the screen.
@@ -260,9 +311,28 @@ def test_node_failures_show_their_causes() -> None:
     lines = causes.failure_lines(output, "")
 
     assert lines[:-3] == [
-        "1x # Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/src/no-such.ts' imported from /src/b.test.ts",
-        '1x # Error: Test "late" at c.test.ts:1:35 generated asynchronous activity after the test ended. This activity created the error "Error: after the end" and would have caused the test to fail, but instead triggered an uncaughtException event.',
         "1x error: 'the real cause'",
+        "1x Expected values to be strictly deep-equal:",
+        "+ actual - expected",
+        "{",
+        "+   a: 1",
+        "-   a: 2",
+        "}",
+        "1x node:internal/modules/esm/resolve:275",
+        "throw new ERR_MODULE_NOT_FOUND(",
+        "^",
+        "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/src/no-such.ts' imported from /src/b.test.ts",
+        "at finalizeResolution (node:internal/modules/esm/resolve:275:11)",
+        "at moduleResolve (node:internal/modules/esm/resolve:865:10)",
+        "at defaultResolve (node:internal/modules/esm/resolve:989:11)",
+        "at \\#cachedDefaultResolve (node:internal/modules/esm/loader:747:20)",
+        "... 2 more lines in the full log",
+        "at ModuleJob._link (node:internal/modules/esm/module_job:182:49) {",
+        "code: 'ERR_MODULE_NOT_FOUND',",
+        "url: 'file:///src/no-such.ts'",
+        "}",
+        "Node.js v22.23.4",
+        "the test file ended with exit code 1: error: 'test failed'",
         "... 1 more in the full log",
         "not ok 2 - throws",
         "not ok 1 - compares",
@@ -272,22 +342,47 @@ def test_node_failures_show_their_causes() -> None:
     ]
 
 
+_EXIT_1 = "\nthe test file ended with exit code 1: "
 _NODE = {
-    "exit-code": "1x config key FOO is missing: the real cause\nthe test file ended with exit code 1\n",
-    "signal": "1x no newline cause\nthe test file ended with signal 'SIGKILL'\n",
-    "string-thrown": "^\nstring cause\nthe test file ended with exit code 1\n",
-    "object-thrown": "{ code: 7, why: 'object cause' }\nthe test file ended with exit code 1\n",
-    "type-error": "1x # TypeError: Cannot read properties of null (reading 'x')\nnot ok",
-    "words-after-error": "1x THE LAST WORDS\nthe test file ended with exit code 1\n",
-    "crash-after-noise": '1x # Error: A resource generated asynchronous activity after the test ended. This activity created the error "TypeError: THE CRASH"',
-    "child-failure-and-noise": "1x error: 'CHILD NOISE CAUSE'\n",
-    "child-diff": "1x Expected values to be loosely deep-equal:\n{\na: 1,\n...\n",
-    "child-import-error": "1x Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/src/no-such.mjs' imported from /src/cimport.mts\nnot ok",
-    "child-exit-code": "1x CHILD EXIT CAUSE\n4 !== 0\n",
-    "child-file-exit": "1x CHILD EXIT CAUSE\nthe test file ended with exit code 4\n",
-    "child-timeout": "ok 2 - two\nnull !== 0\n",
-    "child-timeout-after-error": "1x null !== 0\n",
-    "child-words-after-error": "1x CHILD EXIT CAUSE\n4 !== 0\n",
+    "exit-code": ["1x config key FOO is missing: the real cause", _EXIT_1],
+    "signal": ["1x no newline cause\nthe test file ended with signal 'SIGKILL': "],
+    "string-thrown": ["\nstring cause\n", _EXIT_1],
+    "object-thrown": ["\n{ code: 7, why: 'object cause' }\n", _EXIT_1],
+    "type-error": ["\nTypeError: Cannot read properties of null", _EXIT_1],
+    "words-after-error": ["1x Error: handled\n", "\nTHE LAST WORDS", _EXIT_1],
+    "crash-after-noise": ['created the error "TypeError: THE CRASH"', _EXIT_1],
+    "error-then-signal": [
+        "1x Error: harmless\nthe test file ended with signal 'SIGKILL': "
+    ],
+    "error-then-exit-code": [
+        "1x Error: harmless\nthe test file ended with exit code 7: "
+    ],
+    "words-then-signal": [
+        "1x Error: harmless\ndone step 1\nthe test file ended with signal 'SIGTERM': "
+    ],
+    "out-of-memory": [
+        "\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n",
+        "\nthe test file ended with signal 'SIGABRT': ",
+    ],
+    "own-message": [
+        "1x THE REAL CAUSE: no banner\nstarting\nwaiting\n",
+        "\nError: retry 1 of 3\n",
+        "\nstep 11\n",
+    ],
+    "child-failure-and-noise": ["\nerror: 'CHILD NOISE CAUSE'\n", "\n1 !== 0\n"],
+    "child-diff": [
+        "\nerror: |-\nExpected values to be loosely deep-equal:\n{\na: 1,\n",
+        "\n1 !== 0\n",
+    ],
+    "child-import-error": [
+        "\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/src/no-such.mjs'",
+        "\n1 !== 0\n",
+    ],
+    "child-exit-code": ["1x CHILD EXIT CAUSE\n4 !== 0\n"],
+    "child-file-exit": ["\n# CHILD EXIT CAUSE\n", "\nexitCode: 4\n", "\n1 !== 0\n"],
+    "child-timeout": ["\nok 1 - one\n", "\nnull !== 0\n"],
+    "child-timeout-after-error": ["\nError: handled\n", "\nnull !== 0\n"],
+    "child-words-after-error": ["Error: handled\n", "\nCHILD EXIT CAUSE\n4 !== 0\n"],
 }
 
 
@@ -295,7 +390,7 @@ _NODE = {
     "path", sorted(_NODE_OUTPUTS.glob("*.tap")), ids=lambda path: path.stem
 )
 def test_each_kind_of_node_failure_shows_its_cause(path: Path) -> None:
-    """Real Node 22 output gives the cause first.
+    """Real Node 22 output gives the cause, and the exit code or the signal of a file.
 
     In the ``child-*`` files, a test puts the output of a child process in its
     assertion message, as the client tests of the frontend do.
@@ -306,7 +401,8 @@ def test_each_kind_of_node_failure_shows_its_cause(path: Path) -> None:
     report = "\n".join(causes.failure_lines(path.read_text(), ""))
 
     first = report.partition("\n1x ")[0] + "\n"
-    assert _NODE[path.stem] in first, report
+    pattern = ".*".join(map(re.escape, _NODE[path.stem]))
+    assert re.search(pattern, first, re.DOTALL), report
     assert "\nnot ok 1 - " in report
     assert len(report.splitlines()) <= 40, report
 
@@ -317,48 +413,104 @@ def test_a_node_crash_is_one_message_per_text() -> None:
 
     lines = causes.failure_lines(output * 2, "")
 
-    assert lines[0].startswith("2x # TypeError: ")
-    assert lines[1].startswith("not ok ")
+    assert lines[0].startswith("2x ")
+    assert sum("TypeError: " in line for line in lines) == 1
 
 
-def test_the_last_error_of_a_child_shows_once() -> None:
-    """The lines of the child's last error are not its last words too."""
-    child = ["log 1", "log 2", "log 3", "log 4", "TypeError: wrong", "+ a", "- b", ""]
-    block = "".join(f"  {line}\n" for line in [*child, "1 !== 0"])
+def test_a_failed_file_shows_only_the_output_after_the_failure_before() -> None:
+    """The output of one failed file is not in the message of the next one."""
+    first, second = (
+        (_NODE_OUTPUTS / f"{name}.tap").read_text() for name in ("exit-code", "signal")
+    )
 
-    lines = causes.failure_lines(f"error: |-\n{block}", "")
+    report = "\n".join(causes.failure_lines(first + second, ""))
 
-    assert lines[:4] == ["1x TypeError: wrong", "+ a", "- b", "1 !== 0"]
+    assert "\n1x no newline cause\nthe test file ended with signal " in report
 
 
-def test_indented_last_words_of_a_node_file_show() -> None:
-    """Indented lines are a stack only after an error."""
-    output = (_NODE_OUTPUTS / "exit-code.tap").read_text()
+def test_a_command_with_no_test_shows_its_start_and_its_end() -> None:
+    """A Node process with no memory left writes its cause before its long stack."""
+    output = (Path(__file__).parent / "node_out_of_memory.txt").read_text()
 
-    lines = causes.failure_lines(output.replace("# config key", "#   config key"), "")
+    lines = causes.failure_lines("", output)
 
-    assert lines[0] == "1x config key FOO is missing: the real cause"
+    assert any(
+        line.startswith("stderr: FATAL ERROR: Reached heap limit") for line in lines
+    )
+    assert " start [" in lines[-1]
+    assert len(lines) <= 40
 
 
 @pytest.mark.parametrize(
     ("count", "shown"),
-    [(7, [0, 1, 2, 3, 4, 5, 6]), (8, [0, 1, 2, "...", 5, 6, 7])],
+    [
+        (8, [0, 1, 2, 3, 4, 5, 6, 7]),
+        (9, [0, 1, 2, "... 1 more lines in the full log", 4, 5, 6, 7, 8]),
+    ],
 )
 def test_only_a_long_message_loses_its_middle(
     count: int, shown: list[int | str]
 ) -> None:
-    """A message shows seven lines, or its start and its end.
+    """A message shows eight lines, or its start and its end.
 
     Args:
         count: The number of lines of the message.
-        shown: The numbers of the lines that show.
+        shown: The lines that show.
     """
     output = "".join(f"E   {number}\n" for number in range(count))
 
     lines = causes.failure_lines(output, "")
 
-    assert "\n".join(lines).startswith("1x " + "\n".join(map(str, shown)) + "\n")
-    assert lines[7] == f"stdout: E   {max(0, count - 15)}"
+    assert "\n".join(lines).startswith("1x " + "\n".join(map(str, shown)) + "\nstdout")
+
+
+def test_many_error_lines_do_not_hide_the_start_or_the_end() -> None:
+    """Between the start and the end, the first two and the last error show, each one time."""
+    middle = "".join(
+        f"ValueError: {number}\nTypeError: near\nw\nx\ny\nz\n"
+        for number in [0, 0, 0, 1, 2, 3]
+    )
+    text = f"Error: start\na\nb\n{middle}1\n2\n3\n4\nError: end\n"
+
+    lines = causes.failure_lines(re.sub("^(?=.)", "E   ", text, flags=re.MULTILINE), "")
+    message = lines[: next(n for n, x in enumerate(lines) if x.startswith("stdout"))]
+
+    assert message[:4] == ["1x Error: start", "a", "b", "ValueError: 0"]
+    assert message[-5:] == ["1", "2", "3", "4", "Error: end"]
+    assert [x for x in message if re.match(r"ValueError: \d", x)] == [
+        "ValueError: 0",
+        "ValueError: 1",
+        "ValueError: 3",
+    ]
+    assert len(message) <= 27
+
+
+def test_the_report_has_a_limit() -> None:
+    """Many failures with much output do not push other checks off the screen."""
+    log = "".join(f"{{0}} Error: {number}\n" + "x\n" * 9 for number in range(50))
+    tests = "".join(
+        f"____ test_{number} ____\n"
+        + re.sub("^", "E   ", log.format(number), flags=re.MULTILINE)
+        + "\n--- Captured stdout call ---\n"
+        + log.format(number)
+        for number in range(5)
+    )
+    names = "= short test summary info =\n" + "FAILED test_a.py\n" * 30
+
+    lines = causes.failure_lines(tests + names, log)
+
+    assert "... 2 more in the full log" in lines
+    assert "... 22 more in the full log" in lines
+    assert len(lines) <= 180
+
+
+def test_a_long_line_keeps_its_end() -> None:
+    """The end of a long line can hold the cause."""
+    lines = causes.failure_lines("", "start " + "x" * 5000 + " the cause")
+
+    assert lines[0].startswith("stderr: start xxx")
+    assert lines[0].endswith("xxx the cause")
+    assert len(lines[0]) == 300
 
 
 def test_equal_lines_of_different_messages_stay_apart() -> None:

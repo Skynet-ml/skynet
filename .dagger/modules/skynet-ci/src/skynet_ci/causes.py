@@ -6,39 +6,36 @@ This file imports nothing from Dagger, so its tests need no Dagger SDK.
 from __future__ import annotations
 
 import re
-import textwrap
 from collections import Counter
 
-# An error that a process prints when it stops, without its stack. Node's test
-# runner puts "# " before each line that a test file prints.
-_ENDS = r"(?! *at |Node\.js v|Subtest: |[\w.]*Error\b)"
-_PRINTED = rf"^# [\w.]*Error\b.*(?:\n# {_ENDS}.*){{0,9}}"
-_RAW = rf"^ *[\w.]*Error\b.*(?:\n(?!# ){_ENDS}.*){{0,9}}"
-# The error blocks of pytest and of a failed Node test. Node also gives each
-# parent of a failed test an error with no cause.
-_BLOCK = (
-    r"(?P<pytest>(?:^E  .*\n?)+)"
-    r"|^(?P<indent> *)error: (?!'(?:test failed|\d+ subtests? failed)')"
-    r"(?:\|-\n(?P<node>(?:(?P=indent)  .*\n|\n)+)|.*)"
+# A failed Node test in the TAP output. A whole file that fails has an exit code
+# and a signal. Node also gives each parent of a failed test an error with no cause.
+_NODE = re.compile(
+    r"^(?P<i> *)failureType: '(?!subtestsFailed)\w+'\n"
+    r"(?:(?P=i)exitCode: (?P<code>.*)\n(?P=i)signal: (?P<signal>.*)\n)?"
+    r"(?P=i)error: (?:\|-\n(?P<block>(?:(?P=i)  .*\n)+)|(?P<line>.*))"
+    r"(?P<rest>(?:\n?(?P=i)(?!\.\.\.).*)*)",
+    re.MULTILINE,
 )
-_MESSAGE = re.compile(f"{_BLOCK}|{_PRINTED}", re.MULTILINE)
-_CHILD_MESSAGE = re.compile(f"{_BLOCK}|{_PRINTED}|{_RAW}", re.MULTILINE)
-# A Node test file that failed as a whole. Its own error is only 'test failed'.
-_FILE = re.compile(
-    r"^not ok .*\n  ---\n(?:  .*\n)*?  exitCode: (.*)\n  signal: (.*)\n", re.MULTILINE
+# What the test files print: the TAP comments that are not from the test runner.
+_PRINTED = re.compile(
+    r"^# (?!Subtest: |(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$)(.*)",
+    re.MULTILINE,
 )
-# Lines after a printed error, and lines at the end of a process, that do not
-# tell the cause.
-_STACK = re.compile(r"  |[{}\]]+$| *at |Node\.js v|\(Use `node ")
-_TRAILER = re.compile(r" +at |Node\.js v|\(Use `node ")
-# Lines of test output that do not tell the cause.
-_TAP_DETAIL = re.compile(
-    r" *(?:---|\.\.\.|duration_ms: .*|type: '.*'|\d+\.\.\d+"
-    r"|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+)$"
+# The title of a failed test in pytest's report.
+_TITLE = re.compile(r"^_+ .+ _+$", re.MULTILINE)
+_REPORT_END = re.compile(
+    r"^=+ (?:warnings summary.*|short test summary info|.* durations) =+$",
+    re.MULTILINE,
 )
-_MESSAGE_LINES = 7
-# Where the last own words of a child process begin: after a stack or an error.
-_BEFORE_WORDS = re.compile(r" *(?:at |Node\.js v|[\w.]*Error\b|(?:not )?ok \d)")
+_CAPTURED = re.compile(r"^-+ Captured .* -+$", re.MULTILINE)
+_PYTEST_ERROR = re.compile(r"(?:^E  .*\n?)+", re.MULTILINE)
+_MARK = re.compile(r"^E  +", re.MULTILINE)
+# Lines that can tell the cause. They only add lines to the start and the end of
+# a text, so a wrong guess cannot hide the cause.
+_GUESS = re.compile(
+    r"^\W*[\w.]*(?:Error|Exception|ExceptionGroup)\b|^exitCode: |(?i:\berror: )"
+)
 _NAME = re.compile(r"^(?:FAILED|ERROR|SUBFAILED| *not ok)\b.*", re.MULTILINE)
 
 
@@ -56,114 +53,86 @@ def _first(items: list[str], limit: int) -> list[str]:
     return [*items[:limit], *([f"... {more} more in the full log"] if more > 0 else [])]
 
 
-def _short(lines: list[str]) -> str:
-    """Join the lines of one message, without the middle of a long message.
+def _excerpt(text: str, end: int = 5) -> list[str]:
+    """Return the start and the end of a text, and lines between that can tell more.
 
     Args:
-        lines: The lines of the message.
+        text: The text of an error or the output of a process.
+        end: The number of lines to keep at the end.
 
     Returns:
-        The text of the message.
+        At most ``end`` + 22 lines. A line tells where lines are left out.
     """
-    lines = [line.strip() for line in lines if line.strip()]
-    if len(lines) > _MESSAGE_LINES:
-        lines = [line for line in lines if not _TAP_DETAIL.match(line)]
-    if len(lines) > _MESSAGE_LINES:
-        lines = [*lines[:3], "...", *lines[-3:]]
-    return "\n".join(lines)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    keep = {*range(3), *range(max(0, len(lines) - end), len(lines))}
+    # A repeated line counts once, so that it does not use all the places.
+    places: dict[str, int] = {}
+    for number, line in enumerate(lines):
+        if number not in keep and _GUESS.search(line):
+            places.setdefault(line, number)
+    starts: list[int] = []
+    for number in places.values():
+        if not starts or number >= starts[-1] + 5:
+            starts.append(number)
+    for number in [*starts[:2], *starts[2:][-1:]]:
+        keep |= set(range(number, number + 5))
+    shown: list[str] = []
+    last = -1
+    for number in sorted(keep & set(range(len(lines)))):
+        if number > last + 1:
+            shown.append(f"... {number - last - 1} more lines in the full log")
+        shown.append(lines[number])
+        last = number
+    return shown
 
 
-def _file_messages(text: str) -> list[str]:
-    """Return the last words of each Node test file that failed as a whole.
-
-    A file can stop with no error text, for example with ``process.exit(1)``,
-    ``throw "text"`` or a signal.
+def _node_messages(text: str) -> list[str]:
+    """Return the error of each failed Node test.
 
     Args:
         text: The output of the Node test runner.
 
     Returns:
-        For each such file, the error that it printed last. When it printed
-        something else after that error, or no error: its last lines.
+        The error that the runner gives. When it gives no stack, the test file
+        stopped, hung or threw a text. Then the output since the failure before
+        comes first, and the exit code or the signal of a whole file comes last.
     """
-    lines = text.split("\n")
     messages = []
-    for match in _FILE.finditer(text):
-        # The line before "not ok" is the "# Subtest:" line of the file.
-        end = start = text.count("\n", 0, match.start()) - 1
-        while start > 0 and lines[start - 1].startswith("# "):
-            start -= 1
-        printed = "\n".join(lines[start : max(end, 0)])
-        errors = list(re.finditer(_PRINTED, printed, re.MULTILINE))
-        after = printed[errors[-1].end() :] if errors else printed
-        noise = _STACK if errors else _TRAILER
-        own = [line.removeprefix("# ") for line in after.split("\n") if line]
-        own = [line for line in own if not noise.match(line)]
-        if errors and not own:
-            messages.append(_short(errors[-1][0].split("\n")))
-            continue
-        exit_code, signal = match.groups()
-        ending = f"signal {signal}" if exit_code == "~" else f"exit code {exit_code}"
-        messages.append(_short([*own[-5:], f"the test file ended with {ending}"]))
+    start = 0
+    for match in _NODE.finditer(text):
+        lines = _excerpt(match["block"] or f"error: {match['line']}")
+        if " stack: " not in match["rest"]:
+            printed = _PRINTED.findall(text, start, match.start())
+            lines = [*_excerpt("\n".join(printed)), *lines]
+        if match["code"]:
+            code, signal = match["code"], match["signal"]
+            ending = f"signal {signal}" if code == "~" else f"exit code {code}"
+            lines[-1] = f"the test file ended with {ending}: {lines[-1]}"
+        messages.append("\n".join(lines))
+        start = match.end()
     return messages
 
 
-def _last_words(lines: list[str]) -> str:
-    """Return what a child process wrote after its last printed error.
-
-    A child can print a harmless error and then stop for another reason.
+def _pytest_messages(text: str) -> list[str]:
+    """Return the error and the captured output of each failed pytest test.
 
     Args:
-        lines: The lines of an assertion message that holds the child's output.
+        text: The output of pytest.
 
     Returns:
-        The last lines. Empty when a test of the child failed, or when the error
-        came last. Then the messages of the child tell the cause.
+        The error lines of each test, or its whole report when pytest marks no
+        error line, for example for an ``ExceptionGroup``. Also each error that
+        comes outside the report of a test, for example from a ``conftest.py``.
     """
-    if any(line.lstrip().startswith("not ok ") for line in lines):
-        return ""
-    words: list[str] = []
-    for line in reversed(lines):
-        if _BEFORE_WORDS.match(line):
-            break
-        # The assertion adds "1 !== 0" for each child that ends with an error.
-        if line.strip() not in {"", "1 !== 0"} and not _TAP_DETAIL.match(line):
-            words.insert(0, line)
-    return _short(words[-3:])
-
-
-def _messages(text: str, pattern: re.Pattern[str]) -> list[str]:
-    """Return the error messages in the output of a command.
-
-    A test can put the output of a child process in its message. Then the
-    messages of the child replace the long message.
-
-    Args:
-        text: The output of the command or of the child process.
-        pattern: The pattern of the messages.
-
-    Returns:
-        The messages, each with a few lines.
-    """
-    files = _file_messages(text)
     messages = []
-    for match in pattern.finditer(text):
-        block = match["node"] or match["pytest"]
-        lines = [line.removeprefix("E  ") for line in (block or match[0]).splitlines()]
-        if block and len(lines) > _MESSAGE_LINES:
-            # The first line of a pytest message is the error of the test.
-            child = lines[1:] if match["pytest"] else lines
-            inner = _messages(textwrap.dedent("\n".join(child)) + "\n", _CHILD_MESSAGE)
-            if inner:
-                words = _last_words(lines) if match["node"] else ""
-                if words and words not in inner[-1]:
-                    messages.append(words)
-                messages += inner
-                continue
-        message = _short(lines)
-        if message not in files:
-            messages.append(message)
-    return files + messages
+    for part in _REPORT_END.split(text):
+        before, *reports = _TITLE.split(part)
+        messages += [_excerpt(_MARK.sub("", e)) for e in _PYTEST_ERROR.findall(before)]
+        for report in reports:
+            error, *captured = _CAPTURED.split(report, maxsplit=1)
+            marked = _MARK.sub("", "".join(_PYTEST_ERROR.findall(error)))
+            messages.append([*_excerpt(marked or error), *_excerpt("".join(captured))])
+    return ["\n".join(message) for message in messages]
 
 
 def failure_lines(stdout: str, stderr: str) -> list[str]:
@@ -177,9 +146,11 @@ def failure_lines(stdout: str, stderr: str) -> list[str]:
 
     Returns:
         The different error messages with their counts, then the failed tests,
-        then the end of both streams. The end is longer when no test has a name.
+        then the end of both streams. When no test has a name, more of both
+        streams.
     """
-    messages = Counter(_messages(f"{stdout}\n{stderr}", _MESSAGE))
+    text = f"{stdout}\n{stderr}"
+    messages = Counter([*_node_messages(text), *_pytest_messages(text)])
     # A captured log line can look like the name of a failed test, but it comes
     # before pytest's last summary.
     summary = stdout.rpartition("= short test summary info =")[2]
@@ -187,16 +158,18 @@ def failure_lines(stdout: str, stderr: str) -> list[str]:
     tails = [
         f"{stream}: {line}"
         for stream, text in (("stdout", stdout), ("stderr", stderr))
-        for line in [line for line in text.splitlines() if line.strip()][
-            -3 if names else -15 :
-        ]
+        for line in (_excerpt(text)[-3:] if names else _excerpt(text, 15))
     ]
     shown = [
         *_first([f"{count}x {text}" for text, count in messages.items()], 3),
         *_first(names, 8),
         *(tails or ["the command wrote no output"]),
     ]
-    return [line[:300] for text in shown for line in text.splitlines()]
+    lines = [line for text in shown for line in text.splitlines()]
+    return [
+        line if len(line) <= 300 else f"{line[:195]} ... {line[-100:]}"
+        for line in lines
+    ]
 
 
 def cause_lines(name: str, cause: str) -> list[str]:
