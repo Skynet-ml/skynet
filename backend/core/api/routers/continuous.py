@@ -557,12 +557,15 @@ def create_continuous_router(*, job_store) -> APIRouter:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
             if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
                 raise DomainError("continuous.not_eligible", status=409)
+            if plan.status == engine_mod.PLAN_ACTIVE:
+                return _plan_item(session, plan)
             now = datetime.now(UTC)
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
-            earliest = earliest_next(session, plan.id, now)
+            single = engine_mod.plan_rule(plan).frequency == "once"
+            earliest = earliest_next(session, plan.id, now, single=single)
             plan.next_check_at = engine_mod.next_check_after(plan, earliest)
-            if plan.next_check_at is None and engine_mod.plan_rule(plan).frequency == "once":
+            if plan.next_check_at is None and single:
                 # Its check never ran: a one-time plan ends when it runs.
                 plan.next_check_at = earliest
             if plan.next_check_at is None:

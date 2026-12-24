@@ -35,6 +35,7 @@ from core.api import preflight_execution
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
+from core.api.routers import chat_schedules as chat_schedule_routes
 from core.api.routers import continuous as continuous_routes
 from core.api.routers import execution_budgets, submissions
 from core.api.routers._helpers import automated_run_ids
@@ -61,7 +62,7 @@ from core.storage.models import (
     UserModel,
 )
 from core.worker import continuous
-from core.worker.chat_schedules import NewSchedule, create_schedule
+from core.worker.chat_schedules import NewSchedule, RunResult, claim_run, create_schedule, settle_run, start_run
 from core.worker.continuous_schedule import ScheduleRule
 from core.worker.schedule_core import lock_account, next_room, record_run, start_lease, take_lease
 
@@ -3575,6 +3576,7 @@ def _at(env: _Env, now: datetime) -> None:
             return now
 
     env.monkeypatch.setattr(continuous_routes, "datetime", _Clock)
+    env.monkeypatch.setattr(chat_schedule_routes, "datetime", _Clock)
 
 
 @_both_databases
@@ -3774,3 +3776,304 @@ def test_a_saved_edit_keeps_the_next_hourly_check(env: _Env, delay: timedelta, r
         assert _due(env) - timedelta(seconds=1) == slot + timedelta(hours=hours)
         env.client.post(f"/continuous/{plan['id']}/pause")
         env.client.post(f"/continuous/{plan['id']}/resume")
+
+
+def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> list[tuple[int, str, int | None]]:
+    """Do the steps on one schedule through its routes and its sweep.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts, ``optimization`` or ``chat``.
+        first: The first rule, as in a step.
+        steps: Minutes on the clock, and what happens then: ``once 45`` and ``daily 45`` edit the rule to
+            that minute, ``start`` lets the sweep start and end what is due, and any other word is the route.
+
+    Returns:
+        After each step the status code (0 for a start), the state, and the minute of the next run.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    engine = env.store.engine
+
+    def rule(words: str) -> dict[str, Any]:
+        """Build the rule of a step.
+
+        Args:
+            words: The frequency and the minute.
+
+        Returns:
+            The rule.
+        """
+        frequency, minute = words.split()
+        at = zero + timedelta(minutes=int(minute))
+        return _once(at) if frequency == "once" else {**DAILY, "timezone": "UTC", "time": at.strftime("%H:%M")}
+
+    _at(env, zero - timedelta(hours=1))
+    if kind == "optimization":
+        schedule_id = _enable(env, _incumbent(env), schedule=rule(first))["id"]
+        path = f"/continuous/{schedule_id}"
+    else:
+        app: Any = env.client.app
+        app.include_router(chat_schedule_routes.create_chat_schedules_router(job_store=env.store))
+        with Session(engine) as session:
+            session.add(UserModel(email="alice", name="Alice", password_hash="x"))
+            session.add(AgentConversationModel(id="chat", username="alice", title="Chat"))
+            session.flush()
+            single = first.startswith("once")
+            new = NewSchedule(
+                title="Build",
+                prompt="Check.",
+                kind="once" if single else "calendar",
+                trust_mode="auto",
+                first_at=zero + timedelta(minutes=int(first.split()[1])) if single else None,
+                rule=None if single else ScheduleRule(**rule(first)),
+            )
+            schedule_id = create_schedule(session, "alice", "chat", new, zero - timedelta(hours=1)).id
+            session.commit()
+        path = f"/chat-schedules/{schedule_id}"
+
+    trace: list[tuple[int, str, int | None]] = []
+    for minute, step in steps:
+        now = zero + timedelta(minutes=minute)
+        _at(env, now)
+        code = 0
+        if step == "start" and kind == "optimization":
+            env.sweep(now)
+        elif step == "start":
+            with Session(engine) as session:
+                run = claim_run(session, schedule_id, now, lambda _chat: False)
+                if run is not None:
+                    assert start_run(session, schedule_id, run.token, now)
+                    assert settle_run(session, schedule_id, run.token, RunResult(outcome="ok"), now)
+                session.commit()
+        elif step == "delete":
+            code = env.client.delete(path).status_code
+        elif " " in step:
+            code = env.client.put(f"{path}/schedule", json=rule(step)).status_code
+        else:
+            code = env.client.post(f"{path}/{step}").status_code
+        with Session(engine) as session:
+            model: Any = ContinuousPlanModel if kind == "optimization" else ChatScheduleModel
+            row = session.get(model, schedule_id)
+            if row is None:
+                trace.append((code, "gone", None))
+                continue
+            following = row.next_check_at if kind == "optimization" else row.next_at
+            left = None if following is None else round((as_utc(following) - zero) / timedelta(minutes=1))
+            trace.append((code, row.status, left))
+    return trace
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+@pytest.mark.parametrize(
+    ("first", "steps", "chat_differs"),
+    [
+        (
+            "once 0",
+            [
+                (-30, "once 45", 200, "active", 45),
+                (-29, "pause", 200, "paused", None),
+                (-28, "resume", 200, "active", 45),
+                (-27, "resume", 200, "active", 45),
+                (-26, "pause", 200, "paused", None),
+                (-25, "once 50", 200, "paused", None),
+                (-24, "resume", 200, "active", 50),
+                (-23, "delete", 204, "gone", None),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "resume", 409, "ended", None),
+                (2, "once 12", 200, "active", 12),
+                (3, "pause", 200, "paused", None),
+                (4, "resume", 200, "active", 12),
+                (5, "resume", 200, "active", 12),
+                (6, "once 20", 200, "active", 20),
+                (20, "start", 0, "ended", None),
+                (21, "once 30", 200, "active", 30),
+                (22, "delete", 204, "gone", None),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (-30, "run", 200, "active", 0),
+                (-30, "run", 409, "active", 0),
+                (-29, "start", 0, "active", 0),
+                (0, "start", 0, "ended", None),
+                (1, "run", 200, "ended", None),
+                (2, "start", 0, "ended", None),
+                (3, "delete", 204, "gone", None),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (-30, "pause", 200, "paused", None),
+                (-29, "run", 200, "paused", None),
+                (-28, "start", 0, "paused", None),
+                (-27, "resume", 200, "active", 0),
+                (-26, "run", 200, "active", 0),
+                (-25, "pause", 200, "paused", None),
+                (-24, "start", 0, "paused", None),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (0, "pause", 200, "paused", None),
+                (1, "once -5", 422, "paused", None),
+                (1, "once 5", 200, "paused", None),
+                (2, "delete", 204, "gone", None),
+            ],
+            {},
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "daily 45", 200, "active", 45),
+                (-29, "daily 0", 200, "active", 0),
+                (0, "start", 0, "active", 1440),
+                (1, "daily 10", 200, "active", 1450),
+                (2, "daily 70", 200, "active", 70),
+                (3, "pause", 200, "paused", None),
+                (4, "resume", 200, "active", 70),
+                (5, "resume", 200, "active", 70),
+                (6, "delete", 204, "gone", None),
+            ],
+            {},
+        ),
+        (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "daily 10", 200, "paused", None),
+                (3, "resume", 200, "active", 1450),
+                (4, "daily 70", 200, "active", 70),
+                (5, "daily -5", 200, "active", 1435),
+            ],
+            {},
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "run", 200, "active", 0),
+                (-30, "run", 409, "active", 0),
+                (-29, "start", 0, "active", 0),
+                (0, "start", 0, "active", 1440),
+                (1, "run", 200, "active", 1440),
+                (2, "start", 0, "active", 1440),
+                (3, "daily 30", 200, "active", 1470),
+                (4, "pause", 200, "paused", None),
+                (5, "run", 200, "paused", None),
+                (6, "start", 0, "paused", None),
+                (7, "resume", 200, "active", 1470),
+            ],
+            {},
+        ),
+        (
+            "once 0",
+            [
+                (-30, "pause", 200, "paused", None),
+                (10, "resume", 200, "active", 10),
+                (11, "start", 0, "ended", None),
+            ],
+            {1: (200, "active", 11)},
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "pause", 409, "ended", None),
+            ],
+            {1: (200, "ended", None)},
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "once 45", 200, "active", 45),
+            ],
+            {0: (422, "active", 0)},
+        ),
+        (
+            "once 0",
+            [
+                (-30, "daily 45", 200, "active", 45),
+            ],
+            {0: (422, "active", 0)},
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "daily 10", 200, "active", 1450),
+            ],
+            {1: (409, "ended", None)},
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "daily 10", 200, "active", 1450),
+            ],
+            {2: (422, "active", 30)},
+        ),
+        (
+            "once 0",
+            [
+                (0, "start", 0, "ended", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "pause", 200, "paused", None),
+                (3, "daily 10", 200, "paused", None),
+                (4, "resume", 200, "active", 1450),
+            ],
+            {3: (422, "paused", None), 4: (200, "active", 30)},
+        ),
+    ],
+    ids=[
+        "a single run is edited, paused, resumed and deleted",
+        "a single run starts again, and pause and resume keep its time",
+        "a run by hand keeps the time of a single run",
+        "a paused single run runs by hand, and pause drops a run by hand",
+        "a single run takes no time that is over",
+        "a repeating rule moves, but not into the hour of its last run",
+        "a paused repeating rule keeps the hour too",
+        "a run by hand keeps the times of a repeating rule",
+        "differs: a passed time runs at once, a chat takes a minute",
+        "differs: only a chat accepts pause after its end",
+        "differs: only an optimization becomes a single run",
+        "differs: only an optimization starts to repeat",
+        "differs: an ended optimization repeats, but not in the hour",
+        "differs: a restarted optimization repeats, but not in the hour",
+        "differs: the same after pause and resume",
+    ],
+)
+def test_both_kinds_of_schedule_act_the_same(
+    env: _Env,
+    kind: str,
+    first: str,
+    steps: list[tuple[int, str, int, str, int | None]],
+    chat_differs: dict[int, tuple[int, str, int | None]],
+) -> None:
+    """Each action gives both kinds the same answer, state and next time; the known differences are listed.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        first: The first rule.
+        steps: The minute, the action, and then the status code, the state and the minute of the next run.
+        chat_differs: What a chat gives instead, by the number of the step.
+    """
+    expected = [(code, state, following) for _minute, _step, code, state, following in steps]
+    if kind == "chat":
+        for index, answer in chat_differs.items():
+            expected[index] = answer
+
+    assert _walk(env, kind, first, [(minute, step) for minute, step, *_rest in steps]) == expected
