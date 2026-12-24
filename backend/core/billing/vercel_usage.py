@@ -736,6 +736,19 @@ def _snapshot_usd(size_bytes: int, retained_ms: int, rate: Decimal) -> Decimal:
     return Decimal(size_bytes) / _BYTES_PER_GB * Decimal(retained_ms) / _MS_PER_HOUR * rate / _HOURS_PER_MONTH
 
 
+def snapshot_storage_cents(size_bytes: int, retained_ms: int) -> Decimal:
+    """Price the charged cents of one stored snapshot.
+
+    Args:
+        size_bytes: Stored snapshot size.
+        retained_ms: Time the snapshot exists.
+
+    Returns:
+        The storage in charged cents.
+    """
+    return ChargePolicy("sandbox").convert(_snapshot_usd(size_bytes, retained_ms, _SNAPSHOT_GB_MONTH_USD)).total
+
+
 def quote_vercel_snapshot(request: Mapping[str, Any]) -> OperationQuote:
     """Price one run-scoped snapshot before the snapshot call.
 

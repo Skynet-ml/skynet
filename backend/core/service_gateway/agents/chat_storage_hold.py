@@ -1,0 +1,261 @@
+"""Charge the owner of a chat for the image of a closed sandbox while the provider stores it (SKY-1403).
+
+An image costs a fraction of a cent, so every image of one account and month
+is one operation of one shared budget (:class:`BudgetService`). The wallet
+moves only when the budget's sum passes a whole cent. The hold covers the
+image's whole life, and the charge at its end covers the time that it existed.
+An operation settles once, so no order of ends, retries and workers charges an
+image twice.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
+
+from ...billing.budgets import (
+    CHAT_STORAGE_KEY_PREFIX,
+    BudgetConflictError,
+    BudgetFundingLostError,
+    BudgetService,
+)
+from ...billing.operation_pricing import ChargePolicy
+from ...billing.vercel_usage import snapshot_storage_cents
+from ...sandbox.environment import SandboxEnvironment
+from ...storage.models import (
+    ChatWorkspaceModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    ExecutionUsageEvidenceModel,
+)
+from .chat_box_hold import CHAT_BOX_PROVIDER, LIVE_STATES, BoxHoldError, write_off
+from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots
+
+logger = logging.getLogger(__name__)
+
+STORAGE_LIFE = timedelta(days=SNAPSHOT_DAYS)
+# A new image gets its hold just before a workspace names it, so a younger image can still get its name.
+_UNNAMED_AFTER = timedelta(minutes=5)
+# A budget that lost its funding admits no work again, so the next image of the month uses another one.
+_BUDGETS_PER_MONTH = 9
+# The wallet refuses an amount with more digits.
+_WALLET_UNIT = Decimal("1e-9")
+
+
+class PaidSnapshots:
+    """Keep images with another keeper, and charge their owner for the storage."""
+
+    def __init__(self, engine: Any, username: str, keeper: SnapshotKeeper | None = None) -> None:
+        """Wrap a keeper.
+
+        Args:
+            engine: The SQLAlchemy engine of the wallet.
+            username: The chat's owner, who pays.
+            keeper: Makes and deletes the images; Vercel by default.
+        """
+        self._engine = engine
+        self._username = username
+        self._keeper = keeper or VercelSnapshots()
+        self._lock = threading.Lock()
+        self._billed = 0
+
+    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+        """Stop a sandbox and keep a paid image of it.
+
+        Args:
+            env: The running sandbox.
+
+        Returns:
+            What the keeper returned.
+
+        Raises:
+            BoxHoldError: When the wallet did not hold the price; the image is deleted.
+        """
+        image = self._keeper.take(env)
+        # The provider tells the size only after it made the image, so the hold cannot come first.
+        size = int(image.get("size") or 0)
+        if size <= 0:
+            logger.warning("A chat sandbox image has no known size, so its storage is not charged")
+            return image
+        try:
+            self._hold(str(image["id"]), size)
+        except Exception as error:
+            self._keeper.drop(image)
+            logger.info("No wallet hold for a chat sandbox image: %s", type(error).__name__)
+            raise BoxHoldError("The wallet did not pay for the storage of the sandbox's image.") from error
+        return image
+
+    def drop(self, snapshot: Mapping[str, Any]) -> None:
+        """Delete an image and charge the time that it existed.
+
+        Args:
+            snapshot: What :meth:`take` returned.
+        """
+        self._keeper.drop(snapshot)
+        try:
+            billed = settle_storage(self._engine, str(snapshot["id"]))
+        except Exception as error:
+            # settle_ended_storage ends the hold later.
+            logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
+            return
+        with self._lock:
+            self._billed += billed
+
+    def take_cents(self) -> int:
+        """Take the whole cents that left the wallet for deleted images since the last call.
+
+        Returns:
+            The cents, to show as a cost.
+        """
+        with self._lock:
+            billed, self._billed = self._billed, 0
+        return billed
+
+    def _hold(self, snapshot_id: str, size: int) -> None:
+        """Hold the price of an image's whole life.
+
+        Args:
+            snapshot_id: The image.
+            size: Its bytes.
+
+        Raises:
+            BudgetError: When the balance cannot pay, or the account is deleted.
+        """
+        service = BudgetService(engine=self._engine)
+        month = f"{CHAT_STORAGE_KEY_PREFIX}{datetime.now(UTC):%Y-%m}"
+        for number in range(1, _BUDGETS_PER_MONTH + 1):
+            budget = service.create(self._username, 1, idempotency_key=f"{month}:{number}", uncapped=True)
+            if budget.state == "open":
+                break
+        operation = service.reserve(
+            budget.id,
+            self._username,
+            operation_key=snapshot_id,
+            generation=budget.generation,
+            phase="setup",
+            cost_kind="storage",
+            request_fingerprint=snapshot_id,
+            price_snapshot={
+                "version": "chat-storage-v1",
+                "provider": CHAT_BOX_PROVIDER,
+                "size_bytes": size,
+                "days": SNAPSHOT_DAYS,
+                "policy": ChargePolicy("sandbox").snapshot(),
+            },
+            max_cents=snapshot_storage_cents(size, int(STORAGE_LIFE.total_seconds() * 1000)),
+        )
+        try:
+            service.mark_dispatched(operation.id, self._username)
+        except Exception:
+            with contextlib.suppress(Exception):
+                service.release(operation.id, self._username)
+            raise
+
+
+def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -> int:
+    """Charge an image for the time that it existed, and release the rest of its hold.
+
+    A second call changes nothing. An account delete released the hold before, and then nothing is charged.
+
+    Args:
+        engine: The SQLAlchemy engine of the wallet.
+        snapshot_id: The image, which is deleted or expired.
+        now: The time now.
+
+    Returns:
+        The whole cents that this image took from the wallet, also in an earlier call.
+    """
+    with Session(engine) as session:
+        found = session.execute(
+            select(
+                ExecutionOperationModel.id,
+                ExecutionOperationModel.state,
+                ExecutionOperationModel.dispatched_at,
+                ExecutionBudgetModel.username,
+            )
+            .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
+            .where(
+                ExecutionOperationModel.operation_key == snapshot_id,
+                ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
+            )
+        ).first()
+    if found is None:
+        return 0
+    operation_id, state, started, username = found
+    service = BudgetService(engine=engine)
+    if state == "reserved":
+        service.release(operation_id, username)
+    elif state in LIVE_STATES:
+        # SQLite returns naive datetimes; every stored time is UTC.
+        started = started if started.tzinfo else started.replace(tzinfo=UTC)
+        stored = min(max((now or datetime.now(UTC)) - started, timedelta(0)), STORAGE_LIFE)
+        part = Decimal(int(stored.total_seconds())) / Decimal(int(STORAGE_LIFE.total_seconds()))
+        held = service.get_operation(operation_id, username).max_cents
+        try:
+            service.settle(
+                operation_id,
+                username,
+                evidence_key="end",
+                actual_cents=(held * part).quantize(_WALLET_UNIT),
+                evidence={"seconds": int(stored.total_seconds())},
+            )
+        except (BudgetFundingLostError, BudgetConflictError):
+            # Another worker settled it first, or the balance fell under the hold from outside and Skynet pays.
+            if service.get_operation(operation_id, username).state in LIVE_STATES:
+                write_off(service, operation_id, username)
+    with Session(engine) as session:
+        return int(
+            session.scalar(
+                select(func.coalesce(func.sum(ExecutionUsageEvidenceModel.billed_cents), 0)).where(
+                    ExecutionUsageEvidenceModel.operation_id == operation_id
+                )
+            )
+            or 0
+        )
+
+
+def settle_ended_storage(engine: Any, now: datetime | None = None) -> int:
+    """Settle the images that expired, and the ones that no workspace names because a process stopped too early.
+
+    Args:
+        engine: The SQLAlchemy engine of the wallet.
+        now: The time now.
+
+    Returns:
+        How many images were settled.
+    """
+    at = now or datetime.now(UTC)
+    named = select(ChatWorkspaceModel.id).where(
+        ChatWorkspaceModel.snapshot["id"].as_string() == ExecutionOperationModel.operation_key
+    )
+    with Session(engine) as session:
+        ended = session.scalars(
+            select(ExecutionOperationModel.operation_key)
+            .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
+            .where(
+                ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
+                ExecutionOperationModel.state.in_(("reserved", *LIVE_STATES)),
+                or_(
+                    ExecutionOperationModel.created_at < at - STORAGE_LIFE,
+                    and_(ExecutionOperationModel.created_at < at - _UNNAMED_AFTER, ~named.exists()),
+                ),
+            )
+            .order_by(ExecutionOperationModel.created_at)
+            .limit(100)
+        ).all()
+    settled = 0
+    for snapshot_id in ended:
+        try:
+            settle_storage(engine, snapshot_id, at)
+            settled += 1
+        except Exception as error:
+            logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
+    return settled

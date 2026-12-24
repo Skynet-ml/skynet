@@ -546,20 +546,6 @@ def test_a_wallet_outage_does_not_close_the_sandbox(chat: RepoChat, monkeypatch:
     assert chat.runner._hold.covered > HOLD_SECONDS
 
 
-def test_a_plain_box_closes_when_it_is_idle(chat: RepoChat) -> None:
-    """Check the longer limit of a box without a repository, its charge, and the note about lost files."""
-    chat.runner.set_workspace(None)
-    chat.run("echo x > made.txt")
-
-    chat.advance(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS - 1)
-    assert len(chat.open_boxes) == 1
-    chat.advance(1)
-
-    assert chat.open_boxes == []
-    assert sum(chat.charges) == box_cents(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS)
-    assert "files that earlier commands made are not" in chat.run("true")
-
-
 def test_the_end_of_the_backend_settles_and_stops_every_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the charge, and that the next process finds the files."""
     chat.run("echo x > repo/new.txt")

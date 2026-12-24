@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "消息和内部过程",
   "agent.copy_chat.copied": "已复制对话",
   "agent.workspace.none": "无项目",
-  "agent.workspace.cloud_cost": "仓库中的命令在云端沙箱中运行。沙箱关闭之前的时间会消耗钱包余额，使用您自己的密钥也一样。",
+  "agent.workspace.cloud_cost": "仓库中的命令在云端沙箱中运行。沙箱关闭之前的时间会消耗钱包余额，使用您自己的密钥也一样。保存其状态也会消耗少量余额，最长 7 天。",
   "agent.workspace.choose_repo": "选择仓库…",
   "agent.workspace.choose_folder": "选择文件夹…",
   "agent.workspace.menu_label": "此对话的项目",

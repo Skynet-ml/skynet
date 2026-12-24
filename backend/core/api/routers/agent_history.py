@@ -48,6 +48,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     sandbox_lifetime_seconds,
     stop_chat_runner,
 )
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
@@ -696,7 +697,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.delete(row)
             session.commit()
         _stop_chat(conversation_id)
-        drop_snapshots(snapshots)
+        drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -864,7 +865,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.commit()
         for conversation_id in deleted:
             _stop_chat(conversation_id)
-        drop_snapshots(snapshots)
+        drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router

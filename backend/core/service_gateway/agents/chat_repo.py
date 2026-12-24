@@ -38,6 +38,13 @@ user's next message. When a command's result says that \
 changes could not be saved, tell the user. Sandbox time uses the user's wallet credit, also with the user's own \
 model keys, so use the read tools when you only need to read a few files."""
 
+# For a chat with attached files and no repository.
+CHAT_FILES_PROMPT = """\
+Files that commands make in the workspace stay for the whole chat, also in a \
+new sandbox. Files in /tmp, the home folder and .git folders do not stay, and \
+a background command ends with its sandbox. When a command's result says that \
+files could not be saved or are gone, tell the user."""
+
 # Apart, because a subagent gets the workspace but not the tool.
 PULL_REQUEST_PROMPT = f"""\
 The edits in repo/ reach GitHub only through {PULL_REQUEST_TOOL}, which shows \
@@ -168,4 +175,10 @@ def choose_chat_repo(
     return runner
 
 
-__all__ = ["CHAT_REPO_PROMPT", "PULL_REQUEST_PROMPT", "PULL_REQUEST_TOOL", "choose_chat_repo"]
+__all__ = [
+    "CHAT_FILES_PROMPT",
+    "CHAT_REPO_PROMPT",
+    "PULL_REQUEST_PROMPT",
+    "PULL_REQUEST_TOOL",
+    "choose_chat_repo",
+]

@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "訊息同內部過程",
   "agent.copy_chat.copied": "已複製對話",
   "agent.workspace.none": "冇專案",
-  "agent.workspace.cloud_cost": "儲存庫入面嘅指令喺雲端沙箱執行。沙箱關閉之前嘅時間會用錢包餘額，用自己嘅金鑰都一樣。",
+  "agent.workspace.cloud_cost": "儲存庫入面嘅指令喺雲端沙箱執行。沙箱關閉之前嘅時間會用錢包餘額，用自己嘅金鑰都一樣。儲存佢嘅狀態亦會用少少餘額，最多 7 日。",
   "agent.workspace.choose_repo": "揀儲存庫…",
   "agent.workspace.choose_folder": "揀資料夾…",
   "agent.workspace.menu_label": "呢個對話嘅專案",

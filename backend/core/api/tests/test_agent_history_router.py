@@ -805,11 +805,12 @@ def test_delete_and_bulk_delete_drop_the_chats_sandbox_images(monkeypatch: pytes
     client, store = _client(_ALICE)
     dropped: list[tuple[list[dict[str, Any]], bool]] = []
 
-    def drop(snapshots: list[dict[str, Any]]) -> None:
+    def drop(snapshots: list[dict[str, Any]], _keeper: Any) -> None:
         """Record the images, and whether the chat rows were gone by then.
 
         Args:
             snapshots: The images.
+            _keeper: Deletes them.
         """
         left = _ids(store)
         dropped.append((snapshots, all(str(item["id"]).removeprefix("snap-") not in left for item in snapshots)))

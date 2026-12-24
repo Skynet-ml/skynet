@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "Messages et détails internes",
   "agent.copy_chat.copied": "Conversation copiée",
   "agent.workspace.none": "Aucun projet",
-  "agent.workspace.cloud_cost": "Les commandes dans un dépôt s’exécutent dans un bac à sable cloud. Son temps consomme le crédit du portefeuille jusqu’à sa fermeture, même avec vos propres clés.",
+  "agent.workspace.cloud_cost": "Les commandes dans un dépôt s’exécutent dans un bac à sable cloud. Son temps consomme le crédit du portefeuille jusqu’à sa fermeture, même avec vos propres clés. Le stockage de son état enregistré consomme aussi un peu de crédit, pendant 7 jours au plus.",
   "agent.workspace.choose_repo": "Choisir un dépôt…",
   "agent.workspace.choose_folder": "Choisir un dossier…",
   "agent.workspace.menu_label": "Projet de ce chat",

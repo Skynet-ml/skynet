@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "メッセージと内部処理",
   "agent.copy_chat.copied": "チャットをコピーしました",
   "agent.workspace.none": "プロジェクトなし",
-  "agent.workspace.cloud_cost": "リポジトリでのコマンドはクラウドのサンドボックスで実行されます。自分のキーを使う場合も、サンドボックスが閉じるまでの時間にウォレットのクレジットを使います。",
+  "agent.workspace.cloud_cost": "リポジトリでのコマンドはクラウドのサンドボックスで実行されます。自分のキーを使う場合も、サンドボックスが閉じるまでの時間にウォレットのクレジットを使います。保存した状態の保管にも、最長 7 日間、少額のクレジットを使います。",
   "agent.workspace.choose_repo": "リポジトリを選択…",
   "agent.workspace.choose_folder": "フォルダを選択…",
   "agent.workspace.menu_label": "このチャットのプロジェクト",

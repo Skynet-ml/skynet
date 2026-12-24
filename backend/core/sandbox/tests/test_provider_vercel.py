@@ -2700,11 +2700,12 @@ async def test_snapshot_stops_the_services_first(client: FakeClient, log: list[s
             The snapshot handle.
         """
         seen.append(_service_scripts(box, "kill -TERM"))
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     session.snapshot = snapshot
-    await env.snapshot(run_deadline=DEADLINE, now=NOW)
+    pending = await env.snapshot(run_deadline=DEADLINE, now=NOW)
     assert seen == [["cache", "db"]]
+    assert pending.size_bytes == 2_048
     await env.stop()
 
 
@@ -3731,7 +3732,7 @@ async def test_a_snapshot_records_the_proxy_requests_first(client: FakeClient, l
             The snapshot handle.
         """
         rows_at_snapshot.append(len(calls))
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     session.snapshot = snapshot
     await env.snapshot(run_deadline=DEADLINE, now=NOW)

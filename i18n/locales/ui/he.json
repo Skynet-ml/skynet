@@ -4045,7 +4045,7 @@
   "agent.copy_chat.internals": "הודעות ופעולות הסוכן",
   "agent.copy_chat.copied": "הצ'אט הועתק",
   "agent.workspace.none": "ללא פרויקט",
-  "agent.workspace.cloud_cost": "פקודות במאגר רצות בסנדבוקס בענן. הזמן שלו מחויב מהארנק עד שהוא נסגר, גם כשמשתמשים במפתחות משלכם.",
+  "agent.workspace.cloud_cost": "פקודות במאגר רצות בסנדבוקס בענן. הזמן שלו מחויב מהארנק עד שהוא נסגר, גם כשמשתמשים במפתחות משלכם. גם שמירת המצב שלו מחויבת בסכום קטן, עד 7 ימים.",
   "agent.workspace.choose_repo": "בחירת מאגר…",
   "agent.workspace.choose_folder": "פתיחת תיקייה…",
   "agent.workspace.menu_label": "הפרויקט של הצ׳אט הזה",
