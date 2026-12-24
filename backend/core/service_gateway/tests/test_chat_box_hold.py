@@ -475,8 +475,8 @@ def test_a_cut_that_failed_once_is_tried_again(chat: RepoChat, monkeypatch: pyte
     assert box.stopped
 
 
-def test_a_cut_that_always_fails_closes_the_box_with_its_files(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A long save would move unpaid bytes, so it waits for the last try to turn the network off."""
+def test_a_cut_that_always_fails_closes_the_box_with_no_save(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long save would move unpaid bytes, so the box ends at its last save, and the agent hears what is lost."""
     box = _refused_box(chat, monkeypatch, cut_failures=99)
 
     for _ in range(CUT_TRIES):
@@ -485,7 +485,10 @@ def test_a_cut_that_always_fails_closes_the_box_with_its_files(chat: RepoChat, m
 
     assert (box.cut, box.cut_calls, box.stopped) == (False, CUT_TRIES, True)
     fund(chat.engine, 1000)
-    assert "late" in chat.run("cat repo/late.txt")
+    text = chat.run("ls repo")
+    assert "could not turn off the network" in text
+    assert "are lost" in text
+    assert "late.txt" not in text
 
 
 def test_a_cut_and_a_save_that_both_fail_close_the_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:

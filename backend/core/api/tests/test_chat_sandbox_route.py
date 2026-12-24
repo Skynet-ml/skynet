@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
+from ...service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from ...storage.models import Base, ChatMediaModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import generalist_agent as agent_mod
@@ -196,3 +198,54 @@ def test_reference_note_names_the_path_only_with_file_tools() -> None:
     without = agent_mod._with_media_references("hi", [row], None)
     assert "attachments/" not in without
     assert "cannot see it" in without
+
+
+def test_a_long_setup_does_not_block_other_requests(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, charges: list[dict[str, Any]]
+) -> None:
+    """The box lock is held for minutes, so a new message must not wait for it on the event loop."""
+    runner = SandboxCommandRunner("chat", lambda _held: (set(), []))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args: (runner, ["tool"]))
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Give a one-reply turn.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_Store(engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
+
+    @app.get("/other")
+    async def other() -> str:
+        """Answer another user's request.
+
+        Returns:
+            A fixed text.
+        """
+        return "here"
+
+    codes: dict[str, int] = {}
+    body = {"user_message": "read it", "chat_history": [], "wizard_state": {}, "trust_mode": "ask"}
+    # The context manager gives every request the same event loop, as one server process does.
+    with TestClient(app) as client:
+        calls = [
+            lambda: codes.update(turn=client.post("/optimizations/generalist-agent", json=body).status_code),
+            lambda: codes.update(other=client.get("/other").status_code),
+        ]
+        threads = [threading.Thread(target=call, daemon=True) for call in calls]
+        with runner._box_lock:
+            for thread in threads:
+                thread.start()
+                thread.join(10)
+            held = dict(codes)
+        for thread in threads:
+            thread.join(10)
+    assert held == {"turn": 200, "other": 200}

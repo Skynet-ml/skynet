@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 from pathlib import Path
@@ -10,9 +11,10 @@ from typing import Any
 import pytest
 
 from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
+from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
 from core.service_gateway.agents.chat_box_hold import BoxHold
-from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, open_holds, wait_for_deletes, wallet_charges
 
@@ -181,13 +183,65 @@ def test_a_save_that_fails_is_tried_again_with_no_network(chat: RepoChat) -> Non
     _files_come_back(chat)
 
 
-def test_a_network_that_stays_on_closes_the_box(chat: RepoChat) -> None:
-    """A box above its reserve never waits for its save with an open network."""
-    chat.objects.down = True
-    chat.boxes[-1].cut_failures = CUT_TRIES
+def test_a_network_that_stays_on_closes_the_box_with_no_save(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A box above its reserve never saves with an open network: it ends at the last save, and the note says so."""
+    calls: list[str] = []
+    for name in ("save", "close"):
+        real = getattr(DurableCopy, name)
+        monkeypatch.setattr(
+            DurableCopy, name, lambda *args, _n=name, _r=real, **kw: (calls.append(_n), _r(*args, **kw))[1]
+        )
+    (chat.boxes[-1].root / "repo/late.txt").write_text("late\n")
+    chat.boxes[-1].cut_failures = 99
+    box = _use_reserve(chat)
+
+    assert (box.cut, box.cut_calls, box.stopped, calls) == (False, CUT_TRIES, True, [])
+
+    chat.runner.start_turn()
+    text = chat.run("cat repo/kept.txt; ls repo")
+    assert "could not turn off the network" in text
+    assert "are lost" in text
+    assert "first" in text
+    assert "late.txt" not in text
+
+
+def test_a_network_that_goes_off_late_still_saves(chat: RepoChat) -> None:
+    """The last try can work, also after failures that an earlier refusal counted, and then no file is lost."""
+    (chat.boxes[-1].root / "repo/late.txt").write_text("late\n")
+    chat.runner._cut_failures = CUT_TRIES
+    chat.boxes[-1].cut_failures = CUT_TRIES - 1
+    box = _use_reserve(chat)
+
+    assert (box.cut, box.cut_calls, box.stopped) == (True, CUT_TRIES, True)
+    assert chat.runner._cut_failures == CUT_TRIES - 1
+    _files_come_back(chat)
+
+
+def test_a_network_change_that_never_answers_does_not_keep_the_box(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each try has a time limit, so a silent provider cannot hold a box open that moves unpaid bytes."""
+
+    async def silent() -> None:
+        """Give no answer."""
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(attachment_sandbox, "_CUT_SECONDS", 0.01)
+    monkeypatch.setattr(chat.boxes[-1], "disable_network", silent)
     box = _use_reserve(chat)
 
     assert (box.cut, box.stopped) == (False, True)
+
+
+def test_a_new_message_does_not_wait_for_the_box(chat: RepoChat) -> None:
+    """The route starts a turn on the event loop, so a setup or a save that holds the lock must not block it."""
+    _use_reserve(chat)
+    started = threading.Event()
+    with chat.runner._box_lock:
+        turn = threading.Thread(target=lambda: (chat.runner.start_turn(), started.set()), daemon=True)
+        turn.start()
+        assert started.wait(5)
+    assert "first" in chat.run("cat repo/kept.txt")
 
 
 def test_a_late_count_is_not_paid_above_the_reserve(chat: RepoChat) -> None:

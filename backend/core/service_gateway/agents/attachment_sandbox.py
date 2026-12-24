@@ -113,6 +113,8 @@ _COVER_RETRY_SECONDS = 15
 _SAVE_LOOK_SECONDS = 5.0
 # An unpaid box closes after so many failed tries to turn its network off.
 CUT_TRIES = 3
+# The longest wait for one of these tries, because the box still moves unpaid bytes.
+_CUT_SECONDS = 20
 _NO_NETWORK = NetworkPolicy(disabled=True)
 _NETWORK_UNPAID_NOTE = (
     "Note: the sandbox has no network, because the balance cannot pay for its transfer. Tell the user to add credit.\n"
@@ -600,9 +602,10 @@ class SandboxCommandRunner(SessionTable):
         # The refused box whose network is off, as the provider confirmed, and the failed tries before that.
         self._cut: SandboxEnvironment | None = None
         self._cut_failures = 0
-        # The box that used its reserved traffic, and whether that was in this turn, which then runs no more commands.
+        # The box that used its reserved traffic, and the number of that turn, which then runs no more commands.
         self._spent: SandboxEnvironment | None = None
-        self._spent_this_turn = False
+        self._turn = 0
+        self._spent_turn = -1
         # The failed tries to give the open box its network settings.
         self._network_failures = 0
         self._copied: set[str] = set()
@@ -696,7 +699,7 @@ class SandboxCommandRunner(SessionTable):
         """
         self._catch_up()
         with self._box_lock:
-            if self._spent_this_turn:
+            if self._spent_turn == self._turn:
                 return _SPENT_REFUSAL
             if self._env is not None and self._spent is self._env:
                 return _SPENT_SAVING_TEXT
@@ -914,8 +917,8 @@ class SandboxCommandRunner(SessionTable):
 
     def start_turn(self) -> None:
         """Let commands run again after a sandbox used its reserved traffic, because the user sent a new message."""
-        with self._box_lock:
-            self._spent_this_turn = False
+        # No lock: the route calls this on the event loop, and a setup or a save holds the lock for minutes.
+        self._turn += 1
 
     def selected_repo(self) -> RepoChoice | None:
         """Return the repository that the chat edits now.
@@ -1539,15 +1542,18 @@ class SandboxCommandRunner(SessionTable):
             self._refused, self._cut_failures = env, 0
         # The rest of the paid time is left to try again.
         wait = self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.transfer_spent()
-        if hold.network_covered and not self._cut_network(env) and self._cut_failures < CUT_TRIES and wait:
-            # A save can take minutes, and the box would move unpaid bytes meanwhile.
+        cut = not hold.network_covered or self._cut_network(env, tries=1 if wait else CUT_TRIES)
+        if not cut and self._cut_failures < CUT_TRIES and wait:
             return None
         kept, lost = copy is not None and not self._futures, ""
-        if copy is not None:
+        if copy is not None and not cut:
+            # A save can take minutes, and the box would move unpaid bytes meanwhile.
+            kept, lost = False, _network_on_note(copy)
+        elif copy is not None:
             try:
                 copy.save()
             except SaveError:
-                if wait and (self._cut is env or not hold.network_covered):
+                if wait:
                     return None
                 kept, lost = False, _unsaved_note(copy)
             except WorkspaceError:
@@ -1575,19 +1581,21 @@ class SandboxCommandRunner(SessionTable):
             What stops the box, or None while its files are not saved and its paid time lasts.
         """
         if self._spent is not env:
-            self._spent, self._spent_this_turn = env, True
+            self._spent, self._spent_turn, self._cut_failures = env, self._turn, 0
             tell_traffic_stop(self._step_listener)
         for future in list(self._futures.values()):
             # The provider ends the command's process. Its session says why when the future ends.
             future.cancel()
         # Skynet pays each byte from here on, so the save does not start with an open network.
-        cut = self._cut_network(env)
+        cut = self._cut_network(env, tries=CUT_TRIES)
         lost = ""
-        if copy is not None:
+        if copy is not None and not cut:
+            lost = _network_on_note(copy)
+        elif copy is not None:
             try:
                 copy.save()
             except SaveError:
-                if cut and self._live() + _COVER_RETRY_SECONDS < hold.covered:
+                if self._live() + _COVER_RETRY_SECONDS < hold.covered:
                     return None
                 lost = _unsaved_note(copy)
             except WorkspaceError:
@@ -1663,25 +1671,26 @@ class SandboxCommandRunner(SessionTable):
             start_thread(stop, or_run=True)
         return "Error: the sandbox did not take its network settings, so the command did not run. Try again."
 
-    def _cut_network(self, env: SandboxEnvironment) -> bool:
+    def _cut_network(self, env: SandboxEnvironment, *, tries: int) -> bool:
         """Turn the network of a box without funds or traffic off from outside the box; the caller holds ``_box_lock``.
 
         Args:
             env: The open box.
+            tries: How often to ask the provider now.
 
         Returns:
             Whether the provider confirmed, now or before, that the network is off.
         """
-        if self._cut is env:
-            return True
-        try:
-            sync_bridge.run(env.disable_network)
-        except Exception as error:
-            self._cut_failures += 1
-            logger.warning("The network of a chat sandbox stays on: %s", type(error).__name__)
-            return False
-        self._cut = env
-        return True
+        for _ in range(tries):
+            if self._cut is env:
+                break
+            try:
+                sync_bridge.run(lambda: asyncio.wait_for(env.disable_network(), _CUT_SECONDS))
+                self._cut = env
+            except Exception as error:
+                self._cut_failures += 1
+                logger.warning("The network of a chat sandbox stays on: %s", type(error).__name__)
+        return self._cut is env
 
     def _end_box(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None]:
         """Settle the open box; the caller holds ``_box_lock``.
@@ -2027,6 +2036,22 @@ def _unsaved_note(copy: DurableCopy) -> str:
     return (
         f"Note: the last changes in {copy.saved.name} could not be saved before the sandbox ended: "
         f"{copy.failure} The files are back at the last saved step. Tell the user.\n\n"
+    )
+
+
+def _network_on_note(copy: DurableCopy) -> str:
+    """Tell the agent about a box that ended with no last save, because its network did not go off.
+
+    Args:
+        copy: The ended box's saved copy.
+
+    Returns:
+        The note.
+    """
+    return (
+        f"Note: Skynet could not turn off the network of the last sandbox, so it ended at once. The files in "
+        f"{copy.saved.name} are back at the last save, after the last command that ended. Changes that a "
+        "running command or a background program made after that are lost. Tell the user.\n\n"
     )
 
 
