@@ -235,6 +235,7 @@
     "agent.environment.setup_running": "ההתקנה של הסביבה הזו רצה עכשיו. יש לחכות עד שתסתיים.",
     "agent.environment.setup_empty": "לסביבה הזו אין סקריפט התקנה להרצה.",
     "agent.skill.not_found": "המיומנות הזו לא קיימת.",
+    "agent.skill.changed": "המיומנות השתנתה בינתיים. יש לנסות שוב.",
     "agent.skill.limit": "אפשר להחזיק עד {limit} מיומנויות. צריך למחוק אחת קודם.",
     "agent.skill.too_large": "המיומנות גדולה מדי. הגודל המרבי הוא {limit}MB.",
     "agent.skill.account_full": "כל המיומנויות יחד יכולות לתפוס עד {limit}MB. צריך למחוק אחת קודם.",

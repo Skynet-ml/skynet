@@ -69,6 +69,7 @@ from ..service_gateway.agents.web_skills import exported_files
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AccountSkillDeletionModel,
     AccountSkillModel,
     AgentConversationModel,
     AgentEnginePreferenceModel,
@@ -255,6 +256,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     )
     skill_rows = session.scalars(
         select(AccountSkillModel).where(AccountSkillModel.username == username).order_by(AccountSkillModel.name_key)
+    )
+    skill_deletion_rows = session.scalars(
+        select(AccountSkillDeletionModel)
+        .where(AccountSkillDeletionModel.username == username)
+        .order_by(AccountSkillDeletionModel.deleted_at)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -730,6 +736,9 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for row in skill_rows
         ],
+        "skill_deletions": [
+            {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
+        ],
     }
 
 
@@ -1002,6 +1011,7 @@ def delete_account(
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
     _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
+    _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
     # The saved sandbox files go after the commit, with the snapshots of the chats.
     trees.snapshots.extend(
         copy

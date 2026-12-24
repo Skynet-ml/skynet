@@ -357,3 +357,63 @@ def test_a_skill_that_is_off_or_deleted_does_not_load(app: SimpleNamespace) -> N
     assert not has_skill_files(app.engine, _ALICE)
     app.client.delete(f"{_PATH}/{mine['id']}")
     assert load_account_skill(app.engine, _ALICE, skill) is None
+
+
+def test_sync_state_lists_skills_and_deletions_of_the_caller_only(app: SimpleNamespace) -> None:
+    """The Mac sync reads its own account's skills and deletions, and an id that is not the email (SKY-1407)."""
+    kept = _add(app)
+    gone = _add(app, "gone")
+    assert app.client.delete(f"{_PATH}/{gone['id']}").status_code == 204
+    answer = app.client.get(f"{_PATH}/sync")
+    state = answer.json()
+    assert answer.headers["cache-control"] == "no-store"
+    assert [(row["id"], row["name"]) for row in state["skills"]] == [(kept["id"], "greet")]
+    assert [row["skill_id"] for row in state["deletions"]] == [gone["id"]]
+    assert _ALICE not in answer.text
+    app.user = _BOB
+    other = app.client.get(f"{_PATH}/sync").json()
+    assert other["skills"] == []
+    assert other["deletions"] == []
+    assert other["account"] != state["account"]
+
+
+def test_files_replace_and_delete_need_the_owner_and_the_expected_version(app: SimpleNamespace) -> None:
+    """A change with an old digest is refused, and another account gets 404 for every route."""
+    path = f"{_PATH}/{_add(app)['id']}"
+    digest = app.client.get(f"{path}/files").json()["digest"]
+    new = {
+        "data": {"paths": json.dumps(["greet/SKILL.md"])},
+        "files": [("files", ("file", _TEXT + b"More.\n"))],
+    }
+    app.user = _BOB
+    assert app.client.get(f"{path}/files").status_code == 404
+    assert app.client.put(path, params={"digest": digest}, **new).status_code == 404
+    assert app.client.delete(path, params={"digest": digest}).status_code == 404
+    app.user = _ALICE
+    app.client.patch(path, json={"enabled": False})
+    changed = app.client.put(path, params={"digest": digest}, **new)
+    assert changed.status_code == 200
+    assert changed.json()["enabled"] is False
+    files = app.client.get(f"{path}/files").json()
+    assert [file["path"] for file in files["files"]] == ["SKILL.md"]
+    assert files["digest"] != digest
+    for answer in (
+        app.client.put(path, params={"digest": digest}, **new),
+        app.client.delete(path, params={"digest": digest}),
+    ):
+        assert (answer.status_code, answer.json()["code"]) == (409, "agent.skill.changed")
+    assert app.client.delete(path, params={"digest": files["digest"]}).status_code == 204
+
+
+def test_an_upload_for_another_account_is_refused(app: SimpleNamespace) -> None:
+    """A Mac that changed its account during a sync does not add a skill to the new one."""
+    account = app.client.get(f"{_PATH}/sync").json()["account"]
+    app.user = _BOB
+    answer = app.client.post(
+        _PATH,
+        params={"account": account},
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", _TEXT))],
+    )
+    assert answer.status_code == 409
+    assert app.client.get(_PATH).json()["skills"] == []

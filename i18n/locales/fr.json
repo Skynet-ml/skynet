@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "La configuration de cet environnement est en cours. Attendez qu’elle se termine.",
     "agent.environment.setup_empty": "Cet environnement n’a pas de script de configuration.",
     "agent.skill.not_found": "Cette compétence n’existe pas.",
+    "agent.skill.changed": "Cette compétence a changé en même temps. Réessayez.",
     "agent.skill.limit": "Vous pouvez avoir au maximum {limit} compétences. Supprimez-en une d’abord.",
     "agent.skill.too_large": "Cette compétence est trop volumineuse. La taille maximale est de {limit} Mo.",
     "agent.skill.account_full": "Vos compétences peuvent occuper au maximum {limit} Mo au total. Supprimez-en une d’abord.",

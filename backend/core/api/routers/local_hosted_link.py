@@ -1,6 +1,7 @@
 """Link the Mac app to a hosted Skynet account (SKY-124). [INTERNAL]
 
-Every ``/local/hosted-link/*`` route exists only in local mode. Hosted
+It also holds the switch and the state of the skills sync (SKY-1407), which
+needs the link. Every ``/local/hosted-link/*`` and ``/local/skills-sync*`` route exists only in local mode. Hosted
 deployments answer 404 and leave them out of the OpenAPI schema. The routes
 never return a desktop token; only :mod:`core.local.hosted_link` reads it.
 """
@@ -17,7 +18,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 
 from ...config import settings
-from ...local import byok_sync, hosted_link
+from ...local import byok_sync, hosted_link, skills_sync
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
@@ -49,6 +50,18 @@ class HostedEmailVerifyRequest(BaseModel):
     code: str = Field(min_length=6, max_length=12)
     totp_code: str = Field(default="", max_length=12)
     recovery_code: str = Field(default="", max_length=64)
+
+
+# One skill that looks like it holds a secret and that the user agreed to send, with the digest of that version.
+class ApprovedSkill(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    digest: str = Field(min_length=1, max_length=64)
+
+
+# Request body of PUT /local/skills-sync.
+class SkillsSyncUpdate(BaseModel):
+    on: bool
+    approved: list[ApprovedSkill] = Field(default_factory=list, max_length=1000)
 
 
 def _mac_name() -> str:
@@ -252,5 +265,66 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             was offline or the stored link cannot be read).
         """
         return {"hosted_revoked": hosted_link.unlink(engine, user.username)}
+
+    @router.get("/local/skills-sync", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def skills_sync_status(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Describe the skills sync, without calling hosted.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            The answer of :func:`core.local.skills_sync.status`.
+        """
+        return skills_sync.status(engine, user.username)
+
+    @router.get("/local/skills-sync/preview", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def skills_sync_preview(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the skills that the first sync sends to the account.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            The answer of :func:`core.local.skills_sync.preview`.
+        """
+        return skills_sync.preview(engine, user.username)
+
+    @router.put("/local/skills-sync", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def update_skills_sync(
+        user: AuthenticatedUserDep, body: SkillsSyncUpdate, tasks: BackgroundTasks
+    ) -> dict[str, Any]:
+        """Turn the skills sync on or off, or approve skills that wait.
+
+        Args:
+            user: The signed-in local user.
+            body: The switch and the approved skills.
+            tasks: Background tasks; the first sync runs after the answer.
+
+        Returns:
+            The new state.
+        """
+        if body.on:
+            skills_sync.turn_on(engine, user.username, {skill.name: skill.digest for skill in body.approved})
+            tasks.add_task(skills_sync.sync_skills, engine, user.username)
+        else:
+            skills_sync.turn_off()
+        return skills_sync.status(engine, user.username)
+
+    @router.post("/local/skills-sync/copies/{copy_id}/restore", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def restore_skill_copy(copy_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks) -> dict[str, Any]:
+        """Put a kept copy of a skill back, then sync it.
+
+        Args:
+            copy_id: The copy's id.
+            user: The signed-in local user.
+            tasks: Background tasks; the sync runs after the answer.
+
+        Returns:
+            The new state.
+        """
+        skills_sync.restore(engine, user.username, copy_id)
+        tasks.add_task(skills_sync.sync_skills, engine, user.username)
+        return skills_sync.status(engine, user.username)
 
     return router

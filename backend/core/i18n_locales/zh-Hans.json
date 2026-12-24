@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "此环境的设置正在运行。请等待其结束。",
     "agent.environment.setup_empty": "此环境没有可运行的设置脚本。",
     "agent.skill.not_found": "此技能不存在。",
+    "agent.skill.changed": "此技能同时发生了更改。请重试。",
     "agent.skill.limit": "最多可以有 {limit} 个技能。请先删除一个。",
     "agent.skill.too_large": "此技能太大。上限为 {limit} MB。",
     "agent.skill.account_full": "所有技能合计最多可占用 {limit} MB。请先删除一个。",

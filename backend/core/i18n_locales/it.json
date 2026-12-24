@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "La configurazione di questo ambiente è in corso. Attendi che finisca.",
     "agent.environment.setup_empty": "Questo ambiente non ha uno script di configurazione.",
     "agent.skill.not_found": "Questa skill non esiste.",
+    "agent.skill.changed": "Questa skill è cambiata nel frattempo. Riprova.",
     "agent.skill.limit": "Puoi avere al massimo {limit} skill. Eliminane prima una.",
     "agent.skill.too_large": "Questa skill è troppo grande. La dimensione massima è {limit} MB.",
     "agent.skill.account_full": "Le tue skill possono occupare al massimo {limit} MB in totale. Eliminane prima una.",

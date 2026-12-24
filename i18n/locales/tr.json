@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "Bu ortamın kurulumu şu anda çalışıyor. Bitmesini bekleyin.",
     "agent.environment.setup_empty": "Bu ortamda çalıştırılacak bir kurulum betiği yok.",
     "agent.skill.not_found": "Bu beceri mevcut değil.",
+    "agent.skill.changed": "Bu beceri aynı anda değişti. Tekrar deneyin.",
     "agent.skill.limit": "En fazla {limit} beceriniz olabilir. Önce birini silin.",
     "agent.skill.too_large": "Bu beceri çok büyük. En fazla {limit} MB olabilir.",
     "agent.skill.account_full": "Becerileriniz toplam en fazla {limit} MB yer kaplayabilir. Önce birini silin.",

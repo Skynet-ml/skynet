@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "La configuración de este entorno se está ejecutando. Espera a que termine.",
     "agent.environment.setup_empty": "Este entorno no tiene un script de configuración.",
     "agent.skill.not_found": "Esta habilidad no existe.",
+    "agent.skill.changed": "Esta habilidad cambió al mismo tiempo. Inténtalo de nuevo.",
     "agent.skill.limit": "Puedes tener como máximo {limit} habilidades. Elimina una primero.",
     "agent.skill.too_large": "Esta habilidad es demasiado grande. Puede tener como máximo {limit} MB.",
     "agent.skill.account_full": "Tus habilidades pueden ocupar como máximo {limit} MB en total. Elimina una primero.",

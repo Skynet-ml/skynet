@@ -85,6 +85,11 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # ``/desktop/v1/byok-keys``, which only a desktop token reaches. A stolen Mac
 # token can then read and write those keys; that is the accepted cost of
 # two-way sync. A key's routing mode moves spend, so it stays web only.
+#
+# ``/agent/skills`` is open for the same reason (SKY-1407): the Mac app syncs
+# the user's own skills with the account. A stolen Mac token can then read,
+# change and delete the account's skills, scripts included. The web chat runs
+# a skill's scripts only in its sandbox.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
@@ -92,8 +97,6 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     # The environments hold the values of the user's variables, which can be secrets.
     "/agent/environments",
     "/agent/protected-settings",
-    # A Mac token cannot add instructions or scripts to the web chat.
-    "/agent/skills",
     "/billing/byok/keys/{key_id}/routing",
     "/billing/byok/openrouter",
     "/billing/checkout",

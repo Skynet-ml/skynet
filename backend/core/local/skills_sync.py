@@ -1,0 +1,1187 @@
+"""Keep the user's own skills on this Mac and the skills of the linked account the same (SKY-1407).
+
+The sync is off until the user turns it on, and it belongs to one link: after
+an unlink, or with another account, it is off again. It covers only the
+folders in the user's skills folder (``~/.claude/skills``). Skills of a
+project, a plugin or a policy, and folders behind a link, never sync.
+
+Each skill that is the same on both sides is a *pair*: its hosted id and the
+digest of its files. A side whose skill still has that digest did not change,
+so the other side's change or deletion goes to it. When both sides changed,
+the later action wins. The sync keeps a copy before it replaces or deletes a
+version that the user did not replace himself, and the user can restore it.
+
+Files reach the skills folder with a rename, after a check of every path, and
+the sync never runs one. Logs hold no name and no text of a skill.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+from sqlalchemy import Engine
+
+from ..api.errors import DomainError
+from ..config import settings
+from ..service_gateway.agents.skills import SKILL_FILE
+from ..service_gateway.agents.web_skills import (
+    SKILL_BYTES_MAX,
+    SKILL_FILES_MAX,
+    UploadedSkill,
+    _name_key,
+    is_skill_name,
+    read_upload,
+)
+from . import hosted_link
+
+logger = logging.getLogger(__name__)
+
+SKILLS_PATH = "/agent/skills"
+SYNC_INTERVAL_SECONDS = 60.0
+_STATE_FOLDER = "skills-sync"
+_STAGE_PREFIX = ".skynet-sync-"
+# The CLI keeps its own downloaded skills in this folder of the skills folder.
+_NOT_OURS = frozenset({"synced"})
+# Files that tools leave behind. They are no part of a skill.
+_LEFTOVERS = frozenset({".DS_Store", "__MACOSX", ".git", "__pycache__"})
+_ENTRIES_MAX = 5_000
+_FIELDS = frozenset({"key", "account", "approved", "synced_at", "error", "waiting", "skipped"})
+_FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.storage.quota_exceeded"})
+# The hosted skill changed after this run read the list, so the next run compares again.
+_MOVED_CODES = frozenset({"agent.skill.changed", "agent.skill.not_found", "agent.skill.name_taken"})
+
+_SECRET_FILE = re.compile(
+    r"(?i)^(?:\.env(?!\.(?:example|sample|template)$)(?:\..+)?|\.netrc|\.npmrc|id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"|credentials(?:\.json)?|.+\.(?:pem|key|p12|pfx|keychain-db))$"
+)
+_SECRET_TEXT = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY"
+    r"|\b(?:skyd|skyl|skym|github_pat|sk|rk|pk|ghp|gho|ghs|ghu|glpat|xox[abeprs]|AIza|hf)[-_]?[A-Za-z0-9_-]{16,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|(?i:bearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}"
+    r"|://[^\s/:@]+:[^\s/@<>{}$]{3,}@"
+    # A name such as DB_PASSWORD with a value that is quoted, or that holds a digit.
+    r"|(?i:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[:=]\s*"
+    r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]*\d)[^\s\"'<>{}$()\[\]]{8,})"
+)
+
+# The two sides and the actions of one step.
+Side = Literal["mac", "web"]
+Action = Literal["none", "pair", "forget", "push", "pull", "delete_mac", "delete_web"]
+
+# One sync or restore at a time, so two never write the skills folder together.
+_run_lock = threading.Lock()
+_state_lock = threading.RLock()
+_last_run = 0.0
+
+
+class _StoppedError(Exception):
+    """The user turned the sync off, or linked another account, while a run was active."""
+
+
+class _MovedError(Exception):
+    """A skill changed while a run handled it. The next run compares it again."""
+
+
+class _RefusedError(Exception):
+    """A folder on the Mac that cannot sync. The message is the reason that the settings show."""
+
+
+@dataclass(frozen=True)
+class LocalSkill:
+    """One entry of the skills folder.
+
+    ``refusal`` says why it does not sync. An entry with a refusal still takes
+    its name, so the sync neither writes there nor reads a deletion.
+    ``edited`` is the time of the last file change, and ``touched`` counts the
+    folders too, which also change when a file is removed.
+    """
+
+    name: str
+    digest: str = ""
+    edited: float = 0.0
+    touched: float = 0.0
+    secret: bool = False
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class HostedSkill:
+    """One skill of the account, as the hosted list names it."""
+
+    id: str
+    name: str
+    digest: str
+    updated_at: float
+
+
+@dataclass(frozen=True)
+class _Account:
+    """The hosted list. ``offset`` turns a time of this Mac into a time of the server."""
+
+    account: str
+    skills: dict[str, HostedSkill]
+    deletions: dict[str, float]
+    offset: float
+
+
+# The digest of a folder that did not change since the last look.
+_seen_folders: dict[str, tuple[tuple[Any, ...], LocalSkill]] = {}
+
+
+def skills_root() -> Path:
+    """Find the user's own skills folder, as the Claude CLI does.
+
+    Returns:
+        The folder, which may not exist yet.
+    """
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config) if config else Path.home() / ".claude") / "skills"
+
+
+def _base() -> Path:
+    """Return the folder for the sync's own files.
+
+    Returns:
+        A folder in the app's state folder, which no agent reads skills from.
+
+    Raises:
+        DomainError: 503 when the app gave no state folder.
+    """
+    if not settings.local_state_dir:
+        raise DomainError("hosted_link.failed", status=503)
+    return Path(settings.local_state_dir) / _STATE_FOLDER
+
+
+def _write_json(path: Path, value: Any) -> None:
+    """Write a private JSON file in one step.
+
+    Args:
+        path: The file.
+        value: The JSON value.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # mkstemp makes the file readable by the user only.
+    handle, tmp = tempfile.mkstemp(dir=path.parent, prefix=".state-")
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        json.dump(value, file)
+    Path(tmp).replace(path)
+
+
+def _link_stamp(engine: Engine, username: str) -> str | None:
+    """Name the current link, so a later link never continues its sync.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The time of the link, or ``None`` when the Mac has no linked account.
+    """
+    link = hosted_link.link_status(engine, username)
+    return None if link is None else link.connected_at.replace(tzinfo=None).isoformat()
+
+
+def _load(engine: Engine, username: str) -> dict[str, Any] | None:
+    """Read the state of a sync that is on for the current link and skills folder.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The state, or ``None`` when the sync is off. A damaged file is off.
+    """
+    if not settings.local_state_dir:
+        return None
+    try:
+        state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
+        if state["root"] != str(skills_root()) or not isinstance(state["pairs"], dict) or not state.keys() >= _FIELDS:
+            return None
+        stamp = state["link"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return state if stamp == _link_stamp(engine, username) else None
+
+
+@contextmanager
+def _state(engine: Engine, username: str, key: str) -> Generator[dict[str, Any]]:
+    """Change the state of a run that is still current.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        key: The key of the state that the run started with.
+
+    Yields:
+        The state, which is written after the block.
+
+    Raises:
+        _StoppedError: When the user turned the sync off, or the link changed.
+    """
+    with _state_lock:
+        state = _load(engine, username)
+        if state is None or state["key"] != key:
+            raise _StoppedError
+        yield state
+        _write_json(_base() / "state.json", state)
+
+
+def _walk(folder: Path) -> tuple[list[tuple[str, str, os.stat_result]], float]:
+    """List the files of one skill without following a link.
+
+    Args:
+        folder: The skill's folder.
+
+    Returns:
+        ``(relative path, path, stat)`` for each file, and the newest time of a folder.
+
+    Raises:
+        _RefusedError: For a link, a special file, or more than a skill can hold.
+    """
+    files: list[tuple[str, str, os.stat_result]] = []
+    touched = folder.stat().st_mtime
+    waiting = [("", str(folder))]
+    entries = size = 0
+    while waiting:
+        prefix, path = waiting.pop()
+        with os.scandir(path) as listing:
+            for entry in listing:
+                if entry.name in _LEFTOVERS:
+                    continue
+                entries += 1
+                info = entry.stat(follow_symlinks=False)
+                name = f"{prefix}{entry.name}"
+                if stat.S_ISDIR(info.st_mode):
+                    touched = max(touched, info.st_mtime)
+                    waiting.append((f"{name}/", entry.path))
+                elif stat.S_ISREG(info.st_mode):
+                    size += info.st_size
+                    files.append((name, entry.path, info))
+                else:
+                    raise _RefusedError("link")
+                if entries > _ENTRIES_MAX or len(files) > SKILL_FILES_MAX or size > SKILL_BYTES_MAX:
+                    raise _RefusedError("too_large")
+    return sorted(files), touched
+
+
+def _read(files: Sequence[tuple[str, str, os.stat_result]]) -> list[tuple[str, bytes]]:
+    """Read the files of a skill.
+
+    Args:
+        files: The answer of :func:`_walk`.
+
+    Returns:
+        The relative paths with their bytes.
+
+    Raises:
+        _RefusedError: When a file grew past the limit.
+    """
+    found: list[tuple[str, bytes]] = []
+    left = SKILL_BYTES_MAX
+    for name, path, _info in files:
+        # A file that became a link after the walk must not send another file.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+            data = file.read(left + 1)
+        left -= len(data)
+        if left < 0:
+            raise _RefusedError("too_large")
+        found.append((name, data))
+    return found
+
+
+def _checked(name: str, files: Sequence[tuple[str, bytes]]) -> UploadedSkill:
+    """Check the files of a skill as an upload does.
+
+    Args:
+        name: The skill's name.
+        files: The relative paths with their bytes.
+
+    Returns:
+        The skill.
+
+    Raises:
+        DomainError: When the web would refuse it.
+    """
+    return read_upload([(f"{name}/{path}", data) for path, data in files])
+
+
+def _looks_secret(files: Sequence[tuple[str, bytes]]) -> bool:
+    """Tell whether a skill seems to hold a key or a password.
+
+    Args:
+        files: The relative paths with their bytes.
+
+    Returns:
+        True when a file's name or text looks like a secret.
+    """
+    return any(
+        _SECRET_FILE.match(path.rsplit("/", 1)[-1]) or _SECRET_TEXT.search(data.decode("utf-8", "replace"))
+        for path, data in files
+    )
+
+
+def _local_skill(folder: Path) -> LocalSkill | None:
+    """Read one entry of the skills folder.
+
+    Args:
+        folder: The entry.
+
+    Returns:
+        The skill, or ``None`` when it is gone.
+    """
+    try:
+        if folder.is_symlink():
+            return LocalSkill(folder.name, refusal="link")
+        if not folder.is_dir():
+            return LocalSkill(folder.name, refusal="other")
+        files, touched = _walk(folder)
+        if not any(name == SKILL_FILE for name, _path, _info in files):
+            return LocalSkill(folder.name, refusal="other")
+        signature = (touched, *((n, i.st_size, i.st_mtime_ns, i.st_ctime_ns, i.st_ino) for n, _p, i in files))
+        known = _seen_folders.get(str(folder))
+        if known is not None and known[0] == signature:
+            return known[1]
+        content = _read(files)
+        skill = LocalSkill(
+            folder.name,
+            digest=_checked(folder.name, content).digest,
+            edited=max(info.st_mtime for _name, _path, info in files),
+            touched=touched,
+            secret=_looks_secret(content),
+        )
+    except FileNotFoundError:
+        return LocalSkill(folder.name, refusal="unreadable") if os.path.lexists(folder) else None
+    except _RefusedError as exc:
+        return LocalSkill(folder.name, refusal=str(exc))
+    except DomainError as exc:
+        return LocalSkill(folder.name, refusal="too_large" if exc.code == "agent.skill.too_large" else "refused")
+    except OSError:
+        return LocalSkill(folder.name, refusal="unreadable")
+    _seen_folders[str(folder)] = (signature, skill)
+    return skill
+
+
+def local_skills() -> dict[str, LocalSkill] | None:
+    """Read the user's own skills folder.
+
+    Returns:
+        The entries by the form of the name that ignores case, or ``None`` when the folder is missing or unreadable.
+    """
+    root = skills_root()
+    try:
+        names = sorted(entry.name for entry in root.iterdir())
+    except OSError:
+        return None
+    found: dict[str, LocalSkill] = {}
+    for name in names:
+        key = _name_key(name)
+        if name.startswith(".") or key in _NOT_OURS:
+            continue
+        skill = _local_skill(root / name)
+        if skill is None:
+            continue
+        # A disk that tells upper case from lower case can hold two folders of one name.
+        found[key] = LocalSkill(name, refusal="refused") if key in found else skill
+    return found
+
+
+def _epoch(value: Any) -> float:
+    """Read a time of the hosted server.
+
+    Args:
+        value: The ISO time.
+
+    Returns:
+        The seconds since the epoch.
+    """
+    moment = datetime.fromisoformat(value)
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+def _account_tag(value: Any) -> str:
+    """Check the id of an account, because it names a folder on this Mac.
+
+    Args:
+        value: The id that the server gave.
+
+    Returns:
+        The id.
+
+    Raises:
+        ValueError: When it is not a digest.
+    """
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("account")
+    return value
+
+
+def _read_account(engine: Engine, username: str) -> _Account:
+    """Read the state of the account's skills.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The skills, the deletions and the clock difference.
+
+    Raises:
+        DomainError: 502 for an answer without a list. A bad answer must never read as "all deleted".
+    """
+    answer = hosted_link.hosted_get(engine, username, f"{SKILLS_PATH}/sync")
+    try:
+        skills = [
+            HostedSkill(str(row["id"]), str(row["name"]), str(row["digest"]), _epoch(row["updated_at"]))
+            for row in answer["skills"]
+        ]
+        return _Account(
+            account=_account_tag(answer["account"]),
+            skills={_name_key(skill.name): skill for skill in skills},
+            deletions={str(row["skill_id"]): _epoch(row["deleted_at"]) for row in answer["deletions"]},
+            offset=_epoch(answer["now"]) - time.time(),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DomainError("hosted_link.failed", status=502) from exc
+
+
+def decide(
+    local: LocalSkill | None,
+    hosted: HostedSkill | None,
+    pair: Mapping[str, Any] | None,
+    *,
+    offset: float,
+    now: float,
+    deleted_at: float | None = None,
+    folder_changed_at: float = 0.0,
+) -> Action:
+    """Choose what one sync does with one skill.
+
+    All times are compared in the server's time. The Mac's clock can be wrong,
+    so a change on the Mac is never later than now, and never earlier than the
+    last time that this sync saw the skill unchanged.
+
+    Args:
+        local: The skill on the Mac, or ``None``.
+        hosted: The skill of the account, or ``None``.
+        pair: The state at the last sync: ``digest`` and ``seen`` (server time), or ``None``.
+        offset: The server's time minus the Mac's time.
+        now: The Mac's time.
+        deleted_at: When the paired skill left the account, if the account still knows.
+        folder_changed_at: The Mac's time of the last add or removal in the skills folder.
+
+    Returns:
+        The action.
+    """
+    seen = float(pair["seen"]) if pair else 0.0
+    if local is None and hosted is None:
+        return "forget" if pair else "none"
+    if local is None:
+        assert hosted is not None
+        if pair is None:
+            return "pull"
+        if hosted.digest == pair["digest"]:
+            return "delete_web"
+        removed_at = max(seen, min(folder_changed_at, now) + offset)
+        return "pull" if hosted.updated_at >= removed_at else "delete_web"
+    # A removed file changes only its folder, which a visit in the Finder can change too.
+    edited = max(local.edited, local.touched) if pair else local.edited
+    edited_at = max(seen, min(edited, now) + offset)
+    if hosted is None:
+        if pair is None:
+            return "push"
+        if local.digest == pair["digest"]:
+            return "delete_mac"
+        return "push" if deleted_at is None or edited_at > deleted_at else "delete_mac"
+    if local.digest == hosted.digest:
+        return "none" if pair and pair["digest"] == local.digest and pair["id"] == hosted.id else "pair"
+    if pair and local.digest == pair["digest"]:
+        return "pull"
+    if pair and hosted.digest == pair["digest"]:
+        return "push"
+    return "push" if edited_at > hosted.updated_at else "pull"
+
+
+class _Run:
+    """One pass over the skills of one account."""
+
+    def __init__(self, engine: Engine, username: str, state: Mapping[str, Any], account: _Account) -> None:
+        """Keep what every step needs.
+
+        Args:
+            engine: The local database.
+            username: The local user.
+            state: The state at the start.
+            account: The hosted list.
+        """
+        self.engine = engine
+        self.username = username
+        self.key = state["key"]
+        self.approved: dict[str, str] = state["approved"]
+        self.account = account
+        self.root = skills_root()
+        self.waiting: list[dict[str, str]] = []
+        self.skipped: list[dict[str, str]] = []
+
+    def state(self) -> Any:
+        """Open the state for a change.
+
+        Returns:
+            The context manager of :func:`_state`.
+        """
+        return _state(self.engine, self.username, self.key)
+
+    def pair(self, key: str, skill_id: str, digest: str) -> None:
+        """Record that both sides hold the same files.
+
+        Args:
+            key: The skill's name key.
+            skill_id: The hosted id.
+            digest: The digest of the files.
+        """
+        with self.state() as state:
+            state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
+
+    def forget(self, key: str) -> None:
+        """Drop a pair.
+
+        Args:
+            key: The skill's name key.
+        """
+        with self.state() as state:
+            state["pairs"].pop(key, None)
+
+    def call(self, method: str, path: str, files: Sequence[tuple[str, bytes]] | None = None) -> Any:
+        """Call a skill route, only while the sync is on.
+
+        Args:
+            method: The HTTP verb.
+            path: The path below the skill routes.
+            files: The files of an upload.
+
+        Returns:
+            The answer.
+
+        Raises:
+            _MovedError: When the hosted skill changed since the list.
+        """
+        with self.state():
+            pass
+        try:
+            return hosted_link.hosted_request(
+                self.engine, self.username, method, f"{SKILLS_PATH}{path}", keep_client_status=True, files=files
+            )
+        except DomainError as exc:
+            if exc.params.get("hosted_code") in _MOVED_CODES:
+                raise _MovedError from exc
+            raise
+
+    def download(self, hosted: HostedSkill) -> list[tuple[str, bytes]]:
+        """Read the files of a hosted skill and check them as an upload.
+
+        Args:
+            hosted: The skill.
+
+        Returns:
+            The relative paths with their bytes.
+
+        Raises:
+            _MovedError: When the files are not the ones of the list.
+        """
+        answer = self.call("GET", f"/{hosted.id}/files")
+        try:
+            files = [
+                (row["path"], base64.b64decode(row["base64"]) if "base64" in row else row["text"].encode())
+                for row in answer["files"]
+            ]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise DomainError("hosted_link.failed", status=502) from exc
+        # The check refuses a path that leaves the folder, also from a server that this Mac should not trust.
+        if _checked(hosted.name, files).digest != hosted.digest:
+            raise _MovedError
+        return files
+
+    def keep_hosted(self, hosted: HostedSkill) -> None:
+        """Keep a copy of a version of the account.
+
+        Args:
+            hosted: The skill.
+        """
+        files = self.download(hosted)
+        _keep(self.account.account, hosted.name, hosted.digest, "web", lambda folder: _write_files(folder, files))
+
+    def push(self, key: str, local: LocalSkill, hosted: HostedSkill | None, pair: Mapping[str, Any] | None) -> None:
+        """Send a skill of the Mac to the account.
+
+        Args:
+            key: The skill's name key.
+            local: The skill on the Mac.
+            hosted: The version that it replaces, or ``None``.
+            pair: The state at the last sync.
+        """
+        if local.secret and self.approved.get(key) != local.digest:
+            self.waiting.append({"name": local.name, "digest": local.digest})
+            return
+        files = _read(_walk(self.root / local.name)[0])
+        if _checked(local.name, files).digest != local.digest:
+            raise _MovedError
+        upload = [(f"{local.name}/{path}", data) for path, data in files]
+        if hosted is None:
+            answer = self.call("POST", f"?account={self.account.account}", upload)
+        else:
+            if pair is None or pair["digest"] != hosted.digest:
+                self.keep_hosted(hosted)
+            answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
+        self.pair(key, str(answer["id"]), local.digest)
+
+    def pull(self, key: str, local: LocalSkill | None, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
+        """Bring a skill of the account to the Mac.
+
+        Args:
+            key: The skill's name key.
+            local: The version that it replaces, or ``None``.
+            hosted: The skill.
+            pair: The state at the last sync.
+        """
+        files = self.download(hosted)
+        if local is not None:
+            if pair is None or pair["digest"] != local.digest:
+                _keep_local(self.account.account, self.root, local)
+            # Without the pair, a stop between the two renames reads as "new on the web", not as a deletion.
+            self.forget(key)
+        with self.state():
+            _place(self.root, hosted.name, files, local)
+        self.pair(key, hosted.id, hosted.digest)
+
+    def delete_mac(self, key: str, local: LocalSkill) -> None:
+        """Delete a skill of the Mac that left the account.
+
+        Args:
+            key: The skill's name key.
+            local: The skill.
+        """
+        _keep_local(self.account.account, self.root, local)
+        with self.state():
+            _remove(self.root, local)
+        self.forget(key)
+
+    def delete_web(self, key: str, hosted: HostedSkill) -> None:
+        """Delete a skill of the account that left the Mac.
+
+        Args:
+            key: The skill's name key.
+            hosted: The skill.
+        """
+        self.keep_hosted(hosted)
+        self.call("DELETE", f"/{hosted.id}?digest={hosted.digest}")
+        self.forget(key)
+
+    def step(self, action: Action, key: str, local: LocalSkill | None, hosted: HostedSkill | None, pair: Any) -> None:
+        """Do the action for one skill, and skip only that skill when it fails for its own reason.
+
+        Args:
+            action: The answer of :func:`decide`.
+            key: The skill's name key.
+            local: The skill on the Mac.
+            hosted: The skill of the account.
+            pair: The state at the last sync.
+
+        Raises:
+            DomainError: When the link or the server fails, so the next skill fails too.
+        """
+        name = local.name if local else hosted.name if hosted else key
+        try:
+            if action in {"none", "pair"} and local and hosted:
+                self.pair(key, hosted.id, hosted.digest)
+            elif action == "forget":
+                self.forget(key)
+            elif action == "push" and local:
+                self.push(key, local, hosted, pair)
+            elif action == "pull" and hosted:
+                self.pull(key, local, hosted, pair)
+            elif action == "delete_mac" and local:
+                self.delete_mac(key, local)
+            elif action == "delete_web" and hosted:
+                self.delete_web(key, hosted)
+        except _MovedError:
+            logger.info("Skill sync: a skill changed during the run")
+        except (_RefusedError, OSError) as exc:
+            logger.warning("Skill sync: a skill was not readable or writable (%s)", type(exc).__name__)
+            self.skipped.append({"name": name, "reason": "unreadable"})
+        except DomainError as exc:
+            hosted_code = exc.params.get("hosted_code")
+            refusal = exc.code.startswith("agent.skill.") or (
+                exc.code == "hosted_link.failed" and 400 <= exc.status_code < 500 and exc.status_code != 429
+            )
+            if not refusal:
+                raise
+            logger.warning("Skill sync: a skill was refused (%s)", hosted_code or exc.code)
+            self.skipped.append({"name": name, "reason": "full" if hosted_code in _FULL_CODES else "refused"})
+
+
+def _write_files(folder: Path, files: Sequence[tuple[str, bytes]], executable: frozenset[str] = frozenset()) -> None:
+    """Write checked files into a new folder.
+
+    Args:
+        folder: The folder, which does not exist yet.
+        files: The relative paths with their bytes, already checked.
+        executable: The files that the user made executable before.
+    """
+    folder.mkdir()
+    for name, data in files:
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as file:
+            file.write(data)
+        # The account keeps no modes. A script has the same mode as in the web chat.
+        path.chmod(0o755 if data.startswith(b"#!") or name in executable else 0o644)
+
+
+@contextmanager
+def _stage(root: Path) -> Generator[Path]:
+    """Make a work folder next to the skills, so a rename puts a skill in its place in one step.
+
+    Args:
+        root: The skills folder.
+
+    Yields:
+        The work folder, which is removed after the block. Its name starts with a dot, so no agent loads it.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=root))
+    try:
+        yield stage
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def _check_unchanged(root: Path, local: LocalSkill) -> None:
+    """Check right before a write that the user did not change the skill.
+
+    Args:
+        root: The skills folder.
+        local: The skill that the run read.
+
+    Raises:
+        _MovedError: When it changed.
+    """
+    current = _local_skill(root / local.name)
+    if current is None or current.digest != local.digest:
+        raise _MovedError
+
+
+def _place(root: Path, name: str, files: Sequence[tuple[str, bytes]], old: LocalSkill | None) -> None:
+    """Put a skill into the skills folder.
+
+    Args:
+        root: The skills folder.
+        name: The skill's checked name.
+        files: The checked files.
+        old: The version that it replaces, of which a copy exists, or ``None``.
+
+    Raises:
+        _MovedError: When the user changed or added the folder in the meantime.
+    """
+    folder = root / (old.name if old else name)
+    executable: frozenset[str] = frozenset()
+    if old:
+        executable = frozenset(path for path, _file, info in _walk(folder)[0] if info.st_mode & stat.S_IXUSR)
+    with _stage(root) as stage:
+        _write_files(stage / "new", files, executable)
+        if old is None:
+            if os.path.lexists(folder):
+                raise _MovedError
+            (stage / "new").rename(folder)
+            return
+        _check_unchanged(root, old)
+        folder.rename(stage / "old")
+        try:
+            (stage / "new").rename(folder)
+        except OSError:
+            (stage / "old").rename(folder)
+            raise
+        # The history of a skill that is a Git repository stays with it.
+        if (stage / "old" / ".git").exists():
+            (stage / "old" / ".git").rename(folder / ".git")
+
+
+def _remove(root: Path, local: LocalSkill) -> None:
+    """Delete a skill from the skills folder. A copy of it exists.
+
+    Args:
+        root: The skills folder.
+        local: The skill that the run read.
+    """
+    with _stage(root) as stage:
+        _check_unchanged(root, local)
+        (root / local.name).rename(stage / "old")
+
+
+def _copies_folder(account: str) -> Path:
+    """Return the folder of the kept copies of one account.
+
+    Args:
+        account: The account's tag.
+
+    Returns:
+        The folder. Another account never reads it.
+    """
+    return _base() / "copies" / account
+
+
+def _copies(account: str) -> list[dict[str, Any]]:
+    """List the kept copies of one account, the newest first.
+
+    Args:
+        account: The account's tag.
+
+    Returns:
+        ``id``, ``name``, ``side``, ``digest`` and ``kept_at`` of each copy.
+    """
+    found = []
+    for path in _copies_folder(account).glob("*/copy.json"):
+        try:
+            found.append({**json.loads(path.read_text(encoding="utf-8")), "id": path.parent.name})
+        except (OSError, ValueError, TypeError):
+            continue
+    return sorted(found, key=lambda copy: str(copy.get("kept_at")), reverse=True)
+
+
+def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Path], object]) -> None:
+    """Keep a copy of a version that the sync replaces or deletes.
+
+    Args:
+        account: The account's tag.
+        name: The skill's name.
+        digest: The digest of its files.
+        side: Where the version was.
+        write: Writes the files into a folder that does not exist yet.
+    """
+    if any(copy.get("name") == name and copy.get("digest") == digest for copy in _copies(account)):
+        return
+    folder = _copies_folder(account)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    work = Path(tempfile.mkdtemp(dir=folder, prefix=".new-"))
+    try:
+        write(work / "files")
+        _write_json(
+            work / "copy.json", {"name": name, "digest": digest, "side": side, "kept_at": datetime.now(UTC).isoformat()}
+        )
+        work.rename(folder / uuid4().hex)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
+    """Keep a copy of a skill of the Mac, with its file modes and its Git history.
+
+    Args:
+        account: The account's tag.
+        root: The skills folder.
+        local: The skill.
+    """
+    _keep(
+        account,
+        local.name,
+        local.digest,
+        "mac",
+        lambda folder: shutil.copytree(root / local.name, folder, symlinks=True),
+    )
+    # The copy must be the version that the run read, or it would hide a newer change.
+    _check_unchanged(root, local)
+
+
+def _turn_off() -> None:
+    """Turn the sync off. The skills of both sides and the kept copies stay."""
+    with _state_lock:
+        (_base() / "state.json").unlink(missing_ok=True)
+
+
+def _clear_stages(root: Path) -> None:
+    """Remove the work folders of a run that did not end, for example after a crash.
+
+    Args:
+        root: The skills folder.
+    """
+    for folder in root.glob(f"{_STAGE_PREFIX}*"):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | None:
+    """Run one pass.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        state: The state at the start.
+
+    Returns:
+        The finished run, or ``None`` when the sync turned off.
+
+    Raises:
+        DomainError: When the link or the server fails.
+        _RefusedError: When the skills folder is missing.
+    """
+    account = _read_account(engine, username)
+    if account.account != state["account"]:
+        _turn_off()
+        return None
+    run = _Run(engine, username, state, account)
+    pairs: dict[str, Any] = state["pairs"]
+    local = local_skills()
+    if local is None:
+        # A folder that is gone or not readable is not "the user deleted every skill".
+        if pairs or os.path.lexists(run.root):
+            raise _RefusedError("folder")
+        local = {}
+    # Read before the work folders below change it.
+    folder_changed_at = run.root.stat().st_mtime if local or pairs else 0.0
+    _clear_stages(run.root)
+    steps = []
+    for key in sorted({*local, *account.skills, *pairs}):
+        mine, theirs, pair = local.get(key), account.skills.get(key), pairs.get(key)
+        if mine is not None and mine.refusal is not None:
+            if mine.refusal != "other" or theirs or pair:
+                run.skipped.append({"name": mine.name, "reason": mine.refusal})
+            continue
+        if theirs is not None and (key in _NOT_OURS or not is_skill_name(theirs.name)):
+            run.skipped.append({"name": theirs.name, "reason": "refused"})
+            continue
+        action = decide(
+            mine,
+            theirs,
+            pair,
+            offset=account.offset,
+            now=time.time(),
+            deleted_at=account.deletions.get(pair["id"]) if pair else None,
+            folder_changed_at=folder_changed_at,
+        )
+        steps.append((action, key, mine, theirs, pair))
+    # Deletions make room in the account for the additions.
+    for step in sorted(steps, key=lambda step: not step[0].startswith("delete")):
+        run.step(*step)
+    return run
+
+
+def sync_skills(engine: Engine, username: str, *, min_interval: float = 0.0) -> None:
+    """Sync the skills with the linked account, if the user turned the sync on. Never raises.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        min_interval: Do nothing when the last run started less than this many seconds ago.
+    """
+    global _last_run
+    if not settings.local_mode or _load(engine, username) is None:
+        return
+    # A run that the user started waits for its turn; a repeated one does not.
+    if not _run_lock.acquire(blocking=not min_interval):
+        return
+    try:
+        state = _load(engine, username)
+        if state is None or (min_interval and time.monotonic() - _last_run < min_interval):
+            return
+        _last_run = time.monotonic()
+        report: dict[str, Any]
+        try:
+            run = _sync(engine, username, state)
+            if run is None:
+                return
+            report = {
+                "error": None,
+                "synced_at": datetime.now(UTC).isoformat(),
+                "waiting": run.waiting,
+                "skipped": run.skipped,
+            }
+        except _RefusedError as exc:
+            report = {"error": str(exc)}
+        except DomainError as exc:
+            logger.warning("Skill sync stopped (%s)", exc.code)
+            report = {"error": "offline" if exc.code == "hosted_link.unreachable" else "failed"}
+        except _StoppedError:
+            raise
+        except Exception as exc:
+            # The text of an unexpected error can hold a file's name or text.
+            logger.error("Skill sync failed (%s)", type(exc).__name__)  # noqa: TRY400
+            report = {"error": "failed"}
+        with _state(engine, username, state["key"]) as current:
+            current.update(report)
+    except _StoppedError:
+        logger.info("Skill sync turned off during a run")
+    except Exception as exc:
+        # For example the disk is full, so the state cannot hold the error.
+        logger.error("Skill sync failed (%s)", type(exc).__name__)  # noqa: TRY400
+    finally:
+        _run_lock.release()
+
+
+def preview(engine: Engine, username: str) -> dict[str, Any]:
+    """List what the first sync sends, before the user turns the sync on.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        ``send`` with each skill's ``name``, ``digest`` and ``secret``, and ``skipped`` with a ``reason``.
+    """
+    account = _read_account(engine, username)
+    local = local_skills() or {}
+    now = time.time()
+    return {
+        "send": [
+            {"name": skill.name, "digest": skill.digest, "secret": skill.secret}
+            for key, skill in local.items()
+            if skill.refusal is None
+            and decide(skill, account.skills.get(key), None, offset=account.offset, now=now) == "push"
+        ],
+        "skipped": [
+            {"name": skill.name, "reason": skill.refusal}
+            for skill in local.values()
+            if skill.refusal not in {None, "other"}
+        ],
+    }
+
+
+def turn_on(engine: Engine, username: str, approved: Mapping[str, str]) -> None:
+    """Turn the sync on for the linked account, or approve skills while it is on.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        approved: The names of skills that look like they hold a secret, with the digests that the user agreed to send.
+
+    Raises:
+        DomainError: When the Mac has no link, or the server cannot be reached.
+    """
+    agreed = {_name_key(name): digest for name, digest in approved.items()}
+    with _state_lock:
+        state = _load(engine, username)
+        if state is not None:
+            state["approved"].update(agreed)
+            _write_json(_base() / "state.json", state)
+            return
+    account = _read_account(engine, username)
+    with _state_lock:
+        _write_json(
+            _base() / "state.json",
+            {
+                "key": uuid4().hex,
+                "account": account.account,
+                "link": _link_stamp(engine, username),
+                "root": str(skills_root()),
+                "pairs": {},
+                "approved": agreed,
+                "error": None,
+                "synced_at": None,
+                "waiting": [],
+                "skipped": [],
+            },
+        )
+
+
+def turn_off() -> None:
+    """Turn the sync off. Both sides keep their skills, and the next time starts without pairs."""
+    if settings.local_state_dir:
+        _turn_off()
+
+
+def status(engine: Engine, username: str) -> dict[str, Any]:
+    """Describe the sync for the settings.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The switch, the last sync, the skills that wait or cannot sync, and the kept copies.
+    """
+    state = _load(engine, username)
+    if state is None:
+        return {"on": False}
+    fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")}
+    copies = [
+        {name: copy.get(name) for name in ("id", "name", "side", "kept_at")} for copy in _copies(state["account"])
+    ]
+    return {"on": True, "syncing": _run_lock.locked(), "copies": copies, **fields}
+
+
+def restore(engine: Engine, username: str, copy_id: str) -> None:
+    """Put a kept copy back into the skills folder. The version that it replaces becomes a copy.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        copy_id: The copy's id.
+
+    Raises:
+        DomainError: 404 without the copy, 409 when the folder cannot be replaced.
+    """
+    state = _load(engine, username)
+    copy = next((copy for copy in _copies(state["account"]) if copy["id"] == copy_id), None) if state else None
+    if state is None or copy is None:
+        raise DomainError("agent.skill.not_found", status=404)
+    root = skills_root()
+    key = _name_key(copy["name"])
+    with _run_lock:
+        try:
+            files = _read(_walk(_copies_folder(state["account"]) / copy_id / "files")[0])
+            _checked(copy["name"], files)
+            local = (local_skills() or {}).get(key)
+            if local is not None:
+                if local.refusal is not None:
+                    raise _MovedError
+                _keep_local(state["account"], root, local)
+            # The restored files are new, so without the pair they are the later change.
+            with _state(engine, username, state["key"]) as current:
+                current["pairs"].pop(key, None)
+                _place(root, copy["name"], files, local)
+        except (_MovedError, _StoppedError, _RefusedError, OSError) as exc:
+            raise DomainError("agent.skill.changed", status=409) from exc
+
+
+class SkillsSyncTimer:
+    """Background thread that syncs the skills every minute while the Mac app runs."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Bind the timer.
+
+        Args:
+            engine: The local database.
+        """
+        self._engine = engine
+        # The form of ``POST /auth/local-login``, which makes this account.
+        self._username = settings.local_user_email.strip().lower()
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="skills-sync", daemon=True)
+
+    def start(self) -> None:
+        """Start the thread."""
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop the thread. A run that a stop cuts continues at the next start."""
+        self._stop_event.set()
+        self._thread.join(timeout=2.0)
+
+    def _run(self) -> None:
+        """Sync until stopped."""
+        while not self._stop_event.wait(SYNC_INTERVAL_SECONDS):
+            sync_skills(self._engine, self._username, min_interval=SYNC_INTERVAL_SECONDS / 2)

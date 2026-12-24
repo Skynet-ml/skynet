@@ -221,6 +221,7 @@
     "agent.environment.setup_running": "A preparação deste ambiente está em andamento. Espere até terminar.",
     "agent.environment.setup_empty": "Este ambiente não tem um script de preparação.",
     "agent.skill.not_found": "Esta habilidade não existe.",
+    "agent.skill.changed": "Esta habilidade mudou ao mesmo tempo. Tente novamente.",
     "agent.skill.limit": "Pode ter no máximo {limit} habilidades. Elimine uma primeiro.",
     "agent.skill.too_large": "Esta habilidade é demasiado grande. Pode ter no máximo {limit} MB.",
     "agent.skill.account_full": "As suas habilidades podem ocupar no máximo {limit} MB no total. Elimine uma primeiro.",

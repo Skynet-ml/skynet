@@ -2108,6 +2108,22 @@ class AccountSkillModel(Base):
     __table_args__ = (UniqueConstraint("username", "name_key", name="uq_account_skills_name"),)
 
 
+class AccountSkillDeletionModel(Base):
+    """The time at which a skill left an account, for the sync with the Mac app (SKY-1407).
+
+    A Mac that changed the skill compares the two times, so the later action
+    wins. The row holds no name and no text of the skill.
+    """
+
+    __tablename__ = "account_skill_deletions"
+
+    skill_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.
 CHAT_OWNER_PREFIX = "chat:"
 

@@ -194,6 +194,7 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
         "security",
     )
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "billing"}), "billing")
+    _assert_hosted_only(client.post("/agent/open-page", json={"tab": "skills"}), "skills")
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
     assert calls == []
     assert client.post("/agent/open-page", json={"tab": "providers"}).json() == {
@@ -208,6 +209,7 @@ def test_tools_refuse_only_security_in_a_linked_mac_app(monkeypatch: pytest.Monk
     assert client.post("/agent/open-page", json={"tab": "billing"}).json() == {
         "navigate": {"kind": "settings", "tab": "billing"}
     }
+    assert client.post("/agent/open-page", json={"tab": "skills"}).status_code == 200
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
     _assert_hosted_only(
         client.post("/agent/protected-settings", json={"action": "security.remove_passkey", "target": "cred-1"}),

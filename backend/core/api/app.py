@@ -65,6 +65,7 @@ from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
 from ..local import app_terminal, cli_update
+from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -813,6 +814,7 @@ def create_app(
     issuing_funding_sweeper = None
     embedding_sweeper = None
     notification_hold_sweeper = None
+    skills_sync_timer = None
     continuous_sweeper = None
     tree_compactor = None
     loop_lag_monitor = None
@@ -837,6 +839,7 @@ def create_app(
             issuing_funding_sweeper, \
             embedding_sweeper, \
             notification_hold_sweeper, \
+            skills_sync_timer, \
             continuous_sweeper, \
             tree_compactor, \
             worker
@@ -887,6 +890,10 @@ def create_app(
         # Releases notifications held for the user's hold window (non-urgent
         # email/push/Slack wait so reading the inbox first can cancel them).
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
+        local_engine = getattr(job_store, "engine", None)
+        if settings.local_mode and local_engine is not None:
+            skills_sync_timer = SkillsSyncTimer(local_engine)
+            skills_sync_timer.start()
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         warn_if_local_key_uncapped()
@@ -1000,6 +1007,8 @@ def create_app(
                 embedding_sweeper.stop()
             if notification_hold_sweeper:
                 notification_hold_sweeper.stop()
+            if skills_sync_timer:
+                skills_sync_timer.stop()
             if continuous_sweeper:
                 continuous_sweeper.stop()
             if tree_compactor:

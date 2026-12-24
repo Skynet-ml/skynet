@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from typing import Annotated
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, StrictBool
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as FormError
@@ -19,11 +20,14 @@ from ...config import settings
 from ...service_gateway.agents.web_skills import (
     SKILL_BYTES_MAX,
     SKILL_FILES_MAX,
+    exported_files,
     read_upload,
+    replace_skill,
     store_skill,
     too_large,
 )
-from ...storage.models import AccountSkillModel
+from ...service_gateway.agents.web_skills import delete_skill as delete_account_skill
+from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..rate_limit import RateLimiter, shared_redis_client
@@ -56,8 +60,67 @@ class AccountSkillSwitch(BaseModel):
     enabled: StrictBool
 
 
+# One skill as the Mac sync compares it. ``digest`` names the paths and the contents of the files.
+class SyncedSkill(BaseModel):
+    id: str
+    name: str
+    digest: str
+    updated_at: datetime
+
+
+# A skill that left the account.
+class DeletedSkill(BaseModel):
+    skill_id: str
+    deleted_at: datetime
+
+
+# The state of the account for the Mac sync. ``account`` tells one account from
+# another. ``now`` is the server's time, because a Mac's clock can be wrong.
+class SkillSyncState(BaseModel):
+    account: str
+    now: datetime
+    skills: list[SyncedSkill]
+    deletions: list[DeletedSkill]
+
+
+# The files of one skill. Each file has its ``path`` with ``text``, or ``base64`` when it is not text.
+class SkillFiles(BaseModel):
+    digest: str
+    files: list[dict[str, str]]
+
+
 # The archive and the text stay in the database when a list is read.
 _VIEW_COLUMNS = [getattr(AccountSkillModel, name) for name in AccountSkillView.model_fields]
+
+
+_SYNC_COLUMNS = [getattr(AccountSkillModel, name) for name in SyncedSkill.model_fields]
+
+
+def _utc(moment: datetime) -> datetime:
+    """Return a stored time with its zone, which SQLite drops.
+
+    Args:
+        moment: The stored time.
+
+    Returns:
+        The time in UTC.
+    """
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _account_id(session: Session, username: str) -> str:
+    """Name an account for the Mac sync, without its email.
+
+    Args:
+        session: The open session.
+        username: The caller.
+
+    Returns:
+        A digest of the username and the creation time, so an account made again with the same email is another one.
+    """
+    user = session.get(UserModel, username)
+    made = "" if user is None else _utc(user.created_at).isoformat()
+    return sha256(f"{username}|{made}".encode()).hexdigest()
 
 
 async def _read_files(request: Request) -> list[tuple[str, bytes]]:
@@ -168,6 +231,56 @@ def create_skills_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             return read_view(session, username, skill_id)
 
+    def replace(username: str, skill_id: str, digest: str, files: list[tuple[str, bytes]]) -> AccountSkillView:
+        """Check an upload and put it in the place of a skill's files.
+
+        Args:
+            username: The caller.
+            skill_id: The skill's id.
+            digest: The files that the skill must still have.
+            files: The paths with their bytes.
+
+        Returns:
+            The changed skill.
+        """
+        skill = read_upload(files)
+        enforce_storage_quota(job_store, username, skill.byte_size)
+        replace_skill(job_store.engine, username, skill_id, digest, skill)
+        with Session(job_store.engine) as session:
+            return read_view(session, username, skill_id)
+
+    def check_account(username: str, account: str) -> None:
+        """Refuse an upload that a Mac meant for another account.
+
+        Args:
+            username: The caller.
+            account: The account id that the Mac read before.
+
+        Raises:
+            DomainError: 409 for another account.
+        """
+        with Session(job_store.engine) as session:
+            if _account_id(session, username) != account:
+                raise DomainError("agent.skill.changed", status=409)
+
+    async def limited_files(request: Request, username: str) -> list[tuple[str, bytes]]:
+        """Count an upload against the caller's hourly limit, then read it.
+
+        Args:
+            request: The multipart upload.
+            username: The caller.
+
+        Returns:
+            The paths with their bytes.
+        """
+        await run_in_threadpool(
+            RateLimiter(shared_redis_client()).enforce,
+            f"skills:{username}",
+            limit=settings.rate_limit_attachments_per_hour,
+            window_seconds=3600,
+        )
+        return await _read_files(request)
+
     @router.get("/agent/skills", response_model=AccountSkillList, summary="List the caller's skills")
     def list_skills(user: AuthenticatedUserDep) -> AccountSkillList:
         """List the skills of the caller's account by name.
@@ -187,24 +300,92 @@ def create_skills_router(*, job_store) -> APIRouter:
         return AccountSkillList(skills=[AccountSkillView.model_validate(dict(row._mapping)) for row in rows])
 
     @router.post("/agent/skills", response_model=AccountSkillView, status_code=201, summary="Add a skill")
-    async def add_skill(request: Request, user: AuthenticatedUserDep) -> AccountSkillView:
+    async def add_skill(request: Request, user: AuthenticatedUserDep, account: str | None = None) -> AccountSkillView:
         """Add a skill from the files of its folder, or from one ``SKILL.md``.
 
         Args:
             request: The multipart upload.
             user: The authenticated caller.
+            account: The account that the Mac sync means. A Mac can change its account while a sync runs.
 
         Returns:
             The new skill, which is on.
         """
-        await run_in_threadpool(
-            RateLimiter(shared_redis_client()).enforce,
-            f"skills:{user.username}",
-            limit=settings.rate_limit_attachments_per_hour,
-            window_seconds=3600,
-        )
-        files = await _read_files(request)
+        if account is not None:
+            await run_in_threadpool(check_account, user.username, account)
+        files = await limited_files(request, user.username)
         return await run_in_threadpool(add, user.username, files)
+
+    @router.get("/agent/skills/sync", response_model=SkillSyncState, summary="State of the skills for the Mac sync")
+    def sync_state(user: AuthenticatedUserDep, response: Response) -> SkillSyncState:
+        """List what the Mac app needs to compare its skills with the account's.
+
+        Args:
+            user: The authenticated caller.
+            response: The answer, marked as not cacheable.
+
+        Returns:
+            The skills without their files, the deletions and the server's time.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        with Session(job_store.engine) as session:
+            rows = session.execute(select(*_SYNC_COLUMNS).where(AccountSkillModel.username == user.username))
+            deleted = session.scalars(
+                select(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == user.username)
+            )
+            return SkillSyncState(
+                account=_account_id(session, user.username),
+                skills=[
+                    SyncedSkill(id=row.id, name=row.name, digest=row.digest, updated_at=_utc(row.updated_at))
+                    for row in rows
+                ],
+                deletions=[DeletedSkill(skill_id=row.skill_id, deleted_at=_utc(row.deleted_at)) for row in deleted],
+                now=datetime.now(UTC),
+            )
+
+    @router.get("/agent/skills/{skill_id}/files", response_model=SkillFiles, summary="Files of a skill")
+    def read_skill_files(skill_id: str, user: AuthenticatedUserDep, response: Response) -> dict[str, Any]:
+        """Return the files of one skill.
+
+        Args:
+            skill_id: The skill's id.
+            user: The authenticated caller.
+            response: The answer, marked as not cacheable.
+
+        Returns:
+            The files with their digest.
+
+        Raises:
+            DomainError: 404 for an id that is not the caller's.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        with Session(job_store.engine) as session:
+            row = session.execute(
+                select(AccountSkillModel.digest, AccountSkillModel.archive).where(
+                    AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
+                )
+            ).one_or_none()
+        if row is None:
+            raise DomainError("agent.skill.not_found", status=404)
+        return {"digest": row.digest, "files": exported_files(row.archive)}
+
+    @router.put("/agent/skills/{skill_id}", response_model=AccountSkillView, summary="Replace the files of a skill")
+    async def replace_files(
+        request: Request, skill_id: str, digest: str, user: AuthenticatedUserDep
+    ) -> AccountSkillView:
+        """Replace the files of a skill. Its id, its name and its on or off state stay.
+
+        Args:
+            request: The multipart upload.
+            skill_id: The skill's id.
+            digest: The files that the skill must still have, so an older copy never hides a newer change.
+            user: The authenticated caller.
+
+        Returns:
+            The changed skill.
+        """
+        files = await limited_files(request, user.username)
+        return await run_in_threadpool(replace, user.username, skill_id, digest, files)
 
     @router.patch("/agent/skills/{skill_id}", response_model=AccountSkillView, summary="Turn a skill on or off")
     def switch_skill(skill_id: str, body: AccountSkillSwitch, user: AuthenticatedUserDep) -> AccountSkillView:
@@ -227,19 +408,14 @@ def create_skills_router(*, job_store) -> APIRouter:
             return read_view(session, user.username, skill_id)
 
     @router.delete("/agent/skills/{skill_id}", status_code=204, summary="Delete a skill")
-    def delete_skill(skill_id: str, user: AuthenticatedUserDep) -> None:
+    def delete_skill(skill_id: str, user: AuthenticatedUserDep, digest: str | None = None) -> None:
         """Delete a skill and its files.
 
         Args:
             skill_id: The skill's id.
             user: The authenticated caller.
+            digest: The files that the skill must still have. The Mac sync sends it, so it never deletes a newer one.
         """
-        with Session(job_store.engine) as session, session.begin():
-            read_view(session, user.username, skill_id)
-            session.execute(
-                delete(AccountSkillModel).where(
-                    AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
-                )
-            )
+        delete_account_skill(job_store.engine, user.username, skill_id, digest)
 
     return router

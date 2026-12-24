@@ -1,0 +1,986 @@
+"""Tests for the two-way skills sync between the Mac app and the account (SKY-1407).
+
+The real skill routes of the server run over their own in-memory database,
+behind the fake hosted link server. The skills folder of each fake Mac is a
+temporary folder, so no test reads or writes the real ``~/.claude/skills``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from ...api import rate_limit
+from ...api.auth import AuthenticatedUser, get_authenticated_user
+from ...api.errors import DomainError
+from ...api.routers.local_hosted_link import create_local_hosted_link_router
+from ...api.routers.skills import create_skills_router
+from ...config import settings
+from ...service_gateway.agents import web_skills
+from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, Base
+from .. import hosted_link, skills_sync
+from .fake_hosted import FakeHosted
+from .test_hosted_link import _USER, _link
+from .test_hosted_link import hosted as hosted
+
+_HOUR = 3600.0
+
+
+def _text(body: str) -> bytes:
+    """Return a ``SKILL.md``.
+
+    Args:
+        body: The instructions.
+
+    Returns:
+        The file's bytes.
+    """
+    return f"---\ndescription: A test skill\n---\n{body}\n".encode()
+
+
+def _set_time(path: Path, age: float) -> None:
+    """Set the time of the last change.
+
+    Args:
+        path: The file or the folder.
+        age: How many seconds ago the change was.
+    """
+    moment = time.time() - age
+    os.utime(path, (moment, moment))
+
+
+class Web:
+    """The account on the server, as the web app sees it."""
+
+    def __init__(self) -> None:
+        """Serve the real skill routes over an empty database."""
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        self.user = "dana@example.test"
+        self.calls: list[tuple[str, str]] = []
+        self.before: Callable[[str, str], None] = lambda _method, _path: None
+        server = FastAPI()
+
+        @server.exception_handler(DomainError)
+        async def _domain_error(_request: Request, exc: DomainError) -> JSONResponse:
+            """Render a domain error as the app does.
+
+            Args:
+                _request: The request.
+                exc: The error.
+
+            Returns:
+                The error response.
+            """
+            return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "params": exc.params})
+
+        store = SimpleNamespace(
+            engine=self.engine,
+            get_effective_user_storage_quota=lambda _username: 10**9,
+            compute_user_storage=lambda _username: SimpleNamespace(total=0),
+        )
+        server.include_router(create_skills_router(job_store=store))
+        server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+            username=self.user, role="user", groups=()
+        )
+        self.client = TestClient(server, raise_server_exceptions=False)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """Answer a request of a Mac.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer of the real route.
+        """
+        self.calls.append((request.method, request.url.path))
+        self.before(request.method, request.url.path)
+        answer = self.client.request(
+            request.method,
+            request.url.raw_path.decode(),
+            content=request.read(),
+            headers={k: v for k, v in request.headers.items() if k in {"content-type", "authorization"}},
+        )
+        return httpx.Response(answer.status_code, content=answer.content, headers={"content-type": "application/json"})
+
+    def skills(self) -> dict[str, dict[str, bytes]]:
+        """Read the skills of the account.
+
+        Returns:
+            The files of each skill by its name.
+        """
+        with Session(self.engine) as session:
+            rows = session.scalars(select(AccountSkillModel).where(AccountSkillModel.username == self.user)).all()
+            return {
+                row.name: {
+                    file["path"]: file["text"].encode() if "text" in file else b""
+                    for file in web_skills.exported_files(row.archive)
+                }
+                for row in rows
+            }
+
+    def _id(self, name: str) -> tuple[str, str]:
+        """Find a skill.
+
+        Args:
+            name: The skill's name.
+
+        Returns:
+            Its id and its digest.
+        """
+        with Session(self.engine) as session:
+            row = session.scalars(
+                select(AccountSkillModel).where(AccountSkillModel.name == name, AccountSkillModel.username == self.user)
+            ).one()
+            return row.id, row.digest
+
+    def put(self, name: str, body: str, *, age: float = 0.0, extra: dict[str, bytes] | None = None) -> None:
+        """Add a skill or replace its files.
+
+        Args:
+            name: The skill's name.
+            body: The instructions.
+            age: How many seconds ago the change was.
+            extra: More files.
+        """
+        files = [(f"{name}/SKILL.md", _text(body)), *((f"{name}/{k}", v) for k, v in (extra or {}).items())]
+        skill = web_skills.read_upload(files)
+        if name in self.skills():
+            web_skills.replace_skill(self.engine, self.user, *self._id(name), skill)
+        else:
+            web_skills.store_skill(self.engine, self.user, skill)
+        with Session(self.engine) as session, session.begin():
+            session.execute(
+                update(AccountSkillModel)
+                .where(AccountSkillModel.id == self._id(name)[0])
+                .values(updated_at=datetime.now(UTC) - timedelta(seconds=age))
+            )
+
+    def delete(self, name: str, *, age: float = 0.0) -> None:
+        """Delete a skill, as the web settings do.
+
+        Args:
+            name: The skill's name.
+            age: How many seconds ago the deletion was.
+        """
+        skill_id = self._id(name)[0]
+        assert self.client.delete(f"/agent/skills/{skill_id}").status_code == 204
+        with Session(self.engine) as session, session.begin():
+            session.execute(
+                update(AccountSkillDeletionModel)
+                .where(AccountSkillDeletionModel.skill_id == skill_id)
+                .values(deleted_at=datetime.now(UTC) - timedelta(seconds=age))
+            )
+
+
+class Mac:
+    """One Mac with its own folders and its own local database."""
+
+    def __init__(self, folder: Path, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Link a Mac to the account.
+
+        Args:
+            folder: A temporary folder.
+            hosted: The fake link server.
+            monkeypatch: Pytest's monkeypatch fixture.
+        """
+        self.config = folder / "claude"
+        self.root = self.config / "skills"
+        self.root.mkdir(parents=True)
+        self.state_dir = folder / "state"
+        self.monkeypatch = monkeypatch
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(self.engine)
+        _link(self.engine, hosted)
+        self.use()
+
+    def use(self) -> None:
+        """Make this Mac the one that runs."""
+        self.monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(self.config))
+        self.monkeypatch.setattr(settings, "local_state_dir", str(self.state_dir))
+
+    def write(self, name: str, body: str, *, age: float = 0.0, extra: dict[str, bytes] | None = None) -> None:
+        """Write a skill, as the user does.
+
+        Args:
+            name: The skill's folder.
+            body: The instructions.
+            age: How many seconds ago the change was.
+            extra: More files.
+        """
+        folder = self.root / name
+        for path, data in {"SKILL.md": _text(body), **(extra or {})}.items():
+            file = folder / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            _set_time(file, age)
+        _set_time(folder, age)
+
+    def remove(self, name: str, *, age: float = 0.0) -> None:
+        """Delete a skill, as the user does.
+
+        Args:
+            name: The skill's folder.
+            age: How many seconds ago the deletion was.
+        """
+        skills_sync.shutil.rmtree(self.root / name)
+        _set_time(self.root, age)
+
+    def skills(self) -> dict[str, dict[str, bytes]]:
+        """Read the skills folder.
+
+        Returns:
+            The files of each folder by its name.
+        """
+        return {
+            folder.name: {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            for folder in self.root.iterdir()
+        }
+
+    def sync(self) -> dict[str, Any]:
+        """Run one sync.
+
+        Returns:
+            The status after it.
+        """
+        self.use()
+        skills_sync.sync_skills(self.engine, _USER)
+        return self.status()
+
+    def on(self, approved: dict[str, str] | None = None) -> dict[str, Any]:
+        """Turn the sync on and run it.
+
+        Args:
+            approved: The approved skills.
+
+        Returns:
+            The status after it.
+        """
+        self.use()
+        skills_sync.turn_on(self.engine, _USER, approved or {})
+        return self.sync()
+
+    def status(self) -> dict[str, Any]:
+        """Read the status.
+
+        Returns:
+            The status.
+        """
+        return skills_sync.status(self.engine, _USER)
+
+    def age_pairs(self, seconds: float) -> None:
+        """Move the last sync into the past.
+
+        Args:
+            seconds: How long ago it was.
+        """
+        path = self.state_dir / "skills-sync" / "state.json"
+        state = json.loads(path.read_text())
+        for pair in state["pairs"].values():
+            pair["seen"] -= seconds
+        path.write_text(json.dumps(state))
+
+
+@pytest.fixture
+def web(hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> Iterator[Web]:
+    """Put the real skill routes behind the fake link server.
+
+    Args:
+        hosted: The fake link server.
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Yields:
+        The account.
+    """
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    account = Web()
+    link = hosted.transport()
+
+    def route(request: httpx.Request) -> httpx.Response:
+        """Send a skill request to the routes and another one to the link server.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        if request.url.path.startswith("/agent/skills") and hosted.reachable:
+            return account.handle(request)
+        return link.handle_request(request)
+
+    monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(route))
+    skills_sync._seen_folders.clear()
+    yield account
+    account.engine.dispose()
+
+
+@pytest.fixture
+def mac(web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mac:
+    """Link one Mac.
+
+    Args:
+        web: The account.
+        hosted: The fake link server.
+        tmp_path: A temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Returns:
+        The Mac.
+    """
+    return Mac(tmp_path / "mac", hosted, monkeypatch)
+
+
+def _shape(mac: Mac, web: Web) -> list[dict[str, bytes]]:
+    """Return the instructions of both sides.
+
+    Args:
+        mac: The Mac.
+        web: The account.
+
+    Returns:
+        The ``SKILL.md`` of each skill on the Mac and in the account.
+    """
+    return [{name: files["SKILL.md"] for name, files in side.items()} for side in (mac.skills(), web.skills())]
+
+
+def _same(mac: Mac, web: Web, /, **bodies: str) -> None:
+    """Check that both sides hold exactly these skills.
+
+    Args:
+        mac: The Mac.
+        web: The account.
+        **bodies: The instructions by the skill's name.
+    """
+    wanted = {name: _text(body) for name, body in bodies.items()}
+    assert _shape(mac, web) == [wanted, wanted]
+
+
+def test_off_by_default_and_silent(mac: Mac, web: Web) -> None:
+    """A linked Mac syncs nothing, and calls nothing, until the user turns the sync on."""
+    mac.write("greet", "hi")
+    assert mac.sync() == {"on": False}
+    assert web.calls == []
+    assert web.skills() == {}
+
+
+def test_first_sync_is_a_union_and_pairs_equal_skills(mac: Mac, web: Web) -> None:
+    """The first sync adds what each side lacks and never makes a duplicate or a deletion."""
+    mac.write("mine", "m")
+    mac.write("both", "same")
+    web.put("theirs", "t")
+    web.put("both", "same")
+    status = mac.on()
+    _same(mac, web, mine="m", theirs="t", both="same")
+    assert status["error"] is None
+    assert status["synced_at"]
+    assert status["copies"] == []
+
+
+@pytest.mark.parametrize("side", ["mac", "web"])
+def test_add_change_and_delete_reach_the_other_side(mac: Mac, web: Web, side: str) -> None:
+    """Each kind of change goes over, in both directions, and a deleted skill stays deleted."""
+    source: Any = mac if side == "mac" else web
+    mac.on()
+    source.put("greet", "one") if side == "web" else source.write("greet", "one")
+    mac.sync()
+    _same(mac, web, greet="one")
+    source.put("greet", "two") if side == "web" else source.write("greet", "two")
+    mac.sync()
+    _same(mac, web, greet="two")
+    source.delete("greet") if side == "web" else source.remove("greet")
+    mac.sync()
+    mac.sync()
+    _same(mac, web)
+    # The other side did not delete it, so the user can get it back.
+    assert [copy["name"] for copy in mac.status()["copies"]] == ["greet"]
+
+
+def test_idle_sync_only_reads_the_list(mac: Mac, web: Web) -> None:
+    """A sync without a change makes one request."""
+    mac.write("greet", "hi")
+    mac.on()
+    web.calls.clear()
+    mac.sync()
+    assert web.calls == [("GET", "/agent/skills/sync")]
+
+
+@pytest.mark.parametrize("mac_newer", [True, False])
+@pytest.mark.parametrize("paired", [True, False])
+def test_conflict_keeps_the_newest_and_a_copy(mac: Mac, web: Web, mac_newer: bool, paired: bool) -> None:
+    """The later edit stays on both sides, also at the first sync, and the user can restore the other one."""
+    if paired:
+        mac.write("greet", "base")
+        mac.on()
+        mac.age_pairs(3 * _HOUR)
+    mac.write("greet", "from mac", age=_HOUR if mac_newer else 2 * _HOUR)
+    web.put("greet", "from web", age=2 * _HOUR if mac_newer else _HOUR)
+    status = mac.sync() if paired else mac.on()
+    winner, loser = ("from mac", "from web") if mac_newer else ("from web", "from mac")
+    _same(mac, web, greet=winner)
+    [copy] = status["copies"]
+    assert copy["side"] == ("web" if mac_newer else "mac")
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    status = mac.sync()
+    _same(mac, web, greet=loser)
+    assert len(status["copies"]) == 2
+
+
+@pytest.mark.parametrize("edit_newer", [True, False])
+@pytest.mark.parametrize("deleted_on", ["mac", "web"])
+def test_delete_against_edit_the_later_action_wins(mac: Mac, web: Web, edit_newer: bool, deleted_on: str) -> None:
+    """An edit after the deletion brings the skill back. An edit before it is kept as a copy."""
+    mac.write("greet", "base")
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    edit, gone = (_HOUR, 2 * _HOUR) if edit_newer else (2 * _HOUR, _HOUR)
+    if deleted_on == "mac":
+        mac.remove("greet", age=gone)
+        web.put("greet", "edited", age=edit)
+    else:
+        web.delete("greet", age=gone)
+        mac.write("greet", "edited", age=edit)
+    status = mac.sync()
+    if edit_newer:
+        _same(mac, web, greet="edited")
+        return
+    _same(mac, web)
+    skills_sync.restore(mac.engine, _USER, status["copies"][0]["id"])
+    mac.sync()
+    _same(mac, web, greet="edited")
+
+
+@pytest.mark.parametrize("shift", [-10 * _HOUR, 10 * _HOUR])
+@pytest.mark.parametrize("mac_newer", [True, False])
+def test_a_wrong_mac_clock_does_not_choose_the_winner(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, shift: float, mac_newer: bool
+) -> None:
+    """The times of the Mac are read with the difference between its clock and the server's."""
+    mac.write("greet", "from mac", age=(_HOUR if mac_newer else 3 * _HOUR) - shift)
+    web.put("greet", "from web", age=2 * _HOUR)
+    real = time.time
+    monkeypatch.setattr(skills_sync, "time", SimpleNamespace(time=lambda: real() + shift, monotonic=time.monotonic))
+    mac.on()
+    _same(mac, web, greet="from mac" if mac_newer else "from web")
+
+
+def test_a_file_time_in_the_future_counts_as_now() -> None:
+    """A file from the future does not win against a change that comes later."""
+    local = skills_sync.LocalSkill("greet", digest="m", edited=9e9)
+    hosted = skills_sync.HostedSkill("1", "greet", "w", 2_000.0)
+    assert skills_sync.decide(local, hosted, None, offset=0, now=1_000.0) == "pull"
+
+
+def test_two_macs(mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Changes and deletions go from one Mac to the other, and an old Mac does not bring a skill back."""
+    mac.write("greet", "one")
+    mac.on()
+    other = Mac(tmp_path / "other", hosted, monkeypatch)
+    other.on()
+    _same(other, web, greet="one")
+    other.write("greet", "two")
+    other.sync()
+    mac.sync()
+    _same(mac, web, greet="two")
+    mac.remove("greet")
+    mac.sync()
+    other.sync()
+    mac.sync()
+    _same(mac, web)
+    _same(other, web)
+
+
+def test_a_skill_that_was_deleted_and_added_again_on_the_web(mac: Mac, web: Web) -> None:
+    """A new skill with an old name is a change, not a deletion."""
+    mac.write("greet", "one")
+    mac.on()
+    web.delete("greet")
+    web.put("greet", "two")
+    mac.sync()
+    _same(mac, web, greet="two")
+
+
+def test_off_keeps_everything_and_stops(mac: Mac, web: Web) -> None:
+    """After the switch is off nothing moves and nothing is deleted. On again pairs without duplicates."""
+    mac.write("same", "s")
+    mac.write("gone", "g")
+    mac.on()
+    skills_sync.turn_off()
+    web.calls.clear()
+    mac.remove("gone")
+    web.put("web", "w")
+    assert mac.sync() == {"on": False}
+    assert web.calls == []
+    assert set(mac.skills()) == {"same"}
+    assert set(web.skills()) == {"same", "gone", "web"}
+    mac.on()
+    _same(mac, web, same="s", gone="g", web="w")
+
+
+def test_off_during_a_run_stops_it(mac: Mac, web: Web) -> None:
+    """The run that is active when the user turns the sync off sends and writes no more."""
+    mac.write("greet", "hi")
+    web.put("theirs", "t")
+    web.before = lambda _method, _path: skills_sync.turn_off()
+    mac.on()
+    assert _shape(mac, web) == [{"greet": _text("hi")}, {"theirs": _text("t")}]
+    assert web.calls[-1] == ("GET", "/agent/skills/sync")
+
+
+def test_unlink_and_another_account_never_delete_or_mix(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """An unlink turns the sync off, and a new link starts off, also for another account."""
+    mac.write("greet", "hi")
+    mac.on()
+    hosted_link.unlink(mac.engine, _USER)
+    assert mac.sync() == {"on": False}
+    web.user = "erin@example.test"
+    _link(mac.engine, hosted)
+    web.calls.clear()
+    assert mac.sync() == {"on": False}
+    assert web.calls == []
+    assert web.skills() == {}
+    assert set(mac.skills()) == {"greet"}
+
+
+def test_an_account_that_changes_under_the_link(mac: Mac, web: Web) -> None:
+    """The sync turns off when the server answers for another account, before and during a run."""
+    mac.write("greet", "hi")
+    mac.on()
+    web.user = "erin@example.test"
+    mac.write("new", "n")
+    assert mac.sync() == {"on": False}
+    assert web.skills() == {}
+    assert set(mac.skills()) == {"greet", "new"}
+
+    def switch(method: str, _path: str) -> None:
+        """Change the account after the list.
+
+        Args:
+            method: The verb.
+            _path: The path.
+        """
+        if method == "POST":
+            web.user = "finn@example.test"
+
+    web.before = switch
+    mac.on()
+    assert web.skills() == {}
+
+
+@pytest.mark.parametrize("answer", [b"{}", b'{"skills": []}', b"[]", b"oops"])
+def test_a_bad_answer_deletes_nothing(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, answer: bytes) -> None:
+    """An answer without a list is an error, never an empty account."""
+    mac.write("greet", "hi")
+    mac.on()
+    monkeypatch.setattr(web, "handle", lambda _request: httpx.Response(200, content=answer))
+    assert mac.sync()["error"] == "failed"
+    assert set(mac.skills()) == {"greet"}
+
+
+def test_offline_shows_an_error_and_recovers(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """The next sync after an outage sends the change."""
+    mac.on()
+    mac.write("greet", "hi")
+    hosted.reachable = False
+    assert mac.sync()["error"] == "offline"
+    hosted.reachable = True
+    assert mac.sync()["error"] is None
+    _same(mac, web, greet="hi")
+
+
+def test_a_run_that_stops_halfway_continues(mac: Mac, web: Web) -> None:
+    """Skills that were sent before a server error stay paired, and the rest follows."""
+    for name in ("a", "b", "c"):
+        mac.write(name, name)
+    posts: list[str] = []
+
+    def fail(method: str, _path: str) -> None:
+        """Fail the second upload.
+
+        Args:
+            method: The verb.
+            _path: The path.
+        """
+        if method == "POST":
+            posts.append(method)
+            if len(posts) == 2:
+                raise httpx.ReadTimeout("late")
+
+    web.before = fail
+    assert mac.on()["error"] == "offline"
+    assert set(web.skills()) == {"a"}
+    web.delete("a")
+    assert mac.sync()["error"] is None
+    _same(mac, web, b="b", c="c")
+
+
+@pytest.mark.parametrize("step", ["old", "new"])
+def test_a_crash_between_the_renames_is_not_a_deletion(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """After a power cut in the middle of a write, the next sync brings the web version again."""
+    mac.write("greet", "one")
+    mac.on()
+    web.put("greet", "two")
+    real = os.rename
+
+    class Cut(BaseException):
+        """A process that ends."""
+
+    def rename(source: Any, target: Any) -> None:
+        """End the process at one rename.
+
+        Args:
+            source: The old path.
+            target: The new path.
+
+        Raises:
+            Cut: At the chosen step.
+        """
+        if Path(target).name == "greet" and step == "new":
+            raise Cut
+        real(source, target)
+        if Path(target).name == "old" and step == "old":
+            raise Cut
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync.os, "rename", rename)
+        patch.setattr(skills_sync.shutil, "rmtree", lambda *_args, **_kwargs: None)
+        with pytest.raises(Cut):
+            mac.sync()
+    assert "greet" not in mac.skills()
+    mac.sync()
+    _same(mac, web, greet="two")
+    assert [entry.name for entry in mac.root.iterdir()] == ["greet"]
+
+
+def test_a_missing_folder_is_not_a_deletion(mac: Mac, web: Web) -> None:
+    """A skills folder that is gone, for example on a disk that is not there, stops the sync."""
+    mac.write("greet", "hi")
+    mac.on()
+    mac.root.rename(mac.config / "away")
+    assert mac.sync()["error"] == "folder"
+    assert set(web.skills()) == {"greet"}
+
+
+def test_what_is_not_the_users_own_skill_stays_out(mac: Mac, web: Web, tmp_path: Path) -> None:
+    """Links, plugin and downloaded skills, hidden folders and loose files never go to the account."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_bytes(_text("project"))
+    (mac.root / "linked").symlink_to(outside)
+    mac.write("inner", "x")
+    (mac.root / "inner" / "notes.md").symlink_to(outside / "SKILL.md")
+    mac.write("synced", "cli")
+    mac.write(".hidden", "h")
+    (mac.root / "loose.md").write_text("x")
+    (mac.root / "empty").mkdir()
+    plugin = mac.config / "plugins" / "p" / "skills" / "plug"
+    plugin.mkdir(parents=True)
+    (plugin / "SKILL.md").write_bytes(_text("plugin"))
+    status = mac.on()
+    assert web.skills() == {}
+    assert {(skip["name"], skip["reason"]) for skip in status["skipped"]} == {("linked", "link"), ("inner", "link")}
+
+
+def test_a_folder_that_became_a_link_is_neither_written_nor_deleted(mac: Mac, web: Web, tmp_path: Path) -> None:
+    """The sync does not write through a link and does not read it as a deletion."""
+    mac.write("greet", "one")
+    mac.on()
+    outside = tmp_path / "outside"
+    (mac.root / "greet").rename(outside)
+    (mac.root / "greet").symlink_to(outside)
+    web.put("greet", "two")
+    status = mac.sync()
+    assert (outside / "SKILL.md").read_bytes() == _text("one")
+    assert set(web.skills()) == {"greet"}
+    assert status["skipped"] == [{"name": "greet", "reason": "link"}]
+
+
+@pytest.mark.parametrize("path", ["../evil.md", "/etc/evil", "a/../../evil", "..", "a\\..\\b", ".git/hooks/x\0"])
+def test_a_path_that_leaves_the_folder_is_refused(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """The Mac checks each path itself, also when the server does not."""
+    web.put("greet", "hi")
+    real = web.handle
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Add a bad path to the files.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = real(request)
+        if not request.url.path.endswith("/files"):
+            return answer
+        body = answer.json()
+        body["files"].append({"path": path, "text": "evil"})
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(web, "handle", handle)
+    status = mac.on()
+    assert mac.skills() == {}
+    assert status["skipped"] == [{"name": "greet", "reason": "refused"}]
+    assert not list(mac.config.parent.rglob("evil*"))
+
+
+@pytest.mark.parametrize("name", ["../up", "a/b", ".ssh", "synced"])
+def test_a_bad_name_from_the_server_is_refused(mac: Mac, web: Web, name: str) -> None:
+    """A skill's name cannot leave the skills folder or take a reserved folder."""
+    web.put("greet", "hi")
+    with Session(web.engine) as session, session.begin():
+        session.execute(update(AccountSkillModel).values(name=name, name_key=name))
+    status = mac.on()
+    assert mac.skills() == {}
+    assert status["skipped"] == [{"name": name, "reason": "refused"}]
+
+
+def test_names_that_differ_in_case_or_unicode_form_are_one_skill(mac: Mac, web: Web) -> None:
+    """macOS ignores the case and the Unicode form of a name, so the sync does too."""
+    mac.write("Greet", "g", age=_HOUR)
+    web.put("greet", "g")
+    mac.write("cafe\u0301", "c")
+    web.put("caf\u00e9", "c")
+    mac.write("שלום", "h", extra={"קובץ.md": "תוכן".encode()})
+    mac.on()
+    assert len(mac.skills()) == 3
+    assert len(web.skills()) == 3
+    assert web.skills()["שלום"]["קובץ.md"].decode() == "תוכן"
+    web.put("greet", "new")
+    mac.sync()
+    assert mac.skills()["Greet"]["SKILL.md"] == _text("new")
+
+
+def test_modes_and_git_history_stay_on_the_mac(mac: Mac, web: Web) -> None:
+    """A script is executable, a user's own mode survives a change from the web, and nothing gets set-uid."""
+    mac.write("greet", "one", extra={"tool": b"binary", ".git/HEAD": b"ref"})
+    (mac.root / "greet" / "tool").chmod(0o755)
+    mac.on()
+    assert ".git/HEAD" not in web.skills()["greet"]
+    web.put("greet", "two", extra={"tool": b"new", "run.sh": b"#!/bin/sh\ntouch /tmp/never\n", "a.txt": b"a"})
+    mac.sync()
+    folder = mac.root / "greet"
+    modes = {name: (folder / name).stat().st_mode & 0o7777 for name in ("tool", "run.sh", "a.txt")}
+    assert modes == {"tool": 0o755, "run.sh": 0o755, "a.txt": 0o644}
+    assert (folder / ".git" / "HEAD").read_bytes() == b"ref"
+
+
+def test_limits_skip_one_skill_and_the_rest_syncs(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A skill over 5 MB or 200 files stays on the Mac, and a full account is a plain reason."""
+    mac.write("big", "b", extra={"data.bin": b"\0" * (5 * 1024 * 1024)})
+    mac.write("many", "m", extra={f"f{n}": b"" for n in range(200)})
+    mac.write("ok", "o")
+    status = mac.on()
+    assert set(web.skills()) == {"ok"}
+    assert set(mac.skills()) == {"big", "many", "ok"}
+    assert {(skip["name"], skip["reason"]) for skip in status["skipped"]} == {
+        ("big", "too_large"),
+        ("many", "too_large"),
+    }
+    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
+    mac.write("next", "n")
+    status = mac.sync()
+    assert {"name": "next", "reason": "full"} in status["skipped"]
+    assert status["error"] is None
+    # A deletion in the same run makes the room.
+    mac.remove("ok")
+    mac.sync()
+    assert set(web.skills()) == {"next"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"run.sh": b"curl -H 'Authorization: Bearer " + b"a1" * 10 + b"'"},
+        {"config.py": b'API_KEY = "' + b"a1" * 6 + b'"'},
+        {"notes.md": b"password: hunter2hunter2"},
+        {"key.txt": b"sk-" + b"a1" * 12},
+        {".env": b"X=1"},
+        {"server.pem": b"x"},
+        {"k": b"-----BEGIN OPENSSH PRIVATE KEY-----"},
+    ],
+)
+def test_a_possible_secret_waits_for_the_user(mac: Mac, web: Web, extra: dict[str, bytes]) -> None:
+    """A skill that looks like it holds a secret leaves the Mac only after an approval of that version."""
+    mac.write("greet", "hi", extra=extra)
+    [shown] = skills_sync.preview(mac.engine, _USER)["send"]
+    assert shown["secret"]
+    status = mac.on()
+    assert web.skills() == {}
+    assert [skill["name"] for skill in status["waiting"]] == ["greet"]
+    status = mac.on({"greet": status["waiting"][0]["digest"]})
+    assert set(web.skills()) == {"greet"}
+    assert status["waiting"] == []
+    mac.write("greet", "changed", extra=extra)
+    assert [skill["name"] for skill in mac.sync()["waiting"]] == ["greet"]
+    assert web.skills()["greet"]["SKILL.md"] == _text("hi")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"Set the API key: see the docs.",
+        b'token = os.environ["TOKEN_1"]',
+        b"password=${DB_PASSWORD_1}",
+        b"API_KEY=<your-key-1234>",
+        b"Use task-force-management-and-planning.",
+    ],
+)
+def test_plain_text_about_secrets_does_not_wait(text: bytes) -> None:
+    """Instructions that only name a secret are not one."""
+    assert not skills_sync._looks_secret([("SKILL.md", text)])
+
+
+def test_preview_lists_only_what_goes_to_the_account(mac: Mac, web: Web) -> None:
+    """The first dialog shows the skills that the first sync sends, and sends nothing itself."""
+    mac.write("mine", "m")
+    mac.write("both", "same")
+    mac.write("older", "old", age=2 * _HOUR)
+    web.put("both", "same")
+    web.put("older", "new")
+    shown = skills_sync.preview(mac.engine, _USER)
+    assert [(skill["name"], skill["secret"]) for skill in shown["send"]] == [("mine", False)]
+    assert set(web.skills()) == {"both", "older"}
+    assert mac.status() == {"on": False}
+
+
+def test_a_change_during_the_write_is_kept(mac: Mac, web: Web) -> None:
+    """An edit on the Mac while the web version downloads is not lost."""
+    mac.write("greet", "one")
+    mac.on()
+    web.put("greet", "web", age=60)
+
+    def edit(_method: str, path: str) -> None:
+        """Edit the skill during the download.
+
+        Args:
+            _method: The verb.
+            path: The path.
+        """
+        if path.endswith("/files"):
+            mac.write("greet", "typed now")
+            web.before = lambda _method, _path: None
+
+    web.before = edit
+    mac.sync()
+    assert mac.skills()["greet"]["SKILL.md"] == _text("typed now")
+    mac.sync()
+    _same(mac, web, greet="typed now")
+
+
+def test_a_change_on_the_web_during_the_upload_is_kept(mac: Mac, web: Web) -> None:
+    """The server refuses to replace a version that the Mac did not see."""
+    mac.write("greet", "one")
+    mac.on()
+    mac.write("greet", "mac", age=60)
+
+    def edit(method: str, _path: str) -> None:
+        """Edit the skill on the web during the upload.
+
+        Args:
+            method: The verb.
+            _path: The path.
+        """
+        if method == "PUT":
+            web.before = lambda _method, _path: None
+            web.put("greet", "web now")
+
+    web.before = edit
+    assert mac.sync()["error"] is None
+    assert web.skills()["greet"]["SKILL.md"] == _text("web now")
+    mac.sync()
+    _same(mac, web, greet="web now")
+
+
+def test_a_damaged_state_file_is_off(mac: Mac, web: Web) -> None:
+    """Without its state the sync does nothing. It never reads an empty state as a deletion."""
+    mac.write("greet", "hi")
+    mac.on()
+    (mac.state_dir / "skills-sync" / "state.json").write_text("{")
+    assert mac.sync() == {"on": False}
+    assert set(web.skills()) == {"greet"}
+
+
+def test_logs_and_state_hold_no_skill_text(mac: Mac, web: Web, caplog: pytest.LogCaptureFixture) -> None:
+    """The log names no skill and no text, also when a step fails."""
+    mac.write("private-name", "private words")
+    web.put("other-name", "x")
+    (mac.root / "linked-name").symlink_to(mac.config)
+    web.before = lambda method, _path: (
+        (_ for _ in ()).throw(RuntimeError("private words")) if method == "POST" else None
+    )
+    with caplog.at_level(logging.DEBUG, logger=skills_sync.logger.name):
+        mac.on()
+    assert "private" not in caplog.text
+    assert "-name" not in caplog.text
+    assert "private words" not in (mac.state_dir / "skills-sync" / "state.json").read_text()
+
+
+def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings read the state, turn the sync on and off, and restore a copy. Hosted answers 404."""
+    server = FastAPI()
+
+    @server.exception_handler(DomainError)
+    async def _domain_error(_request: Request, exc: DomainError) -> JSONResponse:
+        """Render a domain error.
+
+        Args:
+            _request: The request.
+            exc: The error.
+
+        Returns:
+            The error response.
+        """
+        return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
+
+    server.include_router(create_local_hosted_link_router(job_store=SimpleNamespace(engine=mac.engine)))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_USER, role="user", groups=()
+    )
+    client = TestClient(server)
+    mac.write("greet", "hi")
+    assert client.get("/local/skills-sync").json() == {"on": False}
+    assert [skill["name"] for skill in client.get("/local/skills-sync/preview").json()["send"]] == ["greet"]
+    assert client.put("/local/skills-sync", json={"on": True}).json()["on"] is True
+    assert set(web.skills()) == {"greet"}
+    web.delete("greet")
+    mac.sync()
+    [copy] = client.get("/local/skills-sync").json()["copies"]
+    assert client.post("/local/skills-sync/copies/nope/restore").status_code == 404
+    assert client.post(f"/local/skills-sync/copies/{copy['id']}/restore").status_code == 200
+    _same(mac, web, greet="hi")
+    assert client.put("/local/skills-sync", json={"on": False}).json() == {"on": False}
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.get("/local/skills-sync").status_code == 404
+
+
+def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed-out Mac cannot turn the sync on."""
+    engine: Engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    with pytest.raises(DomainError):
+        skills_sync.turn_on(engine, _USER, {})
+    assert skills_sync.status(engine, _USER) == {"on": False}
