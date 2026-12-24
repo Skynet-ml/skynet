@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "No hay ninguna aprobación pendiente para el call_id indicado.",
     "agent.cli.rollback_unavailable": "Este proveedor no admite revertir el historial de la conversación. Inicia un chat nuevo en su lugar.",
     "agent.cli.command_needs_code_mode": "Este chat empezó en modo de código, por eso el comando no se ejecutó. Activa el Modo de código y sal del modo «Automático», o envía primero un mensaje normal.",
+    "agent.cli.no_plan_mode": "Este modelo no tiene modo de planificación, así que el mensaje no se envió. Edita el mensaje para enviarlo sin ese modo o elige otro modelo.",
     "agent.cli.unknown_command": "{cli} no tiene un comando {command} que Skynet pueda ejecutar aquí, así que no se envió nada. Si es un comando de la terminal de {cli}, abre {cli} en una terminal y ejecútalo allí.",
     "agent.cli.account_paused": "La cuenta de {cli} «{name}» está en pausa. Elige otra cuenta en el menú de modelos o reanuda esta en Ajustes.",
     "agent.cli.account_removed": "Se eliminó la cuenta de {cli} de este chat. Elige otra cuenta en el menú de modelos.",

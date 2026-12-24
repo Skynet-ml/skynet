@@ -263,7 +263,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
-      hostCliTurnModel: (pick: string | null) => pick, webPicked: () => false, parseSourceKey: () => null,
+      hostCliTurnModel: (pick: string | null) => pick, onWebSide: () => false,
     });
     callback(0, "replacement");
     assert.equal(queue.getSnapshot().paused, true);
@@ -304,7 +304,7 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(message, turn, mode\) => \{([\s\S]*?)\}, readMode\);/.exec(source)![1]!;
+  const callbackBody = /queue\.setSend\(\(message, turn, mode, withoutPlan\) => \{([\s\S]*?)\}, readMode\);/.exec(source)![1]!;
   const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn, mode) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
 });

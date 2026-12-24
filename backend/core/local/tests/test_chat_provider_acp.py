@@ -266,10 +266,10 @@ for line in sys.stdin:
                 "requestedSchema": {"type": "object", "required": ["color"], "properties": {
                     "color": {"type": "string", "enum": ["red", "blue"]},
                     "count": {"type": "integer", "title": "Count"}}}}})
-        elif text == "steer-first":
+        elif "steer-first" in text:
             state["first"] = rpc_id
             chunk("agent_message_chunk", "started")
-        elif text == "steer-second":
+        elif "steer-second" in text:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
@@ -1548,6 +1548,65 @@ async def test_a_required_plan_mode_that_the_agent_does_not_offer_stops_the_turn
     assert offers_plan or "no plan mode" in str(end.error)
 
 
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+@pytest.mark.parametrize("offered", ["none", "unknown", "mode", "option"])
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [("/deploy now", "/deploy now"), ("/$style a.py", "$style a.py"), ("/tmp/a.py fix it", None), ("fix it", None)],
+)
+async def test_a_command_goes_to_a_planning_agent_only_in_an_enforced_plan_mode(
+    factory: AcpProviderFactory, offered: str, typed: str, sent: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """A command carries no plan instructions, so without a plan mode it never reaches the agent.
+
+    Args:
+        factory: The provider.
+        offered: How the agent offers its plan mode, if it does.
+        typed: The user's message.
+        sent: The command's text, or ``None`` for a message that carries the instructions.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    planner = {"unknown": [{"id": "special_planner"}], "mode": [{"id": "plan"}]}.get(offered, [])
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, *planner]}
+    values = [{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}]
+    option = {"id": "how", "category": "mode", "type": "select", "currentValue": "build", "options": values}
+    commands = [{"name": "deploy"}, {"name": "$style"}]
+    env = _fake_env(modes=modes, commands=commands, options=[option] * (offered == "option"))
+    provider = factory._session_class(str(agent))
+    try:
+        events = await asyncio.wait_for(_turn(provider, _config(tmp_path, env=env, interaction_mode="plan"), typed), 20)
+    finally:
+        await provider.close()
+    texts = [prompt["prompt"][0]["text"] for prompt in _requests(tmp_path, "session/prompt")]
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    if sent is None:
+        assert len(texts) == 1
+        assert acp._PLAN_INSTRUCTIONS in texts[0]
+        assert typed in texts[0]
+    elif offered in ("mode", "option"):
+        assert texts == [sent]
+    else:
+        assert texts == []
+        assert end.stop_reason == "error"
+        assert "no plan mode" in str(end.error)
+
+
+async def test_a_planning_agent_with_no_command_list_gets_no_command(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command that no list could check is still a command, so it needs an enforced plan mode too."""
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+    provider = kiro.PROVIDER._session_class(str(agent))
+    try:
+        events = await _turn(provider, _config(tmp_path, env=_fake_env(), interaction_mode="plan"), "/gone x")
+    finally:
+        await provider.close()
+    assert _requests(tmp_path, "session/prompt") == []
+    assert "no plan mode" in str(events[-1].error)
+
+
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
     """A plan turn sets the plan mode; a resumed default turn leaves plan mode and says so (T3).
 
@@ -1704,6 +1763,32 @@ async def test_antigravity_steers_with_a_second_prompt(version: str, steers: boo
         assert events == [TextDelta("started"), TextDelta("steered"), TurnCompleted("s1")]
     else:
         assert events[-1] == TurnCompleted("s1", "interrupted")
+
+
+@pytest.mark.parametrize("planning", [True, False])
+async def test_a_steer_into_a_planning_turn_carries_the_plan_instructions(
+    planning: bool, agent: Path, tmp_path: Path
+) -> None:
+    """A steer is a prompt of its own, so a ``$name`` skill in it must not go to the agent alone.
+
+    Args:
+        planning: Whether the turn runs in plan mode.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = antigravity.PROVIDER.create()
+    provider._binary = str(agent)
+    env = _fake_env(agent_info={"name": "agy", "version": "1.5.0"}, commands=[{"name": "$style"}])
+    config = _config(tmp_path, env=env, interaction_mode="plan" if planning else "default")
+    try:
+        async for event in provider.run_turn(config, "steer-first"):
+            if event == TextDelta("started"):
+                assert await provider.steer("$style steer-second") is True
+    finally:
+        await provider.close()
+    steered = _requests(tmp_path, "session/prompt")[1]["prompt"][0]["text"]
+    assert "$style steer-second" in steered
+    assert (acp._PLAN_INSTRUCTIONS in steered) is planning
 
 
 async def test_registry_flavor_failures_usage_and_subagents(agent: Path, tmp_path: Path) -> None:

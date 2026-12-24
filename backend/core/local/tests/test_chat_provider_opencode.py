@@ -215,7 +215,9 @@ _FAKE = textwrap.dedent(
                      "parts": [{"type": "text", "text": "Continue", "synthetic": True}]},
                     {"info": {"id": "msg_a3", "role": "assistant"}, "parts": []}])
             if url.path == "/command":
-                return self.answer([{"name": "review", "template": "Review $ARGUMENTS"}])
+                return self.answer([{"name": "review", "template": "Review $ARGUMENTS"},
+                                    {"name": "ship", "template": "Ship", "agent": "build"},
+                                    {"name": "think", "template": "Think", "agent": "plan"}])
             if match and match.group(2) == "/command":
                 threading.Thread(target=run).start()
                 return self.answer({"info": {"id": "msg_cmd"}, "parts": []})
@@ -481,6 +483,41 @@ async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.Monkey
     monkeypatch.setattr(opencode.OpenCodeSession, "_call", call)
     assert await opencode.OpenCodeSession("opencode")._fork("s", 1) == "fork"
     assert calls[-1] == ("POST", "/session/s/fork", {"messageID": "note"})
+
+
+@pytest.mark.parametrize(
+    ("typed", "mode", "runs"),
+    [
+        ("/ship it", "plan", False),
+        ("/ship it", "default", True),
+        ("/think it", "plan", True),
+        ("/review", "plan", True),
+    ],
+)
+async def test_a_command_with_its_own_agent_does_not_leave_plan_mode(
+    fake_opencode: Path, tmp_path: Path, typed: str, mode: str, runs: bool
+) -> None:
+    """OpenCode runs a command with the agent that its file names, whatever agent the request names.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        typed: The user's message.
+        mode: The turn's interaction mode.
+        runs: Whether the command may go out.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    config = _config(tmp_path, "text", interaction_mode=mode, command_note="Note")
+    try:
+        events = await _collect(session, config, typed)
+    finally:
+        await session.close()
+    posts = [e for e in _log(tmp_path) if e.get("method") == "POST" and str(e.get("path", "")).endswith("/command")]
+    assert len(posts) == int(runs)
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    assert (end.stop_reason == "end_turn") is runs
+    assert runs or "plan mode" in str(end.error)
 
 
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:

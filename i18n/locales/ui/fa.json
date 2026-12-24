@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "تأیید نشده",
   "agent.pending.too_long": "این پیام بیش از حد طولانی است ({count} از {max} نویسه). پیش از ارسال آن را کوتاه کنید.",
   "agent.pending.uncertain_description": "ممکن است این پیام قبلاً به عامل رسیده باشد.",
+  "agent.pending.no_plan_mode": "بدون حالت برنامه‌ریزی",
+  "agent.pending.no_plan_mode_description": "این مدل حالت برنامه‌ریزی ندارد. پیام را بفرستید تا بدون حالت برنامه‌ریزی اجرا شود، یا آن را ویرایش یا حذف کنید.",
   "agent.pending.steering": "عامل در گام بعدی آن را می‌خواند",
   "agent.pending.steer": "هدایت",
   "agent.pending.edit": "ویرایش پیام",

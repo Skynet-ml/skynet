@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "Nicht bestätigt",
   "agent.pending.too_long": "Diese Nachricht ist zu lang ({count} von {max} Zeichen). Kürze sie vor dem Senden.",
   "agent.pending.uncertain_description": "Diese Nachricht hat den Agenten möglicherweise bereits erreicht.",
+  "agent.pending.no_plan_mode": "Kein Planmodus",
+  "agent.pending.no_plan_mode_description": "Dieses Modell hat keinen Planmodus. Sende die Nachricht, um sie ohne Planmodus auszuführen, oder bearbeite oder lösche sie.",
   "agent.pending.steering": "Wird im nächsten Schritt des Agenten gelesen",
   "agent.pending.steer": "Steuern",
   "agent.pending.edit": "Nachricht bearbeiten",

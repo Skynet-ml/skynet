@@ -11,19 +11,20 @@ const stubs: Record<string, string> = {
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
     "export class ModelNotSentError extends Error {}" +
-    "export const localAgentModel = async (pick) => pick;" +
+    "export const localAgentModel = async (pick) => globalThis.cliModel ?? pick;" +
     "export const localModelRefusalMessage = () => null;" +
     "export const noteTurnRefusal = () => {};" +
     "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
-    "export const hostCliCapabilities = () => null;" +
+    "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
+    "export const isHostCliModelId = () => false;" +
     "export const hostCliTurnModel = (pick) => pick;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const readPref = () => false;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error":
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
@@ -593,6 +594,25 @@ function finishCall(chat: Awaited<ReturnType<typeof mountChat>>, i: number) {
     chat.calls[i]!.close();
   });
 }
+
+test("a hidden send during /compact keeps the plan mode that it was sent in", async () => {
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
+  const { agent, calls, compacts, act, unmount } = await mountChat();
+  try {
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("back", undefined, { hidden: true }));
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    assert.equal(calls[2]!.req.user_message, "back");
+    assert.equal(calls[2]!.req.interaction_mode, "plan");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
 
 test("an edit during /compact keeps the held hidden send and runs it after the edited turn", async () => {
   const chat = await mountChat();

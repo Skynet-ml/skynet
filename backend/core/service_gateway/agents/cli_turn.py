@@ -2432,8 +2432,8 @@ async def run_host_cli_turn(
         The CLI's reply.
 
     Raises:
-        ServiceError: When the CLI is missing, updates now, cannot take back the turns, fails, or
-            ends the turn with an error.
+        ServiceError: When the CLI is missing, updates now, has no plan mode for a planning turn, cannot
+            take back the turns, fails, or ends the turn with an error.
         TurnInterruptedError: When the user's Cancel on an approval ends the turn,
             the chat is deleted before the CLI starts, or a wake finds its kept CLI gone.
     """
@@ -2441,6 +2441,12 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
+    if turn_settings is not None and turn_settings.interaction_mode == "plan" and not can_plan(model):
+        # In its normal mode the CLI could change the files that the user only wanted a plan for.
+        raise ServiceError(
+            f"{factory.label} has no plan mode, so the message was not sent.",
+            code="agent.cli.no_plan_mode",
+        )
     async with contextlib.AsyncExitStack() as held:
         try:
             held.enter_context(cli_busy.turn(factory.provider_id))
@@ -3011,7 +3017,7 @@ async def _run_host_cli_turn(
                     resume_id=resume,
                     env=env,
                     options=_options(capabilities, turn),
-                    interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+                    interaction_mode=turn.interaction_mode,
                     code_mode=turn.code_mode,
                     leave_session=leaves and resume is not None,
                     plan_required=turn.plan_required,

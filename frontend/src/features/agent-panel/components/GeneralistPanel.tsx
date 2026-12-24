@@ -2981,6 +2981,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         models={mentionModels}
         streaming={activeBusy}
         midTurn={midTurn}
+        noPlanMode={cliCaps ? !cliCaps.has("plan_mode") : Boolean(cliModel) && !isHostCliModelId(cliModel)}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}
         suggest={{

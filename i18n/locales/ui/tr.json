@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "Doğrulanmadı",
   "agent.pending.too_long": "Bu mesaj çok uzun ({max} karakterden {count}). Göndermeden önce kısaltın.",
   "agent.pending.uncertain_description": "Bu mesaj aracıya zaten ulaşmış olabilir.",
+  "agent.pending.no_plan_mode": "Plan modu yok",
+  "agent.pending.no_plan_mode_description": "Bu modelde plan modu yok. Mesajı plan modu olmadan çalıştırmak için gönderin ya da düzenleyin veya silin.",
   "agent.pending.steering": "Aracı bunu bir sonraki adımında okuyacak",
   "agent.pending.steer": "Yönlendir",
   "agent.pending.edit": "Mesajı düzenle",

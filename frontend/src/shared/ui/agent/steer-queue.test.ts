@@ -862,12 +862,49 @@ test("a send now, a refused send and a move to another chat keep the mode", asyn
   assert.deepEqual(old.queue.drain().map((item) => item.mode), ["plan"]);
 });
 
+test("a message written in plan mode does not join a turn that can change files", async () => {
+  const { chat, sent, queue } = modeSetup();
+  const channel = fakeChannel();
+  queue.setBusy(true);
+  queue.openTurn(channel);
+  chat.mode = "plan";
+  queue.steer("plan it");
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  await flush();
+  const { queued, steering } = queue.getSnapshot();
+  assert.deepEqual([queued.map((item) => item.text), steering.length, channel.posted.length], [["plan it"], 0, 0]);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, [["plan it", "plan"]]);
+});
+
+test("only the item that the user sent from the marked tray goes without plan mode", async () => {
+  for (const act of ["promote", "interrupt"] as const) {
+    const calls: [string, boolean | undefined][] = [];
+    const queue = new SteerQueue();
+    queue.setSend((text, _extra, _mode, withoutPlan) => {
+      calls.push([text as string, withoutPlan]);
+      return Boolean(withoutPlan);
+    }, () => "plan");
+    queue.setBusy(true);
+    queue.enqueue("one");
+    queue.enqueue("two");
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one", "two"]);
+    queue[act](queue.getSnapshot().queued[1]!.id, true);
+    await flush();
+    assert.deepEqual(calls, [["one", false], ["two", true]]);
+    assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one"]);
+  }
+});
+
 test("a steer that the turn did not read goes later in the mode it was written in", async () => {
   const { chat, sent, queue } = modeSetup();
   const channel = fakeChannel();
   chat.mode = "plan";
   queue.setBusy(true);
-  queue.openTurn(channel);
+  queue.openTurn({ ...channel, plans: true });
   queue.steer("plan it");
   assert.equal(queue.getSnapshot().steering[0]?.mode, "plan");
   await flush();

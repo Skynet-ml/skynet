@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "Non confermato",
   "agent.pending.too_long": "Questo messaggio è troppo lungo ({count} di {max} caratteri). Accorcialo prima di inviarlo.",
   "agent.pending.uncertain_description": "Questo messaggio potrebbe aver già raggiunto l'agente.",
+  "agent.pending.no_plan_mode": "Nessuna modalità piano",
+  "agent.pending.no_plan_mode_description": "Questo modello non ha una modalità piano. Invia il messaggio per eseguirlo senza modalità piano, oppure modificalo o eliminalo.",
   "agent.pending.steering": "Verrà letto al prossimo passo dell'agente",
   "agent.pending.steer": "Indirizza",
   "agent.pending.edit": "Modifica messaggio",

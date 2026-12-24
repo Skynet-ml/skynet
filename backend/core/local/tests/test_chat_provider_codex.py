@@ -1567,6 +1567,29 @@ async def test_review_runs_codex_own_review(
     assert permissions.items() <= _sent(tmp_path, "thread/start").items()
 
 
+@pytest.mark.parametrize("resume_id", [None, "thr_1"])
+async def test_a_review_in_plan_mode_cannot_change_files(
+    tmp_path: Path, fake_codex: Path, resume_id: str | None
+) -> None:
+    """``review/start`` takes no plan mode, so the thread of a planning chat loads read-only, also in full access.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread that the turn continues, if any.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan", resume_id=resume_id)
+    try:
+        await _run(session, config, prompt="/review fix it")
+    finally:
+        await session.close()
+    loaded = _sent(tmp_path, "thread/resume" if resume_id else "thread/start")
+    assert codex.load_permissions(ChatMode.SUPERVISED).items() <= loaded.items()
+    # Full access answers Codex's own questions, so a command that asks to leave the sandbox must reach the user.
+    assert session._mode is ChatMode.SUPERVISED
+
+
 async def test_init_sends_the_task_of_the_terminal_command(tmp_path: Path, fake_codex: Path) -> None:
     """``/init`` has no request in the protocol, so its task goes as a prompt with the user's words.
 

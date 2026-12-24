@@ -167,6 +167,8 @@ interface ComposerProps {
    *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers, unless Settings swaps them.
    *  Without it the composer locks while streaming. */
   midTurn?: MidTurnQueue;
+  /** The chat's model has no plan mode, so the tray marks the plan messages that wait. */
+  noPlanMode?: boolean;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
   acceptsMidTurn?: (message: Message) => boolean;
@@ -435,6 +437,7 @@ export function Composer({
   layout = "stacked",
   className,
   midTurn,
+  noPlanMode,
   acceptsMidTurn,
   claimsFile,
   onAttachFile,
@@ -1306,14 +1309,15 @@ export function Composer({
             Boolean(streaming && onStop) || midTurn.canSteer || (midTurn.paused && !streaming)
           }
           paused={midTurn.paused}
+          noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
           onPromote={(id) => {
             // Steer interrupts: stop the answer, then send this message as the next turn.
             if (streaming && onStop) {
-              midTurn.interrupt(id);
+              midTurn.interrupt(id, noPlanMode);
               onStop();
-            } else midTurn.promote(id);
+            } else midTurn.promote(id, noPlanMode);
           }}
           onEdit={(id) => void editPending(id)}
           onRemove={midTurn.remove}

@@ -166,6 +166,8 @@
   "agent.pending.uncertain": "לא אומת",
   "agent.pending.too_long": "ההודעה ארוכה מדי ({count} מתוך {max} תווים). קצרו אותה לפני השליחה.",
   "agent.pending.uncertain_description": "ייתכן שההודעה כבר הגיעה לסוכן.",
+  "agent.pending.no_plan_mode": "אין מצב תכנון",
+  "agent.pending.no_plan_mode_description": "למודל הזה אין מצב תכנון. אפשר לשלוח את ההודעה כדי להריץ אותה בלי מצב תכנון, לערוך אותה או למחוק אותה.",
   "agent.pending.steering": "הסוכן יקרא את זה בשלב הבא שלו",
   "agent.pending.steer": "הכוונה",
   "agent.pending.edit": "עריכת ההודעה",

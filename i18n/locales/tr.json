@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Verilen call_id için bekleyen bir onay yok.",
     "agent.cli.rollback_unavailable": "Bu sağlayıcı konuşma geçmişini geri almayı desteklemiyor. Bunun yerine yeni bir sohbet başlatın.",
     "agent.cli.command_needs_code_mode": "Bu sohbet kod modunda başladı, bu yüzden komut çalışmadı. Kod modunu açıp “Otomatik” modundan çıkın veya önce normal bir mesaj gönderin.",
+    "agent.cli.no_plan_mode": "Bu modelde plan modu yok, bu yüzden mesaj gönderilmedi. Mesajı plan modu olmadan göndermek için düzenleyin veya başka bir model seçin.",
     "agent.cli.unknown_command": "{cli} içinde Skynet'in burada çalıştırabileceği bir {command} komutu yok, bu yüzden hiçbir şey gönderilmedi. Bu bir {cli} terminal komutuysa {cli} uygulamasını terminalde açıp orada çalıştırın.",
     "agent.cli.account_paused": "{cli} hesabı “{name}” duraklatıldı. Model menüsünden başka bir hesap seçin veya bu hesabı Ayarlar'dan devam ettirin.",
     "agent.cli.account_removed": "Bu sohbetin {cli} hesabı kaldırıldı. Model menüsünden başka bir hesap seçin.",

@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "Не підтверджено",
   "agent.pending.too_long": "Повідомлення задовге ({count} із {max} символів). Скоротіть його перед надсиланням.",
   "agent.pending.uncertain_description": "Можливо, це повідомлення вже дійшло до агента.",
+  "agent.pending.no_plan_mode": "Немає режиму планування",
+  "agent.pending.no_plan_mode_description": "Ця модель не має режиму планування. Надішліть повідомлення, щоб виконати його без режиму планування, або змініть чи видаліть його.",
   "agent.pending.steering": "Агент прочитає це на наступному кроці",
   "agent.pending.steer": "Спрямувати",
   "agent.pending.edit": "Редагувати повідомлення",

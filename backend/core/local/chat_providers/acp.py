@@ -2064,12 +2064,15 @@ class AcpChatProvider:
                 await self._set_option_value(str(option.get("id")), effort)
                 return
 
-    async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> None:
+    async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> bool:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
         Args:
             interaction_mode: The turn's interaction mode.
             required: Whether a plan turn needs a plan mode that the agent enforces.
+
+        Returns:
+            Whether the agent enforces a plan mode now.
 
         Raises:
             AcpError: When a required plan mode is not there.
@@ -2093,7 +2096,7 @@ class AcpChatProvider:
                     enforced = True
             if required and not enforced:
                 raise AcpError("this agent has no plan mode, so it could change files")
-            return
+            return enforced
         # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
         # that is still in plan mode goes to its first mode that is not a plan mode.
         if not self.sets_policy_mode and current is not None and is_plan_mode_id(str(current)):
@@ -2109,6 +2112,7 @@ class AcpChatProvider:
             build = next((value for value in values if not is_plan_mode_id(value)), None)
             if build is not None:
                 await self._set_option_value(str(option.get("id")), build)
+        return False
 
     def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode, resumed: bool) -> str:
         """Add the interaction-mode instructions to the prompt (T3 ``t3AcpPromptWithInstructions``).
@@ -2123,7 +2127,7 @@ class AcpChatProvider:
         """
         # T3 sends the block on the first prompt of each process. Each turn here is a new process, but only a resumed
         # session can still hold an earlier plan instruction, so a new session's default turn sends the text as it is.
-        if prompt.startswith("/") or (interaction_mode != "plan" and not resumed):
+        if interaction_mode != "plan" and (prompt.startswith("/") or not resumed):
             return prompt
         block = _PLAN_INSTRUCTIONS if interaction_mode == "plan" else _DEFAULT_INSTRUCTIONS
         return f"<skynet_instructions>\n{block}\n</skynet_instructions>\n\n<user_request>\n{prompt}\n</user_request>"
@@ -2142,12 +2146,17 @@ class AcpChatProvider:
             await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd
             await self.apply_mode(config.mode)
-            await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
+            planning = config.interaction_mode == "plan"
+            enforced = await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
             prompt, known = await self._commands.resolve(prompt, _COMMANDS_SECONDS)
             # A listed `$name` skill is a command too, so it also goes out with no text around it.
-            typed = known == "command" or prompt.startswith("/")
+            typed = known == "command" or (prompt.startswith("/") and not (planning and known == "text"))
+            if planning and typed and not enforced and known != "unknown":
+                raise AcpError(
+                    "this agent has no plan mode, so a command could change files. Turn plan mode off to run it"
+                )
             text = prompt if typed else self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
             # A replay puts the earlier messages in front of the command, so there the note is plain text.
             if config.command_note and not typed:
@@ -2174,7 +2183,7 @@ class AcpChatProvider:
         # Only a new session takes the instructions, and only from an agent that has a field for them.
         if config.command_note and typed and (config.resume_id or not self.session_meta(config)):
             yield COMMAND_NOTE_REFUSED
-        self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
+        self._plan_turn, self._proposed, self._turn_text = planning, False, []
         self._prompting = True
         self._turn_ended = False
         self._turn_tools = []
@@ -2377,6 +2386,9 @@ class AcpChatProvider:
         if not self._prompting or self._interrupting or self._turn_ended:
             return False
         self._prompt_seq += 1
+        if self._plan_turn:
+            # A `$name` skill in the message is a prompt of its own, so it needs the plan instructions too.
+            text = self._wrap_prompt(text, "plan", True)
         blocks = [{"type": "text", "text": text}]
         self._prompt_tasks.append(asyncio.create_task(self._prompt(blocks, self._prompt_seq)))
         return True

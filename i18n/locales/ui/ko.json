@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "확인되지 않음",
   "agent.pending.too_long": "메시지가 너무 깁니다({max}자 중 {count}자). 보내기 전에 줄여 주세요.",
   "agent.pending.uncertain_description": "이 메시지가 이미 에이전트에 도착했을 수 있습니다.",
+  "agent.pending.no_plan_mode": "계획 모드 없음",
+  "agent.pending.no_plan_mode_description": "이 모델에는 계획 모드가 없습니다. 계획 모드 없이 실행하려면 메시지를 보내거나, 편집하거나 삭제하세요.",
   "agent.pending.steering": "에이전트가 다음 단계에서 읽습니다",
   "agent.pending.steer": "방향 지시",
   "agent.pending.edit": "메시지 편집",

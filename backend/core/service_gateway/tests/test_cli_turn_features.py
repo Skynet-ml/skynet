@@ -476,6 +476,22 @@ async def test_a_plan_mode_turn_returns_the_plan(monkeypatch: pytest.MonkeyPatch
     assert factory.sessions[0].configs[0].interaction_mode == "plan"
 
 
+async def test_a_plan_turn_never_starts_a_cli_with_no_plan_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI with no plan mode could change files, so the turn ends before the CLI starts.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id=None)), frozenset({"rollback"}))
+    with pytest.raises(ServiceError) as refused:
+        await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(interaction_mode="plan"))
+    assert refused.value.code == "agent.cli.no_plan_mode"
+    assert factory.sessions == []
+
+
 async def test_text_deltas_wait_together_for_one_flush(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Deltas that come within the flush window go out as one patch; a later delta gets its own.
 
@@ -1555,6 +1571,9 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
 ) -> None:
     """Effort, fast mode, plan mode and rollback reach the config only for a provider that declares them.
 
+    A provider without plan mode refuses a plan turn; test_a_plan_turn_never_starts_a_cli_with_no_plan_mode
+    covers it.
+
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
@@ -1567,7 +1586,11 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
     key = json.loads((tmp_path / "cli-session.json").read_text())["session"]
     # A provider without any rollback refuses a rollback; test_a_cli_that_cannot_roll_back covers it.
     settings = cli_turn.CliTurnSettings(
-        effort="high", fast_mode=True, interaction_mode="plan", rewind=capable, keep=(key, 1)
+        effort="high",
+        fast_mode=True,
+        interaction_mode="plan" if capable else "default",
+        rewind=capable,
+        keep=(key, 1),
     )
     await _turn(tmp_path, [], settings=settings)
     first, resumed = factory.sessions[0].configs[0], factory.sessions[3].configs[0]

@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "غير مؤكد",
   "agent.pending.too_long": "هذه الرسالة طويلة جدًا ({count} من {max} حرفًا). اختصرها قبل الإرسال.",
   "agent.pending.uncertain_description": "قد تكون هذه الرسالة قد وصلت إلى الوكيل بالفعل.",
+  "agent.pending.no_plan_mode": "لا يوجد وضع تخطيط",
+  "agent.pending.no_plan_mode_description": "لا يدعم هذا النموذج وضع التخطيط. أرسل الرسالة لتشغيلها من دون وضع التخطيط، أو عدّلها أو احذفها.",
   "agent.pending.steering": "سيقرأها الوكيل في خطوته التالية",
   "agent.pending.steer": "توجيه",
   "agent.pending.edit": "تعديل الرسالة",

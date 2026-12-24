@@ -1692,6 +1692,8 @@
   "agent.pending.uncertain": "पुष्टि नहीं हुई",
   "agent.pending.too_long": "यह संदेश बहुत लंबा है ({max} में से {count} अक्षर)। भेजने से पहले इसे छोटा करें।",
   "agent.pending.uncertain_description": "यह संदेश शायद एजेंट तक पहले ही पहुँच गया हो।",
+  "agent.pending.no_plan_mode": "प्लान मोड नहीं है",
+  "agent.pending.no_plan_mode_description": "इस मॉडल में प्लान मोड नहीं है। संदेश को प्लान मोड के बिना चलाने के लिए भेजें, या उसे संपादित करें या हटाएँ।",
   "agent.pending.steering": "एजेंट इसे अपने अगले चरण में पढ़ेगा",
   "agent.pending.steer": "दिशा दें",
   "agent.pending.edit": "संदेश संपादित करें",

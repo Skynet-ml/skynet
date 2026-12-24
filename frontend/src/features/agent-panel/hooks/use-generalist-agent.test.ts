@@ -21,6 +21,7 @@ const stubs: Record<string, string> = {
     "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
+    "export const isHostCliModelId = (model) => !!model?.includes('/');" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
@@ -28,15 +29,16 @@ const stubs: Record<string, string> = {
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
-    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out' };",
+    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out'," +
+    " AGENT_CLI_NO_PLAN_MODE: 'agent.cli.no_plan_mode' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error":
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
-    "export const webPicked = () => false;" +
-    "export const postAgentSteer = async () => null;" +
+    "export const webPicked = () => globalThis.onWeb === true;" +
+    "export const postAgentSteer = async (...args) => { (globalThis.steers ??= []).push(args); return null; };" +
     "export const withdrawAgentSteers = async () => null;",
   "../lib/stream":
     "export const streamGeneralistAgent = (req, handlers) => new Promise((resolve) =>" +
@@ -2051,6 +2053,178 @@ test("messages that a scheduled run refused keep the mode they were written in",
     await act(() => agent().retry());
     assert.equal((await turn(4)).mode, "plan");
   }));
+
+test("a refused plan message stays a plan when the user edits it, or edits an older message", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    Object.assign(globalThis, { cliCaps: new Set(["plan_mode", "rollback"]) });
+    await act(() => agent().send("older"));
+    await (await turn(1)).end();
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await act(() => agent().setInteractionMode("default"));
+    await (await turn(2)).fail("agent.schedule.running");
+    await act(() => agent().editAndResend(agent().messages.length - 1, "plan it well"));
+    const edited = await turn(3);
+    assert.equal(edited.mode, "plan");
+    await edited.fail("agent.schedule.running");
+    await act(() => agent().editAndResend(0, "older, edited"));
+    const older = await turn(4);
+    assert.equal(older.mode, undefined);
+    await older.end();
+    const refused = await turn(5);
+    assert.equal(refused.mode, "plan");
+  }));
+
+for (const mode of ["default", "plan"] as const) {
+  test(`a plan message written during a ${mode} turn ${mode === "plan" ? "joins it" : "waits for its own turn"}`, () =>
+    withPlanMode(async ({ agent, act, turn }) => {
+      const steers: unknown[] = [];
+      Object.assign(globalThis, { steers });
+      await act(() => agent().setInteractionMode(mode));
+      await act(() => agent().send("first"));
+      await turn(1);
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().midTurn.steer("plan it"));
+      await settle();
+      assert.equal(steers.length, mode === "plan" ? 1 : 0);
+      if (mode === "default") assert.deepEqual(agent().midTurn.queued.map((item) => item.mode), ["plan"]);
+    }));
+}
+
+test("a chat of the web account has no plan mode, whatever CLI the composer last knew", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().setInteractionMode("plan"));
+    Object.assign(globalThis, { onWeb: true, cliModel: null });
+    try {
+      await act(() => agent().send("change it"));
+      assert.equal((await turn(1)).mode, undefined);
+    } finally {
+      Object.assign(globalThis, { onWeb: undefined });
+    }
+  }));
+
+/** The chat's model from now on is a CLI whose features do not include plan mode. */
+const loseThePlanMode = () => Object.assign(globalThis, { cliCaps: new Set(["fork", "rollback"]) });
+
+/** Gives a request that must not go out the time to go out. */
+const settle = () => React.act(async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+});
+
+test("a queued plan message waits when the model has no plan mode, and the user can send any item", () =>
+  withPlanMode(async ({ agent, act, turn, calls }) => {
+    const queued = () => agent().midTurn.queued.map((item) => item.text);
+    await act(() => agent().send("first"));
+    const first = await turn(1);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().midTurn.queue("plan it"));
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => agent().midTurn.queue("change it"));
+    loseThePlanMode();
+    await first.end();
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(queued(), ["plan it", "change it"]);
+    assert.equal(agent().midTurn.paused, true);
+    // The tray did not show the notice yet, so this click is no choice to go without plan mode.
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id));
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(queued(), ["plan it", "change it"]);
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[1]!.id, true));
+    const change = await turn(2);
+    assert.equal(calls[1]!.req.user_message, "change it");
+    await change.end();
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(queued(), ["plan it"]);
+    await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id, true));
+    assert.equal((await turn(3)).mode, undefined);
+  }));
+
+for (const automatic of [false, true]) {
+  test(`${automatic ? "an automatic" : "a"} retry sends no plan message to a model with no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      const errors: string[] = [];
+      Object.assign(globalThis, { toastErrors: errors });
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("plan it"));
+      await (await turn(1)).fail("agent.failed");
+      loseThePlanMode();
+      await act(() => agent().retry(automatic));
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.deepEqual(errors, ["agent.cli.no_plan_mode"]);
+      assert.equal(agent().messages[0]?.content, "plan it");
+      // An edit is the user's choice to send it to this model.
+      await act(() => agent().editAndResend(0, "do it"));
+      assert.equal((await turn(2)).mode, undefined);
+    }));
+}
+
+for (const next of ["retry", "send"] as const) {
+  test(`a refused plan message waits in the queue on a ${next} when the model has no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("plan it"));
+      await (await turn(1)).fail("agent.schedule.running");
+      loseThePlanMode();
+      await act(() => (next === "retry" ? agent().retry() : agent().send("change it")));
+      await settle();
+      assert.equal(calls.length, 1);
+      const { queued } = agent().midTurn;
+      assert.deepEqual(
+        queued.map((item) => [item.text, item.mode === "plan"]),
+        [["plan it", true], ...(next === "send" ? [["change it", false]] : [])],
+      );
+      assert.equal(agent().messages.length, 0);
+      assert.equal(agent().error, null);
+      await act(() => agent().midTurn.promote(queued.at(-1)!.id, true));
+      assert.equal((await turn(2)).mode, undefined);
+    }));
+}
+
+test("a plan message goes out while the features of the CLI load, and the server's refusal ends plan mode", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    await act(() => agent().send("first"));
+    const first = await turn(1);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().midTurn.queue("plan it"));
+    Object.assign(globalThis, { cliCaps: null, cliModel: "muse/spark", cliTurnModel: "muse/spark" });
+    try {
+      await first.end();
+      const plan = await turn(2);
+      assert.equal(plan.mode, "plan");
+      await plan.fail("agent.cli.no_plan_mode");
+      assert.equal(agent().error, "agent.cli.no_plan_mode");
+      assert.equal(agent().interactionMode, "default");
+    } finally {
+      Object.assign(globalThis, { cliTurnModel: undefined });
+    }
+  }));
+
+for (const answer of ["muse/spark", "managed", null]) {
+  test(`a plan message is not sent when its turn's model turns out to be ${answer}`, () =>
+    withPlanMode(async ({ agent, act, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      Object.assign(globalThis, {
+        cliCaps: null,
+        modelAnswer: async () => {
+          if (answer?.includes("/")) loseThePlanMode();
+          return answer;
+        },
+      });
+      try {
+        await act(() => agent().send("plan it"));
+        await settle();
+        assert.equal(calls.length, 0);
+        assert.equal(agent().error, "agent.cli.no_plan_mode");
+        assert.equal(agent().messages[0]?.content, "plan it");
+      } finally {
+        Object.assign(globalThis, { modelAnswer: undefined });
+      }
+    }));
+}
 
 test("a plan message taken back from the queue turns plan mode on again", () =>
   withPlanMode(async ({ agent, act, turn }) => {

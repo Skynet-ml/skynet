@@ -1903,6 +1903,9 @@ class CodexChatSession:
         """
         typed = split_command(prompt.strip())
         command = typed[0].lower() if typed else ""
+        if command == "review" and config.interaction_mode == "plan":
+            # `review/start` takes no plan mode, so the review of a planning chat runs read-only and asks for more.
+            config = replace(config, mode=ChatMode.SUPERVISED)
         try:
             await self._ensure_thread(config, command == "review")
             if self._interrupting:

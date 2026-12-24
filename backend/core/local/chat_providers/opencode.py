@@ -431,6 +431,8 @@ class OpenCodeSession:
         self._busy = False
         self._compacting = False
         self._interrupted = False
+        # The agent that a command's own file names, by command.
+        self._command_agents: dict[str, str] = {}
         # Set when the server is OpenCode 2; OpenCode 1 has other routes.
         self._v2: OpenCodeV2 | None = None
 
@@ -710,6 +712,12 @@ class OpenCodeSession:
             rows = await self._command_rows() if typed else ()
             text, known = resolve_command(clean(rows), prompt.strip())
             command = split_command(text) if known == "command" else None
+            agent = self._command_agents.get(command[0]) if command else None
+            if agent and agent != "plan" and config.interaction_mode == "plan":
+                # OpenCode takes the agent of the command's file before the agent of the request.
+                raise OpenCodeError(
+                    "this command leaves plan mode, so it could change files. Turn plan mode off to run it"
+                )
             # A command file of the user can have the same name, and then OpenCode runs the file.
             own = {row["name"] for row in rows[:-1]}
             self._compacting = command is not None and command[0] == _COMPACT and _COMPACT not in own
@@ -794,6 +802,7 @@ class OpenCodeSession:
         read = self._v2.commands() if self._v2 else self._call("GET", "/command")
         listed = await asyncio.wait_for(read, _ABORT_TIMEOUT_SECONDS)
         rows = [entry for entry in listed or [] if isinstance(entry, dict)]
+        self._command_agents = {str(entry.get("name")): str(entry["agent"]) for entry in rows if entry.get("agent")}
         return (
             *(
                 {
