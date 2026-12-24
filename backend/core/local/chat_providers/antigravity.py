@@ -12,9 +12,9 @@ Allow Always security warning).
 
 agy runs with a private ``--gemini-dir`` profile so that the chat does not
 change the user's own agy settings; the profile links the user's skills,
-rules and instructions from ``~/.gemini``. Unlike T3, the process does not
-get ``SSH_CONNECTION``: T3 sets it to force file token storage, while here
-the unmodified CLI keeps using the user's own keyring sign-in.
+rules and instructions from ``~/.gemini``. The profile also holds the chat's
+own sign-in: ``AGY_ACP_FORCE_FILE_STORAGE`` makes agy keep it in a file there,
+not in the user's keyring. T3 sets ``SSH_CONNECTION`` for that; Skynet does not.
 """
 
 from __future__ import annotations
