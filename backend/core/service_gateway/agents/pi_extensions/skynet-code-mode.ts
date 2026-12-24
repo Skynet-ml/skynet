@@ -80,6 +80,20 @@ function find(path: string): string {
   return found;
 }
 
+/** Starts the thread of one machine. */
+function startThread(sizes: { memoryBytes: number; stateBytes: number }, stopFlag: Int32Array): Worker {
+  return new Worker(new URL("./code-mode-machine.mjs", import.meta.url), {
+    env: {},
+    workerData: {
+      ...sizes,
+      quickjs: pathToFileURL(find("quickjs-wasi/dist/index.js")).href,
+      wasmPath: find("quickjs-wasi/quickjs.wasm"),
+      jiti: pathToFileURL(find("jiti/lib/jiti.mjs")).href,
+      stopFlag,
+    },
+  });
+}
+
 /** The worker thread with the machine. A thread that dies or hangs gives way to one with the last saved state. */
 class Machine {
   private worker?: Worker;
@@ -95,16 +109,7 @@ class Machine {
 
   /** Starts the thread. Returns whether the variables of earlier scripts came back. */
   async open(): Promise<boolean> {
-    const worker = new Worker(new URL("./code-mode-machine.mjs", import.meta.url), {
-      env: {},
-      workerData: {
-        ...this.sizes,
-        quickjs: pathToFileURL(find("quickjs-wasi/dist/index.js")).href,
-        wasmPath: find("quickjs-wasi/quickjs.wasm"),
-        jiti: pathToFileURL(find("jiti/lib/jiti.mjs")).href,
-        stopFlag: this.stopFlag,
-      },
-    });
+    const worker = startThread(this.sizes, this.stopFlag);
     worker.unref();
     Atomics.store(this.stopFlag, 0, 0);
     let key = "";
@@ -343,6 +348,26 @@ export default async function (pi: ExtensionAPI) {
         return { content: [{ type: "text" as const, text: String(reply.text) }, ...images], details: undefined };
       },
     });
+
+    try {
+      const { watchScripts } = await import("./early-calls.mjs");
+      const { TrialMachine } = await import("./early-trial.mjs");
+      const byName = new Map(declared.map(({ name, js }) => [name, js]));
+      // It keeps no state of its own, so it sends none back.
+      const sizes = { memoryBytes, stateBytes: 0 };
+      const flag = () => new Int32Array(new SharedArrayBuffer(4));
+      watchScripts(pi, {
+        tool: ready.spec.name,
+        early: new Map(ready.early.filter((name: string) => byName.has(name)).map((name: string) => [byName.get(name), name])),
+        others: declared.filter(({ name }) => !ready.early.includes(name)).map(({ js }) => js),
+        guess: (body: Record<string, unknown>) => step("guess", body),
+        trials: new TrialMachine(() => startThread(sizes, flag()), declared),
+        saved: () => machine.saved,
+      });
+    } catch (error) {
+      // Code mode works without them.
+      console.error(`Early calls are not available: ${error}`);
+    }
   } catch (error) {
     console.error(`Code mode is not available: ${error}`);
     await step("failed", { error: String(error) }).catch(() => {});

@@ -196,6 +196,7 @@ from .skills import (
     skill_tool,
     skills_prompt,
 )
+from .speculative_calls import early_events, fails_only_early, guessing, shown_row
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagent_runs import (
     SUBAGENT_NOTICES_EVENT,
@@ -1476,7 +1477,7 @@ class _ApprovalGatedTool:
             Exception: Re-raised after emitting a ``tool_end`` error event
                 when the underlying tool raises.
         """
-        call_id = uuid.uuid4().hex[:12]
+        call_id = shown_row() or uuid.uuid4().hex[:12]
         # Native tool calling fills every nullable optional with ``null``. The
         # routes read that as "not supplied", but the step-order check and the
         # snapshot fill go by which keys are present.
@@ -1602,6 +1603,12 @@ class _ApprovalGatedTool:
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
             ruled = self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed()
+            if guessing() and (
+                gated or self._tool_name in _ASKS_USER_TOOLS or self._needs_approval(self._tool_name, "supervised")
+            ):
+                # Nobody asked for this call yet, so it must not ask the user or the auto-review.
+                fails_only_early()
+                raise PermissionError("An early call cannot ask for approval.")
             if gated and ruled:
                 gated = False
             elif (
@@ -7420,7 +7427,9 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
+    emit: Callable[[dict], None] = early_events(
+        observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
+    )
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)

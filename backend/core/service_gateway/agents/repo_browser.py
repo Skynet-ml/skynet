@@ -50,6 +50,7 @@ from ...local.folder_tree import (
     open_no_follow,
 )
 from ...models.blackbox import LOCAL_REPO_PROVIDER, REPO_COMMIT_PATTERN
+from .speculative_calls import check_on_use, guessing
 
 logger = logging.getLogger(__name__)
 
@@ -801,6 +802,42 @@ class LocalFolderBrowser(RepoBrowser):
             The text and whether it was cut at ``limit``.
         """
         return read_folder_text(self.root, path, limit, self._files)
+
+    def _file_state(self, path: str) -> tuple[int, ...] | None:
+        """Take what changes on disk when a file changes.
+
+        Args:
+            path: File path from the folder root.
+
+        Returns:
+            The state, or ``None`` when the read itself could not open the file.
+        """
+        try:
+            # Opened as the read opens it: a parent folder that became a link must not give the old file's state.
+            with open_no_follow(self.root, path) as handle:
+                stat = os.fstat(handle.fileno())
+        except (OSError, ValueError):
+            return None
+        # A tool can put the size and the modified time back, but not the inode's change time.
+        return (stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    def read_repo_file(self, path: str, start_line: int = 1, limit: int | None = None) -> RepoRead:
+        """Read one part of one file; an early read counts only while the file on disk stays the same.
+
+        Args:
+            path: File path from the folder root, exactly as the tree shows it.
+            start_line: The first line of the part, counted from 1.
+            limit: The most lines of the part.
+
+        Returns:
+            See :meth:`RepoBrowser.read_repo_file`.
+        """
+        if guessing():
+            clean = path.strip().strip("/")
+            before = self._file_state(clean)
+            # The user, another chat or a command that still runs can change the file with no sign in this turn.
+            check_on_use(lambda: before is not None and self._file_state(clean) == before)
+        return super().read_repo_file(path, start_line, limit)
 
     def _header(self) -> str:
         """Name the folder on the summary's first line.

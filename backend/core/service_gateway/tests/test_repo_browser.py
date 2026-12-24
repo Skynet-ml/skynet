@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +31,9 @@ from ..agents.repo_browser import (
     checkout_tarball,
     fetch_repo_tarball,
     read_folder_text,
+    script_reads,
 )
+from ..agents.speculative_calls import EarlyCalls
 
 
 def _browser(paths: list[str]) -> RepoBrowser:
@@ -386,6 +390,155 @@ def test_a_local_folder_file_is_read_in_parts(tmp_path: Path) -> None:
         " 400 line 400\n... (file cut here; lines 1-400 came back; call read_repo_file with start_line=401 for the next part)"
     )
     assert browser.read_repo_file("big.py", start_line=401) == "\n".join(f" {n} line {n}" for n in range(401, 451))
+
+
+async def _early_local_read(
+    root: Path, change: Callable[[], None], path: str = "a.txt"
+) -> tuple[Any, LocalFolderBrowser, EarlyCalls]:
+    """Read a file early, change the folder with no sign in the turn, then make the real call.
+
+    Args:
+        root: The folder.
+        change: Changes the folder between the early read and its use.
+        path: The file; it holds ``old``.
+
+    Returns:
+        What the script reads, the folder browser and the turn's early calls.
+    """
+    browser = LocalFolderBrowser(root)
+
+    async def run(_name: str, args: dict[str, Any]) -> Any:
+        """Read a file as the tool does.
+
+        Args:
+            _name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The tool's value.
+        """
+        return browser.read_repo_file(**args)
+
+    args = {"path": path}
+    calls = EarlyCalls(run, ["read_repo_file"])
+    token = script_reads.set(True)
+    try:
+        guess = calls.guess("read_repo_file", args)
+        assert guess is not None
+        assert await calls.value(guess) == "   1 old"
+        change()
+        return await calls.run("read_repo_file", args, lambda: run("", args)), browser, calls
+    finally:
+        script_reads.reset(token)
+
+
+def _late_writer(release: Path, target: Path) -> subprocess.Popen[bytes]:
+    """Start a command that writes a file only after its call returned.
+
+    Args:
+        release: The command waits until this file is there.
+        target: The file that it writes.
+
+    Returns:
+        The command.
+    """
+    script = 'while [ ! -e "$1" ]; do sleep 0.02; done; printf "new text\\n" > "$2"'
+    return subprocess.Popen(["/bin/sh", "-c", script, "sh", str(release), str(target)])
+
+
+@pytest.mark.usefixtures("local_mode")
+async def test_an_early_read_is_not_used_after_a_command_that_outlives_its_call_writes(tmp_path: Path) -> None:
+    """A command writes the file after its call returned; the script reads the new text.
+
+    Args:
+        tmp_path: The folder.
+    """
+    root = _folder(tmp_path, {"a.txt": "old\n"})
+    release = tmp_path.with_name(f"{tmp_path.name}-go")
+    command = _late_writer(release, root / "a.txt")
+
+    def finish() -> None:
+        """Let the command write, and wait for its end."""
+        release.touch()
+        assert command.wait(timeout=30) == 0
+
+    try:
+        value, browser, calls = await _early_local_read(root, finish)
+    finally:
+        command.kill()
+        command.wait()
+    assert value == "   1 new text"
+    assert (browser._reads, browser.files_read) == (0, ["a.txt"])
+    assert (calls.hits, calls.wasted) == (0, 1)
+
+
+def _edit_and_put_the_time_back(path: Path) -> None:
+    """Write a text of the same size and restore the modified time, as some tools do.
+
+    Args:
+        path: The file.
+    """
+    before = path.stat()
+    path.write_text("new\n", encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def _replace_by_rename(path: Path) -> None:
+    """Replace the file as an editor does on save.
+
+    Args:
+        path: The file.
+    """
+    fresh = path.with_name("a.tmp")
+    fresh.write_text("new\n", encoding="utf-8")
+    fresh.replace(path)
+
+
+@pytest.mark.usefixtures("local_mode")
+@pytest.mark.parametrize("change", [_edit_and_put_the_time_back, _replace_by_rename])
+async def test_an_early_read_is_not_used_after_another_writer(tmp_path: Path, change: Callable[[Path], None]) -> None:
+    """The user or another chat changes the file; the same size or modified time does not hide it.
+
+    Args:
+        tmp_path: The folder.
+        change: The other writer.
+    """
+    root = _folder(tmp_path, {"a.txt": "old\n"})
+    value, _, calls = await _early_local_read(root, lambda: change(root / "a.txt"))
+    assert value == "   1 new"
+    assert calls.hits == 0
+
+
+@pytest.mark.usefixtures("local_mode")
+async def test_an_early_read_is_not_used_after_its_folder_became_a_link(tmp_path: Path) -> None:
+    """The file keeps its inode, size and times when its folder moves away, but the read never follows the link.
+
+    Args:
+        tmp_path: Holds the folder, and the place outside it.
+    """
+    root = _folder(tmp_path / "project", {"src/a.txt": "old\n"})
+
+    def move() -> None:
+        """Move the parent folder out and put a link to it in its place."""
+        (root / "src").rename(tmp_path / "moved")
+        (root / "src").symlink_to(tmp_path / "moved", target_is_directory=True)
+
+    value, _, calls = await _early_local_read(root, move, "src/a.txt")
+    assert "goes through a link" in value["error"]
+    assert calls.hits == 0
+
+
+@pytest.mark.usefixtures("local_mode")
+async def test_an_early_read_of_an_unchanged_file_is_used(tmp_path: Path) -> None:
+    """A change of another file does not end the early read.
+
+    Args:
+        tmp_path: The folder.
+    """
+    root = _folder(tmp_path, {"a.txt": "old\n", "b.txt": "old\n"})
+    value, _, calls = await _early_local_read(root, (root / "b.txt").unlink)
+    assert value == "   1 old"
+    assert (calls.hits, calls.wasted) == (1, 0)
 
 
 def test_a_failed_or_hidden_read_is_not_a_repeat(monkeypatch) -> None:
