@@ -37,7 +37,9 @@ from typing import Any, Literal
 
 import httpx
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -57,6 +59,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -66,6 +69,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -75,12 +79,15 @@ Disposition = Literal["allow", "ask", "deny"]
 _PROTOCOL_VERSION = 2
 _CLIENT_INFO = {"name": "skynet", "title": "Skynet", "version": "1"}
 _REQUEST_TIMEOUT_SECONDS = 60.0
-# A first launch can update or sign in before it answers.
-_INITIALIZE_TIMEOUT_SECONDS = 60.0
 # T3's cancelBehavior "wait-for-prompt" bound: some agents never answer the cancelled prompt.
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
+# Together these stay below the registry's limit for the whole list, which drops every model.
+_EFFORT_PROBE_SECONDS = 8.0
+_MODEL_RESTORE_SECONDS = 3.0
 _STOP_GRACE_SECONDS = 3.0
+# The error code of the ACP specification for "sign in first".
+AUTH_REQUIRED = -32000
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _METHOD_NOT_FOUND = -32601
@@ -160,6 +167,8 @@ class AcpError(RuntimeError):
         self.method = method
         self.code = code
         self.data = data
+        # Only a flavor whose agent has a code of its own for "nobody is signed in" sets this.
+        self.signed_out = False
 
 
 class AcpResumeError(AcpError):
@@ -1095,6 +1104,21 @@ def find_config_option(options: list[Any], category: str) -> dict[str, Any] | No
     return None
 
 
+def effort_option(options: list[Any]) -> dict[str, Any] | None:
+    """Return the select option that sets the current model's thinking level.
+
+    Args:
+        options: The session's config options.
+
+    Returns:
+        The option, or ``None``.
+    """
+    for option in map(_record, options):
+        if option.get("type") == "select" and option.get("category") in ("thought_level", "thinking"):
+            return option
+    return None
+
+
 def session_models(config_options: list[Any], models: dict[str, Any]) -> list[ProviderModel]:
     """Read the session's models the way T3 does: the model option, else ``models.availableModels``.
 
@@ -1168,11 +1192,19 @@ class AcpChatProvider:
     always_set_model = False
     auth_method: str | None = None
     model_option_arrives_late = False
+    # The limit of each request that opens a session: a first launch can update or sign in before it answers.
+    opening_seconds = _REQUEST_TIMEOUT_SECONDS
+    # A session that cannot resume opens the new one in the same process, for a CLI whose start can ask to sign in.
+    reopens = False
     # T3 sends plan instructions to every ACP agent and switches its plan mode where it has one.
     # T3's ACP capabilities: canRollbackThread with no provider truncation, so a rollback replays the kept turns.
-    capabilities: frozenset[str] = frozenset({"attachments", "interrupt", "plan_mode", "replay_rollback", "user_input"})
+    capabilities: frozenset[str] = frozenset(
+        {"attachments", "effort", "interrupt", "plan_mode", "replay_rollback", "user_input"}
+    )
     # T3 ``sessionModeForPolicy``: a flavor whose chat mode picks the CLI's mode keeps it after plan mode.
     sets_policy_mode = False
+    # Whether ``list_models`` selects each model in its throwaway session to read that model's thinking levels.
+    probes_model_efforts = False
 
     def __init__(self, binary: str | None = None) -> None:
         """Prepare the session; the process starts on the first turn.
@@ -1499,6 +1531,7 @@ class AcpChatProvider:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         self._init = _record(
             await self._request(
@@ -1508,11 +1541,11 @@ class AcpChatProvider:
                     "clientCapabilities": self.client_capabilities(),
                     "clientInfo": _CLIENT_INFO,
                 },
-                _INITIALIZE_TIMEOUT_SECONDS,
+                self.opening_seconds,
             )
         )
         if self.auth_method is not None:
-            await self._request("authenticate", {"methodId": self.auth_method})
+            await self._request("authenticate", {"methodId": self.auth_method}, self.opening_seconds)
 
     async def _send(self, message: dict[str, Any]) -> None:
         """Write one JSON-RPC message.
@@ -1577,6 +1610,8 @@ class AcpChatProvider:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(AcpError(f"the {self.binary} CLI stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1933,7 +1968,8 @@ class AcpChatProvider:
             config: The session config.
         """
         self._mode, self._cwd = config.mode, config.cwd
-        await self._start(config.cwd, config.env)
+        if not self.reopens or self._proc is None:
+            await self._start(config.cwd, config.env)
         base = {"cwd": str(config.cwd), "mcpServers": self._mcp_servers(config.mcp)}
         capabilities = _record(self._init.get("agentCapabilities"))
         resume_id = config.resume_id
@@ -1951,15 +1987,20 @@ class AcpChatProvider:
             self._replaying = method == "session/load"
             self._session_id = resume_id
             try:
-                self._take_session_state(await self._request(method, {"sessionId": resume_id, **base}), True)
+                opened = await self._request(method, {"sessionId": resume_id, **base}, self.opening_seconds)
+                self._take_session_state(opened, True)
             except AcpError as exc:
                 self._session_id = None
+                # Only a session that the running, signed-in CLI refuses can give way to a new one in it.
+                if self.reopens and exc.code in (None, AUTH_REQUIRED):
+                    raise
                 raise AcpResumeError(str(exc), exc.method, exc.code, exc.data) from exc
             finally:
                 self._replaying = False
             return
         meta = self.session_meta(config)
-        result = _record(await self._request("session/new", {**base, **({"_meta": meta} if meta else {})}))
+        params = {**base, **({"_meta": meta} if meta else {})}
+        result = _record(await self._request("session/new", params, self.opening_seconds))
         self._session_id = str(result["sessionId"])
         self._take_session_state(result, True)
 
@@ -2030,16 +2071,19 @@ class AcpChatProvider:
         """
         if not effort:
             return
-        for option in map(_record, self._config_options):
-            if option.get("type") == "select" and option.get("category") in ("thought_level", "thinking"):
-                await self._set_option_value(str(option.get("id")), effort)
-                return
+        option = effort_option(self._config_options)
+        if option is not None:
+            await self._set_option_value(str(option.get("id")), effort)
 
-    async def _apply_interaction_mode(self, interaction_mode: InteractionMode) -> None:
+    async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> None:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
         Args:
             interaction_mode: The turn's interaction mode.
+            required: Whether a plan turn needs a plan mode that the agent enforces.
+
+        Raises:
+            AcpError: When a required plan mode is not there.
         """
         available = [str(_record(mode).get("id")) for mode in self._modes.get("availableModes") or []]
         current = self._modes.get("currentModeId")
@@ -2052,11 +2096,14 @@ class AcpChatProvider:
             plan_mode = next((mode for mode in available if is_plan_mode_id(mode)), None)
             if plan_mode is not None and current != plan_mode:
                 await self._set_mode(plan_mode)
+            enforced = plan_mode is not None
             for option in plan_options:
                 values = [str(value.get("value")) for value in _select_values(option)]
                 choice = next((value for value in values if is_plan_mode_id(value)), None)
-                if choice is not None:
-                    await self._set_option_value(str(option.get("id")), choice)
+                if choice is not None and await self._set_option_value(str(option.get("id")), choice):
+                    enforced = True
+            if required and not enforced:
+                raise AcpError("this agent has no plan mode, so it could change files")
             return
         # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
         # that is still in plan mode goes to its first mode that is not a plan mode.
@@ -2106,22 +2153,30 @@ class AcpChatProvider:
             await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd
             await self.apply_mode(config.mode)
-            await self._apply_interaction_mode(config.interaction_mode)
+            await self._apply_interaction_mode(config.interaction_mode, config.plan_required)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
-            blocks = self.attachment_prompt(
-                self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None), config.attachments
-            )
+            text = self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None)
+            # A replay puts the earlier messages in front of the command, so there the note is plain text.
+            if config.command_note and not text.startswith("/"):
+                text = f"{text}\n\n{config.command_note}"
+            blocks = self.attachment_prompt(text, config.attachments)
         except (AcpError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
-            yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            signed_out = isinstance(exc, AcpError) and exc.signed_out
+            yield TurnCompleted(
+                resume_id, "error", self._failure(str(exc)), resume_failed=failed, signed_out=signed_out
+            )
             return
         if self._interrupting:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        # Only a new session takes the instructions, and only from an agent that has a field for them.
+        if config.command_note and text.startswith("/") and (config.resume_id or not self.session_meta(config)):
+            yield COMMAND_NOTE_REFUSED
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
         self._prompting = True
         self._turn_ended = False
@@ -2143,6 +2198,7 @@ class AcpChatProvider:
         finally:
             self._prompting = False
             for task in self._prompt_tasks:
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     async def _prompt(self, blocks: list[dict[str, Any]], seq: int) -> None:
@@ -2165,7 +2221,8 @@ class AcpChatProvider:
                 self._queue_end(TurnCompleted(self._session_id, "interrupted"))
             elif self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
-                self._queue_end(TurnCompleted(self._session_id, "error", self._failure(self.prompt_failure(exc))))
+                failure = self._failure(self.prompt_failure(exc))
+                self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
             return
         usage = self.turn_usage(result)
         if usage is not None:
@@ -2207,11 +2264,14 @@ class AcpChatProvider:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open when the agent reported no end of it. Nothing
+        proves that the command finished, so the turn shows it as lost.
+
         Args:
             status: How the prompt ended.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for key in self._turn_tools:
@@ -2221,11 +2281,14 @@ class AcpChatProvider:
             shown = self.normalize_tool(self._tools[key])
             if shown.get("status") in _FINISHED_STATUSES:
                 continue
-            if status != "interrupted" and self.tool_kind(shown) == "subagent":
+            kind, exit_code = self.tool_kind(shown), _exit_code(shown)
+            if status != "interrupted" and kind == "subagent":
+                continue
+            if status == "completed" and kind == "command" and exit_code is None:
                 continue
             self._finished.add(call_id)
             output = clip_output(_tool_output(shown))
-            closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), _exit_code(shown)))
+            closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), exit_code))
         return closed
 
     def _queue_closed_tools(self, status: Literal["completed", "failed", "interrupted"]) -> None:
@@ -2274,19 +2337,25 @@ class AcpChatProvider:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event. An unknown id is ignored.
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
         rpc_id, respond, _cancel = pending
-        with contextlib.suppress(AcpError):
+        try:
             await self._send({"id": rpc_id, "result": respond(answers)})
+        except AcpError:
+            return False
+        return True
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn. ACP has no steer method, so the base flavor cannot.
@@ -2367,6 +2436,67 @@ class AcpChatProvider:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
+    def supported_modes(self) -> tuple[ChatMode, ...]:
+        """Return the chat modes this CLI can run, read after a session opened.
+
+        Returns:
+            The modes, strict to free.
+        """
+        return tuple(ChatMode)
+
+    def _current_model(self) -> str:
+        """Return the session's model.
+
+        Returns:
+            The model id, or ``""`` when the CLI reports none.
+        """
+        option = find_config_option(self._config_options, "model")
+        current = option.get("currentValue") if option is not None else self._models.get("currentModelId")
+        return str(current or "")
+
+    async def _with_efforts(self, models: list[ProviderModel]) -> list[ProviderModel]:
+        """Add the chat modes and the thinking levels to the listed models.
+
+        A session reports the levels of its current model only (T3 ``AntigravityDriver.publishCatalog``).
+
+        Args:
+            models: The session's models.
+
+        Returns:
+            The models. One whose levels are unknown, or not read in time, has none.
+        """
+
+        def levels() -> tuple[str, ...]:
+            """Read the current model's levels.
+
+            Returns:
+                The levels in the CLI's order.
+            """
+            option = effort_option(self._config_options)
+            return tuple(str(value["value"]) for value in _select_values(option)) if option is not None else ()
+
+        first = self._current_model()
+        efforts = {first: levels()}
+        modes = self.supported_modes()
+        if self.probes_model_efforts:
+            try:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(_EFFORT_PROBE_SECONDS):
+                        for model in models:
+                            if model.id == first:
+                                continue
+                            with contextlib.suppress(AcpError):
+                                await self._apply_model(model.id)
+                                if self._current_model() == model.id:
+                                    efforts[model.id] = levels()
+            finally:
+                # The CLI can save the last model as its default, also one whose answer never came.
+                self.always_set_model = True
+                with contextlib.suppress(AcpError, TimeoutError):
+                    async with asyncio.timeout(_MODEL_RESTORE_SECONDS):
+                        await self._apply_model(first)
+        return [replace(model, efforts=efforts.get(model.id, ()), modes=modes) for model in models]
+
     async def list_models(self) -> list[ProviderModel]:
         """Open a throwaway session in a temp folder and read its models.
 
@@ -2376,14 +2506,17 @@ class AcpChatProvider:
         try:
             with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-") as folder:
                 await self._start(Path(folder), {})
-                result = _record(await self._request("session/new", {"cwd": folder, "mcpServers": []}))
+                params = {"cwd": folder, "mcpServers": []}
+                result = _record(await self._request("session/new", params, self.opening_seconds))
                 self._session_id = str(result["sessionId"])
                 self._take_session_state(result, True)
                 if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
-                return session_models(self._config_options, self._models)
-        except (AcpError, OSError, KeyError, TypeError):
+                return await self._with_efforts(session_models(self._config_options, self._models))
+        except AcpError as exc:
+            return SignedOutModels() if exc.code == AUTH_REQUIRED else []
+        except (OSError, KeyError, TypeError):
             return []
         finally:
             await self.close()

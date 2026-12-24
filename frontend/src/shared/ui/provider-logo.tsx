@@ -1,56 +1,54 @@
 "use client";
 
 import * as React from "react";
-import {
-  Amp,
-  Aws,
-  Anthropic,
-  Antigravity,
-  Cerebras,
-  Cline,
-  CodeBuddy,
-  Cohere,
-  Crusoe,
-  DeepInfra,
-  DeepSeek,
-  Devin,
-  Fireworks,
-  Friendli,
-  Gemini,
-  GithubCopilot,
-  Goose,
-  IconAvatar,
-  Grok,
-  IBM,
-  Groq,
-  Junie,
-  KiloCode,
-  Kimi,
-  Kiro,
-  LangChain,
-  Meta,
-  Minimax,
-  Mistral,
-  Moonshot,
-  Morph,
-  Nebius,
-  Novita,
-  Nvidia,
-  OpenAI,
-  OpenCode,
-  OpenRouter,
-  Qoder,
-  Qwen,
-  SambaNova,
-  Snowflake,
-  Stepfun,
-  Tencent,
-  Together,
-  Upstage,
-  XAI,
-  XiaomiMiMo,
-  ZAI,
-} from "@lobehub/icons";
+import Amp from "@lobehub/icons/es/Amp";
+import Aws from "@lobehub/icons/es/Aws";
+import Anthropic from "@lobehub/icons/es/Anthropic";
+import Antigravity from "@lobehub/icons/es/Antigravity";
+import Cerebras from "@lobehub/icons/es/Cerebras";
+import Cline from "@lobehub/icons/es/Cline";
+import CodeBuddy from "@lobehub/icons/es/CodeBuddy";
+import Cohere from "@lobehub/icons/es/Cohere";
+import Crusoe from "@lobehub/icons/es/Crusoe";
+import DeepInfra from "@lobehub/icons/es/DeepInfra";
+import DeepSeek from "@lobehub/icons/es/DeepSeek";
+import Devin from "@lobehub/icons/es/Devin";
+import Fireworks from "@lobehub/icons/es/Fireworks";
+import Friendli from "@lobehub/icons/es/Friendli";
+import Gemini from "@lobehub/icons/es/Gemini";
+import GithubCopilot from "@lobehub/icons/es/GithubCopilot";
+import Goose from "@lobehub/icons/es/Goose";
+import IconAvatar from "@lobehub/icons/es/features/IconAvatar";
+import Grok from "@lobehub/icons/es/Grok";
+import IBM from "@lobehub/icons/es/IBM";
+import Groq from "@lobehub/icons/es/Groq";
+import Junie from "@lobehub/icons/es/Junie";
+import KiloCode from "@lobehub/icons/es/KiloCode";
+import Kimi from "@lobehub/icons/es/Kimi";
+import Kiro from "@lobehub/icons/es/Kiro";
+import LangChain from "@lobehub/icons/es/LangChain";
+import Meta from "@lobehub/icons/es/Meta";
+import Minimax from "@lobehub/icons/es/Minimax";
+import Mistral from "@lobehub/icons/es/Mistral";
+import Moonshot from "@lobehub/icons/es/Moonshot";
+import Morph from "@lobehub/icons/es/Morph";
+import Nebius from "@lobehub/icons/es/Nebius";
+import Novita from "@lobehub/icons/es/Novita";
+import Nvidia from "@lobehub/icons/es/Nvidia";
+import OpenAI from "@lobehub/icons/es/OpenAI";
+import OpenCode from "@lobehub/icons/es/OpenCode";
+import OpenRouter from "@lobehub/icons/es/OpenRouter";
+import Qoder from "@lobehub/icons/es/Qoder";
+import Qwen from "@lobehub/icons/es/Qwen";
+import SambaNova from "@lobehub/icons/es/SambaNova";
+import Snowflake from "@lobehub/icons/es/Snowflake";
+import Stepfun from "@lobehub/icons/es/Stepfun";
+import Tencent from "@lobehub/icons/es/Tencent";
+import Together from "@lobehub/icons/es/Together";
+import Upstage from "@lobehub/icons/es/Upstage";
+import XAI from "@lobehub/icons/es/XAI";
+import XiaomiMiMo from "@lobehub/icons/es/XiaomiMiMo";
+import ZAI from "@lobehub/icons/es/ZAI";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { Fx, GmiCloud, Pi, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
 import { Plug } from "@/shared/ui/icons";
@@ -125,7 +123,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   if (bundledAgent) {
     return (
       <span dir="ltr" className="inline-flex shrink-0">
-        {bundledAgent}
+        {asSpan(bundledAgent)}
       </span>
     );
   }
@@ -164,7 +162,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   if (brand) {
     return (
       <span dir="ltr" className="inline-flex shrink-0">
-        {brand}
+        {asSpan(brand)}
       </span>
     );
   }
@@ -191,6 +189,13 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       <Plug style={{ width: size * 0.5, height: size * 0.5 }} aria-hidden="true" />
     </span>
   );
+}
+
+/** Draw an avatar as a span: its default div is not valid inside a message's paragraph. */
+function asSpan(avatar: React.ReactNode): React.ReactNode {
+  return React.isValidElement<{ as?: string }>(avatar)
+    ? React.cloneElement(avatar, { as: "span" })
+    : avatar;
 }
 
 // The Mac's own agent CLIs (SKY-1293) that have no company slug, and the ACP

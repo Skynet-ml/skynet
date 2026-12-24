@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { BACKGROUND_STATES, BackgroundStateLabel, FactDot } from "@/shared/ui/agent/background-state";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
   hasSubagentModel,
@@ -12,7 +13,8 @@ import {
   type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-import { subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, transcriptOf, waitsForMemory, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import type { ToolNameLookup } from "@/shared/ui/agent/tool-names";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -36,7 +38,7 @@ import { openPaneTab, type TabContext, type TabProps, type TabView } from "./reg
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // The chat panel lists its background shell commands with this, and publishes them here.
-export { stableShellLister } from "../lib/background-tasks";
+export { listBackgroundShells, stableShellLister, worksInBackground } from "../lib/background-tasks";
 
 /** One subagent call of the chat, with its own calls. */
 export type SubagentEntry = SubagentItem;
@@ -51,6 +53,7 @@ export interface SubagentsSource {
   /** The main chat's tool rows, so a subagent's chat shows its calls the same way. */
   renderToolCall?: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   isStepCall?: (call: AgentToolCall) => boolean;
+  toolNames?: ToolNameLookup;
   stepKind?: (call: AgentToolCall) => ActivityKind;
   stepLabel?: (call: AgentToolCall) => string | null;
   /** The chat's elapsed-time format, so a subagent's time reads as its tool row's. */
@@ -59,10 +62,14 @@ export interface SubagentsSource {
   canStop: (call: AgentToolCall) => boolean;
   stop: (callId: string) => void;
   stopAll: () => void;
+  /** Whether a running subagent waits for the user's approval or answer. */
+  isWaiting?: (call: AgentToolCall) => boolean;
   /** The model each subagent call ran at when the call names none. */
   defaults?: SubagentFallback;
   /** The chat's shell commands that run in the background, newest first. */
   shells?: readonly BackgroundShell[];
+  /** A shell command's full text and last output, in the chat's own command box. */
+  renderShell?: (shell: BackgroundShell) => React.ReactNode;
 }
 
 let current: SubagentsSource | null = null;
@@ -104,7 +111,7 @@ export function useSubagents(): SubagentsSource | null {
   );
 }
 
-export type SubagentStatus = "running" | "done" | "failed" | "stopped";
+export type SubagentStatus = BackgroundState;
 
 /** What a subagent's row and header show. */
 export interface SubagentInfo {
@@ -157,10 +164,10 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   const { status, endedAt } = subagentEnd(call);
   const end = status === "running" ? Math.max(now, call.startedAt) : endedAt;
   const last = children.at(-1);
-  // A stopped subagent's result is the backend's English stop report; the status label says it.
+  // A stopped or lost subagent's result is the backend's English report of that; the status label says it.
   // A background subagent's result is the CLI's launch text, not a report.
   const result =
-    status !== "stopped" && payload.background !== true && typeof payload.result === "string"
+    status !== "stopped" && status !== "lost" && payload.background !== true && typeof payload.result === "string"
       ? firstLine(payload.result)
       : "";
   return {
@@ -170,7 +177,11 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
     effort,
     status,
     elapsedMs: call.startedAt && end ? end - call.startedAt : null,
-    activity: status === "running" && last ? (str(last.reason) ?? last.tool) : null,
+    activity: waitsForMemory(call)
+      ? msg("agent.subagent.waiting_memory")
+      : status === "running" && last
+        ? (str(last.reason) ?? last.tool)
+        : null,
     report: status !== "running" && result ? result : null,
   };
 }
@@ -189,7 +200,8 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
  */
 export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   const { call, children } = entry;
-  const running = subagentEnd(call).status === "running";
+  const { status } = subagentEnd(call);
+  const running = status === "running";
   const messages: AgentMessage[] = [{ role: "user", content: subagentInfo(entry, 0).task }];
   let cur: AgentMessage = { role: "assistant", content: "", toolCalls: [], thinkingSegments: [] };
   let placed = 0;
@@ -219,7 +231,7 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   });
   place(children.length);
   const result =
-    call.payload?.stopped !== true && call.payload?.background !== true && typeof call.payload?.result === "string"
+    status !== "stopped" && status !== "lost" && call.payload?.background !== true && typeof call.payload?.result === "string"
       ? call.payload.result.trim()
       : "";
   if (!running && result && cur.content.trim() !== result) {
@@ -228,6 +240,31 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
   }
   messages.push(cur);
   return messages;
+}
+
+/** The helper that a call runs: a follow-up names the helper of its first call. */
+function helperOf({ call }: SubagentEntry): string {
+  return str((call.payload?.arguments as Record<string, unknown> | undefined)?.helper) ?? call.id;
+}
+
+/**
+ * Keep one entry for each helper: its newest task. An older task that still runs keeps its own
+ * row, so its Stop stays in reach.
+ *
+ * Args:
+ *   items: The chat's subagent calls, newest first.
+ *
+ * Returns:
+ *   The entries to list, newest first.
+ */
+function onePerHelper(items: readonly SubagentEntry[]): SubagentEntry[] {
+  const listed = new Set<string>();
+  return items.filter((entry) => {
+    const helper = helperOf(entry);
+    if (listed.has(helper) && subagentEnd(entry.call).status !== "running") return false;
+    listed.add(helper);
+    return true;
+  });
 }
 
 /** The time now, ticking each second while `running`. */
@@ -241,38 +278,24 @@ function useNow(running: boolean): number {
   return now;
 }
 
-const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
-  running: "agent.subagents.status.running",
-  done: "agent.subagents.status.done",
-  failed: "agent.subagents.status.failed",
-  stopped: "agent.subagents.status.stopped",
-};
+const WAITING_LABEL: MessageKey = "sidebar.chats.status_waiting";
+
+/** The words for a state; a subagent that waits for the user says so, as a chat row does. */
+function StateLabel({ state, waiting, reason }: { state: BackgroundState; waiting?: boolean; reason: string | null }) {
+  if (waiting) return <span data-state-label={state}>{msg(WAITING_LABEL)}</span>;
+  return <BackgroundStateLabel state={state} reason={reason} />;
+}
 
 // The same status colors as optimization and chat rows: a running subagent shows the
 // working arc, an ended one a plain dot in its status color.
-const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
-  done: "var(--status-success)",
-  failed: "var(--status-failed)",
-  stopped: "var(--status-cancelled)",
-};
-
-function StatusDot({ status }: { status: SubagentStatus }) {
+function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: boolean }) {
   return (
-    <span data-status={status} className="inline-flex shrink-0">
+    <span data-status={status} data-waiting={waiting || undefined} className="inline-flex shrink-0">
       <SidebarRowStatusMark
-        status={status === "running" ? "working" : null}
-        label={msg(STATUS_LABEL[status])}
-        color={status === "running" ? undefined : STATUS_COLOR[status]}
+        status={waiting ? "question" : status === "running" ? "working" : null}
+        label={msg(waiting ? WAITING_LABEL : BACKGROUND_STATES[status].label)}
+        color={status === "running" ? undefined : BACKGROUND_STATES[status].color}
       />
-    </span>
-  );
-}
-
-/** A quiet middle dot between a row's facts. */
-function Dot() {
-  return (
-    <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
-      ·
     </span>
   );
 }
@@ -315,13 +338,25 @@ function KindIcon({ kind }: { kind: BackgroundKind }) {
 }
 
 /** A row's state label and time, after its name. */
-function RowFacts({ state, elapsed, format }: { state: BackgroundState; elapsed: number | null; format: (ms: number) => string }) {
+function RowFacts({
+  state,
+  waiting,
+  elapsed,
+  format,
+  reason = null,
+}: {
+  state: BackgroundState;
+  waiting?: boolean;
+  elapsed: number | null;
+  format: (ms: number) => string;
+  reason?: string | null;
+}) {
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <span data-state-label={state}>{msg(STATUS_LABEL[state])}</span>
+      <StateLabel state={state} waiting={waiting} reason={reason} />
       {elapsed !== null && (
         <>
-          <Dot />
+          <FactDot />
           <span data-elapsed className="tabular-nums">
             {format(elapsed)}
           </span>
@@ -344,6 +379,7 @@ function SubagentRow({
 }) {
   const info = subagentInfo(entry, now);
   const detail = info.status === "running" ? info.activity : info.report;
+  const waiting = info.status === "running" && source.isWaiting?.(entry.call);
   return (
     <li data-subagent={entry.call.id} className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-accent/50">
       <button
@@ -353,12 +389,18 @@ function SubagentRow({
         className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-start"
       >
         <span className="flex min-w-0 items-center gap-2 text-sm">
-          <StatusDot status={info.status} />
+          <StatusDot status={info.status} waiting={waiting} />
           <KindIcon kind="subagent" />
           <span data-name className="min-w-0 flex-1 truncate font-medium">
             {info.name}
           </span>
-          <RowFacts state={info.status} elapsed={info.elapsedMs} format={source.formatElapsed} />
+          <RowFacts
+            state={info.status}
+            waiting={waiting}
+            elapsed={info.elapsedMs}
+            format={source.formatElapsed}
+            reason={backgroundOf(entry.call).reason}
+          />
         </span>
         {detail && (
           <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
@@ -378,7 +420,7 @@ function SubagentRow({
   );
 }
 
-/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop. */
+/** A shell command's or an optimization's row. Only a row with `onStop` shows Stop; `children` open under it. */
 function TaskRow({
   id,
   kind,
@@ -386,7 +428,9 @@ function TaskRow({
   state,
   elapsed,
   format,
+  reason,
   onStop,
+  children,
 }: {
   id: string;
   kind: Exclude<BackgroundKind, "subagent">;
@@ -394,17 +438,38 @@ function TaskRow({
   state: BackgroundState;
   elapsed: number | null;
   format: (ms: number) => string;
+  reason?: string | null;
   onStop?: () => void;
+  children?: React.ReactNode;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const nameClass = "min-w-0 flex-1 truncate font-medium";
   return (
-    <li data-task={id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
+    <li data-task={id} className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
       <StatusDot status={state} />
       <KindIcon kind={kind} />
-      <span data-name className="min-w-0 flex-1 truncate font-medium">
-        {name}
-      </span>
-      <RowFacts state={state} elapsed={elapsed} format={format} />
+      {children ? (
+        <button
+          type="button"
+          data-name
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className={`${nameClass} cursor-pointer text-start`}
+        >
+          {name}
+        </button>
+      ) : (
+        <span data-name className={nameClass}>
+          {name}
+        </span>
+      )}
+      <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
       {state === "running" && onStop && <StopButton name={name} onStop={onStop} />}
+      {open && children && (
+        <div data-command className="min-w-0 basis-full">
+          {children}
+        </div>
+      )}
     </li>
   );
 }
@@ -433,7 +498,7 @@ type BackgroundRow =
 
 function backgroundRows(source: SubagentsSource | null, runs: readonly ChatRun[]): BackgroundRow[] {
   const rows: BackgroundRow[] = [
-    ...(source?.items ?? []).map((entry) => ({
+    ...onePerHelper(source?.items ?? []).map((entry) => ({
       kind: "subagent" as const,
       id: entry.call.id,
       state: subagentInfo(entry, 0).status,
@@ -504,9 +569,11 @@ function BackgroundList({
   const cancel = (id: string) => cancelJob(id, apiSource).then(refresh, refresh);
   const canStop = (row: BackgroundRow) =>
     row.state === "running" &&
-    (row.kind === "optimization" || (row.kind === "subagent" && source !== null && source.canStop(row.entry.call)));
+    (row.kind === "optimization" ||
+      (source !== null && (row.kind === "shell" ? row.shell.canStop : source.canStop(row.entry.call))));
+  // Stop all also reaches the rows with no Stop of their own: it ends the reply that runs them.
   const stopAll = () => {
-    if (active.some((r) => r.kind === "subagent" && canStop(r))) source?.stopAll();
+    if (active.some((r) => r.kind !== "optimization")) source?.stopAll();
     for (const row of active) if (row.kind === "optimization") void cancel(row.id);
   };
   const render = (row: BackgroundRow) => {
@@ -522,7 +589,11 @@ function BackgroundList({
           state={row.state}
           elapsed={elapsedMs(row.shell.startedAt, row.shell.endedAt, row.state === "running", now)}
           format={format}
-        />
+          reason={row.shell.reason}
+          onStop={canStop(row) ? () => source?.stop(row.id) : undefined}
+        >
+          {source?.renderShell?.(row.shell)}
+        </TaskRow>
       );
     return (
       <TaskRow
@@ -552,7 +623,7 @@ function BackgroundList({
         active,
         <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
-          {active.some(canStop) && (
+          {active.length > 0 && (
             <Button type="button" variant="ghost" size="xs" data-stop-all onClick={stopAll} className="text-foreground/80">
               <Square aria-hidden="true" />
               {msg("agent.background.stop_all")}
@@ -568,17 +639,21 @@ function BackgroundList({
 
 function SubagentDetail({
   entry,
+  earlier,
   source,
   onBack,
 }: {
   entry: SubagentEntry;
+  /** The same helper's earlier tasks, oldest first. */
+  earlier: readonly SubagentEntry[];
   source: SubagentsSource;
   onBack: () => void;
 }) {
   const running = subagentEnd(entry.call).status === "running";
   const now = useNow(running);
   const info = subagentInfo(entry, now);
-  const messages = React.useMemo(() => subagentMessages(entry), [entry]);
+  const waiting = running && source.isWaiting?.(entry.call);
+  const messages = React.useMemo(() => [...earlier, entry].flatMap(subagentMessages), [earlier, entry]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-start gap-2 border-b border-border/40 px-3 py-2">
@@ -599,18 +674,21 @@ function SubagentDetail({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
-              <StatusDot status={info.status} />
-              <span aria-hidden="true">{msg(STATUS_LABEL[info.status])}</span>
+              {/* The label reads the state out; the dot's own name would say it twice. */}
+              <span aria-hidden="true" className="inline-flex">
+                <StatusDot status={info.status} waiting={waiting} />
+              </span>
+              <StateLabel state={info.status} waiting={waiting} reason={backgroundOf(entry.call).reason} />
             </span>
             {info.elapsedMs !== null && (
               <>
-                <Dot />
+                <FactDot />
                 <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
               </>
             )}
             {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
               <>
-                <Dot />
+                <FactDot />
                 <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
               </>
             )}
@@ -625,6 +703,7 @@ function SubagentDetail({
         <div className="px-3 py-3">
           <SubagentDefaultsContext.Provider value={source.defaults}>
             <ChatTranscript
+              toolNames={source.toolNames}
               messages={messages}
               streaming={running}
               editAndResend={() => false}
@@ -653,8 +732,21 @@ function SubagentDetail({
 function SubagentsBody({ ctx, tab }: TabProps) {
   const source = useSubagents();
   const select = (ref: string | null) => ctx.setTabRef?.(tab.id, ref);
-  const entry = source && tab.ref ? source.items.find((e) => e.call.id === tab.ref) : undefined;
-  if (source && entry) return <SubagentDetail entry={entry} source={source} onBack={() => select(null)} />;
+  const items = source?.items;
+  const at = items && tab.ref ? items.findIndex((e) => e.call.id === tab.ref) : -1;
+  const entry = items?.[at];
+  const earlier = React.useMemo(
+    () =>
+      items && entry
+        ? items
+            .slice(at + 1)
+            .filter((e) => helperOf(e) === helperOf(entry))
+            .reverse()
+        : [],
+    [items, at, entry],
+  );
+  if (source && entry)
+    return <SubagentDetail entry={entry} earlier={earlier} source={source} onBack={() => select(null)} />;
   return <BackgroundList source={source} ctx={ctx} onOpen={select} />;
 }
 

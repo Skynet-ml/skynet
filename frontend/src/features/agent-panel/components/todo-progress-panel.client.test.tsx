@@ -16,6 +16,8 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 Object.assign(globalThis, {
+  // The CLI parts name the accounts through a feature that loads provider logos, which read these at import.
+  customElements: dom.window.customElements,
   matchMedia: (query: string) => ({
     matches: false,
     media: query,

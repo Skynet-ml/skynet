@@ -53,7 +53,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import httpx
 
@@ -74,7 +74,7 @@ from core.config import settings
 from ..capabilities import VERCEL_CAPABILITIES, SandboxSpecError, resolve_resources, validate_spec
 from ..egress_record import LOG_BYTES, LOG_LINES, PROXY_SOURCE, READY_MARKER, VERCEL_SOURCE, box_secrets, record_calls
 from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
-from ..errors import SandboxFatalError, SandboxInfraError, SandboxRejectedError, StartTimeoutError
+from ..errors import KillUnconfirmedError, SandboxFatalError, SandboxInfraError, SandboxRejectedError, StartTimeoutError
 from ..image_registry import COPY_TIMEOUT_SECONDS, ImageCopier
 from ..pacing import SYSTEM_CLOCK, Clock, ProviderAtCapacityError, ProviderPacing, create_with_capacity
 from ..resources import ResourceMode, SandboxSpec
@@ -136,6 +136,56 @@ if TYPE_CHECKING:
     from ...worker.scoped_relay import CallRecorder
 
 logger = logging.getLogger(__name__)
+
+# The box file that names a limited command's process group; a root command
+# writes it into its own output folder.
+GROUP_PREFIX = "/tmp/.app-group-"
+# ``timeout`` moves itself and its command into a new process group that has its
+# own pid as id, so a signal to the wrapper never reaches the command. This
+# shell writes that pid and then becomes ``timeout``. It does not start a
+# command that KILL_GROUP_SCRIPT cancelled: the second look closes the race.
+GROUP_SCRIPT = '[ -e "$0.cancel" ] && exit 1; echo $$ > "$0"; [ -e "$0.cancel" ] && exit 1; exec "$@"'
+# Kill the group that GROUP_SCRIPT wrote to ``$0``; exit 0 only when it is gone.
+# No file means no start, and the cancel mark or the root folder then prevents a
+# late one. An empty file is a write in progress. A box whose pid 1 does not
+# reap keeps dead processes as zombies, which still take signals, so ``/proc``
+# tells them from live ones. A kill needs a moment only, so the loop does not
+# sleep: ``sleep`` is one more box program that a version could replace.
+KILL_GROUP_SCRIPT = r"""
+folder=${0%/*}
+[ -d "$folder" ] || /bin/mkdir -m 0755 "$folder" 2>/dev/null
+: > "$0.cancel" || exit 1
+only_zombies() {
+  local stat line dead=1
+  for stat in /proc/[0-9]*/stat; do
+    line=
+    { read -r -d '' line < "$stat"; } 2>/dev/null
+    [ -n "$line" ] || continue
+    line=${line##*) }
+    set -- $line
+    [ "$3" = "$group" ] || [ "$stat" = "/proc/$group/stat" ] || continue
+    case $1 in Z|X) dead=0 ;; *) return 1 ;; esac
+  done
+  return $dead
+}
+while [ $SECONDS -lt 5 ]; do
+  [ -e "$0" ] || exit 0
+  group=
+  read -r group < "$0"
+  case $group in
+    '') ;;
+    *[!0-9]*|0|1) exit 1 ;;
+    *)
+      sent=
+      kill -KILL -- "-$group" 2>/dev/null && sent=1
+      kill -KILL "$group" 2>/dev/null && sent=1
+      [ -n "$sent" ] || exit 0
+      only_zombies && exit 0
+      ;;
+  esac
+done
+exit 1
+"""
 
 CREATE_TIMEOUT = 120.0
 # The run reserves the copy for this same limit (SKY-891).
@@ -433,6 +483,23 @@ async def _close_client(client: Any) -> None:
         await asyncio.wait_for(client.aclose(), STOP_TIMEOUT)
     except Exception as error:
         logger.warning("Sandbox snapshot client did not close: %s", type(error).__name__)
+
+
+@dataclasses.dataclass
+class _Command:
+    """One started command and what a stop needs to reach it.
+
+    Attributes:
+        session: The SDK runtime session.
+        sudo: The command runs as root.
+        group: The box file with its process group, or ``None`` for a command with no limit.
+        process: The SDK process handle, or ``None`` until the start request answers.
+    """
+
+    session: Any
+    sudo: bool
+    group: str | None
+    process: Any = None
 
 
 def _bash(args: Sequence[str], *, sudo: bool = False) -> tuple[str, list[str]]:
@@ -1405,6 +1472,8 @@ class VercelEnvironment(SandboxEnvironment):
         Raises:
             SandboxInfraError: The exit code could not be read, or the
                 command outlived its kill deadline.
+            asyncio.CancelledError: The caller cancelled the command. Its cause
+                is a ``KillUnconfirmedError`` when the command can still run.
             Exception: The output sink failed; this error wins over the deadline.
         """
         session = self._require_session()
@@ -1417,12 +1486,24 @@ class VercelEnvironment(SandboxEnvironment):
             # or `timeout` from replacing a trusted helper's command.
             inner = f"/bin/bash {' '.join(SHELL_FLAGS)} {shlex.quote(command)}"
             kill_after = None
+            command_run = _Command(session, sudo, None)
             if timeout_sec is not None:
-                inner = f"/usr/bin/timeout --signal=KILL {math.ceil(timeout_sec)}s {inner}"
+                group = f"{ROOT_OUTPUT_PREFIX}{token}/group" if sudo else f"{GROUP_PREFIX}{token}"
+                command_run.group = group
+                inner = (
+                    f"/bin/bash {' '.join(SHELL_FLAGS)} {shlex.quote(GROUP_SCRIPT)} {group}"
+                    f" /usr/bin/timeout --signal=KILL {math.ceil(timeout_sec)}s {inner}"
+                )
                 kill_after = min(timeout_sec + KILL_GRACE, KILL_AFTER_MAX)
             script, out_path, err_path, sentinel = _wrapper(inner, token, sudo=sudo)
             started = self._clock.monotonic()
-            process = await self._create_process(session, script, cwd=cwd, env=env, sudo=sudo, kill_after=kill_after)
+            try:
+                command_run.process = await self._create_process(
+                    session, script, cwd=cwd, env=env, sudo=sudo, kill_after=kill_after
+                )
+            except asyncio.CancelledError as cancelled:
+                # The box can start the command although nobody reads the answer.
+                await self._stop_cancelled(command_run, cancelled)
             sink = on_output or current_output_sink()
             tails = (_OutputTail("stdout", out_path), _OutputTail("stderr", err_path))
             # A model mailbox answers frames only while the command runs, so
@@ -1435,22 +1516,23 @@ class VercelEnvironment(SandboxEnvironment):
             try:
                 try:
                     if kill_after is None:
-                        code = await self._wait_unless_sink_fails(session, process, sentinel, poller)
+                        code = await self._wait_unless_sink_fails(command_run, sentinel, poller)
                     else:
                         async with asyncio.timeout(kill_after + POLL_SLACK):
-                            code = await self._wait_unless_sink_fails(session, process, sentinel, poller)
+                            code = await self._wait_unless_sink_fails(command_run, sentinel, poller)
                     elapsed = self._clock.monotonic() - started
                 except TimeoutError as error:
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(process.kill(), CANCEL_GRACE)
+                    try:
+                        await self._kill(command_run)
+                    except asyncio.CancelledError as cancelled:
+                        raise cancelled from KillUnconfirmedError("The kill of the sandbox command was cut off.")
                     # A sink error can start an abort that outlives the deadline;
                     # the sink error is the cause, so the caller must see it.
                     if poller is not None and poller.done() and not poller.cancelled() and poller.exception():
                         raise poller.exception() from error
                     raise SandboxInfraError("The sandbox command outlived its kill deadline.") from error
-                except asyncio.CancelledError:
-                    await asyncio.shield(asyncio.ensure_future(self._abort(process)))
-                    raise
+                except asyncio.CancelledError as cancelled:
+                    await self._stop_cancelled(command_run, cancelled)
             finally:
                 sink_error = await _stop_poller(poller)
             if sink_error is not None:
@@ -1465,6 +1547,9 @@ class VercelEnvironment(SandboxEnvironment):
             # An OOM kill also gives 137, but before the limit. The host clock
             # starts before the box one, so a real timeout always passes this test.
             timed_out = timeout_sec is not None and code == TIMEOUT_CODE and elapsed >= math.ceil(timeout_sec)
+            if timed_out:
+                # The uutils ``timeout`` kills only its direct child (SKY-969).
+                await self._kill_group(command_run)
             return ExecResult(exit_code=code, stdout=stdout, stderr=stderr, timed_out=timed_out)
 
     async def _create_process(
@@ -1565,13 +1650,12 @@ class VercelEnvironment(SandboxEnvironment):
                     sink(tail.stream, text)
 
     async def _wait_unless_sink_fails(
-        self, session: Any, process: Any, sentinel: str, poller: asyncio.Future[None] | None
+        self, command: _Command, sentinel: str, poller: asyncio.Future[None] | None
     ) -> int:
         """Wait for the command, but abort it as soon as the output sink fails.
 
         Args:
-            session: The SDK runtime session.
-            process: The SDK process handle.
+            command: The started command.
             sentinel: The path of the exit code file.
             poller: The output poller task, or ``None`` when no sink exists.
 
@@ -1583,8 +1667,8 @@ class VercelEnvironment(SandboxEnvironment):
                 output nobody reads would only burn paid sandbox time.
         """
         if poller is None:
-            return await self._wait(session, process, sentinel)
-        waiter = asyncio.ensure_future(self._wait(session, process, sentinel))
+            return await self._wait(command, sentinel)
+        waiter = asyncio.ensure_future(self._wait(command, sentinel))
         try:
             await asyncio.wait({waiter, poller}, return_when=asyncio.FIRST_COMPLETED)
         except BaseException:
@@ -1594,15 +1678,14 @@ class VercelEnvironment(SandboxEnvironment):
             return waiter.result()
         waiter.cancel()
         await asyncio.wait({waiter})
-        await asyncio.shield(asyncio.ensure_future(self._abort(process)))
+        await asyncio.shield(asyncio.ensure_future(self._abort(command)))
         raise poller.exception()
 
-    async def _wait(self, session: Any, process: Any, sentinel: str) -> int:
+    async def _wait(self, command: _Command, sentinel: str) -> int:
         """Wait on the long poll; fall back to the sentinel file after many cuts.
 
         Args:
-            session: The SDK runtime session.
-            process: The SDK process handle.
+            command: The started command.
             sentinel: The path of the exit code file.
 
         Returns:
@@ -1618,7 +1701,7 @@ class VercelEnvironment(SandboxEnvironment):
         last_error: Exception | None = None
         while True:
             try:
-                return await process.wait()
+                return await command.process.wait()
             except Exception as error:
                 if _is_session_stopped(error):
                     raise self._session_stopped(error) from error
@@ -1630,11 +1713,10 @@ class VercelEnvironment(SandboxEnvironment):
             # read must not carry the wait error as its context, or the broker
             # sees a transport error and requeues the run (SKY-587).
             if errors >= WAIT_ERROR_LIMIT:
-                code = await self._read_exit(session, sentinel)
+                code = await self._read_exit(command.session, sentinel)
                 if code is None:
                     # The command may still run and use the funded lifetime.
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(process.kill(), CANCEL_GRACE)
+                    await self._kill(command)
                     raise SandboxInfraError("The sandbox command exit code could not be read.") from last_error
                 return code
             if self._pacing is not None:
@@ -1660,14 +1742,43 @@ class VercelEnvironment(SandboxEnvironment):
         except ValueError:
             return None
 
-    async def _abort(self, process: Any) -> None:
-        """Stop a cancelled command: terminate, wait a short grace, then kill.
+    async def _stop_cancelled(self, command: _Command, cancelled: asyncio.CancelledError) -> NoReturn:
+        """Abort a cancelled command, then raise its cancel.
 
         Args:
-            process: The SDK process handle.
+            command: The command.
+            cancelled: The cancel.
+
+        Raises:
+            asyncio.CancelledError: Always; its cause is a
+                ``KillUnconfirmedError`` when nothing proved the command's end.
+        """
+        if not await asyncio.shield(asyncio.ensure_future(self._abort(command))):
+            raise cancelled from KillUnconfirmedError("The box did not confirm the end of the cancelled command.")
+        raise cancelled
+
+    async def _abort(self, command: _Command) -> bool:
+        """Stop a cancelled command: kill its group, and terminate, wait for, then kill its wrapper.
+
+        Args:
+            command: The command.
+
+        Returns:
+            Whether the box confirmed the end of the command's process group.
         """
         # The caller shields this abort, so every call needs its own limit;
         # otherwise a stalled HTTP call keeps the box alive past the cancel.
+        _, gone = await asyncio.gather(self._stop_wrapper(command.process), self._kill_group(command))
+        return gone
+
+    async def _stop_wrapper(self, process: Any) -> None:
+        """Terminate the wrapper, wait a short grace, then kill it.
+
+        Args:
+            process: The SDK process handle, or ``None`` when the start never answered.
+        """
+        if process is None:
+            return
         with contextlib.suppress(Exception):
             await asyncio.wait_for(process.terminate(), CANCEL_GRACE)
         try:
@@ -1675,6 +1786,45 @@ class VercelEnvironment(SandboxEnvironment):
         except Exception:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(process.kill(), CANCEL_GRACE)
+
+    async def _kill(self, command: _Command) -> None:
+        """Kill a command's wrapper and process group at once.
+
+        Args:
+            command: The command.
+        """
+        await asyncio.gather(
+            asyncio.wait_for(command.process.kill(), CANCEL_GRACE), self._kill_group(command), return_exceptions=True
+        )
+
+    async def _kill_group(self, command: _Command) -> bool:
+        """Kill a command's process group in the box.
+
+        Args:
+            command: The command.
+
+        Returns:
+            Whether the box confirmed that no process of the group runs.
+        """
+        if command.group is None:
+            return False
+        try:
+            async with asyncio.timeout(CANCEL_GRACE):
+                killed = await command.session.run_process(
+                    *_bash([KILL_GROUP_SCRIPT, command.group], sudo=command.sudo),
+                    sudo=command.sudo,
+                    capture_output=True,
+                    kill_after=CANCEL_GRACE,
+                )
+        except Exception as error:
+            # A stopped box runs nothing.
+            if _is_session_stopped(error):
+                return True
+            logger.warning("Sandbox command group kill failed: %s", type(error).__name__)
+            return False
+        if killed.returncode != 0:
+            logger.warning("Sandbox command group kill exited with %s.", killed.returncode)
+        return killed.returncode == 0
 
     async def _read_optional(self, session: Any, path: str, *, errors: str = "strict") -> str | None:
         """Read one text file when it exists.

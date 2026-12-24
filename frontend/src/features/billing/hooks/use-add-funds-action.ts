@@ -1,6 +1,6 @@
 "use client";
 
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { startHostedSignIn } from "@/shared/hooks/use-linked-account";
 import { msg } from "@/shared/lib/messages";
@@ -11,7 +11,7 @@ import { msg } from "@/shared/lib/messages";
  * instead of opening a tab that is not there.
  */
 export function useAddFundsAction(): { label: string; run: () => void } {
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
   return hostedAvailable
     ? { label: msg("billing.action.add_funds"), run: () => openTo("billing") }

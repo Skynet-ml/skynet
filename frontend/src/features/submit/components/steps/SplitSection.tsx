@@ -20,7 +20,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import type { SplitFractions } from "@/shared/types/api";
 import { SplitRecommendationCard, type SplitPlanControls } from "../SplitRecommendationCard";
 import { GuidedChoiceLine, isVisible, useExperienceLevel } from "@/features/experience";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 
 export interface SplitControls extends SplitPlanControls {
   split: SplitFractions;
@@ -32,7 +32,7 @@ export interface SplitControls extends SplitPlanControls {
 // only appear once the user picks manual selection, each with the number
 // of examples it takes from the dataset.
 export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: number }) {
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const { split, updateSplit, splitSum, splitMode, splitPlan, profileLoading } = w;
   const locale = getActiveIntlLocale();
   // Guided keeps the recommended split and says so; a manual split the user

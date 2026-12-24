@@ -28,8 +28,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
@@ -47,6 +49,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -57,6 +60,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -66,6 +70,8 @@ FULL_ACCESS_MODE = "full-access"
 # fx 0.0.13 calls automatic review ``code``; later fx calls it ``auto``.
 _AUTO_MODE_IDS = ("auto", "code")
 _DEFAULT_EFFORT = "medium"
+# T3's FX_DEFAULT_EFFORT_LEVELS, for a model whose levels fx does not list.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # T3 lists these fx backends (status.ts FX_BUILT_IN_BACKENDS).
 _BACKENDS = (
     ("gateway", "Vercel AI Gateway"),
@@ -788,6 +794,7 @@ class FxChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         return await self._request(
             "initialize",
@@ -863,6 +870,8 @@ class FxChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(FxRpcError("fx stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -909,15 +918,21 @@ class FxChatSession:
         if method == "session/update" and self._in_turn and params.get("sessionId") == self._session_id:
             self._on_update(params.get("update") or {})
 
-    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> None:
+    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> bool:
         """Answer one fx request.
 
         Args:
             rpc_id: The request id.
             result: The result.
+
+        Returns:
+            Whether fx still ran to read it.
         """
-        with contextlib.suppress(FxRpcError):
+        try:
             await self._send({"id": rpc_id, "result": result})
+        except FxRpcError:
+            return False
+        return True
 
     async def _on_permission(self, rpc_id: Any, params: dict[str, Any]) -> None:
         """Allow a permission request by policy, or ask the user.
@@ -1317,16 +1332,21 @@ class FxChatSession:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open. Nothing proves that the command finished, so
+        the turn shows it as lost.
+
         Args:
             failed: Whether the prompt failed or was cancelled.
             interrupted: Whether the prompt was cancelled; this also ends subagent tools.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for call_id, tool in list(self._tools.items()):
             if tool.kind == "subagent" and not interrupted:
+                continue
+            if tool.kind == "command" and not failed:
                 continue
             del self._tools[call_id]
             closed.append(ToolFinished(call_id, tool.output, failed))
@@ -1373,6 +1393,8 @@ class FxChatSession:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        if config.command_note and prompt.startswith("/"):
+            yield COMMAND_NOTE_REFUSED
         self._tools = {}
         self._compactions = {}
         self._in_turn = True
@@ -1395,6 +1417,7 @@ class FxChatSession:
             self._in_turn = False
             steers, self._steers = self._steers, []
             for task in (prompt_task, *steers):
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     def _failure(self, reason: str) -> str:
@@ -1430,19 +1453,25 @@ class FxChatSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event; answers that miss a required field cancel the form.
 
         Args:
             request_id: The event's request id; an unknown id is ignored.
             answers: The answers by question id: selected labels, or one typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._forms.pop(request_id, None)
         if pending is None:
-            return
+            return False
         rpc_id, form = pending
         content = form.content(answers)
-        await self._reply(rpc_id, {"action": "cancel"} if content is None else {"action": "accept", "content": content})
+        if content is None:
+            await self._reply(rpc_id, {"action": "cancel"})
+            return False
+        return await self._reply(rpc_id, {"action": "accept", "content": content})
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with fx's steering prompt (T3 ``steerPromptMeta``).
@@ -1544,25 +1573,38 @@ class FxChatSession:
         with tempfile.TemporaryDirectory(prefix="skynet-fx-") as folder:
             status = await self._probe(["status", "--json"], _env(), folder)
             saved = status.get("model")
-            models = [
-                ProviderModel(DEFAULT_MODEL, f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default")
-            ]
+            modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
+            # fx 0.0.13 has no full access mode and refuses the turn.
+            if any(isinstance(mode, dict) and mode.get("id") == FULL_ACCESS_MODE for mode in status.get("modes") or []):
+                modes.append(ChatMode.FULL_ACCESS)
+            default_label = f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default"
+            models = [ProviderModel(DEFAULT_MODEL, default_label, _FALLBACK_EFFORTS, modes=tuple(modes))]
             seen = {DEFAULT_MODEL}
+            answers = {status.get("auth")}
             for backend, backend_name in _BACKENDS:
                 # FX_MODEL=default lets fx answer for a backend with no saved model.
                 env = {**_env(), "FX_PROVIDER": backend, "FX_MODEL": DEFAULT_MODEL}
-                if (await self._probe(["status", "--json"], env, folder)).get("auth") in (None, "", "missing"):
+                auth = (await self._probe(["status", "--json"], env, folder)).get("auth")
+                answers.add(auth)
+                if auth in (None, "", "missing"):
                     continue
                 listed = await self._probe(["models", "--json"], env, folder)
-                names = {
-                    str(row.get("id")): row.get("name") for row in listed.get("models") or [] if isinstance(row, dict)
-                }
+                rows = {str(row.get("id")): row for row in listed.get("models") or [] if isinstance(row, dict)}
                 for model_id in listed.get("ids") or []:
                     slug = f"{backend}:{model_id}"
                     if model_id and slug not in seen:
                         seen.add(slug)
-                        models.append(ProviderModel(slug, f"{names.get(model_id) or model_id} ({backend_name})"))
-        return models
+                        row = rows.get(str(model_id), {})
+                        efforts = row.get("efforts")
+                        models.append(
+                            ProviderModel(
+                                slug,
+                                f"{row.get('name') or model_id} ({backend_name})",
+                                _FALLBACK_EFFORTS if efforts is None else tuple(efforts),
+                                modes=tuple(modes),
+                            )
+                        )
+        return SignedOutModels(models) if answers == {"missing"} else models
 
 
 class _FxFactory:

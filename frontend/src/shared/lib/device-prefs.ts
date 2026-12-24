@@ -44,10 +44,14 @@ export interface DevicePrefs {
   /** When a finished reply sends a system notification. */
   notifyChat: "never" | "away" | "always";
   notifySound: boolean;
-  /** The page that a new tab of the built-in browser opens. Empty is a blank page. */
+  /** The page that a new tab of the built-in browser opens. Empty is the New tab page. */
   browserHome: string;
   /** Where a link in a chat opens. */
   linkTarget: "system" | "app";
+  /** Where a click on a file link in a chat shows the file. */
+  fileLinkTarget: "panel" | "dialog";
+  /** A double-click on inline code selects the whole snippet, not one word. */
+  selectInlineCode: boolean;
 }
 
 export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
@@ -59,7 +63,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   keepStepsOpen: false,
   showThinking: false,
   reduceMotion: "system",
-  cursorStyle: "block",
+  cursorStyle: "bar",
   cursorBlink: true,
   scrollback: 5000,
   copyOnSelect: false,
@@ -67,6 +71,8 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   notifySound: true,
   browserHome: "",
   linkTarget: "system",
+  fileLinkTarget: "panel",
+  selectInlineCode: false,
 };
 
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
@@ -118,6 +124,8 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   notifySound: isFlag,
   browserHome: (v) => typeof v === "string" && homePageUrl(v) === v,
   linkTarget: oneOf("system", "app"),
+  fileLinkTarget: oneOf("panel", "dialog"),
+  selectInlineCode: isFlag,
 };
 
 const KEYS = Object.keys(DEFAULT_DEVICE_PREFS) as Array<keyof DevicePrefs>;

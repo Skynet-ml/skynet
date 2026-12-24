@@ -19,11 +19,13 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
+from core.local.cli_accounts import chat_env
 from core.local.cli_login_folders import _ANSI
 from core.local.shell_integration import MarkReader, launch, remove_folder
 from core.local.terminal import TerminalSession, default_shell, shell_env
@@ -170,6 +172,8 @@ _DRAFTS: dict[str, _Draft] = {}
 # The drafts that a chat took, with the tab numbers that changed. A request that arrives late with
 # the draft key must not start a shell that no tab shows.
 _ADOPTED: dict[str, dict[int, int]] = {}
+# The deleted chats. A request that checked the chat before its delete must not start a shell after it.
+_DELETED: set[str] = set()
 # ``open_terminal`` runs in the threadpool while the agent routes run on the event loop: without
 # the lock, two callers can each start a shell and the second hides the first, which then runs on.
 _LOCK = threading.Lock()
@@ -206,20 +210,31 @@ def get(chat_id: str) -> AppTerminal | None:
     return _TERMINALS.get(chat_id)
 
 
-def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_owner: str | None = None) -> AppTerminal:
+def ensure(
+    chat_id: str,
+    opened_by: Literal["agent", "user"] = "user",
+    draft_owner: str | None = None,
+    chat_folder: Path | None = None,
+    accounts: Mapping[str, str] | None = None,
+) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
     Args:
         chat_id: The chat.
-        opened_by: Who starts the shell, when a new one starts.
+        opened_by: Who starts the shell, when a new one starts. The replacement of an
+            agent's shell that the user never typed in stays the agent's.
         draft_owner: The caller, when the chat is a draft; it owns the draft from its first shell on.
+        chat_folder: The folder that keeps the chat's CLI accounts, or ``None`` for a draft. A shell
+            that already runs keeps the accounts it started with.
+        accounts: The CLI accounts that the user picked and did not send yet, by provider id.
 
     Returns:
         The running shell.
 
     Raises:
-        OSError: When the shell cannot start, the backend stops, a chat took the draft, or another
-            user owns it.
+        OSError: When the shell cannot start, the backend stops, the chat is deleted, a chat took
+            the draft, or another user owns it.
+        AccountError: When a CLI account of the chat cannot be used. The shell never starts on another one.
     """
     with _LOCK:
         if _closed:
@@ -227,13 +242,18 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
         draft = _draft_of(chat_id)
         if draft in _ADOPTED:
             raise OSError("A chat took the draft.")
+        if draft in _DELETED:
+            raise OSError("The chat is deleted.")
         if draft_owner is not None and draft in _DRAFTS and _DRAFTS[draft].owner != draft_owner:
             raise PermissionError("Another user owns the draft.")
         found = _TERMINALS.get(chat_id)
         if found is not None and found.status == "running":
             return found
+        # The Terminal tab replaces an ended shell by itself, and the agent must still be able to stop it.
+        if found is not None and found.opened_by == "agent" and not found.user_typed:
+            opened_by = "agent"
         terminal = AppTerminal(opened_by)
-        argv, env, nonce = launch(default_shell(), shell_env())
+        argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
         if nonce is not None:
             terminal.marks = MarkReader(nonce)
         terminal.start(env, argv=argv)
@@ -372,7 +392,10 @@ def adopt(draft: str, chat_id: str) -> dict[int, int]:
             _TERMINALS[key(chat_id, to)] = shell
         _forget_draft(draft)
         _ADOPTED[draft] = moved
-        return moved
+        deleted = chat_id in _DELETED
+    if deleted:
+        close(chat_id)
+    return moved
 
 
 def _tab_of(shell_key: str) -> int:
@@ -400,7 +423,7 @@ def _keys(chat_id: str) -> list[str]:
 
 
 def close(chat_id: str) -> None:
-    """Stop every shell of the chat and forget them.
+    """Stop every shell of a deleted chat, forget them, and refuse new ones.
 
     A deleted chat or account calls this, so no extra tab's shell outlives its chat.
 
@@ -408,6 +431,7 @@ def close(chat_id: str) -> None:
         chat_id: The chat.
     """
     with _LOCK:
+        _DELETED.add(chat_id)
         found = _take(chat_id)
     for shell in found:
         shell.kill()

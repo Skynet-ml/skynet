@@ -3,18 +3,27 @@
 import type * as React from "react";
 import { titleDir } from "@/features/artifacts";
 import { formatCentsUsd } from "@/features/billing";
+import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons";
 
 import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
+import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
+import { nextText, repeatText } from "./ScheduleItem";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
-import { getToolMeta } from "../lib/tool-meta";
-import type { ApprovalChoice, ApprovalKind, ApprovalOffer, PendingApprovalPayload } from "../lib/types";
+import { approvalTitle, getToolMeta } from "../lib/tool-meta";
+import type {
+  ApprovalChoice,
+  ApprovalKind,
+  ApprovalOffer,
+  PendingApprovalPayload,
+  ScheduleApproval,
+} from "../lib/types";
 
 interface ApprovalCardProps {
   payload: PendingApprovalPayload;
@@ -69,6 +78,53 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   );
 }
 
+/** The schedule a call is about: its name, the chat it runs in and the rights of its runs. */
+function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
+  const mode = knownChatMode(schedule.trust_mode);
+  const { plan } = schedule;
+  // A loop's next run moves with the time of the answer, so only a fixed time shows. The
+  // words of a one-time run hold its time.
+  const when = plan?.kind === "calendar" ? plan.next_at : null;
+  return (
+    <div
+      className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]"
+      data-testid="approval-schedule"
+    >
+      {schedule.title && (
+        <span dir={titleDir(schedule.title)} className="truncate font-medium text-foreground">
+          {schedule.title}
+        </span>
+      )}
+      {plan && (
+        <>
+          <span className="text-foreground">
+            {repeatText(plan)}
+            {plan.target === "new_chat" && ` · ${msg("chat_schedule.new_chat")}`}
+          </span>
+          {when && <span className="text-foreground">{nextText(when)}</span>}
+          <span
+            dir="auto"
+            tabIndex={0}
+            className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-foreground"
+          >
+            {plan.prompt}
+          </span>
+        </>
+      )}
+      <span className="truncate text-muted-foreground">
+        {schedule.this_chat || !schedule.chat_title
+          ? msg("chat_schedule.approval_here")
+          : formatMsg("chat_schedule.approval_chat", { title: schedule.chat_title })}
+      </span>
+      <span className="text-muted-foreground">
+        {formatMsg("chat_schedule.approval_mode", {
+          mode: mode ? CHAT_MODE_LABEL[mode]() : schedule.trust_mode,
+        })}
+      </span>
+    </div>
+  );
+}
+
 // A local CLI's approval offers its own choices; each maps to one of the card's rows.
 const OFFER_ROWS: Record<ApprovalOffer, Option> = {
   accept: "once",
@@ -104,7 +160,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
+  const entries: Array<[string, unknown]> = withoutScript(payload).filter(
     ([key]) => key !== detailKey && !(shownReason && key === "reason"),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
@@ -112,12 +168,14 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   return (
     <ApprovalShell
       icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
-      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : meta.title)}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : approvalTitle(payload.tool))}
       entries={entries}
       styles={SEVERITY_STYLES[severity]}
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
+      <ScriptRequest payload={payload} />
+      {payload.schedule && <ScheduleSummary schedule={payload.schedule} />}
       {payload.detail &&
         (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
@@ -160,6 +218,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
         onCancel={payload.kind ? onCancel : undefined}
         // The CLI takes only the decision, so a note would reach no one.
         declineNote={!payload.kind}
+        comment={payload.comment === true}
         offered={payload.options?.map((offer) => OFFER_ROWS[offer])}
       />
     </ApprovalShell>

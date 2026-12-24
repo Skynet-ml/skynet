@@ -544,7 +544,8 @@ export function appBundlePath(execPath: string): string | undefined {
  *   True for this app.
  */
 export function isOwnApp(app: AppInfo, host: ComputerHost): boolean {
-  if (app.bundleId && host.ownBundleIds?.includes(app.bundleId)) return true;
+  // Each dev copy adds its own suffix to the dev id (scripts/bundle-resources.mjs).
+  if (host.ownBundleIds?.some((id) => app.bundleId === id || app.bundleId?.startsWith(`${id}.`))) return true;
   if (host.ownPid && app.pid === host.ownPid) return true;
   const own = host.ownPath?.replace(/\/+$/, "");
   return Boolean(own && app.path && app.path.replace(/\/+$/, "") === own);

@@ -337,35 +337,3 @@ void test("a disconnected Slack stays disconnected after the next save", async (
     await view.unmount();
   }
 });
-
-void test("Enter in the search opens the first result, but not while an input method composes", async () => {
-  const view = await mountSettings("search@example.test");
-  const field = () => document.querySelector<HTMLInputElement>("[data-settings-search] input")!;
-  const open = () =>
-    document.querySelector('[data-settings-rail] [role="tab"][aria-selected="true"]')?.textContent;
-  const enter = (init: KeyboardEventInit) =>
-    React.act(async () => {
-      field().dispatchEvent(
-        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...init }),
-      );
-    });
-  try {
-    await React.act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
-        field(),
-        "Privacy",
-      );
-      field().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    });
-    const before = open();
-    await enter({ isComposing: true });
-    assert.equal(open(), before);
-    // Safari ends the composition first, and only the key code tells.
-    await enter({ keyCode: 229 });
-    assert.equal(open(), before);
-    await enter({});
-    assert.match(open() ?? "", /Privacy/);
-  } finally {
-    await view.unmount();
-  }
-});

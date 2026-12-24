@@ -68,6 +68,8 @@ def test_gitlab_picker_routes_list_and_read() -> None:
         tree = client.get("/connectors/gitlab/tree", params={"repo": "team/sub/bot"})
         commits = client.get("/connectors/gitlab/commits", params={"repo": "team/sub/bot", "branch": "dev"})
         file = client.get("/connectors/gitlab/file", params={"repo": "team/sub/bot", "path": "app.py", "ref": SHA})
+        raw = client.get("/connectors/gitlab/raw", params={"repo": "team/sub/bot", "path": "app.py", "ref": SHA})
+    assert raw.content == b"print(1)\n"
     assert linked.status_code == 200, linked.text
     assert repos.json()["repositories"][0]["full_name"] == "team/sub/bot"
     assert branches.json() == {"default_branch": "main", "branches": ["main", "dev"]}

@@ -4,13 +4,20 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   hostCliCapabilities,
+  hostCliChatModes,
   hostCliTurnModel,
   localAgentEffort,
   localAgentModel,
+  ModelNotSentError,
   localModelRefusalMessage,
+  noteTurnRefusal,
+  pickedCliAccount,
+  type TurnLists,
   useLocalStatus,
 } from "@/features/local-runtime";
-import { composerSeed, rememberComposerPick } from "@/features/settings";
+import { browserTimeZone } from "@/shared/lib/schedule-rule";
+import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
+import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { knownErrorCodeMessage } from "@/shared/lib/user-error";
@@ -18,6 +25,7 @@ import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey, type ApiSource } from "@/shared/lib/api-route";
+import { supportedChatMode } from "@/shared/lib/chat-mode";
 import { liveEffort, sentFastMode } from "@/shared/lib/effort-slider";
 import {
   appendReasoning,
@@ -31,14 +39,24 @@ import {
 import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
-import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
+import { moveTags, tagsAfter } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
+import {
+  NO_PARTS,
+  asMessage,
+  asWritten,
+  changed,
+  partsToWire,
+  type Message,
+  type ModelParts,
+} from "@/shared/ui/agent/model-parts";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
-import { midTurnOf, SteerQueue, type MidTurnQueue } from "@/shared/ui/agent/steer-queue";
+import { midTurnOf, SteerQueue, type MidTurnQueue, type QueuedTurn } from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
 import {
@@ -47,8 +65,11 @@ import {
   streamCompaction,
   streamGeneralistAgent,
   stopCliSubagent,
+  stopTurn,
   submitUserInput,
   type ReconnectProgress,
+  type SavedTimes,
+  type SteerApplied,
 } from "../lib/stream";
 import {
   chatWindow,
@@ -60,18 +81,24 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
+import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
+import { noteTools } from "../lib/known-tools";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
+  CHAT_DELETED,
   dropPendingToolCalls,
+  endToolCalls,
+  errorCause,
   pendingToolCall,
   placeToolCall,
-  shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
+  shiftPastDropped,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
+import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
+import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
 import { BACKGROUND_WAKE } from "../lib/screen-agent";
 import type {
   ApprovalChoice,
@@ -82,6 +109,7 @@ import type {
   ProviderNotice,
   ToolEndPayload,
   ToolStartPayload,
+  UserInputQuestion,
   UserInputRequestPayload,
   WizardState,
 } from "../lib/types";
@@ -91,8 +119,19 @@ import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent
 export interface SessionEventContext {
   /** True when the event's session is the one currently displayed. */
   isActive: boolean;
+  /** The session's local key, which stays when the chat gets its id. */
+  sessionKey: string;
   /** The session's conversation id at event time (null before meta arrives). */
   conversationId: string | null;
+}
+
+/** What an edited message sends with its text, in place of what it had. */
+export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState };
+
+/** A chat's saved messages and the server's saved time that belongs to them. */
+export interface SavedMessages {
+  messages: AgentMessage[];
+  updatedAt: string;
 }
 
 export interface GeneralistAgentState {
@@ -114,6 +153,10 @@ export interface GeneralistAgentState {
   pendingApprovals: PendingApprovalPayload[];
   /** A local CLI's questions that wait for the user's answers, oldest first. */
   pendingInputs: UserInputRequestPayload[];
+  /** Questions the CLI no longer waits for; an answer goes to the agent as the next message. */
+  lateInputs: UserInputRequestPayload[];
+  /** Closes the late questions, as a mid-turn message carries their answers. */
+  closeLateInputs: () => void;
   /** The chat's latest `context_usage` report (total, window, rows), or null. */
   contextUsage: ContextReport | null;
   /**
@@ -140,21 +183,33 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** The CLI account the user picked in the displayed chat, by CLI provider; the next message uses it. */
+  cliAccounts: Readonly<Record<string, string>>;
+  setCliAccount: (provider: string, account: string) => void;
   /** Answer the local CLI's question request `requestId`. */
-  answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
+  answerInput: (requestId: string, answers: Record<string, Message[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
    *  Returns false when the chat refuses the turn and the caller keeps its draft. */
   send: (
-    message: string,
+    message: Message,
     wizardStateOverride?: WizardState,
-    options?: { hidden?: boolean; media?: AgentMessage["media"] },
+    options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
   ) => boolean;
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (messageIndex: number, content: string) => boolean | void;
-  retry: () => void;
+  /** Returns false when the edit was refused; the editor then stays open. `modelTags` are the
+   *  models that `content` tags, with their places in it. With `options` the edit sends their
+   *  files. Without, it keeps the message's files. */
+  editAndResend: (
+    messageIndex: number,
+    content: Message,
+    modelTags?: readonly ModelTag[],
+    options?: EditOptions,
+  ) => boolean | void;
+  /** Send the last user message again; `automatic` when the countdown does it, not the user.
+   *  `compose` adds the picks of late questions to it. */
+  retry: (automatic?: boolean, compose?: (message: Message) => Message) => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
   confirmApproval: (callId: string, approved: boolean, choice?: ApprovalChoice) => Promise<void>;
@@ -178,14 +233,17 @@ export interface GeneralistAgentState {
   /**
    * Open a conversation as the displayed session. A null id shows messages
    * the server has no copy of: the next turn saves a new conversation.
+   * `cliAccounts` are the account picks the session starts with.
    */
-  openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  openConversation: (id: string | null, messages: AgentMessage[], options?: OpenOptions) => void;
   /**
    * Show the saved messages that `read` returns in the live session of this conversation, which
    * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
    * take them: the read failed, a turn runs, or a failed turn or an unsaved edit waits for the user.
    */
-  reloadConversation: (id: string, read: () => Promise<AgentMessage[] | null>) => Promise<boolean>;
+  reloadConversation: (id: string, read: () => Promise<SavedMessages | null>) => Promise<boolean>;
+  /** The server's saved time of the messages on view; null when the tab does not know it. */
+  savedAt: string | null;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
@@ -220,7 +278,7 @@ export interface UseGeneralistAgentArgs {
   workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
-  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
+  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => void;
   /** The server ran a turn of this chat by itself just before this one. */
   onAfterWake?: (id: string) => void;
   /** A model title for a new chat. It never settles the turn. */
@@ -260,13 +318,26 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
 
+// The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
+const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
+// A stopped turn's connection closes after this time even when the server did not answer the stop.
+const STOP_WAIT_MS = 2_000;
+
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
+
+interface OpenOptions {
+  moveQueue?: boolean;
+  cliAccounts?: Record<string, string>;
+  savedAt?: string;
+}
 
 /** Per-session render state — everything the panel needs to draw one chat. */
 interface SessionView {
   key: string;
   conversationId: string | null;
+  /** See ``GeneralistAgentState.savedAt``. */
+  savedAt: string | null;
   status: AgentStatus;
   statusLabel: string;
   messages: AgentMessage[];
@@ -276,7 +347,7 @@ interface SessionView {
   capacityFailures: number;
   reconnect: ReconnectProgress | null;
   pendingApprovals: PendingApprovalPayload[];
-  pendingInputs: UserInputRequestPayload[];
+  inputs: InputEntry[];
   contextUsage: ContextReport | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
@@ -285,6 +356,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** The picked CLI account by provider. The server keeps the one that ran; this is the user's newer choice. */
+  cliAccounts: Record<string, string>;
 }
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
@@ -302,8 +375,14 @@ interface PendingRun {
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
+  /** The newest saved message id on view at the send, or 0. */
+  seen: number;
   /** Ids of the stored images, video and audio sent with the message. */
   mediaIds: string[];
+  /** The models the message tags. */
+  modelTags: readonly ModelTag[];
+  /** The places in the message that the user did not write. */
+  modelParts: ModelParts;
   /** For each sent original, the id of the file card it belongs to (SKY-782). */
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
@@ -327,10 +406,12 @@ interface SessionRuntime {
   turnStart: number;
   /** Edit target of the latest run until the server confirms it saved the turn. */
   unsavedEdit: { text: string; occurrence: number } | null;
+  /** The newest saved message id that the chat showed so far; an edit takes messages off the view. */
+  seen: number;
   /** Where the latest turn runs; its approval confirm goes to the same place. */
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
-  afterCompact?: { message: string; override?: WizardState } | null;
+  afterCompact?: { message: Message; override?: WizardState } | null;
   /** Instructions of a `/compact` typed during a reply; it runs when the reply ends. */
   compactAfterTurn?: string | null;
   /** An edit cancelled a /compact the server may still save; read its cost when the turn ends. */
@@ -386,21 +467,68 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
+/** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
+export const SCHEDULE_RUNNING_CODE = "agent.schedule.running";
+
+/** The message that a user turn of the chat holds. */
+const messageOfTurn = ({ content, modelParts }: AgentMessage): Message =>
+  asMessage({ text: content, modelParts: modelParts ?? NO_PARTS });
+
+/** The part of a refused message that its text does not hold; undefined when there is none. */
+function queuedTurn(m: Partial<QueuedTurn>): QueuedTurn | undefined {
+  const { hidden, media, modelTags, compaction, editOf, wizardState } = m;
+  return hidden || media?.length || modelTags?.length || compaction || editOf || wizardState
+    ? { hidden, media, modelTags, compaction, editOf, wizardState }
+    : undefined;
+}
+
 /**
- * The saved messages, plus the chat's last user turn when the user stopped it before the server
- * saved it. Only such a turn has no reply text and is one user turn more than the saved chat has.
+ * The saved messages, plus the user turns at the chat's end that the server did not save: the user
+ * stopped them early, or the server refused them for a scheduled run. Such a turn has no id and no
+ * reply. One without the `unsent` mark can be saved all the same, so it counts only when the shown
+ * chat has it once more than the saved one. After a refusal the last one is the refused message.
  */
-function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] {
-  const at = shown.findLastIndex((m) => m.role === "user" && !m.hidden);
-  if (at < 0 || shown.slice(at + 1).some((m) => m.content || m.toolCalls?.length)) return saved;
-  const turns = (list: AgentMessage[]) => list.filter((m) => m.role === "user" && !m.hidden).length;
-  return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
+function withUnsentTurns(shown: AgentMessage[], saved: AgentMessage[], refused: boolean): AgentMessage[] {
+  const same = (list: AgentMessage[], content: string) =>
+    list.filter((m) => m.role === "user" && !m.scheduled && !m.unsent && m.content === content).length;
+  const kept: AgentMessage[] = [];
+  // A stopped turn keeps its empty reply.
+  let reply: AgentMessage[] = [];
+  for (let at = shown.length - 1; at >= 0; at--) {
+    const m = shown[at]!;
+    if (m.role === "assistant" && !m.content && !m.toolCalls?.length) {
+      reply = [m];
+      continue;
+    }
+    if (m.role !== "user" || m.scheduled || m.id !== undefined) break;
+    const once = same(shown.slice(0, at + 1), m.content) > same(saved, m.content);
+    if ((refused || !m.hidden) && (m.unsent || once)) kept.unshift(m, ...reply);
+    reply = [];
+  }
+  if (!kept.length) return saved;
+  const last = kept.at(-1)!;
+  return [...saved, ...kept.slice(0, -1), refused && last.role === "user" ? { ...last, unsent: true } : last];
+}
+
+/**
+ * The saved time of the state on view after a write of this tab's turn.
+ *
+ * A write that replaced another state than the one on view leaves the time as
+ * it is: something that this tab does not show was saved in between.
+ */
+function savedTimeAfter(shown: string | null, { updated_from: from, updated_at: at }: SavedTimes): string | null {
+  if (!at) return shown;
+  // A stored chat whose time was never read, so any saved time is newer.
+  if (shown === null && from) return new Date(0).toISOString();
+  const same = shown === null || (from && Date.parse(from) === Date.parse(shown));
+  return same ? at : shown;
 }
 
 function blankSession(key: string): SessionView {
   return {
     key,
     conversationId: null,
+    savedAt: null,
     status: "idle",
     statusLabel: "",
     messages: [],
@@ -409,13 +537,14 @@ function blankSession(key: string): SessionView {
     capacityFailures: 0,
     reconnect: null,
     pendingApprovals: [],
-    pendingInputs: [],
+    inputs: [],
     contextUsage: null,
     contextUsageModel: null,
     turnModel: null,
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    cliAccounts: {},
   };
 }
 
@@ -428,9 +557,42 @@ function blankRuntime(): SessionRuntime {
     pendingRun: null,
     turnStart: 0,
     unsavedEdit: null,
+    seen: 0,
     source: "local",
     chatAllowedTools: new Set(),
   };
+}
+
+/**
+ * One question of a local CLI. `open`: the CLI waits for the answer. `sending`: the answer is on its way.
+ * `late`: the CLI no longer waits, so the answer goes as the next message. A delivered answer or a dismissed
+ * card removes the entry. `expired`: the CLI stopped waiting while the answer was on its way.
+ */
+interface InputEntry {
+  request: UserInputRequestPayload;
+  state: "open" | "sending" | "late";
+  expired?: boolean;
+}
+
+/** The entries once the CLI stops waiting: an open question becomes late, or goes when `drop` is set. */
+function endInputs(inputs: InputEntry[], drop = false): InputEntry[] {
+  return inputs
+    .filter((entry) => !drop || entry.state !== "open")
+    .map((entry) => (entry.state === "sending" ? { ...entry, expired: true } : { ...entry, state: "late" }));
+}
+
+const requestsIn = (inputs: InputEntry[], state: InputEntry["state"]) =>
+  inputs.filter((entry) => entry.state === state).map((entry) => entry.request);
+
+/** Hold the fields a turn overrides, so every later turn of the chat sends them too. */
+function keepExtras(rt: SessionRuntime, override: WizardState): void {
+  const extras: Partial<WizardState> = { ...rt.persistentExtras, ...override };
+  // An undefined key drops an older sticky value for this turn only; kept,
+  // it would hide every later value the wizard snapshot holds for it.
+  for (const [field, value] of Object.entries(override)) {
+    if (value === undefined) delete extras[field as keyof WizardState];
+  }
+  rt.persistentExtras = extras;
 }
 
 // A manual /compact counts as busy: its chat must not be pruned mid-call,
@@ -441,6 +603,18 @@ function isBusy(session: SessionView): boolean {
     session.status === "queued" ||
     session.compacting?.reason === "manual"
   );
+}
+
+/** Whether the server ended or refused the work because the chat no longer exists. */
+function isChatGone(code: string | undefined): boolean {
+  return code === CHAT_DELETED || code === "agent.conversation.not_found";
+}
+
+/** The ids of the calls whose work still runs after the call itself ended. */
+function leftRunning(messages: readonly AgentMessage[]): string[] {
+  const agents = listSubagents(messages).filter((s) => worksInBackground(s.call));
+  const shells = listBackgroundShells(messages).filter((s) => s.state === "running");
+  return [...agents.map((s) => s.call.id), ...shells.map((s) => s.id)];
 }
 
 /**
@@ -487,6 +661,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       return queue;
     },
     [steerQueues],
+  );
+  // The sent answers that hold text the user did not write, by their text. The server gives an answer
+  // that the CLI dropped back as text only.
+  const mixedAnswersRef = React.useRef(new Map<string, Message>());
+  // An answer the CLI can no longer take goes to the agent as the chat's next message: now, or after
+  // the running turn.
+  const sendLateAnswer = React.useCallback(
+    (key: string, questions: UserInputQuestion[], answers: Record<string, Message[]>) => {
+      const session = sessionsRef.current.get(key);
+      if (!session) return;
+      const queue = steerQueueFor(key);
+      if (isBusy(session)) queue.setBusy(true);
+      queue.enqueue(lateAnswerMessage(questions, answers, msg("agent.input.choose"), msg("agent.input.none")));
+    },
+    [steerQueueFor],
   );
   const dropSteerQueue = React.useCallback(
     (key: string) => {
@@ -600,6 +789,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       });
     },
     [commit],
+  );
+
+  const setCliAccount = React.useCallback(
+    (provider: string, account: string) => {
+      const key = activeKeyRef.current;
+      const picks = sessionsRef.current.get(key)?.cliAccounts;
+      patchSession(key, { cliAccounts: { ...picks, [provider]: account } });
+    },
+    [patchSession],
+  );
+  const patchInputs = React.useCallback(
+    (key: string, updater: (prev: InputEntry[]) => InputEntry[]) => {
+      commit((draft) => {
+        const cur = draft.get(key);
+        if (cur) draft.set(key, { ...cur, inputs: updater(cur.inputs) });
+      });
+    },
+    [commit],
+  );
+  const dropLateInputs = React.useCallback(
+    (key: string) => patchInputs(key, (inputs) => inputs.filter((entry) => entry.state !== "late")),
+    [patchInputs],
   );
 
   const patchApprovals = React.useCallback(
@@ -807,6 +1018,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const eventContext = React.useCallback((key: string): SessionEventContext => {
     return {
       isActive: activeKeyRef.current === key,
+      sessionKey: key,
       conversationId: sessionsRef.current.get(key)?.conversationId ?? null,
     };
   }, []);
@@ -824,6 +1036,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      // The chat stops at once. The connection closes after the server knows that the user stopped the turn.
+      const connection = new AbortController();
+      controller.signal.addEventListener("abort", () => {
+        // A turn that did not start has no work to end, and an open connection could still send it.
+        if (controller.signal.reason !== USER_STOP || !rt.started) return connection.abort();
+        const closing = setTimeout(() => connection.abort(), STOP_WAIT_MS);
+        void stopTurn(steerKey, source).then(() => {
+          clearTimeout(closing);
+          connection.abort();
+        });
+      });
       rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
@@ -882,7 +1105,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         error: null,
         errorCode: null,
         pendingApprovals: [],
-        pendingInputs: [],
+        inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? [], true),
       });
       patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
       const patchLast = (fn: (last: AgentMessage) => AgentMessage) =>
@@ -916,11 +1139,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
       const steerQueue = steerQueueFor(key);
-      const applySteer = ({ ids, text, message_id }: { ids: string[]; text: string; message_id?: number }) => {
+      const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
         if (!text.trim()) return;
         const message: AgentMessage = {
           role: "user", content: text, createdAt: Date.now(),
+          ...(modelParts?.length ? { modelParts } : {}),
           ...(message_id !== undefined ? { id: message_id } : {}),
         };
         const previousAnchor = steerAnchor;
@@ -965,37 +1189,58 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.pendingApprovals.length) {
           return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2");
         }
-        if (session?.pendingInputs.length) return msg("agent.input.waiting");
+        if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
-      void localAgentModel(modelRef.current, hosted).then((sentModel) => {
-        return streamGeneralistAgent(
+      // The model list can take a while, and the turn keeps what the user chose when they sent it.
+      const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
+      const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+      let turnLists: TurnLists | null = null;
+      const listed = (lists: TurnLists) => (turnLists = lists);
+      const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
+      const resolved = localAgentModel(turnModel, hosted, false, of).then(
+        (model) => ({ model, refusal: null }),
+        (error: Error) => ({ model: null, refusal: error.message }),
+      );
+      void resolved.then(({ model: sentModel, refusal }) => {
+        // A turn whose model is not known ends as a failed turn, so its message stays and can go again.
+        const stream: typeof streamGeneralistAgent =
+          refusal === null ? streamGeneralistAgent : async (_request, handlers) => handlers.onError(refusal);
+        return stream(
           {
             user_message: run.message,
             chat_history: run.chatHistory,
             wizard_state: run.wizardState,
-            trust_mode: run.trustMode,
+            trust_mode: supportedChatMode(run.trustMode, hostCliChatModes(sentModel)),
             conversation_id: saved?.id ?? null,
             regenerate: run.regenerate,
             edit_user_text: run.editUserTurn?.text,
             edit_user_occurrence: run.editUserTurn?.occurrence,
+            seen_message_id: run.seen || undefined,
             locale: getActiveLocale(),
+            timezone: browserTimeZone(),
             model: sentModel ?? undefined,
             reasoning_effort:
-              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
+              localAgentEffort(turnModel, pickedEffort, sentModel, hosted) ??
               undefined,
-            fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-            ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+            fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+            ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
+            code_mode: readPref("agentCodeMode") || undefined,
+            cli_account: pickedCliAccount(cliAccounts, sentModel),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
             ...(run.mediaIds.length ? { media_ids: run.mediaIds } : {}),
+            ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
+            ...(run.modelParts.length
+              ? { model_parts: partsToWire({ text: run.message, modelParts: run.modelParts }) }
+              : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
-            signal: controller.signal,
+            signal: connection.signal,
             onReconnect: (progress) => {
               if (settled) return;
               patchSession(key, { reconnect: progress });
@@ -1040,7 +1285,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               startComputerTurn(id);
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
-              patchSession(key, { conversationId: id });
+              patchSession(key, {
+                conversationId: id,
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, ev),
+              });
               const messageId = ev.user_message_id;
               if (messageId !== undefined) {
                 patchMessages(key, (prev) =>
@@ -1053,23 +1301,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 id,
                 ev.title,
                 eventContext(key),
+                ev.updated_at,
               );
               if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
             },
-            onBackgroundEnd: ({ id, ...end }) => {
+            onSubagentWaiting: ({ id, waiting }) => {
               if (ended()) return;
-              patchMessages(key, (prev) =>
-                prev.map((m) =>
-                  m.toolCalls?.some((c) => c.id === id)
-                    ? {
-                        ...m,
-                        toolCalls: m.toolCalls.map((c) =>
-                          c.id === id ? { ...c, payload: { ...c.payload, ...end } } : c,
-                        ),
-                      }
-                    : m,
-                ),
-              );
+              patchMessages(key, (prev) => withSubagentWaiting(prev, id, waiting));
+            },
+            onBackgroundEnd: (end) => {
+              if (ended()) return;
+              patchMessages(key, (prev) => withBackgroundEnd(prev, end));
             },
             // The title can land after ``done``, while the next turn runs, so
             // it only renames the history row and never touches ``rt``.
@@ -1100,32 +1342,42 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
-              patchSession(key, {
-                pendingInputs: [
-                  ...(sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
-                    (r) => r.requestId !== ev.requestId,
-                  ),
-                  ev,
-                ],
-              });
+              patchInputs(key, (inputs) => [
+                ...inputs.filter((entry) => entry.request.requestId !== ev.requestId),
+                { request: ev, state: "open" },
+              ]);
               patchSession(key, { statusLabel: waitLabel() });
             },
-            onUserInputResolved: (requestId) => {
+            onUserInputResolved: (requestId, expired) => {
               if (ended()) return;
-              patchSession(key, {
-                pendingInputs: (sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
-                  (r) => r.requestId !== requestId,
-                ),
-              });
+              // With no answer the user may still give one, or be in the middle of it, so the card stays.
+              patchInputs(key, (inputs) => [
+                ...inputs.filter((entry) => entry.request.requestId !== requestId),
+                ...(expired ? endInputs(inputs.filter((entry) => entry.request.requestId === requestId)) : []),
+              ]);
               patchSession(key, { statusLabel: waitLabel() });
+            },
+            onUserInputUndelivered: ({ questions, answers }) => {
+              // Not `ended()`: the CLI can drop the answer as its turn ends.
+              if (controller.signal.aborted) return;
+              const values = Object.entries(answers).map(
+                ([id, list]) => [id, list.map((value) => mixedAnswersRef.current.get(value) ?? value)] as const,
+              );
+              sendLateAnswer(key, questions, Object.fromEntries(values));
+              toast.info(msg("agent.input.sent_as_message"));
             },
             onTodoUpdate: (todos) => {
               if (ended()) return;
               patchLast((last) => ({ ...last, todos }));
             },
-            onContextUsage: (usage) => {
+            onContextUsage: (usage, live) => {
               if (ended()) return;
-              patchSession(key, { contextUsage: usage, contextUsageModel: turnModel });
+              const session = sessionsRef.current.get(key);
+              const earlier = session?.contextUsageModel === turnModel ? session.contextUsage : null;
+              patchSession(key, {
+                contextUsage: live ? liveContextReport(earlier, usage) : usage,
+                contextUsageModel: turnModel,
+              });
             },
             onCliCompaction: () => {
               if (ended()) return;
@@ -1175,6 +1427,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               const id = pendingRows.get(index);
               if (id) appendToolContent(key, id, chunk);
             },
+            onToolNames: (names) => {
+              // The chat's id comes first. A turn that the server does not save has none, and
+              // then only the calls in its messages count.
+              const id = sessionsRef.current.get(key)?.conversationId;
+              if (id) noteTools(id, names);
+            },
             onToolStart: (ev) => {
               if (ended()) return;
               ranTools = true;
@@ -1199,7 +1457,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   arguments: ev.arguments,
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
-                  ...(ev.stoppable ? { stoppable: true } : {}),
+                  ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
                 },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -1213,6 +1471,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.stoppable === false ? { stoppable: false } : {}),
+                ...(ev.outcome ? { outcome: ev.outcome } : {}),
+                ...(ev.startFailure ? { startFailure: ev.startFailure } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1323,11 +1584,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               );
               patchSession(key, {
                 status: "done",
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, result),
                 statusLabel: "",
                 capacityFailures: 0,
                 // The stream that would act on an answer is over.
                 pendingApprovals: [],
-                pendingInputs: [],
+                inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchMessages(key, (prev) => {
@@ -1382,6 +1644,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onError: (message, code, params) => {
               if (ended()) return;
+              noteTurnRefusal(turnLists, code, params);
+              // The text for this code names the account, and the first account has no name.
+              const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
               // The server can still hold the stream open for the title.
               settled = true;
               openTailsRef.current.add(controller);
@@ -1401,10 +1666,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
+                        : isChatGone(code)
+                          ? msg("agent.tool.chat_tab.error.chat_not_found")
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
-                          : ((params && knownErrorCodeMessage(code, params)) ?? message)),
+                          : ((params && !unnamed && knownErrorCodeMessage(code, params)) || message)),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools
@@ -1413,9 +1680,18 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 reconnect: null,
                 // The stream that would act on the decision is gone.
                 pendingApprovals: [],
-                pendingInputs: [],
+                inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
                 compacting: null,
               });
+              // A retry of a saved message stays that message. Any other refused turn is only here.
+              if (code === SCHEDULE_RUNNING_CODE && (!run.regenerate || run.editUserTurn)) {
+                // The message keeps its own edit target from here.
+                rt.unsavedEdit = null;
+                const editOf = run.editUserTurn ?? undefined;
+                patchMessages(key, (prev) =>
+                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf } : m)),
+                );
+              }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchMessages(key, (prev) => {
                 const last = prev[prev.length - 1];
@@ -1424,7 +1700,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // End any in-flight tool pills so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1433,8 +1709,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
+                  toolCalls: endToolCalls(
+                    last.toolCalls ?? [],
+                    errorCause(code),
+                    Date.now(),
                   ),
                 };
                 return next;
@@ -1467,6 +1745,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       pushToolCall,
       requestPump,
       steerQueueFor,
+      sendLateAnswer,
     ],
   );
 
@@ -1494,7 +1773,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (rt) {
         if (rt.controller)
           endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
-        rt.controller?.abort();
+        rt.controller?.abort(USER_STOP);
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
@@ -1542,7 +1821,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const requestRun = React.useCallback(
     (
       key: string,
-      userMessage: string,
+      message: Message,
       history: AgentMessage[],
       wizardStateOverride?: WizardState,
       regenerate = false,
@@ -1550,7 +1829,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn: { text: string; occurrence: number } | null = null,
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
+      modelTags: AgentMessage["modelTags"] = undefined,
     ) => {
+      const { text: userMessage, modelParts } = asWritten(message);
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
       // A resend within the same session replaces its own in-flight or queued
@@ -1559,6 +1840,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       rt.replyBuf = "";
       rt.unsavedEdit = editUserTurn;
+      for (const m of sessionsRef.current.get(key)?.messages ?? []) rt.seen = Math.max(rt.seen, m.id ?? 0);
 
       const userTurn: AgentMessage = {
         role: "user",
@@ -1569,6 +1851,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // server does: its summary covers only the turns before this one.
         ...(compaction ? { compaction } : {}),
         ...(media?.length ? { media } : {}),
+        ...(modelTags?.length ? { modelTags } : {}),
+        ...(modelParts.length ? { modelParts } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1595,7 +1879,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trustMode: tm,
         regenerate,
         editUserTurn,
+        seen: rt.seen,
         mediaIds: media?.map((m) => m.id) ?? [],
+        modelTags: modelTags ?? [],
+        modelParts,
         mediaCards: Object.fromEntries(
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
@@ -1619,7 +1906,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           error: null,
           errorCode: null,
           pendingApprovals: [],
-          pendingInputs: [],
+          inputs: endInputs(cur.inputs, true),
           promptSuggestions: [],
           compacting: null,
           ...(usageStays ? {} : { contextUsage: null }),
@@ -1640,25 +1927,60 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [abortSession, commit, getRuntime, patchSession, startStream],
   );
 
+  /**
+   * Send one new or refused message as its own turn. A refused message at the chat's end goes
+   * first, and this one waits in the chat's queue: at its end, or before the rest with `first`.
+   */
+  const sendTurn = React.useCallback(
+    (key: string, message: Message, turn?: QueuedTurn, first = false) => {
+      const session = sessionsRef.current.get(key);
+      let messages = session?.messages ?? [];
+      const refused = messages.at(-1);
+      const queue = steerQueueFor(key);
+      queue.release(refused?.unsent || session?.status !== "error");
+      if (refused?.unsent) {
+        queue.setBusy(true);
+        queue.enqueue(message, turn, first);
+        messages = messages.slice(0, -1);
+        message = messageOfTurn(refused);
+        turn = queuedTurn(refused);
+      }
+      // An edit cuts the chat before the message that it replaces, as the server does.
+      const target = turn?.editOf;
+      const at = target
+        ? messages.findIndex((m, i) => {
+            if (m.role !== "user" || m.content !== target.text) return false;
+            return editTarget(messages, i).occurrence === target.occurrence;
+          })
+        : -1;
+      requestRun(
+        key,
+        message,
+        at < 0 ? messages : messages.slice(0, at),
+        turn?.wizardState as WizardState | undefined,
+        false,
+        turn?.hidden ?? false,
+        target ?? null,
+        turn?.compaction,
+        turn?.media,
+        turn?.modelTags,
+      );
+    },
+    [requestRun, steerQueueFor],
+  );
+
   const send = React.useCallback(
     (
-      message: string,
+      message: Message,
       wizardStateOverride?: WizardState,
-      options?: { hidden?: boolean; media?: AgentMessage["media"] },
+      options?: { hidden?: boolean } & Pick<AgentMessage, "media" | "modelTags">,
     ): boolean => {
-      const trimmed = message.trim();
-      if (!trimmed && !options?.media?.length) return false;
+      const trimmed = changed(message, (text) => text.trim());
+      if (!asWritten(trimmed).text && !options?.media?.length) return false;
       const key = activeKeyRef.current;
-      if (wizardStateOverride) {
-        const rt = getRuntime(key);
-        const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
-        // An undefined key drops an older sticky value for this turn only; kept,
-        // it would hide every later value the wizard snapshot holds for it.
-        for (const [field, value] of Object.entries(wizardStateOverride)) {
-          if (value === undefined) delete extras[field as keyof WizardState];
-        }
-        rt.persistentExtras = extras;
-      }
+      // A hidden send is the wizard's own turn. In a deleted setup chat it would start a new chat by itself.
+      if (options?.hidden && sessionsRef.current.get(key)?.errorCode === CHAT_DELETED) return false;
+      if (wizardStateOverride) keepExtras(getRuntime(key), wizardStateOverride);
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
       if (sessionsRef.current.get(key)?.compacting?.reason === "manual") {
@@ -1666,7 +1988,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // composer until the compaction ends, so no file is lost. An original
         // (SKY-735) can stay behind: its file goes as text in the queued turn,
         // and its stored copy goes now, as no message names it.
-        if (options?.media?.some((m) => m.kind !== "document")) return false;
+        // The same holds for a turn that tags models.
+        if (options?.modelTags?.length || options?.media?.some((m) => m.kind !== "document")) return false;
         for (const m of options?.media ?? []) void deleteChatMedia(m.id);
         // A hidden send (a wizard Back, a screen kickoff) is not the user's
         // to edit, so it waits on the runtime instead of in the queue.
@@ -1677,29 +2000,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         const queue = steerQueueFor(key);
         queue.setBusy(true);
         queue.enqueue(trimmed);
+        if (carriesPicks(trimmed)) dropLateInputs(key);
         return true;
       }
-      const history = sessionsRef.current.get(key)?.messages ?? [];
-      requestRun(
-        key,
-        trimmed,
-        history,
-        wizardStateOverride,
-        false,
-        options?.hidden ?? false,
-        null,
-        undefined,
-        options?.media,
-      );
+      const modelTags = moveTags(asWritten(message).text, options?.modelTags, (text) => text.trim());
+      sendTurn(key, trimmed, queuedTurn({ ...options, modelTags, wizardState: wizardStateOverride }));
+      // The user went on without the late questions; the panel puts their picks in this message.
+      // A slash command goes without them, so the cards stay.
+      if (!options?.hidden && carriesPicks(trimmed)) dropLateInputs(key);
       return true;
     },
-    [getRuntime, requestRun, steerQueueFor],
+    [dropLateInputs, getRuntime, sendTurn, steerQueueFor],
   );
 
   const editAndResend = React.useCallback(
-    (messageIndex: number, content: string) => {
-      const trimmed = content.trim();
-      if (!trimmed) return;
+    (
+      messageIndex: number,
+      content: Message,
+      modelTags: readonly ModelTag[] = [],
+      options?: EditOptions,
+    ) => {
+      const trimmed = changed(content, (text) => text.trim());
+      if (!asWritten(trimmed).text && !options?.media?.length) return;
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
@@ -1711,32 +2033,58 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
+      const edited = current[messageIndex];
+      const tags = moveTags(asWritten(content).text, modelTags, (text) => text.trim());
+      if (edited?.unsent) {
+        // The server has no copy of it, so the new text goes in its place.
+        patchMessages(key, (prev) => prev.slice(0, messageIndex));
+        steerQueueFor(key).release(true);
+        if (options?.override) keepExtras(getRuntime(key), options.override);
+        const { media } = options ?? edited;
+        sendTurn(key, trimmed, queuedTurn({ ...edited, hidden: false, media, modelTags: tags, wizardState: options?.override }));
+        if (carriesPicks(trimmed)) dropLateInputs(key);
+        return;
+      }
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,
         messageIndex,
         runtimesRef.current.get(key)?.unsavedEdit ?? null,
       );
-      steerQueueFor(key).pause();
-      const rt = runtimesRef.current.get(key);
-      if (rt && sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
+      const queue = steerQueueFor(key);
+      const refused = current.at(-1);
+      if (refused?.unsent) {
+        // The edit cuts the chat, so the refused message waits in the queue and goes after the edit.
+        queue.release(true);
+        queue.setBusy(true);
+        queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true);
+      } else {
+        queue.pause();
+        queue.release(false);
+      }
+      // A chat loaded from history has no runtime until its first turn.
+      const rt = getRuntime(key);
+      if (options?.override) keepExtras(rt, options.override);
+      if (sessionsRef.current.get(key)?.compacting?.reason === "manual") rt.syncCostAfterTurn = "due";
       // The edit replaces the history, not a hidden request (a wizard Back)
       // that waited for the /compact: it runs when the edited turn ends.
-      const held = rt?.afterCompact ?? null;
+      const held = rt.afterCompact ?? null;
       requestRun(
         key,
         trimmed,
         truncated,
-        undefined,
+        options?.override,
         regenerate,
         false,
         editUserTurn,
         current[messageIndex]?.compaction,
-        current[messageIndex]?.media,
+        (options ?? current[messageIndex])?.media,
+        tags,
       );
-      if (rt && held) rt.afterCompact = held;
+      if (carriesPicks(trimmed)) dropLateInputs(key);
+      if (held) rt.afterCompact = held;
     },
-    [requestRun, steerQueueFor],
+    [dropLateInputs, getRuntime, patchMessages, requestRun, sendTurn, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
@@ -1744,7 +2092,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // user message so we don't re-feed a failed assistant turn into history.
   // A CLI with no rollback (Muse) retries too: the server refuses only when the retry
   // drops a turn that the chat's CLI session holds.
-  const retry = React.useCallback(() => {
+  const retry = React.useCallback((automatic = false, compose?: (message: Message) => Message) => {
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;
@@ -1759,13 +2107,27 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
+    // The user can be away when the countdown retries, so waiting messages stay held.
+    if (!automatic) steerQueueFor(key).release(true);
+    const sent = messageOfTurn(lastUser);
+    const carries = !lastUser.hidden && carriesPicks(sent);
+    const message = carries && compose ? compose(sent) : sent;
+    const modelTags = tagsAfter(sent, lastUser.modelTags, message);
+    if (lastUser.unsent) {
+      // The server has no copy of it, so it goes as a new one.
+      patchMessages(key, () => truncated);
+      sendTurn(key, message, queuedTurn({ ...lastUser, modelTags }));
+      if (carries) dropLateInputs(key);
+      return;
+    }
+    // The server finds the stored turn by its text, so a retry with added picks names the old text.
     const { regenerate, editUserTurn } = retryMode(
-      runtimesRef.current.get(key)?.unsavedEdit ?? null,
+      runtimesRef.current.get(key)?.unsavedEdit ??
+        (asWritten(message).text === lastUser.content ? null : editTarget(current, lastUserIndex)),
     );
-    steerQueueFor(key).pause();
     requestRun(
       key,
-      lastUser.content,
+      message,
       truncated,
       undefined,
       regenerate,
@@ -1773,25 +2135,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
+      modelTags,
     );
-  }, [requestRun, steerQueueFor]);
+    if (carries) dropLateInputs(key);
+  }, [dropLateInputs, patchMessages, requestRun, sendTurn, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
     const wasQueued = sessionsRef.current.get(key)?.status === "queued";
     abortSession(key);
     // The stopped stream can no longer act on an answer.
-    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], pendingInputs: [] });
+    const inputs = endInputs(sessionsRef.current.get(key)?.inputs ?? [], true);
+    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.some((t) => t.status === "running")) {
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
         return prev;
       }
       const next = prev.slice();
       next[next.length - 1] = {
         ...last,
-        toolCalls: stopToolCalls(last.toolCalls, Date.now()),
+        toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
@@ -1849,7 +2214,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const startedAt = Date.now();
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
-      void localAgentModel(modelRef.current, hosted)
+      let chatGone = false;
+      const [picked, pickedEffort, pickedFast, pickedUltrafast] = [
+        modelRef.current,
+        effortRef.current,
+        fastRef.current,
+        ultrafastRef.current,
+      ];
+      void localAgentModel(picked, hosted, false, { chat: saved?.id ?? null, picks: session.cliAccounts })
         .then((sentModel) =>
           streamCompaction(
             {
@@ -1859,9 +2231,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               conversation_id: saved?.id ?? null,
               model: sentModel ?? undefined,
               reasoning_effort:
-                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
-              fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-              ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+                localAgentEffort(picked, pickedEffort, sentModel, hosted) ?? undefined,
+              fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+              ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
             },
             {
               signal: controller.signal,
@@ -1887,6 +2259,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               onDone: () => {},
               onError: (message, code) => {
                 if (controller.signal.aborted) return;
+                if (isChatGone(code)) {
+                  // As after a failed turn, the error holds the sends that wait. `CHAT_DELETED` also for a
+                  // refusal: `not_found` makes a setup chat start again under a new id.
+                  chatGone = true;
+                  patchSession(key, {
+                    status: "error",
+                    error: msg("agent.tool.chat_tab.error.chat_not_found"),
+                    errorCode: CHAT_DELETED,
+                  });
+                  return;
+                }
                 fail(
                   code === "nothing_to_compact"
                     ? msg("agent.compact.nothing")
@@ -1901,8 +2284,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             source,
           ),
         )
-        .catch(() => {
-          if (!controller.signal.aborted) fail(msg("agent.compact.failed"));
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            fail(error instanceof ModelNotSentError ? error.message : msg("agent.compact.failed"));
         })
         .finally(() => {
           // An aborted compact returns first: the held send may belong to a
@@ -1917,10 +2301,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now) requestRun(key, held.message, now.messages, held.override, false, true);
+          if (held && now && !chatGone) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
         });
     },
-    [getRuntime, patchMessages, patchSession, requestRun],
+    [getRuntime, patchMessages, patchSession, sendTurn],
   );
 
   // A stop during a summary call leaves its cost unknown here; the server
@@ -1964,9 +2348,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const held = rt?.afterCompact;
       if (!rt || !held || isBusy(session) || session.status === "error") continue;
       rt.afterCompact = null;
-      requestRun(key, held.message, session.messages, held.override, false, true);
+      sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
     }
-  }, [sessions, requestRun]);
+  }, [sessions, sendTurn]);
 
   // A /compact typed during a reply runs when the reply ends, before the messages that wait
   // in the queue. A stop or a new run drops it (`abortSession`).
@@ -1986,10 +2370,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // queue run its next follow-up.
   React.useEffect(() => {
     for (const [key, queue] of steerQueues) {
-      queue.setSend((text) => {
-        const session = sessionsRef.current.get(key);
-        if (!session) return false;
-        requestRun(key, text, session.messages);
+      queue.setSend((message, turn) => {
+        if (!sessionsRef.current.has(key)) return false;
+        sendTurn(key, message, turn, true);
         return true;
       });
       // Read from the ref: a /compact that the effect above just started holds the queue.
@@ -1998,7 +2381,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const busy = session ? isBusy(session) : false;
       queue.setBusy(busy, session?.status === "error");
     }
-  }, [sessions, steerQueues, requestRun, activeKey]);
+  }, [sessions, steerQueues, sendTurn, activeKey]);
 
   /**
    * Drop background sessions that are safely re-openable: idle/done ones whose
@@ -2012,9 +2395,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (isBusy(session) || session.status === "error") continue;
         if (session.conversationId === null && session.messages.length > 0) continue;
         if (steerQueues.get(key)?.hasPending()) continue;
+        // Only this session holds a late question or an answer on its way.
+        if (session.inputs.length > 0) continue;
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
+        // An account pick lives only here until a turn records it.
+        if (Object.keys(session.cliAccounts).length > 0) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);
@@ -2028,9 +2415,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (cur && cur.status === "idle" && cur.messages.length === 0 && cur.conversationId === null) {
       return;
     }
-    const key = nextKey();
+    // An empty chat with an account pick waits for its first message; the pick is its only trace.
+    const waiting = [...sessionsRef.current.values()].find(
+      (s) =>
+        s.status === "idle" &&
+        s.messages.length === 0 &&
+        s.conversationId === null &&
+        Object.keys(s.cliAccounts).length > 0,
+    );
+    const key = waiting?.key ?? nextKey();
     commit((draft) => {
-      draft.set(key, blankSession(key));
+      if (!waiting) draft.set(key, blankSession(key));
       pruneInactive(draft, key);
     });
     setActive(key);
@@ -2055,15 +2450,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const openConversation = React.useCallback(
-    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean }) => {
+    (id: string | null, loaded: AgentMessage[], options?: OpenOptions) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
-      const moved = (from?.getSnapshot().queued ?? []).flatMap((item) => from?.take(item.id) ?? []);
+      const moved = from?.drain() ?? [];
       const key = nextKey();
       commit((draft) => {
         draft.set(key, {
           ...blankSession(key),
           conversationId: id,
+          savedAt: options?.savedAt ?? null,
           messages: loaded,
+          cliAccounts: options?.cliAccounts ?? {},
         });
         pruneInactive(draft, key);
       });
@@ -2071,17 +2468,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (moved.length === 0) return;
       // Held, as on the old chat, so no follow-up runs ahead of a resent turn.
       const queue = steerQueueFor(key);
-      for (const text of moved) queue.enqueue(text);
+      for (const { extra, ...item } of moved)
+        queue.enqueue(asMessage({ text: item.text, modelParts: item.modelParts ?? NO_PARTS }), extra);
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
   );
 
   const reloadConversation = React.useCallback(
-    async (id: string, read: () => Promise<AgentMessage[] | null>): Promise<boolean> => {
+    async (id: string, read: () => Promise<SavedMessages | null>): Promise<boolean> => {
       const settled = () => {
         const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
-        if (!session || isBusy(session) || session.status === "error") return null;
+        if (!session || isBusy(session)) return null;
+        // Another error keeps its chat as it is for Retry. This one needs the run's reply before Retry.
+        if (session.status === "error" && session.errorCode !== SCHEDULE_RUNNING_CODE) return null;
         return runtimesRef.current.get(session.key)?.unsavedEdit ? null : session;
       };
       for (let before = settled(); before; before = settled()) {
@@ -2091,12 +2491,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!now) return false;
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
-        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        const refused = now.status === "error";
+        const messages = withUnsentTurns(now.messages, loaded.messages, refused);
+        patchMessages(now.key, () => messages);
+        patchSession(now.key, {
+          savedAt: loaded.updatedAt,
+          // The saved chat already holds the refused message, so Retry would send another turn again.
+          ...(refused && messages === loaded.messages
+            ? { status: "idle", statusLabel: "", error: null, errorCode: null }
+            : {}),
+        });
         return true;
       }
       return false;
     },
-    [patchMessages],
+    [patchMessages, patchSession],
   );
 
   const discardSession = React.useCallback(
@@ -2193,11 +2602,43 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [sendApproval, stopSession],
   );
 
+  // Work that a call left running outlives its turn, so its stop never stops a turn.
+  const stopBackgroundCall = React.useCallback(
+    async (callId: string) => {
+      const key = activeKeyRef.current;
+      const session = sessionsRef.current.get(key);
+      if (!session?.conversationId || !leftRunning(session.messages).includes(callId)) return;
+      const { source, id } = parseSourceKey(session.conversationId);
+      const outcome = await stopCliSubagent(callId, source, id);
+      if (outcome === "cancelled") {
+        const end = { id: callId, backgroundEnd: "cancelled", backgroundEndedAt: Date.now(), backgroundReason: "user" };
+        // The turn's own event can bring the end, with its output, before the stop answers.
+        patchMessages(key, (prev) =>
+          prev.some((m) => m.toolCalls?.some((c) => c.id === callId && c.payload?.backgroundEnd))
+            ? prev
+            : withBackgroundEnd(prev, end),
+        );
+        return;
+      }
+      // The work can be over although this tab did not get its end, so the row takes the saved one.
+      const { detail } = await loadConversation(session.conversationId);
+      const saved = detail?.messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === callId)?.payload;
+      if (typeof saved?.backgroundEnd === "string") {
+        const end = { ...saved, id: callId, backgroundEnd: saved.backgroundEnd };
+        patchMessages(key, (prev) => withBackgroundEnd(prev, end));
+      } else if (outcome !== "ended") toast.error(msg("agent.background.stop_failed"));
+    },
+    [patchMessages],
+  );
+
   const stopSubagent = React.useCallback(
     async (callId: string) => {
       const key = activeKeyRef.current;
       const last = sessionsRef.current.get(key)?.messages.at(-1);
-      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
+      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) {
+        await stopBackgroundCall(callId);
+        return;
+      }
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const turn = runtimesRef.current.get(key)?.controller;
       const outcome = await stopCliSubagent(callId, source);
@@ -2231,46 +2672,77 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // that turn ended and a next queued turn runs now. A subagent that already ended keeps its status.
       if (outcome === "failed" && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
     },
-    [patchMessages, stopSession],
+    [patchMessages, stopBackgroundCall, stopSession],
   );
 
   const stopAllSubagents = React.useCallback(async () => {
-    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter(
-      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
-    );
+    const key = activeKeyRef.current;
+    const session = sessionsRef.current.get(key);
+    const messages = session?.messages ?? [];
+    const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
+    // A command says only when it cannot stop alone. A subagent says it either way; an older stored one
+    // says nothing, so a stop is tried when it works on after its reply.
+    const alone = (id: string) => {
+      const call = calls.get(id);
+      const stoppable = call?.payload?.stoppable;
+      return call?.payload?.kind === "subagent" ? (stoppable ?? worksInBackground(call)) === true : stoppable !== false;
+    };
+    const running = listSubagents(messages.slice(-1))
+      .filter((s) => s.call.status === "running")
+      .map((s) => s.call.id);
+    const left = leftRunning(messages);
+    // Only the end of the reply stops work in it that has no stop of its own.
+    const endsReply =
+      session !== undefined && isBusy(session) && ![...running, ...leftRunning(messages.slice(-1))].every(alone);
+    if (endsReply) stopSession(key);
     // In parallel: a CLI can take seconds to confirm each stop.
-    await Promise.all(running.map(({ call }) => stopSubagent(call.id)));
-  }, [stopSubagent]);
+    const ids = endsReply ? left : [...running, ...left];
+    await Promise.all(ids.filter(alone).map((id) => stopSubagent(id)));
+  }, [stopSession, stopSubagent]);
 
   const answerInput = React.useCallback(
-    async (requestId: string, answers: Record<string, string[]>) => {
-      const key = activeKeyRef.current;
-      const inputs = sessionsRef.current.get(key)?.pendingInputs ?? [];
-      const request = inputs.find((r) => r.requestId === requestId);
-      if (!request) return false;
-      const drop = () =>
-        patchSession(key, {
-          pendingInputs: (sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
-            (r) => r.requestId !== requestId,
+    async (requestId: string, answers: Record<string, Message[]>) => {
+      const entryIn = (session: SessionView | undefined) =>
+        session?.inputs.find((entry) => entry.request.requestId === requestId);
+      // Not the shown chat: a card sends its pick also as the user leaves its chat.
+      const key = [...sessionsRef.current].find(([, session]) => entryIn(session))?.[0];
+      const asked = key === undefined ? undefined : entryIn(sessionsRef.current.get(key));
+      if (key === undefined || !asked || asked.state === "sending") return false;
+      const patchEntry = (patch: Partial<InputEntry> | null) =>
+        patchInputs(key, (inputs) =>
+          inputs.flatMap((entry) =>
+            entry.request.requestId !== requestId ? [entry] : patch ? [{ ...entry, ...patch }] : [],
           ),
-        });
-      drop();
+        );
+      patchEntry({ state: "sending", expired: asked.state === "late" });
       const runtime = runtimesRef.current.get(key);
-      const source = runtime?.source ?? "local";
       const turn = runtime?.controller;
-      if (await submitUserInput(requestId, answers, source)) return true;
-      // The answer never reached the CLI, so the card comes back for a retry while the same turn runs.
-      const session = sessionsRef.current.get(key);
-      const now = session?.pendingInputs ?? [];
-      const sameTurn = turn !== undefined && runtimesRef.current.get(key)?.controller === turn;
-      if (session && isBusy(session) && sameTurn && !now.some((r) => r.requestId === requestId)) {
-        patchSession(key, { pendingInputs: [...now, request] });
+      // Also for a late question: only the server knows if an earlier try arrived.
+      const values = Object.entries(answers).map(([id, list]) => {
+        for (const value of list) if (typeof value !== "string") mixedAnswersRef.current.set(value.text, value);
+        return [id, list.map((value) => asWritten(value).text)] as const;
+      });
+      const outcome = await submitUserInput(requestId, Object.fromEntries(values), runtime?.source ?? "local");
+      const entry = entryIn(sessionsRef.current.get(key));
+      // The CLI's own event can tell first that the answer arrived.
+      if (outcome === "sent" || !entry) {
+        patchEntry(null);
+        return true;
       }
+      const stopped = asked.state === "open" && turn?.signal.aborted;
+      if (outcome === "gone" && !stopped) {
+        patchEntry(null);
+        sendLateAnswer(key, entry.request.questions, answers);
+        // The late card already says so.
+        if (asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
+        return true;
+      }
+      // Nobody knows if the answer arrived, or the user stopped the turn: it must not start a new turn on its own.
+      patchEntry({ state: entry.expired || outcome === "gone" ? "late" : "open" });
       toast.error(msg("agent.input.submit_failed"));
       return false;
     },
-    [patchSession],
+    [patchInputs, sendLateAnswer],
   );
 
   const busyConversationIds = React.useMemo(() => {
@@ -2286,7 +2758,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     for (const session of sessions.values()) {
       const waits =
         session.pendingApprovals.length > 0 ||
-        session.pendingInputs.length > 0 ||
+        session.inputs.some((entry) => entry.state === "open" || (entry.state === "late" && !isBusy(session))) ||
         (!isBusy(session) && askedQuestions(session.messages) !== null);
       if (waits && session.conversationId) out.add(session.conversationId);
     }
@@ -2296,22 +2768,27 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.
   const draft = isLocalMode() && !active.conversationId && active.messages.length === 0;
+  const cliAccounts = active.cliAccounts;
   React.useEffect(() => {
     if (!draft) return;
     let current = true;
-    void localAgentModel(model, false).then((sent) => {
+    const own = { chat: null, picks: cliAccounts };
+    // With no known model there is nothing to start early; the send says why.
+    void localAgentModel(model, false, false, own).catch(() => null).then((sent) => {
       if (!current || !sent || !hostCliCapabilities(sent)) return;
       void prewarmHostCli({
         model: sent,
-        trust_mode: trustMode,
+        trust_mode: supportedChatMode(trustMode, hostCliChatModes(sent)),
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
+        code_mode: readPref("agentCodeMode") || undefined,
+        cli_account: pickedCliAccount(cliAccounts, sent),
       });
     });
     return () => {
       current = false;
     };
-  }, [draft, model, reasoningEffort, fastMode, trustMode]);
+  }, [draft, model, reasoningEffort, fastMode, trustMode, cliAccounts]);
 
   const backgroundBusyCount = React.useMemo(() => {
     let count = 0;
@@ -2320,6 +2797,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     }
     return count;
   }, [sessions, activeKey]);
+
+  const pendingInputs = React.useMemo(() => requestsIn(active.inputs, "open"), [active.inputs]);
+  const lateInputs = React.useMemo(() => requestsIn(active.inputs, "late"), [active.inputs]);
+  const closeLateInputs = React.useCallback(() => dropLateInputs(activeKeyRef.current), [dropLateInputs]);
 
   return {
     status: active.status,
@@ -2330,13 +2811,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     capacityFailures: active.capacityFailures,
     reconnect: active.reconnect,
     pendingApprovals: active.pendingApprovals,
-    pendingInputs: active.pendingInputs,
+    pendingInputs,
+    lateInputs,
+    closeLateInputs,
     // Another model's window and tokens say nothing about the chip's model.
     contextUsage: active.contextUsageModel === model ? active.contextUsage : null,
     turnModel: active.turnModel,
     promptSuggestions: active.promptSuggestions,
     goal: active.goal,
     conversationId: active.conversationId,
+    savedAt: active.savedAt,
     // Stays the same when a new chat gets its id from its first turn.
     sessionKey: activeKey,
     model,
@@ -2347,6 +2831,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    cliAccounts,
+    setCliAccount,
     answerInput,
     send,
     midTurn,

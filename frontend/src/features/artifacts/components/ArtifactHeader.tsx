@@ -1,12 +1,11 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { cn } from "@/shared/lib/utils";
-import { ArrowLeft, Check, Copy, DownloadSimple } from "@/shared/ui/icons";
+import { ArrowLeft, Check, Code, Copy, DownloadSimple, Eye } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { Segmented } from "@/shared/ui/segmented";
 
 import { downloadName } from "../lib/frame-document";
 import { appNetworkOn, type ArtifactKind } from "../lib/types";
@@ -20,9 +19,6 @@ export type ArtifactView = "preview" | "code";
  * modifier letters (U+02B9) or Roman numerals can resolve differently.
  */
 export const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
-
-// The same slide as the Preview / Code toggle of the best-version tab.
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 /** The kind's name for the chat card; empty for an unknown kind, which shows no label. */
 export function kindLabel(kind: ArtifactKind | null): string {
@@ -94,22 +90,6 @@ export function ArtifactHeader({
     // Some browsers start the download after the click returns.
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
-  // Each header gets its own pill id, so two open panes never slide one pill between them.
-  const pillId = React.useId();
-  const reduceMotion = useReducedMotion();
-  const viewClass = (active: boolean) =>
-    cn(
-      "relative h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-200",
-      active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
-    );
-  const pill = (
-    <motion.span
-      layoutId={pillId}
-      className="absolute inset-0 rounded-md bg-background"
-      transition={reduceMotion ? { duration: 0 } : PILL_TRANSITION}
-      aria-hidden="true"
-    />
-  );
 
   // The tab already names the artifact, so the header holds only its controls.
   return (
@@ -135,26 +115,27 @@ export function ArtifactHeader({
           </span>
         )}
         <div className="ms-auto flex shrink-0 flex-wrap items-center gap-2">
-          <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-            <button
-              type="button"
-              aria-pressed={view === "preview"}
-              className={viewClass(view === "preview")}
-              onClick={() => onView("preview")}
-            >
-              {view === "preview" && pill}
-              <span className="relative z-10">{msg("artifacts.preview")}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === "code"}
-              className={viewClass(view === "code")}
-              onClick={() => onView("code")}
-            >
-              {view === "code" && pill}
-              <span className="relative z-10">{msg("artifacts.code")}</span>
-            </button>
-          </div>
+          <Segmented<ArtifactView>
+            size="sm"
+            iconOnly
+            segmentClassName="min-w-9"
+            value={view}
+            onChange={onView}
+            options={[
+              {
+                value: "preview",
+                label: msg("artifacts.preview"),
+                tip: msg("artifacts.preview"),
+                icon: <Eye aria-hidden className="size-3.5" />,
+              },
+              {
+                value: "code",
+                label: msg("artifacts.code"),
+                tip: msg("artifacts.code"),
+                icon: <Code aria-hidden className="size-3.5" />,
+              },
+            ]}
+          />
           {actions}
           <Button
             variant="ghost"

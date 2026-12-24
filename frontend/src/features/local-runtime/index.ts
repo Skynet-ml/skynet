@@ -3,8 +3,14 @@ export {
   localAgentModel,
   localAgentEffort,
   hostCliCapabilities,
+  hostCliChatModes,
   hostCliTurnModel,
+  listPickedCli,
   localModelRefusalMessage,
+  ModelNotSentError,
+  noteTurnRefusal,
+  type TurnLists,
+  type CliListState,
   useLocalAgentMenuModels,
 } from "./hooks/use-local-models";
 export { useLocalSkills } from "./hooks/use-local-skills";
@@ -12,6 +18,7 @@ export {
   MENU_GROUP_LABELS,
   isHostCliModelId,
   menuModelGroup,
+  modelMentions,
   menuPickState,
   type MenuSide,
   ownKeyName,
@@ -26,6 +33,7 @@ export {
   cliModelProposer,
 } from "./lib/local-models";
 export {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   type SubscriptionCli,
@@ -33,5 +41,19 @@ export {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
-export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";
+export { AddProviderDialog, ProviderSetupList, ProviderSignIn } from "./components/ProviderSetup";
+export { CliAccountsSection } from "./components/CliAccounts";
+export {
+  cliAccountName,
+  cliAccountSignedIn,
+  useChatCliAccount,
+  useChatCliAccounts,
+} from "./hooks/use-cli-accounts";
+export {
+  ACCOUNTS_CHANGED_EVENT,
+  noteSignIn,
+  pickedCliAccount,
+  skillsAccount,
+  tellAccountsChanged,
+} from "./lib/cli-accounts";
 export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";

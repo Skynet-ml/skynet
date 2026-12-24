@@ -36,7 +36,12 @@ type ModuleTypes {
         )
         .withFunction(
           function("backend_gates", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
-            .withDescription("Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents and SLO gates.")
+            .withDescription("Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents, SLO and module tests.\n\nRaises:\n    RuntimeError: One or more of the gates failed.")
+            .withCheck
+        )
+        .withFunction(
+          function("backend_run_once", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Verify that each collected core test ran in exactly one shard.\n\nGitHub Actions compares the exported files of its shard jobs. Here the\nshards of the same session serve their files from cache. Alone, this\ncheck runs all six shards.\n\nRaises:\n    RuntimeError: A test ran in no shard, in two shards, or was not collected.")
             .withCheck
         )
         .withFunction(
@@ -77,6 +82,11 @@ type ModuleTypes {
           function("locale_drift", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
             .withDescription("Verify that the generated i18n artefacts match the catalog.")
             .withCheck
+        )
+        .withFunction(
+          function("run_all", typeDef.withKind(TypeDefKind.STRING_KIND))
+            .withDescription("Run every check in one session and report the time of each check.\n\nOne session installs the dependencies once. With one ``dagger check``\ncall per check, the engine can prune them between the calls.\n\nArgs:\n    parallel: The number of checks that run at the same time.\n\nReturns:\n    One line per check with its result and its seconds.\n\nRaises:\n    RuntimeError: One or more checks failed, or the lists below do not\n        hold each check of this module once.")
+            .withArg("parallel", typeDef.withKind(TypeDefKind.INTEGER_KIND), defaultValue: ("8" :: Dagger.JSON!))
         )
         .withFunction(
           function("source_exclude_proof", typeDef.withKind(TypeDefKind.STRING_KIND))

@@ -3,13 +3,37 @@
  * turn is still running is either steered into that turn (the agent reads it
  * at its next step) or queued as a follow-up that runs once the chat is idle.
  *
- * Kept free of runtime imports so the unit-test runner can load it.
+ * The unit-test runner loads it, so its imports have the .ts extension.
  */
+
+import type { AgentMessage } from "./types";
+import {
+  asMessage,
+  asWritten,
+  changed,
+  joinWritten,
+  NO_PARTS,
+  type Message,
+  type ModelParts,
+  // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+} from "./model-parts.ts";
+
+/** What a message carries besides its text. The queue only keeps it for `send`. */
+export type QueuedTurn = Pick<AgentMessage, "hidden" | "media" | "modelTags" | "compaction" | "editOf"> & {
+  wizardState?: object;
+};
+
+/** Starts a follow-up's turn; false when it cannot. */
+type SendTurn = (message: Message, extra?: QueuedTurn) => boolean | void;
 
 /** A message the user sent while a turn was running. */
 export interface PendingMessage {
   id: string;
   text: string;
+  /** The places in `text` that the user did not write. */
+  modelParts?: ModelParts;
+  /** Such a message goes only as its own turn: a steer or an edit in the composer holds text only. */
+  extra?: QueuedTurn;
   uncertain?: boolean;
   serverId?: string | null;
   pulling?: boolean;
@@ -29,10 +53,10 @@ export interface SteerQueueSnapshot {
 /** How one steerable turn takes messages in and gives back unread ones. */
 export interface SteerChannel {
   /** Apply delivery proof through the owner's normal transcript path. */
-  onApplied?: (event: { ids: string[]; text: string }) => void;
+  onApplied?: (event: { ids: string[]; text: string; modelParts?: ModelParts }) => void;
   /** Posts one message into the turn; resolves its server id, or null when
    *  the turn cannot take it. */
-  post: (text: string) => Promise<string | null>;
+  post: (message: Message) => Promise<string | null>;
   /** Takes back explicit ids and reports messages already read by the agent. */
   withdraw: (ids: string[]) => Promise<{ ids: string[]; delivered?: string[] }>;
 }
@@ -45,6 +69,15 @@ interface SteerEntry extends PendingMessage {
   /** Being deleted or edited; actions wait for its withdrawal. */
   pulling: boolean;
 }
+
+const messageOf = ({ text, modelParts }: PendingMessage): Message =>
+  asMessage({ text, modelParts: modelParts ?? NO_PARTS });
+
+/** The text fields of an entry that holds `message`. */
+const fieldsOf = (message: Message): Pick<PendingMessage, "text" | "modelParts"> =>
+  typeof message === "string" ? { text: message } : { text: message.text, modelParts: message.modelParts };
+
+const trimmed = (message: Message) => changed(message, (text) => text.trim());
 
 const EMPTY: SteerQueueSnapshot = { queued: [], steering: [], canSteer: false, paused: false };
 
@@ -59,7 +92,8 @@ export class SteerQueue {
   private queued: PendingMessage[] = [];
   private steering: SteerEntry[] = [];
   private busy = false;
-  private paused = false;
+  // Why the queue is held. `release` states when a hold ends.
+  private paused: false | "stop" | "failure" = false;
   private settling = 0;
   private turn = 0;
   private channel: SteerChannel | null = null;
@@ -74,20 +108,20 @@ export class SteerQueue {
   // Posts go out one after another so the agent reads steers in list order.
   private postChain: Promise<void> = Promise.resolve();
   private withdrawals = new Set<Promise<unknown>>();
-  private send: (text: string) => boolean | void;
+  private send: SendTurn;
   private maxLength = 20_000;
   private pullOperations = new Map<string, Promise<boolean>>();
   private settlingOperations = new Map<string, Promise<void>>();
   private trayOrder: string[] = [];
 
-  constructor(send: (text: string) => boolean | void = () => {}, maxLength = 20_000) {
+  constructor(send: SendTurn = () => {}, maxLength = 20_000) {
     this.send = send;
     this.maxLength = maxLength;
     this.snapshot = { ...EMPTY, maxLength };
   }
 
   /** Replace what starts a follow-up's turn (the owner's latest `send`). */
-  setSend(send: (text: string) => boolean | void): void {
+  setSend(send: SendTurn): void {
     this.send = send;
   }
 
@@ -118,7 +152,10 @@ export class SteerQueue {
    * turns on its own.
    */
   setBusy(busy: boolean, failed = false): void {
-    if (!busy && failed && this.busy) this.pause();
+    if (!busy && failed && this.busy && !this.paused && this.holdsInput()) {
+      this.paused = "failure";
+      this.emit();
+    }
     if (!busy && this.channel) {
       this.endTurn();
       return;
@@ -176,7 +213,7 @@ export class SteerQueue {
           (result.delivered?.includes(entry.serverId as string) ?? !result.ids.includes(entry.serverId as string)));
         if (delivered.length) {
           const ids = delivered.map((entry) => entry.serverId as string);
-          channel.onApplied?.({ ids, text: delivered.map((entry) => entry.text).join("\n\n") });
+          channel.onApplied?.({ ids, ...fieldsOf(asMessage(joinWritten(delivered.map(messageOf), "\n\n"))) });
           this.applied(ids);
         }
         return entries.filter((entry) => !delivered.includes(entry)).map((entry) => {
@@ -207,7 +244,7 @@ export class SteerQueue {
       }
       returned = returned.filter((e) => this.steering.includes(e) && (!e.discarded || unknown || e.uncertain));
       this.steering = this.steering.filter((e) => !entries.includes(e));
-      this.returnToQueue(returned.map(({ id, text, serverId, uncertain }) => ({ id, text, serverId, uncertain: Boolean(unknown || uncertain) })));
+      this.returnToQueue(returned.map((entry) => ({ ...this.pendingOf(entry), uncertain: Boolean(unknown || entry.uncertain) })));
     } finally {
       this.settling -= 1;
       this.emit();
@@ -228,18 +265,18 @@ export class SteerQueue {
     return fresh;
   }
 
-  /** Deliver `text` into the running turn, or queue it when none can take it. */
-  steer(text: string): void {
-    const trimmed = text.trim();
-    if (!trimmed) return;
+  /** Deliver `message` into the running turn, or queue it when none can take it. */
+  steer(message: Message): void {
+    const fields = fieldsOf(trimmed(message));
+    if (!fields.text) return;
     const channel = this.channel;
     if (!channel || !this.busy) {
-      this.enqueue(trimmed);
+      this.enqueue(message);
       return;
     }
     const entry: SteerEntry = {
       id: this.makeId(),
-      text: trimmed,
+      ...fields,
       turn: this.turn,
       serverId: null,
       posting: Promise.resolve(),
@@ -256,11 +293,11 @@ export class SteerQueue {
     const fallBack = (uncertain = false) => {
       if (!this.steering.includes(entry)) return;
       this.steering = this.steering.filter((e) => e !== entry);
-      if (!entry.discarded || uncertain) this.returnToQueue([{ id: entry.id, text: entry.text, uncertain }]);
+      if (!entry.discarded || uncertain) this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), uncertain }]);
       this.emit();
       this.schedulePump();
     };
-    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(entry.text)).then(
+    entry.posting = (prior ?? this.postChain).catch(() => {}).then(() => channel.post(messageOf(entry))).then(
         (serverId) => {
           if (!serverId) {
             fallBack();
@@ -309,12 +346,12 @@ export class SteerQueue {
       const back = await this.withdraw(channel, [entry]);
       if (back === null) {
         if (this.steering.includes(entry)) {
-          this.returnToQueue([{ id: entry.id, text: entry.text, serverId: entry.serverId, uncertain: true }]);
+          this.returnToQueue([{ ...this.pendingOf(entry), uncertain: true }]);
         }
       } else {
         returned = back.includes(entry) && this.steering.includes(entry) && !entry.uncertain;
         if (entry.uncertain && this.steering.includes(entry)) {
-          this.returnToQueue([{ id: entry.id, text: entry.text, serverId: entry.serverId, uncertain: true }]);
+          this.returnToQueue([{ ...this.pendingOf(entry), uncertain: true }]);
         }
       }
       this.steering = this.steering.filter((e) => e !== entry);
@@ -343,9 +380,9 @@ export class SteerQueue {
     }
   }
 
-  /** Pull a pending message out for editing; resolves its text, or null when
+  /** Pull a pending message out for editing; resolves the message, or null when
    *  the agent already read it. */
-  async edit(id: string): Promise<string | null> {
+  async edit(id: string): Promise<Message | null> {
     const queued = this.take(id);
     if (queued !== null) return queued;
     const settling = this.settlingOperations.get(id);
@@ -360,15 +397,18 @@ export class SteerQueue {
       await this.pullOperations.get(entry.id);
       return this.edit(id);
     }
-    return (await this.pull(entry)) ? entry.text : null;
+    return (await this.pull(entry)) ? messageOf(entry) : null;
   }
 
   /** Put the queued follow-ups in the order of `ids`. */
   reorderQueued(ids: readonly string[]): void {
     const byId = new Map(this.queued.map((q) => [q.id, q]));
     const next = ids.map((id) => byId.get(id)).filter((q): q is PendingMessage => q !== undefined);
-    if (next.length !== this.queued.length) return;
-    this.queued = next;
+    // The tray does not show a hidden message, so its id is not in `ids`.
+    const unlisted = this.queued.filter((q) => q.extra?.hidden && !ids.includes(q.id));
+    if (next.length + unlisted.length !== this.queued.length) return;
+    ids = [...unlisted.map((q) => q.id), ...ids];
+    this.queued = [...unlisted, ...next];
     let index = 0;
     this.trayOrder = this.trayOrder.map((id) => byId.has(id) ? ids[index++]! : id);
     this.emit();
@@ -400,13 +440,13 @@ export class SteerQueue {
       const returned = await this.withdraw(channel, live);
       const unknown = (returned ?? live).filter((entry) => this.steering.includes(entry) &&
         (returned === null || entry.uncertain));
-      this.returnToQueue(unknown.map(({ id, text, serverId }) => ({ id, text, serverId, uncertain: true })));
+      this.returnToQueue(unknown.map((entry) => ({ ...this.pendingOf(entry), uncertain: true })));
       const back = (returned ?? []).filter((e) => this.steering.includes(e) && !e.discarded && !e.uncertain);
       this.steering = this.steering.filter((e) => !live.includes(e) || back.includes(e));
       if (returned === null || this.channel !== channel || this.turn !== turn) {
         // Unknown outcomes stay paused; a finished turn returns unread input.
         this.steering = this.steering.filter((e) => !back.includes(e));
-        this.returnToQueue(back.map(({ id, text, serverId }) => ({ id, text, serverId, uncertain: returned === null })));
+        this.returnToQueue(back.map((entry) => ({ ...this.pendingOf(entry), uncertain: returned === null })));
         this.emit();
         this.schedulePump();
         return;
@@ -426,26 +466,50 @@ export class SteerQueue {
     this.postChain = operation;
   }
 
-  /** Hold `text` until the chat is idle, then send it as its own turn. */
-  enqueue(text: string): void {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    // A Stop held an earlier tray; once that tray is gone, new input is a new intent.
-    if (this.paused && !this.holdsInput()) this.paused = false;
-    const item = { id: this.makeId(), text: trimmed };
-    this.queued = [...this.queued, item];
-    this.trayOrder.push(item.id);
+  /** Hold `message` until the chat is idle, then send it as its own turn; `first` puts it before the rest. */
+  enqueue(message: Message, extra?: QueuedTurn, first = false): void {
+    const fields = fieldsOf(trimmed(message));
+    if (!fields.text && !extra) return;
+    // Once the held tray is gone, new input is a new intent.
+    if (!this.showsInput()) this.paused = false;
+    const item = { id: this.makeId(), ...fields, ...(extra ? { extra } : {}) };
+    this.queued = first ? [item, ...this.queued] : [...this.queued, item];
+    if (first) this.trayOrder.unshift(item.id);
+    else this.trayOrder.push(item.id);
     this.emit();
     this.schedulePump();
   }
 
-  /** Remove a queued follow-up and return its text (null when gone). */
-  take(id: string): string | null {
+  /**
+   * The user starts a turn; `failureOver` when it sends the failed message again, or when that
+   * message already went. This is the one rule for the end of a hold, besides a send from the
+   * tray (`promote`, `interrupt`) and `clear`:
+   * - A failed turn's hold ends when the user sends its message again, and the rest follows that turn.
+   * - The automatic retry does not call this, so the hold stays. After that retry works, the
+   *   user's next message ends the hold.
+   * - A Stop's hold stays, because the tray shows it and the user can send from there.
+   * - A hold with nothing in the tray ends with any turn, because the user cannot see or end it.
+   */
+  release(failureOver: boolean): void {
+    if ((failureOver && this.paused === "failure") || !this.showsInput()) this.paused = false;
+    this.emit();
+  }
+
+  /** Remove every queued follow-up and return them, to move them to another chat. */
+  drain(): readonly PendingMessage[] {
+    const items = this.queued;
+    this.queued = [];
+    this.emit();
+    return items;
+  }
+
+  /** Remove a queued follow-up and return its message (null when gone). */
+  take(id: string): Message | null {
     const item = this.queued.find((q) => q.id === id);
     if (!item) return null;
     this.queued = this.queued.filter((q) => q !== item);
     this.emit();
-    return item.text;
+    return messageOf(item);
   }
 
   /**
@@ -456,8 +520,9 @@ export class SteerQueue {
     const item = this.queued.find((entry) => entry.id === id);
     if (!item || item.uncertain || item.text.length > this.maxLength) return;
     if (this.channel && this.busy) {
-      const text = this.take(id);
-      if (text !== null) this.steer(text);
+      if (item.extra) return;
+      const message = this.take(id);
+      if (message !== null) this.steer(message);
       return;
     }
     if (this.busy || !this.paused) return;
@@ -482,17 +547,17 @@ export class SteerQueue {
     if (!this.busy) this.schedulePump();
   }
 
-  /** Queue `text` and send it first once the running turn ends; the caller stops that turn. */
-  interruptWith(text: string): void {
-    this.enqueue(text);
+  /** Queue `message` and send it first once the running turn ends; the caller stops that turn. */
+  interruptWith(message: Message): void {
+    this.enqueue(message);
     const last = this.queued[this.queued.length - 1];
-    if (last && last.text === text.trim()) this.interrupt(last.id);
+    if (last && last.text === asWritten(message).text.trim()) this.interrupt(last.id);
   }
 
   /** Pull the last queued follow-up back out for editing. */
-  recallLast(): string | null {
+  recallLast(): Message | null {
     const last = this.queued[this.queued.length - 1];
-    return last ? this.take(last.id) : null;
+    return last && !last.extra ? this.take(last.id) : null;
   }
 
   /** Drop everything (a new chat or a reset). */
@@ -508,17 +573,27 @@ export class SteerQueue {
   /** Hold pending input after a user Stop, including steers still being withdrawn. */
   pause(): void {
     // An empty tray has nothing to hold; pausing it would hold later Tab input.
-    if (this.holdsInput()) this.paused = true;
+    if (this.holdsInput()) this.paused = "stop";
     this.emit();
   }
 
   private holdsInput(): boolean {
-    return this.hasPending() || this.settling > 0 || this.withdrawals.size > 0;
+    return this.queued.length > 0 || this.showsInput();
+  }
+
+  /** `holdsInput`, without the hidden messages that the tray does not show. */
+  private showsInput(): boolean {
+    return this.queued.some((item) => !item.extra?.hidden) || this.steering.length > 0 ||
+      this.settling > 0 || this.withdrawals.size > 0;
   }
 
   private makeId(): string {
     this.nextId += 1;
     return `pending-${this.nextId}`;
+  }
+
+  private pendingOf(entry: SteerEntry): PendingMessage {
+    return { id: entry.id, ...fieldsOf(messageOf(entry)), serverId: entry.serverId };
   }
 
   private returnToQueue(entries: PendingMessage[]): void {
@@ -533,10 +608,10 @@ export class SteerQueue {
     this.trayOrder = this.trayOrder.filter((id) => liveIds.has(id));
     this.snapshot = {
       maxLength: this.maxLength,
-      queued: this.queued,
-      steering: this.steering.map(({ id, text, pulling }) => ({ id, text, pulling })),
+      queued: this.queued.filter((item) => !item.extra?.hidden),
+      steering: this.steering.map((entry) => ({ id: entry.id, ...fieldsOf(messageOf(entry)), pulling: entry.pulling })),
       canSteer: this.busy && this.channel !== null,
-      paused: this.paused,
+      paused: this.paused !== false,
     };
     for (const listener of this.listeners) listener();
   }
@@ -565,7 +640,7 @@ export class SteerQueue {
     const head = this.queued.find((item) => !item.uncertain);
     if (!head) return;
     if (head.text.length > this.maxLength) {
-      this.paused = true;
+      this.paused = "stop";
       this.emit();
       return;
     }
@@ -578,17 +653,17 @@ export class SteerQueue {
     const order = this.trayOrder;
     this.queued = this.queued.filter((entry) => entry !== item);
     this.emit();
-    if (!this.startSend(item.text)) {
+    if (!this.startSend(item)) {
       this.queued = queued;
       this.trayOrder = order;
-      this.paused = true;
+      this.paused = "stop";
       this.emit();
     }
   }
 
-  private startSend(text: string): boolean {
+  private startSend(item: PendingMessage): boolean {
     this.busy = true;
-    if (this.send(text) !== false) return true;
+    if (this.send(messageOf(item), item.extra) !== false) return true;
     this.busy = false;
     return false;
   }
@@ -596,18 +671,18 @@ export class SteerQueue {
 
 /** The mid-turn surface a chat hands to its composer. */
 export interface MidTurnQueue extends SteerQueueSnapshot {
-  steer: (text: string) => void;
-  queue: (text: string) => void;
+  steer: (message: Message) => void;
+  queue: (message: Message) => void;
   promote: (id: string) => void;
   interrupt: (id: string) => void;
-  interruptWith: (text: string) => void;
-  /** Pulls a queued or unread steered message out; resolves its text, or
+  interruptWith: (message: Message) => void;
+  /** Pulls a queued or unread steered message out; resolves the message, or
    *  null when the agent already read it. */
-  edit: (id: string) => Promise<string | null>;
+  edit: (id: string) => Promise<Message | null>;
   remove: (id: string) => void;
   reorderQueued: (ids: readonly string[]) => void;
   reorderSteering: (ids: readonly string[]) => void;
-  recallLast: () => string | null;
+  recallLast: () => Message | null;
 }
 
 /** Bind a snapshot to the store it came from. The store is looked up lazily so
@@ -618,11 +693,11 @@ export function midTurnOf(
 ): MidTurnQueue {
   return {
     ...snapshot,
-    steer: (text) => getStore()?.steer(text),
-    queue: (text) => getStore()?.enqueue(text),
+    steer: (message) => getStore()?.steer(message),
+    queue: (message) => getStore()?.enqueue(message),
     promote: (id) => getStore()?.promote(id),
     interrupt: (id) => getStore()?.interrupt(id),
-    interruptWith: (text) => getStore()?.interruptWith(text),
+    interruptWith: (message) => getStore()?.interruptWith(message),
     edit: async (id) => (await getStore()?.edit(id)) ?? null,
     remove: (id) => getStore()?.remove(id),
     reorderQueued: (ids) => getStore()?.reorderQueued(ids),
@@ -665,6 +740,6 @@ export function midTurnKeyAction(
 }
 
 /** Append an edited follow-up to whatever is already in the draft. */
-export function appendToDraft(draft: string, text: string): string {
-  return draft.trim() ? `${draft.replace(/\s+$/, "")}\n${text}` : text;
+export function appendToDraft(draft: string, message: Message): Message {
+  return draft.trim() ? asMessage(joinWritten([draft.replace(/\s+$/, ""), message], "\n")) : message;
 }

@@ -50,10 +50,7 @@ function ExperienceLevelSwitch() {
             <LevelIcon
               aria-hidden="true"
               weight={value === level ? "fill" : "bold"}
-              className={cn(
-                "size-3.5 shrink-0 transition-colors duration-200",
-                value === level ? "text-primary" : "text-current",
-              )}
+              className="size-3.5 shrink-0"
             />
           ),
         };

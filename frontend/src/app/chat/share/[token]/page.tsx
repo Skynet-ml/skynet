@@ -10,6 +10,7 @@ import {
   forkSharedChat,
   getSharedChat,
   sharedChatMediaResolver,
+  useToolNames,
   type SharedChat,
 } from "@/features/agent-panel";
 import { setApiAuthToken } from "@/shared/lib/api";
@@ -17,6 +18,7 @@ import { msg } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { GitFork } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -34,6 +36,7 @@ export default function ChatSharePage() {
   const [chat, setChat] = useState<SharedChat | null>(null);
   const [failed, setFailed] = useState(false);
   const [forking, setForking] = useState(false);
+  const toolNames = useToolNames(chat?.conversation.messages, chat?.conversation.id);
   const resolveMedia = useMemo(() => sharedChatMediaResolver(token), [token]);
 
   useEffect(() => {
@@ -78,11 +81,7 @@ export default function ChatSharePage() {
   }
 
   if (!chat) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center">
-        <Spinner className="size-8 text-primary" />
-      </div>
-    );
+    return <LoadingState fullPage className="min-h-dvh" />;
   }
 
   const title =
@@ -112,6 +111,7 @@ export default function ChatSharePage() {
         <div className="mx-auto w-full max-w-3xl px-4 py-6">
           <MediaUrlContext.Provider value={resolveMedia}>
             <ChatTranscript
+              toolNames={toolNames}
               messages={chat.conversation.messages}
               streaming={false}
               editAndResend={noEdit}

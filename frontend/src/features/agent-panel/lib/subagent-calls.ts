@@ -6,7 +6,7 @@ export type { SubagentItem, TranscriptEntry } from "@/shared/lib/subagent-transc
 export { transcriptOf } from "../../../shared/lib/subagent-transcript.ts";
 
 /**
- * Each local CLI subagent call's own calls, by the subagent call's id. A call
+ * The own calls of each parent, a local CLI subagent or a script of code mode, by the parent's id. A call
  * whose parent is not in the same turn stays a top-level call.
  */
 export function subagentChildren(messages: readonly AgentMessage[]): Map<string, AgentToolCall[]> {

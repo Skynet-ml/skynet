@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { history } from "prosemirror-history";
+import { createRoot } from "react-dom/client";
+import { closeHistory, history } from "prosemirror-history";
 import { Fragment, Slice, type Mark, type Node as PMNode } from "prosemirror-model";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { setBlockType, toggleMark } from "prosemirror-commands";
@@ -41,13 +42,25 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
-import { normalizeLink, parseMarkdown, schema, serializeMarkdown } from "./markdown";
+import { ModelTagLogo } from "../model-tag-token";
+import { modelTagKey, sameTags, type TaggableModel } from "../model-tags";
+import { NO_PARTS, sameParts, type ModelParts } from "../model-parts";
+import type { ModelTag } from "../types";
+import {
+  normalizeLink,
+  parseDraft,
+  parseMarkdown,
+  schema,
+  serializeMarkdown,
+  serializeTagged,
+  withoutRecords,
+} from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
+import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
 const M = schema.marks;
-const EXTERNAL = "rich-markdown-external";
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
 // The backend's skill mention pattern (skills.py `_MENTION_RE`).
@@ -61,6 +74,31 @@ const SKILL_NAME =
 // Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
 const BOOK_PATH =
   "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
+
+// A model tag has the look of a skill: the logo widget, the name, and a lighter effort at the end.
+const MODEL_PIECE = "bg-primary/15 text-foreground data-[skill-hover]:bg-primary/25";
+const MODEL_EFFORT =
+  "rounded-e-[4px] bg-primary/15 text-muted-foreground pe-0.5 data-[skill-hover]:bg-primary/25";
+const logoRoots = new WeakMap<globalThis.Node, ReturnType<typeof createRoot>>();
+
+/** Build the logo that replaces the "@" of a tagged model; `data` ties it to the name piece. */
+function modelIcon(value: string, data: Record<string, string>): HTMLElement {
+  const box = document.createElement("span");
+  box.className =
+    "cursor-text rounded-s-[4px] bg-primary/15 text-foreground ps-0.5 data-[skill-hover]:bg-primary/25";
+  box.setAttribute("aria-hidden", "true");
+  for (const [name, text] of Object.entries(data)) box.setAttribute(name, text);
+  box.dataset.modelIcon = "";
+  const root = createRoot(box);
+  root.render(<ModelTagLogo value={value} />);
+  logoRoots.set(box, root);
+  return box;
+}
+
+/** Drop a logo after the view removes it. React refuses an unmount while it renders. */
+function dropModelIcon(node: globalThis.Node) {
+  queueMicrotask(() => logoRoots.get(node)?.unmount());
+}
 
 /** Build the book icon that replaces the `$` of a picked skill; `at` ties it to the name piece. */
 function skillIcon(name: string, at: number): HTMLElement {
@@ -82,12 +120,14 @@ function skillIcon(name: string, at: number): HTMLElement {
   return box;
 }
 
-/** What the host paints as tokens: the slash command at the start, `@path` mentions and `$skill` picks. */
+/** What the host paints as tokens: the slash command at the start, `@path` mentions, `$skill` picks and `@model` tags. */
 export interface EditorPaint {
   slashLength: number;
   mentions: boolean;
   /** Installed skill names; only these `$name` tokens get the token style. */
   skills: readonly string[];
+  /** Models that the user can tag by typing `@name` or `@name effort`. Keep one array while the list is the same. */
+  models: readonly TaggableModel[];
 }
 
 export interface RichEditorHandle {
@@ -95,10 +135,39 @@ export interface RichEditorHandle {
   focus: () => void;
 }
 
+/** What an editor had when it closed. Markdown cannot hold all of it, such as blank lines. */
+export interface KeptDocument {
+  /** The document and cursor, with the Undo history and the ranges that the user typed. */
+  state: EditorState;
+  /** The draft that the document wrote. A different draft came from outside and replaces it. */
+  text: string;
+  tags: readonly ModelTag[];
+  parts: ModelParts;
+  /** Whether the first list of models arrived. */
+  modelsSeen: boolean;
+}
+
+/**
+ * The plugins of a kept state: the two whose data it carries, tied to no editor. The plugins of
+ * an editor hold its view, so a state with them would keep each closed editor in memory.
+ */
+const KEPT_PLUGINS = [tagRecordPlugin(() => []).plugin, history()];
+
+const isBlank = (doc: PMNode) =>
+  doc.textContent === "" && doc.childCount === 1 && doc.firstChild?.type === N.paragraph;
+
 interface RichMarkdownEditorProps {
   /** The draft as Markdown. */
   value: string;
-  onChange: (text: string) => void;
+  /** The tagged models in `value`. Without it, a changed `value` has none. Text alone tags nothing. */
+  tags?: readonly ModelTag[];
+  /** The places in `value` that the user did not write. Without it, a changed `value` has none. */
+  parts?: ModelParts;
+  onChange: (text: string, tags: ModelTag[], parts: ModelParts) => void;
+  /** What to open with. Without it, `value` is parsed. */
+  kept?: KeptDocument;
+  /** Gets what to keep when the editor closes. */
+  onClose?: (kept: KeptDocument) => void;
   /** Runs before the editor's own keys; true means the host handled the key. */
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => boolean;
   /** Runs before the editor's own paste; true means the host handled it. */
@@ -109,7 +178,6 @@ interface RichMarkdownEditorProps {
   onBlur?: () => void;
   placeholder?: string;
   disabled?: boolean;
-  autoFocus?: boolean;
   paint?: EditorPaint;
   /** ARIA and data attributes for the editable element. */
   attributes?: Record<string, string | undefined>;
@@ -122,34 +190,62 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
-/** Paint the slash command, `@path` mentions and `$skill` picks without changing the text. */
+/** Paint the slash command, `@path` mentions, `$skill` picks and `@model` tags without changing the text. */
 function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
   return new Plugin({
     props: {
       decorations(state) {
         const paint = paintRef.current;
-        if (!paint) return null;
         const decos: Decoration[] = [];
         const first = state.doc.firstChild;
-        if (paint.slashLength > 0 && first?.isTextblock)
+        if (paint && paint.slashLength > 0 && first?.isTextblock)
           decos.push(
             Decoration.inline(1, 1 + Math.min(paint.slashLength, first.content.size), {
               class: TOKEN,
             }),
           );
-        const skills = new Set(paint.skills);
-        if (paint.mentions || skills.size)
-          state.doc.descendants((node, pos) => {
+        const skills = new Set(paint?.skills);
+        const tags = docModelTokens(state.doc);
+        tags.forEach(({ from, nameEnd, to, tag }, index) => {
+          // The number of the tag, not its position: a position would redraw the logo on every
+          // key typed before it.
+          const data = { "data-skill-name": modelTagKey(tag), "data-skill-at": `model-${index}` };
+          // The logo stands in for the "@"; the text keeps `@name` for the request and a copy.
+          decos.push(
+            Decoration.widget(from, () => modelIcon(tag.value, data), {
+              key: `model-icon:${Object.values(data).join(":")}`,
+              side: -1,
+              ignoreSelection: true,
+              destroy: dropModelIcon,
+            }),
+            Decoration.inline(from, from + 1, { class: "text-[length:0px]" }),
+            Decoration.inline(from + 1, nameEnd, {
+              class: to > nameEnd ? MODEL_PIECE : SKILL_NAME,
+              ...data,
+            }),
+          );
+          if (to > nameEnd)
+            decos.push(Decoration.inline(nameEnd, to, { class: MODEL_EFFORT, ...data }));
+        });
+        if (paint?.mentions || skills.size)
+          // The record of a model's text must not split a word, or its second half looks like a name.
+          withoutRecords(state.doc, "model_part").descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
-            if (paint.mentions)
+            // A name that the user did not write does nothing, so it gets no token.
+            const own = (from: number, to: number) => !state.doc.rangeHasMark(from, to, M.model_part);
+            if (paint?.mentions)
               for (const m of node.text!.matchAll(MENTION))
-                decos.push(
-                  Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
-                    class: "text-primary",
-                  }),
-                );
+                if (
+                  !tags.some((tag) => tag.from === pos + m.index) &&
+                  own(pos + m.index, pos + m.index + m[0].length)
+                )
+                  decos.push(
+                    Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
+                      class: "text-primary",
+                    }),
+                  );
             for (const m of node.text!.matchAll(SKILL))
-              if (skills.has(m[1]!)) {
+              if (skills.has(m[1]!) && own(pos + m.index, pos + m.index + m[0].length)) {
                 const at = pos + m.index;
                 // The book icon stands in for the "$"; the text keeps `$name` for the backend.
                 // `data-skill-*` lets the composer find the token for its hover card.
@@ -403,7 +499,11 @@ function LinkField({
  */
 export function RichMarkdownEditor({
   value,
+  tags,
+  parts,
   onChange,
+  kept,
+  onClose,
   onKeyDown,
   onPaste,
   onSelectionChange,
@@ -411,7 +511,6 @@ export function RichMarkdownEditor({
   onBlur,
   placeholder,
   disabled,
-  autoFocus,
   paint,
   attributes,
   className,
@@ -426,13 +525,27 @@ export function RichMarkdownEditor({
   const [view, setView] = React.useState<EditorView | null>(null);
   const [state, setState] = React.useState<EditorState | null>(null);
   // The latest props, so the editor's plugins never call a stale handler.
-  const props = React.useRef({ onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur });
+  const props = React.useRef({
+    onChange,
+    onClose,
+    onKeyDown,
+    onPaste,
+    onSelectionChange,
+    onFocus,
+    onBlur,
+  });
   React.useLayoutEffect(() => {
-    props.current = { onChange, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
+    props.current = { onChange, onClose, onKeyDown, onPaste, onSelectionChange, onFocus, onBlur };
   });
   const paintRef = React.useRef(paint);
-  // The text this editor last sent to the host; a different value came from outside.
-  const emitted = React.useRef(value);
+  // Only the first list of models tags what stands in the text; a later one could change its host.
+  const modelsSeen = React.useRef(false);
+  // The text, tags and parts this editor last sent to the host; a different value came from outside.
+  const emitted = React.useRef<Pick<KeptDocument, "text" | "tags" | "parts">>({
+    text: value,
+    tags: tags ?? [],
+    parts: parts ?? NO_PARTS,
+  });
   const [focused, setFocused] = React.useState(false);
   const [popupFocus, setPopupFocus] = React.useState(false);
   const [stylesOpen, setStylesOpen] = React.useState(false);
@@ -449,63 +562,78 @@ export function RichMarkdownEditor({
   React.useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const view = new EditorView(host, {
-      state: EditorState.create({
-        doc: parseMarkdown(value),
-        plugins: [
-          new Plugin({
-            props: {
-              handleKeyDown: (v, e) => {
-                if (v.composing || e.isComposing || e.keyCode === 229) return false;
-                return props.current.onKeyDown?.(e, v) ?? false;
-              },
-              handlePaste: (v, e) => {
-                if (props.current.onPaste?.(e, v)) return true;
-                const text = e.clipboardData?.getData("text/plain") ?? "";
-                const { from, to, empty: none } = v.state.selection;
-                const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
-                if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
-                v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
-                return true;
-              },
-              handleDOMEvents: {
-                focus: () => {
-                  setFocused(true);
-                  props.current.onFocus?.();
-                  return false;
-                },
-                blur: () => {
-                  setFocused(false);
-                  props.current.onBlur?.();
-                  return false;
-                },
-              },
-              clipboardTextParser: parseClipboardText,
-              clipboardTextSerializer: clipboardMarkdown,
+    const records = tagRecordPlugin(() => paintRef.current?.models ?? []);
+    const plugins = [
+      records.plugin,
+      new Plugin({
+        props: {
+          handleKeyDown: (v, e) => {
+            if (v.composing || e.isComposing || e.keyCode === 229) return false;
+            return props.current.onKeyDown?.(e, v) ?? false;
+          },
+          handlePaste: (v, e) => {
+            if (props.current.onPaste?.(e, v)) return true;
+            const text = e.clipboardData?.getData("text/plain") ?? "";
+            const { from, to, empty: none } = v.state.selection;
+            const href = /^https?:\/\/\S+$/i.test(text.trim()) ? normalizeLink(text) : null;
+            if (none || !href || v.state.selection.$from.parent.type.spec.code) return false;
+            v.dispatch(v.state.tr.addMark(from, to, M.link.create({ href })));
+            return true;
+          },
+          handleDOMEvents: {
+            focus: () => {
+              setFocused(true);
+              props.current.onFocus?.();
+              return false;
             },
-          }),
-          markdownInputRules(),
-          ...markdownKeymaps(),
-          history(),
-          paintPlugin(paintRef),
-        ],
+            blur: () => {
+              setFocused(false);
+              props.current.onBlur?.();
+              return false;
+            },
+          },
+          clipboardTextParser: parseClipboardText,
+          clipboardTextSerializer: clipboardMarkdown,
+        },
       }),
+      markdownInputRules(),
+      ...markdownKeymaps(),
+      history(),
+      paintPlugin(paintRef),
+    ];
+    // Strict Mode mounts two times, so each mount sets these again to match its own state.
+    modelsSeen.current = kept?.modelsSeen ?? false;
+    emitted.current = kept
+      ? { text: kept.text, tags: kept.tags, parts: kept.parts }
+      : { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS };
+    let state: EditorState;
+    if (kept) {
+      // Only the Undo history and the typed ranges have a key, so all other plugins start new.
+      state = kept.state.reconfigure({ plugins });
+      // The new view counts its compositions from the start, so none may join an old Undo step.
+      state = state.apply(closeHistory(state.tr));
+    } else {
+      const doc = parseDraft(value, tags, parts);
+      state = EditorState.create({ doc, selection: Selection.atEnd(doc), plugins });
+    }
+    setEmpty(isBlank(state.doc));
+    const view = new EditorView(host, {
+      state,
       dispatchTransaction(tr) {
-        const next = view.state.apply(tr);
+        records.stamp(tr);
+        const { state: next, transactions } = view.state.applyTransaction(tr);
         view.updateState(next);
-        if (tr.docChanged) {
-          setEmpty(
-            next.doc.textContent === "" &&
-              next.doc.childCount === 1 &&
-              next.doc.firstChild?.type === N.paragraph,
-          );
+        // The first list of models can tag typed names with no change of the text.
+        const docChanged = transactions.some((one) => one.docChanged);
+        if (docChanged) {
+          setEmpty(isBlank(next.doc));
           if (!tr.getMeta(EXTERNAL)) {
-            const text = serializeMarkdown(next.doc);
-            emitted.current = text;
-            props.current.onChange(text);
+            const sent = serializeTagged(next.doc);
+            emitted.current = sent;
+            props.current.onChange(sent.text, sent.tags, sent.parts);
           }
         }
-        if (tr.docChanged || tr.selectionSet) props.current.onSelectionChange?.(view);
+        if (docChanged || tr.selectionSet) props.current.onSelectionChange?.(view);
         setState(next);
       },
     });
@@ -514,11 +642,9 @@ export function RichMarkdownEditor({
     setState(view.state);
     // Tests and devtools reach the view from its element, as Tiptap does.
     (view.dom as HTMLElement & { pmView?: EditorView }).pmView = view;
-    if (autoFocus) {
-      view.focus();
-      view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
-    }
     return () => {
+      const state = view.state.reconfigure({ plugins: KEPT_PLUGINS });
+      props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });
       view.destroy();
       viewRef.current = null;
       setView(null);
@@ -530,21 +656,32 @@ export function RichMarkdownEditor({
   // replaces the document and puts the cursor at the end.
   React.useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || value === emitted.current) return;
-    emitted.current = value;
-    const doc = parseMarkdown(value);
+    const last = emitted.current;
+    if (
+      !view ||
+      (value === last.text &&
+        (!tags || sameTags(tags, last.tags)) &&
+        (!parts || sameParts(parts, last.parts)))
+    )
+      return;
+    emitted.current = { text: value, tags: tags ?? [], parts: parts ?? NO_PARTS };
+    const doc = parseDraft(value, tags, parts);
     const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
     tr.setSelection(Selection.atEnd(tr.doc)).setMeta(EXTERNAL, true);
     view.dispatch(tr);
-  }, [value]);
+  }, [value, tags, parts]);
 
   const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {
+    const first = !!paint?.models?.length && !modelsSeen.current;
+    if (first) modelsSeen.current = true;
     paintRef.current = paint;
     const view = viewRef.current;
-    if (view) view.dispatch(view.state.tr.setMeta(REPAINT, true));
-    // The key holds every field of `paint`.
-  }, [paintKey]);
+    if (!view) return;
+    const tr = view.state.tr.setMeta(REPAINT, true);
+    view.dispatch(first ? modelsLoaded(tr) : tr);
+    // The key holds every field of `paint` but the models.
+  }, [paintKey, paint?.models]);
 
   // An empty draft has no letter for "auto" to read, so it falls back to
   // LTR and the caret starts on the left in Hebrew. Use the page direction

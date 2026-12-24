@@ -67,6 +67,7 @@ test("the bar under the box shows context, permissions and the model, in the set
     agent: { contextUsage: usage },
     contextCompact,
     trustMode: "auto",
+    chatModes: [],
     setTrustMode: () => {},
     ChatContextUsage: (props: unknown) => {
       meterProps.push(props);

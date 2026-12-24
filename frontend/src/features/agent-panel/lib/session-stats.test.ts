@@ -42,6 +42,7 @@ test("session stats count visible messages, tool calls, compactions and cost", (
     { role: "user", content: "auto", hidden: true, compaction: compaction("threshold", 4) },
     { role: "assistant", content: "", stats: stats(5, 4) },
     { role: "user", content: "more", compaction: compaction("manual", 2) },
+    { role: "user", content: "check the build", scheduled: { title: "Build" } },
   ];
   const s = sessionStats(messages, report(84_000, 200_000));
   assert.equal(s.userMessages, 2);

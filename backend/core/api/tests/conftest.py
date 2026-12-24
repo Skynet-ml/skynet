@@ -6,10 +6,15 @@ LLM key.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from ...service_gateway.agents.generalist import get_approval_registry
+from ...service_gateway.agents.steering import get_steer_store
+from ...service_gateway.agents.subagents import get_subagent_stops
 from .. import artificial_analysis, local_model_menu, model_catalog
 from .. import auth as auth_mod
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -33,10 +38,31 @@ def _offline_zero_retention(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give each test an empty host CLI cache and no background listing."""
+    """Give each test an empty host CLI cache and a listing that starts no CLI."""
+
+    async def no_models(_codex_account: str | None = None) -> list[dict[str, Any]]:
+        """List no model."""
+        return []
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", no_models)
+
+    async def no_tagged(_provider_id: str, _codex_account: str | None = None) -> list[dict[str, Any]]:
+        """List no model."""
+        return []
+
+    # A tagged Codex model that the cache misses lists Codex.
+    monkeypatch.setattr(local_model_menu.registry, "tagged_rows", no_tagged)
     # A turn start with no cache lists this Mac's real CLIs in the background (SKY-1373).
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_agent_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unbind the process-wide agent stores, so a test's mock database does not reach the next test."""
+    # Each new agent router binds its database to these stores, and nothing in the app unbinds it.
+    for store in (get_approval_registry(), get_steer_store(), get_subagent_stops()):
+        monkeypatch.setattr(store, "_engine", None)
 
 
 def _offline_page(url: str) -> tuple[int, str, str]:

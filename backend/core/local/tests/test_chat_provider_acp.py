@@ -26,7 +26,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local.chat_providers import acp_registry, antigravity, copilot, kiro
+from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
     AcpProviderFactory,
@@ -39,6 +39,7 @@ from core.local.chat_providers.acp import (
     tool_changes,
 )
 from core.local.chat_providers.base import (
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -55,6 +56,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -133,6 +135,8 @@ for line in sys.stdin:
         send({"id": rpc_id, "result": result})
     elif method == "authenticate":
         send({"id": rpc_id, "result": {}})
+    elif method == "session/new" and "FAKE_NEW_ERROR" in os.environ:
+        send({"id": rpc_id, "error": {"code": int(os.environ["FAKE_NEW_ERROR"]), "message": "no session"}})
     elif method == "session/new":
         result = {"sessionId": "s1", "configOptions": options}
         if models is not None:
@@ -152,6 +156,8 @@ for line in sys.stdin:
         if modes is not None:
             loaded["modes"] = modes
         send({"id": rpc_id, "result": loaded})
+    elif method == "session/set_config_option" and params["value"] == os.environ.get("FAKE_SILENT_VALUE"):
+        pass
     elif method == "session/set_config_option":
         for option in options:
             if option["id"] == params["configId"]:
@@ -187,11 +193,19 @@ for line in sys.stdin:
         elif text.startswith("approve"):
             _, kind, *paths = text.split()
             permission(kind, "Run ls" if kind == "execute" else "Edit", {"command": "ls"}, paths)
+        elif text == "open-work":
+            update({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+                    "state": {"state": "running"}})
+            update({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "ls", "kind": "execute",
+                    "status": "in_progress", "rawInput": {"command": "ls"}})
+            send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text.startswith("open-tool"):
             update({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "ls", "kind": "execute",
                     "status": "in_progress", "rawInput": {"command": "ls"}})
+            if text == "open-tool-code":
+                update({"sessionUpdate": "tool_call_update", "toolCallId": "o1", "rawOutput": {"exitCode": 3}})
             chunk("agent_message_chunk", "working")
-            if text == "open-tool":
+            if text != "open-tool-hang":
                 send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "hang":
             child = subprocess.Popen(["sleep", "60"])
@@ -253,7 +267,7 @@ for line in sys.stdin:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith("<skynet_instructions>") or text.startswith("hello\n\n"):
+        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/review")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":
@@ -733,16 +747,21 @@ async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    ("prompt", "is_error", "stop"), [("open-tool", False, "end_turn"), ("open-tool-hang", True, "interrupted")]
+    ("prompt", "closed", "stop"),
+    [
+        ("open-tool", [], "end_turn"),
+        ("open-tool-code", [ToolFinished("o1", '{"exitCode": 3}', False, (), 3)], "end_turn"),
+        ("open-tool-hang", [ToolFinished("o1", "", True)], "interrupted"),
+    ],
 )
-async def test_prompt_end_closes_open_tools(
-    prompt: str, is_error: bool, stop: Literal["end_turn", "interrupted"], agent: Path, tmp_path: Path
+async def test_prompt_end_closes_only_commands_that_ended(
+    prompt: str, closed: list[ToolFinished], stop: Literal["end_turn", "interrupted"], agent: Path, tmp_path: Path
 ) -> None:
-    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end.
+    """A normal prompt end proves no command's end, but an exit code or a Stop does.
 
     Args:
         prompt: The prompt that selects the fake scenario.
-        is_error: Whether the open tool must close as an error.
+        closed: The expected ends of the open command.
         stop: The expected stop reason of the turn.
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
@@ -753,11 +772,12 @@ async def test_prompt_end_closes_open_tools(
     try:
         async for event in provider.run_turn(_config(tmp_path, env=_fake_env()), prompt):
             events.append(event)
-            if event == TextDelta("working") and is_error:
+            if event == TextDelta("working") and stop == "interrupted":
                 await provider.interrupt()
     finally:
         await provider.close()
-    assert events[-2:] == [ToolFinished("o1", "", is_error), TurnCompleted("s1", stop)]
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
+    assert events[-1] == TurnCompleted("s1", stop)
 
 
 async def test_crash_completes_turn_with_error(agent: Path, tmp_path: Path) -> None:
@@ -947,8 +967,66 @@ async def test_list_models_reads_model_option_then_available_models(
     models = await provider.list_models()
     assert [(m.id, m.label) for m in models] == [("m1", "M1"), ("m2", "M2")]
     assert provider._proc is None
+    thought = {
+        "id": "thought",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+    }
+    monkeypatch.setenv("FAKE_OPTIONS", json.dumps([_MODEL_OPTION, thought]))
+    # The session reports the levels of its current model only.
+    assert [m.efforts for m in await provider.list_models()] == [("low", "high"), ()]
     available = {"availableModels": [{"modelId": "x", "name": "X"}]}
     assert [(m.id, m.label) for m in session_models([], available)] == [("x", "X")]
+
+
+async def test_list_models_returns_when_a_model_does_not_answer(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow level probe costs only the levels not read yet, and the first model is set again.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Sets the fake agent's options and a short probe limit.
+    """
+    provider = _PlainChatProvider(str(agent))
+    model = {**_MODEL_OPTION, "options": [{"value": f"m{n}", "name": f"M{n}"} for n in (1, 2, 3)]}
+    thought = {
+        "id": "thought",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+    }
+    monkeypatch.setenv("FAKE_OPTIONS", json.dumps([model, thought]))
+    monkeypatch.setenv("FAKE_SILENT_VALUE", "m3")
+    monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
+    monkeypatch.setattr(provider, "probes_model_efforts", True)
+    monkeypatch.setattr(acp, "_EFFORT_PROBE_SECONDS", 1.0, raising=False)
+    models = await asyncio.wait_for(provider.list_models(), 15.0)
+    assert [m.efforts for m in models] == [("low", "high"), ("low", "high"), ()]
+    assert [p["value"] for p in _requests(tmp_path, "session/set_config_option")] == ["m2", "m3", "m1"]
+
+
+@pytest.mark.parametrize(("code", "signed_out"), [("-32000", True), ("-32603", False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    code: str, signed_out: bool, agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ACP error for "sign in first" tells it; another error says nothing.
+
+    Args:
+        code: The error code of the fake's ``session/new``.
+        signed_out: Whether the models say that nobody is signed in.
+        agent: The fake ACP agent executable.
+        monkeypatch: Sets the fake's error and the provider's launch environment.
+    """
+    provider = _PlainChatProvider(str(agent))
+    monkeypatch.setenv("FAKE_NEW_ERROR", code)
+    monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
+    models = await provider.list_models()
+    assert (list(models), isinstance(models, SignedOutModels)) == ([], signed_out)
 
 
 def test_every_acp_agent_rolls_back_by_replay() -> None:
@@ -1438,8 +1516,8 @@ async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
         async for event in provider.run_turn(_config(tmp_path, env=_fake_env()), "ask"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await provider.respond_input("unknown", {})
-                await provider.respond_input(event.request_id, {"color": ["blue"], "count": ["3"]})
+                assert not await provider.respond_input("unknown", {})
+                assert await provider.respond_input(event.request_id, {"color": ["blue"], "count": ["3"]})
     finally:
         await provider.close()
     assert events[0] == UserInputRequested(
@@ -1475,6 +1553,32 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
     assert events[-1] == TurnCompleted("s1", "interrupted")
     assert [e["result"] for e in _log(tmp_path) if e.get("id") == "elic-1"] == [{"action": "cancel"}]
     assert _requests(tmp_path, "session/cancel") == [{"sessionId": "s1"}]
+
+
+@pytest.mark.parametrize("offers_plan", [True, False])
+async def test_a_required_plan_mode_that_the_agent_does_not_offer_stops_the_turn(
+    agent: Path, tmp_path: Path, offers_plan: bool
+) -> None:
+    """A subagent of a planning chat gets no prompt on an agent that could only be asked not to write.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        offers_plan: Whether the agent has a plan mode.
+    """
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, *([{"id": "plan"}] * offers_plan)]}
+    provider = _PLAIN.create()
+    provider._binary = str(agent)
+    config = _config(tmp_path, env=_fake_env(modes=modes), interaction_mode="plan", plan_required=True)
+    try:
+        events = await _turn(provider, config, "hi")
+    finally:
+        await provider.close()
+    assert len(_requests(tmp_path, "session/prompt")) == int(offers_plan)
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    assert (end.stop_reason == "end_turn") is offers_plan
+    assert offers_plan or "no plan mode" in str(end.error)
 
 
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
@@ -1520,6 +1624,63 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     assert "interaction mode: Plan" in prompts[0]
     assert "<user_request>\nhi\n</user_request>" in prompts[0]
     assert "interaction mode: Default" in prompts[1]
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+async def test_a_command_note_never_joins_the_command(
+    factory, resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """An agent can run the command's text in a shell, so the user sees that the note did not go.
+
+    Args:
+        factory: The provider factory of the flavor.
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = factory.create()
+    provider._binary = str(agent)
+    config = _config(
+        tmp_path,
+        env=_fake_env(caps={"loadSession": True, "sessionCapabilities": {"resume": {}}}),
+        resume_id=resume_id,
+        system_prompt="rules",
+        command_note="ask GPT",
+    )
+    try:
+        events = await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    [prompt] = _requests(tmp_path, "session/prompt")
+    assert prompt["prompt"][0]["text"] == "/review"
+    assert COMMAND_NOTE_REFUSED in events
+
+
+@pytest.mark.parametrize("resume_id", [None, "s1"])
+async def test_agy_reads_the_command_note_in_the_instructions_of_a_new_session(
+    resume_id: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """The user gets the notice only when agy did not get the note.
+
+    Args:
+        resume_id: The earlier session, if any.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = antigravity.PROVIDER.create()
+    provider._binary = str(agent)
+    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}}}
+    caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
+    env = _fake_env(caps=caps)
+    config = _config(tmp_path, env=env, resume_id=resume_id, system_prompt="ask GPT", command_note="ask GPT")
+    try:
+        events = await _turn(provider, config, "/review")
+    finally:
+        await provider.close()
+    metas = [params.get("_meta") for params in _requests(tmp_path, "session/new")]
+    assert metas == ([] if resume_id else [{"antigravity": {"systemPrompt": {"append": "ask GPT"}}}])
+    assert (COMMAND_NOTE_REFUSED in events) == bool(resume_id)
 
 
 async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Path) -> None:
@@ -1716,3 +1877,26 @@ async def test_a_steer_after_the_turn_end_is_queued_is_refused() -> None:
     provider._queue_end(TurnCompleted("s1"))
     assert provider.steer_with_prompt("late") is False
     assert provider._prompt_tasks == []
+
+
+@pytest.mark.parametrize(
+    ("model", "levels"),
+    [
+        ("claude-opus-4.6", ("low", "medium", "high", "max")),
+        ("claude-opus-5.6", ("low", "medium", "high", "xhigh", "max")),
+        ("claude-nova-6", ("low", "medium", "high", "xhigh", "max")),
+        ("claude-haiku-4.5", ()),
+        ("gpt-6.1-sol", ("none", "low", "medium", "high", "xhigh", "max")),
+        ("gpt-5.4", ()),
+        ("auto", ()),
+        ("deepseek-9", ()),
+    ],
+)
+def test_kiro_gives_a_new_model_the_levels_of_its_family(model: str, levels: tuple[str, ...]) -> None:
+    """A Claude or GPT model that is newer than the table keeps its effort slider.
+
+    Args:
+        model: The model id that Kiro lists.
+        levels: The expected levels.
+    """
+    assert kiro.model_efforts(model) == levels

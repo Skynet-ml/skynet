@@ -18,6 +18,8 @@ import {
   unansweredCount,
   withAnswersSoFar,
 } from "./ask-user.ts";
+import { show } from "../../../shared/ui/agent/__fixtures__/written.ts";
+import { asWritten, type Message } from "../../../shared/ui/agent/model-parts.ts";
 
 const options = [
   { label: "Exact match", description: "Score 1 only for the same text." },
@@ -110,19 +112,25 @@ test("pickOption replaces a single pick and toggles a multi pick; Other replaces
   ]);
 });
 
+const m = (text: string) => `⟦${text}⟧`;
+const sent = (message: Message): AgentMessage => {
+  const { text, modelParts } = asWritten(message);
+  return { role: "user", content: text, modelParts };
+};
+
 test("answersMessage uses Claude Code's format and leaves out unanswered questions", () => {
   const answers = [
     { picks: ["Judge model"], other: "" },
     { picks: ["notes.md", "train.csv"], other: "" },
   ];
   assert.equal(
-    answersMessage(both.questions, answers),
-    'User has answered your questions: "Which measure?"="Judge model", "Which files?"="train.csv, notes.md". ' +
+    show(answersMessage(both.questions, answers)),
+    `User has answered your questions: "${m("Which measure?")}"="${m("Judge model")}", "${m("Which files?")}"="${m("train.csv")}, ${m("notes.md")}". ` +
       "You can now continue with the user's answers in mind.",
   );
   assert.equal(
-    answersMessage(both.questions, [emptyAnswers(1)[0]!, { picks: [], other: "all of them" }]),
-    'User has answered your questions: "Which files?"="all of them". You can now continue with the user\'s answers in mind.',
+    show(answersMessage(both.questions, [emptyAnswers(1)[0]!, { picks: [], other: "all of them" }])),
+    `User has answered your questions: "${m("Which files?")}"="all of them". You can now continue with the user's answers in mind.`,
   );
   assert.equal(answersMessage(both.questions, emptyAnswers(2)), DECLINED_ANSWER);
   assert.equal(unansweredCount(both.questions, [answers[0]!, emptyAnswers(1)[0]!]), 1);
@@ -140,8 +148,8 @@ test("withAnswersSoFar puts the answers before the typed text, and sends the tex
   assert.equal(withAnswersSoFar(both.questions, emptyAnswers(2), "Wait, why?"), "Wait, why?");
   const answers = [{ picks: ["Exact match"], other: "" }, emptyAnswers(1)[0]!];
   assert.equal(
-    withAnswersSoFar(both.questions, answers, "Wait, why?"),
-    `${answersMessage(both.questions, answers)}\n\nWait, why?`,
+    show(withAnswersSoFar(both.questions, answers, "Wait, why?")),
+    `${show(answersMessage(both.questions, answers))}\n\nWait, why?`,
   );
 });
 
@@ -177,7 +185,7 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   const answers = [{ picks: ["Exact match"], other: "" }, { picks: ["test.csv"], other: "a, b" }];
   const chat: AgentMessage[] = [
     asked("done", both),
-    { role: "user", content: withAnswersSoFar(both.questions, answers, "Also, hurry.") },
+    sent(withAnswersSoFar(both.questions, answers, "Also, hurry.")),
   ];
   assert.deepEqual(answeredQuestion(chat, 1), {
     answers: [
@@ -194,7 +202,7 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   });
   const second: AgentMessage[] = [
     asked("done", both),
-    { role: "user", content: answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!]) },
+    sent(answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!])),
   ];
   assert.deepEqual(
     answeredQuestion(second, 1)?.answers.map(({ question, picks, other }) => ({ question, picks, other })),
@@ -212,7 +220,7 @@ test("answeredQuestion marks the whole label when one label plus a comma starts 
   assert.deepEqual([only!.picks, only!.other], [["Yes, add tests too"], ""]);
   const multi = { question: "Which?", multiSelect: true, options: overlap };
   const typed = [{ picks: ["Yes"], other: "later" }];
-  const message: AgentMessage = { role: "user", content: answersMessage([multi, multi], [typed[0]!, { picks: ["Yes", "Yes, add tests too"], other: "" }]) };
+  const message: AgentMessage = sent(answersMessage([multi, multi], [typed[0]!, { picks: ["Yes", "Yes, add tests too"], other: "" }]));
   const read = answeredQuestion([asked("done", { questions: [multi, multi] }), message], 1)!.answers;
   assert.deepEqual(
     read.map(({ picks, other }) => [picks, other]),
@@ -256,7 +264,7 @@ test("answeredQuestion splits an answer fast when many labels share a start", { 
   const question: AskedQuestion = { question: "Which?", header: "", options: many, multiSelect: true };
   const chat: AgentMessage[] = [
     asked("done", { questions: [question] }),
-    { role: "user", content: answersMessage([question], [{ picks: [], other: text }]) },
+    sent(answersMessage([question], [{ picks: [], other: text }])),
   ];
   const [item] = answeredQuestion(chat, 1)?.answers ?? [];
   assert.equal(item?.other, "y");
@@ -283,4 +291,34 @@ test("endedQuestions reads the answers in each host's shape and never invents on
   assert.equal(lost?.note, "The dialog closed.");
   assert.equal(endedQuestions(args, DECLINED_ANSWER)?.declined, true);
   assert.equal(endedQuestions({ path: "a" }, "x"), null);
+});
+
+test("endedQuestions takes a result with no answer as no answer, and a typed answer with the same words as an answer", () => {
+  // The words of Claude Code 2.1.353.
+  const none = "The user did not answer the questions.";
+  const db = { question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] };
+  const files = { question: "Which files?", options: [{ label: "a.py" }, { label: "b.py" }], multiSelect: true };
+  const read = (questions: unknown[], result: unknown) => {
+    const ended = endedQuestions({ questions }, result);
+    return [ended?.items.map((item) => item.answer), ended?.note];
+  };
+  assert.deepEqual(read([db], none), [[""], ""]);
+  assert.deepEqual(read([db, files], none), [["", ""], ""]);
+  // An empty record needs no words.
+  assert.deepEqual(read([db], { answers: {} }), [[""], ""]);
+  assert.deepEqual(read([db], { answers: { "Which database?": { answers: [] } } }), [[""], ""]);
+  // Any other message to a list of questions is a note, not the user's words.
+  assert.deepEqual(read([db], "The dialog closed."), [[""], "The dialog closed."]);
+  const tail = ". You can now continue with these answers in mind.";
+  // Claude Code writes "(no option selected)" only before the user's notes, so the text must stay.
+  const notes = 'The user answered: "Which files?"=(no option selected) notes: the two in src. Read the answers carefully.';
+  assert.deepEqual(read([files], notes), [[""], notes]);
+  assert.deepEqual(
+    read([db, files], `Your questions have been answered: "Which database?"="SQLite", "Which files?"=(no option selected) notes: both${tail}`),
+    [["SQLite", ""], ""],
+  );
+  assert.deepEqual(read([db], `Your questions have been answered: "Which database?"="${none}"${tail}`), [[none], ""]);
+  assert.deepEqual(read([db], { answers: { "Which database?": none } }), [[none], ""]);
+  // A tool that takes one question gives the answer as its plain result.
+  assert.equal(endedQuestions({ question: "Go on?", options: ["Yes", "No"] }, "Yes")?.items[0]?.answer, "Yes");
 });

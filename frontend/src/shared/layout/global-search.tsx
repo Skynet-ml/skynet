@@ -1,9 +1,10 @@
 "use client";
 
+import { endSession } from "@/shared/lib/end-session";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import {
   ChatsCircle,
@@ -21,9 +22,8 @@ import {
 } from "@/features/agent-panel";
 import {
   SETTINGS_TABS,
-  settingsTabKeywords,
+  settingsSearchEntries,
   useSettingsModal,
-  visibleSettingsTabs,
 } from "@/features/settings";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
@@ -34,6 +34,7 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
+import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { Spinner } from "@/shared/ui/spinner";
@@ -90,7 +91,8 @@ export function GlobalSearch() {
   const dir = dirForLocale(locale);
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === "admin";
-  const { open: settingsOpen, openTo } = useSettingsModal();
+  const { open: settingsOpen, setOpen: setSettingsOpen, openTo, guided } = useSettingsModal();
+  const hostedAvailable = useHostedFeaturesAvailable();
   const agentPanel = useGeneralistPanelStateOptional();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -141,24 +143,23 @@ export function GlobalSearch() {
               label: msg("app.shell.logout"),
               keywords: splitKeywords(msg("app.shell.search.kw.sign_out")),
               icon: SignOut,
-              run: () =>
-                isLocalMode()
-                  ? void unlinkHostedAccount().catch(() =>
-                      toast.error(msg("local_identity.sign_out_failed")),
-                    )
-                  : void signOut({ callbackUrl: "/login" }),
+              run: () => {
+                (isLocalMode() ? unlinkHostedAccount() : endSession("/login")).catch(() =>
+                  toast.error(msg("local_identity.sign_out_failed")),
+                );
+              },
             },
           ]
         : []),
     ];
-    const settings: SearchItem[] = visibleSettingsTabs(isAdmin).map((tab) => ({
-      id: `settings-${tab}`,
+    const settings: SearchItem[] = settingsSearchEntries(isAdmin, hostedAvailable).map((entry) => ({
+      id: `settings-${entry.id}`,
       group: "settings",
-      label: msg(SETTINGS_TABS[tab].labelKey),
-      description: msg("app.shell.search.settings_description"),
-      keywords: settingsTabKeywords(tab),
-      icon: SETTINGS_TABS[tab].icon,
-      run: () => openTo(tab),
+      label: entry.label,
+      description: entry.description,
+      keywords: entry.keywords,
+      icon: SETTINGS_TABS[entry.tab].icon,
+      run: () => openTo(entry.tab),
     }));
     // Pinned chats first, then the last updated, as the chat list shows them.
     const time = (iso: string) => new Date(iso).getTime() || 0;
@@ -175,7 +176,7 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, openTo, router, locale, linkState, web, chats, serverChats]);
+  }, [agentPanel, isAdmin, hostedAvailable, openTo, router, locale, linkState, web, chats, serverChats]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
@@ -291,17 +292,20 @@ export function GlobalSearch() {
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        if (settingsOpen) return;
+        // The first-login setup frames a setting, and the search would cover it.
+        if (settingsOpen && guided) return;
         event.preventDefault();
         setOpen(true);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settingsOpen]);
+  }, [settingsOpen, guided]);
 
   const selectItem = (item: SearchItem) => {
     setOpen(false);
+    // Settings can be open under the search, and it would cover the page.
+    if (item.group !== "settings") setSettingsOpen(false);
     item.run();
   };
 

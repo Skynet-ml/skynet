@@ -9,6 +9,7 @@ the agent driver and the UI never see a CLI's wire format.
 
 from __future__ import annotations
 
+import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ InteractionMode = Literal["default", "plan"]
 PROVIDER_CAPABILITIES = frozenset(
     {
         "attachments",
+        "background_work",
         "effort",
         "fast_mode",
         "fork",
@@ -77,6 +79,9 @@ A provider with neither (T3's Muse) refuses an edit of an earlier turn.
 
 SubagentOutcome = Literal["completed", "cancelled", "failed"]
 """How a stopped subagent ended, as T3's ``ProviderAdapterSubagentOutcome`` status."""
+
+BackgroundOutcome = Literal["completed", "cancelled", "failed", "lost"]
+"""How background work ended. ``lost`` means that the CLI that ran it ended first, so nobody knows the result."""
 
 
 # What the agent reads when it asks the user something in a wake turn. A wake turn begins by itself after
@@ -140,11 +145,17 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
+        command_note: What the main model must know beside a slash command, also part of ``system_prompt``. It
+            never joins a text that starts with ``/``: a CLI can put that text in a command template and run it in a
+            shell. A CLI with no other channel for it yields ``COMMAND_NOTE_REFUSED``.
         subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
         options: The composer's effort and fast mode.
         interaction_mode: ``plan`` asks for a plan only.
+        code_mode: Turn on the CLI's own code mode. ``False`` leaves the CLI as the user set it up.
+        leave_session: Do not go on in ``resume_id``: end its kept CLI, start none and report ``resume_failed``.
+        plan_required: Fail a ``plan`` turn when the agent offers no plan mode, instead of only asking for a plan.
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
@@ -154,7 +165,10 @@ class SessionConfig:
             ``None`` reads the current count. A CLI started under an older count is not kept.
         wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
         on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
-        on_lost: Called when the kept CLI ends between turns with background work whose end no turn showed.
+            Returns the task that streams it, if there is one.
+        subagent: Whether an agent started the turn, not the user.
+        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI,
+            and with a notice when the kept CLI's own reply was lost.
     """
 
     model: str
@@ -162,11 +176,15 @@ class SessionConfig:
     mode: ChatMode
     mcp: McpEndpoint
     system_prompt: str = ""
+    command_note: str = ""
     subagent_prompt: str = ""
     resume_id: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     options: TurnOptions = field(default_factory=TurnOptions)
     interaction_mode: InteractionMode = "default"
+    code_mode: bool = False
+    leave_session: bool = False
+    plan_required: bool = False
     attachments: tuple[Attachment, ...] = ()
     fork: bool = False
     rollback_turns: int = 0
@@ -174,8 +192,9 @@ class SessionConfig:
     keep_alive: bool = False
     login_generation: int | None = None
     wake: bool = False
-    on_wake: Callable[[], None] | None = field(default=None, compare=False)
-    on_lost: Callable[[], None] | None = field(default=None, compare=False)
+    subagent: bool = False
+    on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
+    on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -271,6 +290,8 @@ class ToolFinished:
     exit_code: int | None = None
     # The tool started work that goes on after this result, such as a background subagent.
     background: bool = False
+    # For ``background`` work: whether the provider can stop it alone.
+    stoppable: bool = True
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -413,6 +434,22 @@ class Notice:
     type: Literal["notice"] = "notice"
 
 
+# For a CLI that would read ``SessionConfig.command_note`` as part of the user's command.
+COMMAND_NOTE_REFUSED = Notice(
+    "warning",
+    "This agent reads all text beside a command as part of the command, so it did not get the tagged models. "
+    "To use them, send the request without the command.",
+)
+
+
+@dataclass(frozen=True)
+class UsageLimitReached:
+    """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
+
+    resets_at: float | None = None
+    type: Literal["usage_limit_reached"] = "usage_limit_reached"
+
+
 @dataclass(frozen=True)
 class PromptSuggestions:
     """Next prompts the CLI suggests (Claude ``prompt_suggestion``)."""
@@ -423,10 +460,22 @@ class PromptSuggestions:
 
 @dataclass(frozen=True)
 class BackgroundEnded:
-    """Work that a tool call left running in the background ended. ``call_id`` can be a call of an earlier turn."""
+    """Work that a tool call left running in the background ended. ``call_id`` can be a call of an earlier turn.
+
+    ``reason`` is a code that says why lost work ended. ``output`` is the end of
+    a command's output, or a subagent's summary. ``report`` is what a subagent
+    reported at its end; a host that gives no report leaves it empty. ``title``
+    names the work for the agent's next turn; a CLI that tells its own model
+    about the end leaves it empty.
+    """
 
     call_id: str
-    outcome: SubagentOutcome
+    outcome: BackgroundOutcome
+    reason: str | None = None
+    exit_code: int | None = None
+    output: str = ""
+    report: str = ""
+    title: str = ""
     type: Literal["background_ended"] = "background_ended"
 
 
@@ -436,6 +485,14 @@ class SessionTitled:
 
     title: str
     type: Literal["session_titled"] = "session_titled"
+
+
+@dataclass(frozen=True)
+class ToolsListed:
+    """Every tool the CLI offers its model, by the CLI's own names. The chat draws these names in the agent's text."""
+
+    names: tuple[str, ...]
+    type: Literal["tools_listed"] = "tools_listed"
 
 
 @dataclass(frozen=True)
@@ -456,6 +513,8 @@ class TurnCompleted:
     can then run the turn again in a new session with the whole history.
     ``joined`` marks a turn that also holds a turn the CLI began by itself, so
     the session has more prompts than the caller sent.
+    ``signed_out`` marks an error for which the CLI's own typed code says that
+    nobody is signed in. It is never read from the error text.
     """
 
     resume_id: str | None
@@ -463,6 +522,7 @@ class TurnCompleted:
     error: str | None = None
     resume_failed: bool = False
     joined: bool = False
+    signed_out: bool = False
     type: Literal["turn_completed"] = "turn_completed"
 
 
@@ -481,9 +541,11 @@ ProviderEvent = (
     | ContextCompacting
     | ContextCompacted
     | Notice
+    | UsageLimitReached
     | PromptSuggestions
     | BackgroundEnded
     | SessionTitled
+    | ToolsListed
     | GoalUpdated
     | TurnCompleted
 )
@@ -497,6 +559,18 @@ class ProviderModel:
     label: str
     # The effort levels the CLI takes for this model, lowest first; empty hides the effort control.
     efforts: tuple[str, ...] = ()
+    # Whether the CLI takes fast mode for this model, when the provider has ``fast_mode`` at all.
+    fast: bool = True
+    # The chat modes the CLI can run, strict to free (T3 ``supportedRuntimeModes``).
+    modes: tuple[ChatMode, ...] = tuple(ChatMode)
+
+
+class SignedOutModels(list[ProviderModel]):
+    """The models of a CLI that itself said that nobody is signed in to it.
+
+    ``list_models`` returns this type only on that clear answer. A CLI that failed, gave no answer
+    or has no such answer returns a plain list.
+    """
 
 
 class ChatProvider(Protocol):
@@ -529,12 +603,15 @@ class ChatProvider(Protocol):
         """
         ...
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event.
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         ...
 

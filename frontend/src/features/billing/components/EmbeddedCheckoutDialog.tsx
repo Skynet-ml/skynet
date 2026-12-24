@@ -6,7 +6,7 @@ import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 // loadStripe injects Stripe.js once; one promise per key keeps a reopened dialog from loading it again.
 const stripeByKey = new Map<string, Promise<Stripe | null>>();
@@ -120,7 +120,7 @@ export function EmbeddedCheckoutDialog({
       >
         <DialogTitleRow title={msg("billing.action.add_funds")} />
         <div className="relative min-h-[24rem]">
-          {!ready && <Spinner size="lg" className="absolute inset-0 m-auto text-primary" />}
+          {!ready && <LoadingState className="absolute inset-0 py-0" />}
           <div ref={slot} data-testid="embedded-checkout" />
         </div>
       </DialogContent>

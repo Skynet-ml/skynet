@@ -13,7 +13,8 @@ Pi owns the loop; this module keeps the program's contract:
 * **Tools.** Each call runs the program's own tool object, so approvals,
   ``tool_start`` / ``tool_end`` events and wizard writes are unchanged.
   Calls run one at a time, except the calls of :data:`CONCURRENT_TOOLS`:
-  Pi runs a reply's calls of those at the same time (SKY-1348).
+  Pi runs a reply's calls at the same time when all of them are in that set
+  (SKY-1348). With code mode on, a script calls the tools (:mod:`.code_mode`).
 * **Reply.** A ``submit`` the guard accepts ends the turn. A refusal is the
   tool result, as before. A ``submit`` beside another tool call is refused.
   At the loop budget the next call asks for ``submit`` in a message and
@@ -53,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import anyio
+import anyio.to_thread
 import dspy
 import litellm
 from dspy.adapters.base import _tool_result_content
@@ -61,17 +63,26 @@ from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
+from .approval_choices import approval_comments
+from .browser_tools import CONCURRENT_BROWSER_TOOLS
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
+from .code_mode import RUN_CODE_TOOL, CodeMode
+from .code_mode_text import plain
 from .deferred_tools import CORE_TOOLS, SEARCH_TOOL, DeferredTools, search_text
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
+    CODE_MODE_EXTENSION,
     STREAMED_CONTENT_TOOLS,
+    TOOL_BRIDGE_EXTENSION,
     PiEventTranslator,
     ToolOutcome,
     run_pi_turn,
     turn_stopped,
 )
-from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .read_only_tools import READ_ONLY_TOOLS
+from .repo_browser import script_reads
+from .speculative_calls import EarlyCalls
+from .steering import SteerInbox, claim_delivery, steer_applied
 from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
@@ -79,8 +90,9 @@ logger = logging.getLogger(__name__)
 # How long a stopped turn holds its lock for a tool thread to see the stop.
 _TOOL_STOP_WAIT_SECONDS = 10.0
 # Tools whose calls in one reply run at the same time. Pi runs a reply's calls one at a time when
-# any of them is another tool. The name is subagents.SUBAGENT_TOOL; that module imports this one.
-CONCURRENT_TOOLS = frozenset({"subagent"})
+# any of them is another tool. ``subagent_tasks`` waits for them, so it must not hold the tool lock.
+# The names are subagents.SUBAGENT_TOOL and SUBAGENT_TASKS_TOOL; that module imports this one.
+CONCURRENT_TOOLS = READ_ONLY_TOOLS | {"subagent", "subagent_tasks"} | CONCURRENT_BROWSER_TOOLS
 _DELIVERED = "Delivered to the user."
 _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
@@ -278,8 +290,9 @@ async def _in_thread(func: Callable[..., Any], args: dict[str, Any], *, own_thre
         The tool's value.
     """
     if own_thread:
-        # A concurrent tool blocks its thread until a nested turn ends, and that turn's tools need
-        # threads from the shared pool. Many such tools in the pool would leave none for them.
+        # ``subagent`` blocks its thread until a nested turn ends, and that turn's tools need threads
+        # from the shared pool. Many of them in the pool would leave none. Overlapping reads also
+        # stay out of the pool, so that they cannot fill it for the other turns.
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="concurrent-tool")
         call = functools.partial(contextvars.copy_context().run, functools.partial(func, **args))
         work = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(pool, call))
@@ -791,6 +804,7 @@ class ReactOnPi:
         translator: PiEventTranslator,
         output_field: str,
         steer_inbox: SteerInbox | None = None,
+        code_mode: CodeMode | None = None,
     ) -> None:
         """Render the turn's prompt prefix and bind the program's tools.
 
@@ -802,6 +816,7 @@ class ReactOnPi:
                 back the reply it streamed.
             output_field: The ``submit`` argument that holds the reply.
             steer_inbox: The turn's steer inbox, or ``None``.
+            code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
         """
         self._react = react
         self._lm = lm
@@ -820,16 +835,23 @@ class ReactOnPi:
             cast(dspy.BaseLM, _ToolCallingLM(lm)), self._lm_kwargs, signature, call_inputs
         )
         self._prefix = self._adapter.format(self._signature, [], call_inputs)
-        self._deferred = DeferredTools(
-            (spec["function"] for spec in self._lm_kwargs.get("tools") or []), CORE_TOOLS | {SUBMIT_TOOL}
+        self._used = _used_tools(inputs.get("history"))
+        self._defer(self._lm_kwargs.get("tools") or [])
+        self.code_mode = code_mode
+        if code_mode is not None:
+            specs = [spec["function"] for spec in self._lm_kwargs.get("tools") or []]
+            code_mode.bind(
+                [spec for spec in specs if spec["name"] in react.tools],
+                self._run_nested,
+                self._offer_code,
+                images=self.image_input,
+                ran_before=RUN_CODE_TOOL in self._used,
+            )
+        self.early = (
+            EarlyCalls(self._run_tool, react.tools, code_mode.others_work)
+            if code_mode is not None
+            else EarlyCalls(self._run_tool, react.tools)
         )
-        if self._deferred:
-            self._lm_kwargs["tools"] = [
-                *self._lm_kwargs["tools"],
-                {"type": "function", "function": self._deferred.search_spec()},
-            ]
-            # A tool an earlier turn used stays loaded, so a follow-up needs no second search.
-            self._deferred.load(_used_tools(inputs.get("history")))
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False
@@ -839,6 +861,8 @@ class ReactOnPi:
         # forced submit (SKY-1165).
         self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
+        # The messages of the turn's earlier Pi runs, which a later run does not send back.
+        self._earlier: list[dict[str, Any]] = []
         # The inline thinking of each reply of this turn, in order; "" for none.
         self._inline_thoughts: list[str] = []
         # Turned off for the rest of the turn when the host refuses the
@@ -847,6 +871,101 @@ class ReactOnPi:
         self._lock = asyncio.Lock()
         self.reply: str | None = None
         self.outputs: dict[str, Any] | None = None
+
+    def _defer(self, tools: list[dict[str, Any]]) -> None:
+        """Set the turn's tool list, with the rare tools behind a search when it is long.
+
+        Args:
+            tools: The wire specs of the tools.
+        """
+        self._deferred = DeferredTools((spec["function"] for spec in tools), CORE_TOOLS | {SUBMIT_TOOL, RUN_CODE_TOOL})
+        if self._deferred:
+            tools = [*tools, {"type": "function", "function": self._deferred.search_spec()}]
+            # A tool an earlier turn used stays loaded, so a follow-up needs no second search.
+            self._deferred.load(self._used)
+        if tools:
+            self._lm_kwargs["tools"] = tools
+
+    def _offer_code(self, spec: dict[str, Any], nested: frozenset[str]) -> None:
+        """Show the model ``run_code`` in place of the tools that a script can call.
+
+        Pi keeps every tool, so a direct call of a hidden one still works.
+
+        Args:
+            spec: The function spec of ``run_code``.
+            nested: The names of the tools that a script can call.
+        """
+        hidden = nested | {SEARCH_TOOL}
+        direct = [tool for tool in self._lm_kwargs["tools"] if tool["function"]["name"] not in hidden]
+        self._defer([*direct, {"type": "function", "function": spec}])
+
+    async def _run_nested(self, name: str, args: dict[str, Any]) -> Any:
+        """Run a script's tool call, or give it the result of its early call.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The tool's value.
+        """
+        return await self.early.run(name, args, functools.partial(self._run_tool, name, args))
+
+    async def _run_tool(self, name: str, args: dict[str, Any]) -> Any:
+        """Run a call of a script, or an early call, with the program's own tool object.
+
+        Args:
+            name: The tool name.
+            args: The call's arguments.
+
+        Returns:
+            The tool's value.
+        """
+        # No lock: code mode keeps apart the calls that change the same thing.
+        return await _in_thread(self._react.tools[name], args, own_thread=True)
+
+    async def code_step(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Answer one request of the code-mode extension.
+
+        Args:
+            body: ``{step, ...}``.
+
+        Returns:
+            The JSON body, with ``ok``.
+        """
+        if self.code_mode is None:
+            return {"ok": False, "error": "Code mode is off."}
+        if body.get("step") == "guess":
+            return await self._guess_step(body)
+        reply = await self.code_mode.step(body)
+        if body.get("step") == "ready" and reply.get("ok"):
+            reply["early"] = sorted(self.early.names)
+        elif body.get("step") == "end":
+            self.early.clear()
+        return reply
+
+    async def _guess_step(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start a call that the trial run of a partial script made, and wait for its value.
+
+        Args:
+            body: ``{name, args, nth}``.
+
+        Returns:
+            ``{ok, value}``, or only ``ok`` when there is no value.
+        """
+        args = body["args"] if isinstance(body.get("args"), dict) else {}
+        # The tool must answer as it answers a script, and the guess copies this context when it starts.
+        token = script_reads.set(True)
+        try:
+            guess = self.early.guess(str(body.get("name")), args, int(body.get("nth") or 0))
+        finally:
+            script_reads.reset(token)
+        if guess is None:
+            return {"ok": False}
+        try:
+            return {"ok": True, "value": plain(await self.early.value(guess))}
+        except LookupError:
+            return {"ok": False}
 
     def tool_specs(self) -> list[dict[str, Any]]:
         """Return the program's tools as the model sees them.
@@ -903,15 +1022,20 @@ class ReactOnPi:
         Returns:
             The result text, or the error for this call only.
         """
+        comments: list[str] = []
+        approval_comments.set(comments)
         try:
             # Gated tools block on the event loop for approvals, so they run off it.
-            value = await _in_thread(tool, args, own_thread=own_thread)
+            with self.early.write(name):
+                value = await _in_thread(tool, args, own_thread=own_thread)
         except Exception as error:
-            return ToolOutcome(
-                f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
-            )
+            text = f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}"
+            return ToolOutcome("\n\n".join([text, *comments]), is_error=True)
         # A model that reads no images gets the text only, which names the saved file.
-        return ToolOutcome(_tool_result_content(value), images=result_images(value) if self.image_input else ())
+        return ToolOutcome(
+            "\n\n".join([_tool_result_content(value), *comments]),
+            images=result_images(value) if self.image_input else (),
+        )
 
     async def _submit(self, args: dict[str, Any]) -> ToolOutcome:
         """Run the guarded ``submit`` and end the turn when it is accepted.
@@ -966,11 +1090,10 @@ class ReactOnPi:
                 await asyncio.to_thread(inbox.on_taken, text)
             except Exception:
                 logger.exception("Failed to store a steered user message")
-        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: text})
+        event = steer_applied(taken)
+        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: event["data"]["text"]})
         self._steers.append((anchor, {"role": "user", "content": content}))
-        inbox.emit(
-            {"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}}
-        )
+        inbox.emit(event)
 
     def _messages(self, tail: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Assemble the prompt: the rendered prefix, Pi's tail, and steers at their places.
@@ -1030,9 +1153,13 @@ class ReactOnPi:
             OpenAI stream chunks as JSON strings.
         """
         self._calls += 1
+        # What the script of the last reply did not take, no later script will take.
+        self.early.clear()
+        if self.code_mode is not None:
+            self.code_mode.new_reply()
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
-        tail = []
+        tail = list(self._earlier)
         replies = 0
         for message in raw[first_user + 1 :]:
             thought = ""
@@ -1051,6 +1178,10 @@ class ReactOnPi:
             self._inline_thoughts.append("")
             yield stop_chunk()
             return
+        if self._calls == self._react.max_iters + 1 and (more := self._owed()):
+            # The forced submit is never refused, so the missing work gets its own step before it.
+            self._react.max_iters += 1
+            self._steers.append((len(tail), {"role": "user", "content": more}))
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
         messages = self._messages(tail)
@@ -1115,6 +1246,32 @@ class ReactOnPi:
         if self._forcing and streamed:
             self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
 
+    def _owed(self) -> str | None:
+        """Ask the program for work that this turn must still do.
+
+        Returns:
+            The text for the model, or ``None``.
+        """
+        return self._react.owed(True) if self._react.owed is not None else None
+
+    def go_on(self, final_text: str) -> str | None:
+        """Prepare one more Pi run when the model ended in text and its turn still has work.
+
+        Args:
+            final_text: The text of the model's final message.
+
+        Returns:
+            The first message of the next run, or ``None`` when the turn can end.
+        """
+        if self.outputs is not None or (more := self._owed()) is None:
+            return None
+        said = [{"role": "assistant", "content": final_text}] if final_text else []
+        self._earlier = [*self._tail, *said, {"role": "user", "content": more}]
+        self._inline_thoughts = []
+        self.dropped_call = False
+        self._react.max_iters = max(self._react.max_iters, self._calls + 1)
+        return more
+
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
 
@@ -1135,7 +1292,8 @@ class ReactOnPi:
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         while True:
             try:
-                outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                call = functools.partial(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                outputs = await anyio.to_thread.run_sync(call, abandon_on_cancel=True, limiter=anyio.CapacityLimiter(1))
             except litellm.ContextWindowExceededError as error:
                 logger.warning("Forced submit failed: %s", error)
                 return
@@ -1240,7 +1398,9 @@ class ReactOnPi:
                 The LM's outputs.
             """
             async with send:
-                return await anyio.to_thread.run_sync(call)
+                # The wait for a model can take minutes. In the shared pool, one chat with many subagents
+                # would leave no thread for the API routes of other users.
+                return await anyio.to_thread.run_sync(call, limiter=anyio.CapacityLimiter(1))
 
         task = asyncio.ensure_future(run())
         # A turn that stops mid-stream closes the receive end, so the LM
@@ -1264,6 +1424,7 @@ async def run_react_turn_on_pi(
     binary: str,
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None = None,
+    code_mode: CodeMode | None = None,
 ) -> str:
     """Run one program turn on Pi and return the reply.
 
@@ -1277,6 +1438,7 @@ async def run_react_turn_on_pi(
         binary: The ``pi`` executable.
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
+        code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
 
     Returns:
         The accepted ``submit`` reply (from a forced ``submit`` when the
@@ -1293,6 +1455,7 @@ async def run_react_turn_on_pi(
         binary=binary,
         pending_skip=pending_skip,
         steer_inbox=steer_inbox,
+        code_mode=code_mode,
     )
     if handlers.reply is not None:
         return handlers.reply
@@ -1307,6 +1470,7 @@ async def run_react_program_on_pi(
     input_field: str,
     binary: str,
     emit: Callable[[dict[str, Any]], None] | None = None,
+    code_mode: CodeMode | None = None,
 ) -> dict[str, Any] | str:
     """Run a program with several outputs on Pi, by default with nothing streamed to the user.
 
@@ -1318,6 +1482,7 @@ async def run_react_program_on_pi(
         binary: The ``pi`` executable.
         emit: Gets the turn's stream events, as a subagent's transcript does;
             ``None`` drops them.
+        code_mode: The program's ``run_code`` tool, or ``None`` when code mode is off.
 
     Returns:
         The accepted ``submit`` outputs, from a forced ``submit`` when the
@@ -1333,6 +1498,7 @@ async def run_react_program_on_pi(
         binary=binary,
         pending_skip=frozenset(),
         steer_inbox=None,
+        code_mode=code_mode,
     )
     if handlers.outputs is not None:
         return handlers.outputs
@@ -1350,6 +1516,7 @@ async def _run_program(
     binary: str,
     pending_skip: frozenset[str],
     steer_inbox: SteerInbox | None,
+    code_mode: CodeMode | None = None,
 ) -> tuple[ReactOnPi, PiEventTranslator]:
     """Drive one program turn on Pi.
 
@@ -1363,19 +1530,53 @@ async def _run_program(
         binary: The ``pi`` executable.
         pending_skip: Tools that get no ``tool_pending`` row.
         steer_inbox: The turn's steer inbox, or ``None``.
+        code_mode: The turn's ``run_code`` tool, or ``None`` when code mode is off.
 
     Returns:
         The turn's handlers and translator, after Pi stops.
     """
     translator = PiEventTranslator(emit, reply_tool=SUBMIT_TOOL, reply_arg=output_field, pending_skip=pending_skip)
-    handlers = ReactOnPi(react, inputs, lm, translator=translator, output_field=output_field, steer_inbox=steer_inbox)
-    await run_pi_turn(
-        binary=binary,
-        handlers=handlers,
+    handlers = ReactOnPi(
+        react,
+        inputs,
+        lm,
         translator=translator,
-        prompt=str(inputs.get(input_field) or ""),
-        image_input=handlers.image_input,
+        output_field=output_field,
+        steer_inbox=steer_inbox,
+        code_mode=code_mode,
     )
+    prompt: str | None = str(inputs.get(input_field) or "")
+    finished = ""
+    try:
+        while prompt is not None:
+            try:
+                await run_pi_turn(
+                    binary=binary,
+                    handlers=handlers,
+                    translator=translator,
+                    prompt=prompt,
+                    extensions=(TOOL_BRIDGE_EXTENSION, *((CODE_MODE_EXTENSION,) if code_mode else ())),
+                    image_input=handlers.image_input,
+                )
+            except Exception:
+                # A run for a missing tagged model fails after a finished reply, so that reply is the turn's reply.
+                if not finished.strip() or react.owed is None or turn_stopped():
+                    raise
+                logger.warning("A follow-up run failed; the earlier reply stays", exc_info=True)
+                react.owed(False)
+                if handlers.outputs is None:
+                    translator.keep(finished)
+                break
+            finished = "" if handlers.dropped_call else translator.text_reply
+            prompt = handlers.go_on(translator.text_reply)
+            if prompt is not None:
+                translator.reopen()
+    finally:
+        try:
+            if code_mode is not None:
+                await code_mode.close()
+        finally:
+            await handlers.early.close()
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that ends with no text has no reply
     # at all, so it also gets the forced submit: some models end a step after

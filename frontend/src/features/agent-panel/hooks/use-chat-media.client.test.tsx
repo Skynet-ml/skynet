@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import type { ToastTransitionProps } from "react-toastify";
@@ -66,12 +66,31 @@ globalThis.fetch = (async (_url: string, init?: RequestInit) => {
   return Response.json({ id: `s-${uploads}`, name, kind });
 }) as typeof fetch;
 
-const { createRoot } = await import("react-dom/client");
+const { createRoot: reactRoot } = await import("react-dom/client");
 const { ToastContainer, toast } = await import("react-toastify");
 const { useChatMedia } = await import("./use-chat-media");
 const { useDatasetDraft } = await import("../components/DatasetUploadCard");
 const { splitPastes } = await import("@/shared/ui/agent/pasted-text");
-const { MAX_MEDIA_PER_MESSAGE, freeChatMediaUrls } = await import("../lib/chat-media");
+const { MAX_MEDIA_PER_MESSAGE, freeChatMediaUrls, localMediaUrl } = await import(
+  "../lib/chat-media"
+);
+
+// A test that fails leaves its roots and its stubs; without this the next tests fail too.
+const roots = new Set<ReturnType<typeof reactRoot>>();
+const createRoot: typeof reactRoot = (container, options) => {
+  const root = reactRoot(container, options);
+  roots.add(root);
+  return root;
+};
+const { createObjectURL, revokeObjectURL } = URL;
+afterEach(async () => {
+  nextUpload = null;
+  heldReads = null;
+  Object.assign(URL, { createObjectURL, revokeObjectURL });
+  for (const root of roots) await React.act(async () => root.unmount());
+  roots.clear();
+  document.body.replaceChildren();
+});
 
 const errors: unknown[] = [];
 toast.error = ((content: unknown) => {
@@ -170,6 +189,62 @@ void test("a sent file's local URL is freed on the next chat switch", async () =
   await React.act(async () => root.unmount());
 });
 
+void test("a draft never deletes or frees the files it adopts from a sent message", async () => {
+  let latest: ReturnType<typeof useChatMedia> | null = null;
+  const keep = (value: ReturnType<typeof useChatMedia>) => {
+    latest = value;
+  };
+  function Harness({ onDraft }: { onDraft: typeof keep }) {
+    onDraft(useChatMedia());
+    return null;
+  }
+  const revoked: string[] = [];
+  const revoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (url: string) => void revoked.push(url);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <>
+        <Harness onDraft={keep} />
+        <ToastContainer transition={Instant} autoClose={false} />
+      </>,
+    ),
+  );
+  // The sent turn still plays from these live URLs.
+  const media = [
+    { id: "a", name: "a.png", kind: "image" as const, url: localMediaUrl(image(1)) },
+    { id: "b", name: "b.png", kind: "image" as const, url: localMediaUrl(image(2)) },
+    { id: "d", name: "d.pdf", kind: "document" as const, url: "", card: "c" },
+  ];
+  const before = [uploads, deleted.length];
+
+  await React.act(async () => latest!.adopt(media));
+  assert.equal(latest!.blocked([{ id: "c" }]), null);
+  assert.deepEqual(
+    latest!.ready([{ id: "c" }])!.map((m) => m.id),
+    ["a", "b", "d"],
+  );
+  assert.deepEqual(latest!.filePaths([{ id: "c" }]), ["attachments/d/d.pdf"]);
+  await React.act(async () => latest!.remove("a"));
+  await flush();
+  const close = container.querySelector<HTMLElement>(".Toastify__close-button");
+  assert.ok(close, "the removed-file toast can close");
+  await React.act(async () => close.click());
+  await flush();
+  // The document's card left the draft, so its original does not go.
+  await React.act(async () => latest!.clear([]));
+  await React.act(async () => latest!.adopt(media));
+  await React.act(async () => root.unmount());
+
+  assert.deepEqual([uploads, deleted.length], before);
+  assert.deepEqual(revoked, []);
+  freeChatMediaUrls();
+  URL.revokeObjectURL = revoke;
+  container.remove();
+});
+
 void test("an unmount frees the local URLs of files still in the draft", async () => {
   let latest: ReturnType<typeof useChatMedia> | null = null;
   const keep = (value: ReturnType<typeof useChatMedia>) => {
@@ -191,8 +266,14 @@ void test("an unmount frees the local URLs of files still in the draft", async (
   assert.equal(drafted.length, 2);
   assert.deepEqual(revoked, []);
 
+  const before = deleted.length;
   await React.act(async () => root.unmount());
   assert.deepEqual(revoked, drafted);
+  assert.equal(
+    deleted.length,
+    before,
+    "the chat's own draft leaves its stored files to the server",
+  );
   URL.revokeObjectURL = revoke;
 });
 
@@ -327,7 +408,9 @@ void test("a restore drops its files when a newer restore starts or the user add
 
   // The user adds a file while the restore loads: only the user's file stays.
   heldReads = new Promise<void>((resolve) => (release = resolve));
+  assert.equal(latest!.holds(""), false);
   await React.act(async () => latest!.restore(sent("old")));
+  assert.equal(latest!.holds(""), true, "files on their way count");
   await React.act(async () => latest!.addFiles([image(1)]));
   await flush();
   const before = uploads;
@@ -514,7 +597,13 @@ void test("a dataset card wired as the panel wires it sends only its own origina
     const [draft, setDraft] = React.useState("my text");
     text = draft;
     media = useChatMedia();
-    api = useDatasetDraft({ draft, setDraft, stage: async () => "staged", wizard: null });
+    api = useDatasetDraft({
+      draftId: "",
+      draft,
+      setDraft: (_id, update) => setDraft(update),
+      stage: async () => "staged",
+      wizard: null,
+    });
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -548,6 +637,132 @@ void test("a dataset card wired as the panel wires it sends only its own origina
   await React.act(async () => media!.clear(files));
   assert.deepEqual(deleted.slice(before), [first!.id]);
   await React.act(async () => root.unmount());
+});
+
+void test("each chat keeps its own files, and an upload that ends after a chat change stays in its chat", async () => {
+  let media!: ReturnType<typeof useChatMedia>;
+  function Panel({ chat }: { chat: string }) {
+    media = useChatMedia(chat);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const show = (chat: string) => React.act(async () => root.render(<Panel chat={chat} />));
+  await show("a");
+  let finish: (r: Response) => void = () => {};
+  nextUpload = new Promise((resolve) => (finish = resolve));
+  await React.act(async () => media.addFiles([image(1)]));
+  assert.equal(media.ready([]), null, "the upload runs");
+
+  await show("b");
+  assert.equal(media.tiles.length, 0);
+  assert.deepEqual(media.ready([]), [], "another chat's upload does not hold this Send");
+  await React.act(async () => finish(Response.json({ id: "late", name: "f-1.png", kind: "image" })));
+  await flush();
+  assert.equal(media.tiles.length, 0, "the upload does not show in the open chat");
+  await React.act(async () => media.addFiles([image(2)]));
+  await flush();
+  await React.act(async () => media.clear([]));
+
+  await show("a");
+  assert.deepEqual(
+    media.ready([])!.map((m) => m.id),
+    ["late"],
+    "a send in the other chat takes no file from here",
+  );
+
+  await show("b");
+  const before = deleted.length;
+  await React.act(async () => media.discard("a"));
+  assert.deepEqual(deleted.slice(before), ["late"], "a deleted chat's file leaves the server");
+  await show("a");
+  assert.equal(media.tiles.length, 0);
+  await React.act(async () => root.unmount());
+});
+
+/** Mount the hook on one chat at a time, with the toasts that offer Undo. */
+async function mountChats(first: string) {
+  let media!: ReturnType<typeof useChatMedia>;
+  function Panel({ chat }: { chat: string }) {
+    media = useChatMedia(chat);
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (chat: string) =>
+    React.act(async () =>
+      root.render(
+        <>
+          <Panel chat={chat} />
+          <ToastContainer transition={Instant} autoClose={false} />
+        </>,
+      ),
+    );
+  await show(first);
+  return {
+    show,
+    media: () => media,
+    names: () => media.tiles.map((t) => t.name),
+    add: async (...ns: number[]) => {
+      await React.act(async () => media.addFiles(ns.map(image)));
+      await flush();
+    },
+    undo: async () => {
+      const button = [...container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Undo",
+      );
+      assert.ok(button, "the toast offers Undo");
+      await React.act(async () => button.click());
+      await flush();
+    },
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+void test("Undo after the file's chat was deleted brings nothing back and leaves no stored file", async () => {
+  await recordingRevokes(async (revoked) => {
+    const p = await mountChats("a");
+    await p.add(1);
+    const { id, url } = p.media().ready([])![0]!;
+    await React.act(async () => p.media().remove(p.media().tiles[0]!.id));
+    await flush();
+    await p.show("b");
+    const before = deleted.length;
+    await React.act(async () => p.media().discard("a"));
+    await p.undo();
+    assert.deepEqual(deleted.slice(before), [id], "the stored file goes once");
+    assert.deepEqual(revoked, [url]);
+    await p.show("a");
+    assert.deepEqual(p.names(), []);
+    await p.unmount();
+  });
+});
+
+void test("Undo puts a file back in its place among its own chat's files", async () => {
+  const p = await mountChats("b");
+  await p.add(9);
+  await p.show("a");
+  await p.add(1, 2, 3);
+  await React.act(async () => p.media().remove(p.media().tiles[0]!.id));
+  await flush();
+  await p.show("b");
+  await React.act(async () => p.media().clear([]));
+  await p.undo();
+  await p.show("a");
+  assert.deepEqual(p.names(), ["f-1.png", "f-2.png", "f-3.png"]);
+  await p.unmount();
+});
+
+void test("a file read that ends after its chat was deleted uploads nothing", async () => {
+  const p = await mountChats("a");
+  const { addOriginals, discard } = p.media();
+  const before = uploads;
+  await React.act(async () => discard("a"));
+  await React.act(async () => addOriginals([{ file: pdf("late.pdf"), card: "c-1" }]));
+  await flush();
+  assert.equal(uploads, before);
+  assert.deepEqual(p.media().shownOriginals(cards("c-1")), []);
+  await p.unmount();
 });
 
 /** Run ``body`` with URL.revokeObjectURL recording the URLs it frees. */

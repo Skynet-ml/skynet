@@ -1,9 +1,19 @@
 "use client";
 
+import * as React from "react";
+import {
+  ACCOUNTS_CHANGED_EVENT,
+  cliAccountName,
+  cliAccountSignedIn,
+  HOST_CLI_PROVIDERS,
+} from "@/features/local-runtime";
+import { formatReset } from "@/features/local-usage";
 import { CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import type { AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
+import { Button } from "@/shared/ui/primitives/button";
+import type { AccountLimit, AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
 
 import { noticeRecovered, trailingNotices } from "../lib/notice-order";
 import { diffLineKinds } from "../lib/tool-row-stats";
@@ -40,20 +50,33 @@ export function fileChangesOf(payload: Record<string, unknown> | undefined): Fil
   });
 }
 
-/** Each changed file with its kind of change and its unified diff, as T3 Code's file-change item. */
-export function FileChangesList({ changes }: { changes: readonly FileChange[] }) {
+/**
+ * Each changed file with its kind of change and its unified diff, as T3 Code's file-change item.
+ * With `pathShown` the line above names the file, so a plain change shows its diff only.
+ */
+export function FileChangesList({
+  changes,
+  pathShown = false,
+}: {
+  changes: readonly FileChange[];
+  pathShown?: boolean;
+}) {
   return (
     <ul className="flex min-w-0 flex-col gap-2" data-testid="cli-file-changes">
       {changes.map((c, i) => (
         <li key={`${c.path}:${i}`} className="min-w-0">
-          <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
-            <span className="shrink-0 text-muted-foreground/80">
-              {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
-            </span>
-            <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
-              {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
-            </bdi>
-          </div>
+          {!(pathShown && c.change === "modify") && (
+            <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
+              <span className="shrink-0 text-muted-foreground/80">
+                {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
+              </span>
+              {!pathShown && (
+                <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
+                  {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
+                </bdi>
+              )}
+            </div>
+          )}
           {c.diff.trim() && <UnifiedDiff diff={c.diff} />}
         </li>
       ))}
@@ -106,7 +129,19 @@ function commentaryOf(message: AgentMessage): string | undefined {
 }
 
 /** A local CLI turn's progress text and notices, shown before its answer. */
-export function CliTurnParts({ message, streaming = false }: { message: AgentMessage; streaming?: boolean }) {
+export function CliTurnParts({
+  message,
+  streaming = false,
+  accounts,
+  onContinueWith,
+}: {
+  message: AgentMessage;
+  streaming?: boolean;
+  /** The CLI's accounts as they are now; the message keeps the ones of its own time. */
+  accounts?: readonly AccountChoice[];
+  /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
   const commentary = commentaryOf(message);
   // A notice with a later call shows before that call; the rest show here.
   const notices = trailingNotices(message);
@@ -122,9 +157,123 @@ export function CliTurnParts({ message, streaming = false }: { message: AgentMes
           {commentary}
         </p>
       )}
-      {notices.map((n, i) => (
-        <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
-      ))}
+      {notices.map((n, i) =>
+        n.limit ? (
+          <AccountLimitRow key={i} limit={n.limit} accounts={accounts} onContinueWith={onContinueWith} />
+        ) : (
+          <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** An account to choose; a disabled one cannot take this chat. */
+interface AccountChoice {
+  id: string;
+  name: string;
+  disabled: boolean;
+}
+
+/** Whether an account can take a message now. A CLI that gives no answer can still be signed in. */
+const canContinue = (provider: string, id: string) =>
+  cliAccountSignedIn(provider, id).then(
+    (signedIn) => signedIn !== false,
+    () => false,
+  );
+
+/** A CLI account at its usage limit. The user waits or picks another account; Skynet never switches by itself. */
+function AccountLimitRow({
+  limit,
+  accounts = [],
+  onContinueWith,
+}: {
+  limit: AccountLimit;
+  accounts?: readonly AccountChoice[];
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
+  const [waits, setWaits] = React.useState(false);
+  // The accounts that answered that they can take the chat; the others are not offered.
+  const [ready, setReady] = React.useState<readonly string[]>([]);
+  const others = accounts.filter((row) => !row.disabled && limit.others.some((other) => other.id === row.id));
+  const offers = others.filter((row) => ready.includes(row.id));
+  const open = Boolean(onContinueWith) && !waits;
+  const ids = others.map((row) => row.id).join(" ");
+  const { provider } = limit;
+  const [changes, setChanges] = React.useState(0);
+  React.useEffect(() => {
+    const bump = () => setChanges((n) => n + 1);
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+  }, []);
+  React.useEffect(() => {
+    if (!open || !ids) return;
+    let active = true;
+    for (const id of ids.split(" ")) {
+      void canContinue(provider, id).then((can) => {
+        if (active) setReady((now) => [...now.filter((other) => other !== id), ...(can ? [id] : [])]);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [open, ids, provider, changes]);
+  // Empty when the chat moved on while a click asked the account again.
+  const continueRef = React.useRef<typeof onContinueWith>(undefined);
+  React.useEffect(() => {
+    continueRef.current = onContinueWith;
+    return () => {
+      continueRef.current = undefined;
+    };
+  }, [onContinueWith]);
+  const asking = React.useRef(false);
+  const continueWith = async (id: string) => {
+    if (asking.current) return;
+    asking.current = true;
+    const can = await canContinue(provider, id);
+    asking.current = false;
+    if (can) continueRef.current?.(limit, id);
+    else setReady((now) => now.filter((other) => other !== id));
+  };
+  const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
+  const time =
+    limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
+  return (
+    <div role="status" data-kind="account_limit" className="flex min-w-0 items-start gap-2 text-[0.8125rem]">
+      <Warning className="mt-[0.2rem] size-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <p dir="auto" className="font-medium text-amber-700 dark:text-amber-300">
+          {msg("cli_accounts.limit.reached", { name: cliAccountName(limit.account), cli })}
+          {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
+        </p>
+        {open && (
+          <>
+            {offers.length > 0 && (
+              <p dir="auto" className="text-muted-foreground">
+                {msg("cli_accounts.limit.note")}
+              </p>
+            )}
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <Button variant="outline" size="xs" onClick={() => setWaits(true)}>
+                {msg("cli_accounts.limit.wait")}
+              </Button>
+              {offers.map((other) => (
+                <Button
+                  key={other.id}
+                  variant="outline"
+                  size="xs"
+                  className="max-w-full"
+                  onClick={() => void continueWith(other.id)}
+                >
+                  <span className="truncate" dir="auto">
+                    {msg("cli_accounts.limit.continue", { name: cliAccountName(other) })}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -157,7 +306,7 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
       <span className="min-w-0">
         {recovered && <span className="me-1.5 font-medium">{msg("agent.cli.notice_recovered")}</span>}
         <span dir="auto" className={cn(notice.level !== "info" && !recovered && "font-medium")}>
-          {notice.message}
+          {notice.kind === "code" ? msg("agent.code_run.unavailable") : notice.message}
         </span>
         {!recovered && notice.retryInS !== null && notice.retryInS > 0 && (
           <span className="ms-1.5 text-muted-foreground/80">

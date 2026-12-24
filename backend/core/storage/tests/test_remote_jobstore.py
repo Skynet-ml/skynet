@@ -2085,6 +2085,11 @@ def test_recover_orphaned_jobs_keeps_budget_stopped_run_for_notification(
     )
     assert store.recover_orphaned_jobs() == 0
     assert store.get_job("spent")["status"] == "stopped"
+    # The schedules tell this end from that of a live run that used its whole budget.
+    with Session(store.engine) as session:
+        evidence = session.get_one(JobModel, "spent").terminal_evidence
+    assert evidence is not None
+    assert evidence["ended_while_interrupted"] is True
     assert store.take_ended_orphans() == [("spent", store.get_job("spent")["execution_generation"])]
 
 

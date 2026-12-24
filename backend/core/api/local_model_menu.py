@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ..billing import ProviderKeyVault
@@ -30,6 +30,9 @@ from .routers.billing import byok_catalog_for_user
 logger = logging.getLogger(__name__)
 
 _OPENROUTER = "openrouter"
+# The last full listing can miss a tagged model of these: Codex lists by account, and Antigravity lists only
+# when the user picks it.
+_LISTED_APART = ("codex-cli", "antigravity")
 # The same id shape as ``_OPENROUTER_MODEL_ID`` in model_router and ``isOpenRouterModelId`` in the frontend.
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # ``isOpenRouterModelId`` in local-models.ts, which picks the Managed rows: a prefix match, as there.
@@ -153,15 +156,20 @@ def _host_cli_row(row: dict[str, Any]) -> CatalogModel:
     )
 
 
-async def _list_host_clis() -> list[dict[str, Any]]:
-    """List the host CLIs' models and keep the rows for the next turn starts.
+async def _list_host_clis(codex_account: str | None = None) -> list[dict[str, Any]]:
+    """List the host CLIs' models and keep the default account's rows for the next turn starts.
+
+    Args:
+        codex_account: The chat's Codex account, or ``None`` for the default.
 
     Returns:
         The rows.
     """
     global _last_cli_rows
-    _last_cli_rows = await registry.host_cli_models()
-    return _last_cli_rows
+    rows = await registry.host_cli_models(codex_account)
+    if codex_account is None:
+        _last_cli_rows = rows
+    return rows
 
 
 def _log_warmup_failure(task: asyncio.Task[list[dict[str, Any]]]) -> None:
@@ -182,7 +190,14 @@ def _warm_cli_rows() -> None:
         _cli_warmup.add_done_callback(_log_warmup_failure)
 
 
-async def local_menu_models(engine: Any, username: str, *, fresh_cli: bool = True) -> list[CatalogModel]:
+async def local_menu_models(
+    engine: Any,
+    username: str,
+    *,
+    fresh_cli: bool = True,
+    codex_account: str | None = None,
+    tagged: Sequence[str] = (),
+) -> list[CatalogModel]:
     """List the composer's Local menu models, in menu order: host CLIs, saved keys, then Managed.
 
     Args:
@@ -190,15 +205,24 @@ async def local_menu_models(engine: Any, username: str, *, fresh_cli: bool = Tru
         username: The signed-in local user, who owns the keys and the account link.
         fresh_cli: Whether to list the host CLIs again; else use the rows of the last listing,
             or none before the first one, which then starts in the background.
+        codex_account: The chat's Codex account, or ``None`` for the default.
+        tagged: The models that the user tagged. Without ``fresh_cli``, a tagged model that the last
+            listing misses reads only its own CLI's rows.
 
     Returns:
         The menu's rows, each id once.
     """
     if fresh_cli:
-        rows = await _list_host_clis()
+        rows = await _list_host_clis(codex_account)
     else:
         _warm_cli_rows()
-        rows = _last_cli_rows or []
+        rows = await registry.known_rows(_last_cli_rows or [], codex_account)
+        listed = {row["value"] for row in rows} if tagged else set()
+        missed = {tag.partition("/")[0] for tag in tagged if tag not in listed}
+        for provider in _LISTED_APART:
+            if provider in missed:
+                own = await registry.tagged_rows(provider, codex_account)
+                rows = [*(row for row in rows if row["provider"] != provider), *own]
     cli = [_host_cli_row(row) for row in rows]
     rest = await asyncio.to_thread(key_and_managed_models, engine, username)
     return _unique([*cli, *rest])

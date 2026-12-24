@@ -21,11 +21,25 @@ test("the code on another status, or an unparsable body, is ignored", () => {
 
 test("many missing-account events sign out only once", () => {
   let calls = 0;
-  const handler = signOutOnce(() => {
+  const handler = signOutOnce(async () => {
     calls += 1;
   });
   handler();
   handler();
   handler();
   assert.equal(calls, 1);
+});
+
+test("a failed sign-out lets the next missing-account event try again", async () => {
+  let calls = 0;
+  const handler = signOutOnce(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("offline");
+  });
+  handler();
+  await new Promise((resolve) => setImmediate(resolve));
+  handler();
+  await new Promise((resolve) => setImmediate(resolve));
+  handler();
+  assert.equal(calls, 2);
 });

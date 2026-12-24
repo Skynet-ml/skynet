@@ -50,6 +50,8 @@ function blockedReason(err: unknown): string | null {
 export function useDictation({
   onText,
   onNotice,
+  onEnd,
+  outlives = false,
   language,
 }: {
   /** Receives the finished transcript (trimmed, non-empty). `incomplete` is true
@@ -57,6 +59,11 @@ export function useDictation({
   onText: (text: string, incomplete: boolean) => void;
   /** Says why a take that has words stopped without the user. */
   onNotice?: (message: string) => void;
+  /** A take ended, with words or without. */
+  onEnd?: () => void;
+  /** Hand over the words of a finished take also after an unmount: `onText` reaches a draft
+   *  that the host does not own. */
+  outlives?: boolean;
   /** BCP-47 UI locale forwarded as a soft STT hint. */
   language?: string;
 }) {
@@ -86,13 +93,20 @@ export function useDictation({
   const failuresRef = React.useRef<number[]>([]);
   const onTextRef = React.useRef(onText);
   const onNoticeRef = React.useRef(onNotice);
+  const onEndRef = React.useRef(onEnd);
+  const outlivesRef = React.useRef(outlives);
+  // The user finished the take and its words are on their way.
+  const settledRef = React.useRef(false);
   React.useEffect(() => {
     onTextRef.current = onText;
     onNoticeRef.current = onNotice;
-  }, [onText, onNotice]);
+    onEndRef.current = onEnd;
+    outlivesRef.current = outlives;
+  }, [onText, onNotice, onEnd, outlives]);
 
   const teardown = React.useCallback(() => {
     takeRef.current += 1;
+    settledRef.current = false;
     window.clearInterval(tickRef.current);
     // The user left this take, so drop its reply. The server still runs and pays for it.
     finalRef.current?.abort();
@@ -111,6 +125,7 @@ export function useDictation({
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     setStream(null);
+    onEndRef.current?.();
   }, []);
 
   const show = React.useCallback(
@@ -327,6 +342,7 @@ export function useDictation({
 
   // Stop the timer and show the take as busy until its transcript returns.
   const settle = React.useCallback(() => {
+    settledRef.current = true;
     window.clearInterval(tickRef.current);
     // The waveform freezes on the take as soon as the user stops talking.
     setStream(null);
@@ -355,7 +371,7 @@ export function useDictation({
   // A recording left running when the host unmounts would hold the mic open.
   React.useEffect(
     () => () => {
-      teardown();
+      if (!(outlivesRef.current && settledRef.current)) teardown();
       window.clearTimeout(dismissRef.current);
     },
     [teardown],

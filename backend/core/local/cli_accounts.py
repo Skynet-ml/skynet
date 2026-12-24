@@ -1,0 +1,1002 @@
+"""Keep several named accounts (subscriptions) of Claude Code and Codex on this Mac.
+
+Each added account is one empty private folder that the vendor's own CLI signs in to:
+``CLAUDE_CONFIG_DIR`` for Claude Code and ``CODEX_HOME`` for Codex. The present sign-in is the
+first account, :data:`FIRST`; it has no folder here, and nothing here changes it. The list is
+``<local_state_dir>/cli-accounts/accounts.json`` and holds names only, no path and no secret.
+
+A chat keeps its choice in its own folder (:data:`CHOICE_FILE`), apart from the CLI session
+file, which a failed turn deletes. :func:`choose` is the one place that decides a chat's
+account, and :func:`folder_env` the one place that names its folder, so a turn, a subagent, a
+terminal tab and the skills give the same answer.
+
+A file that cannot be read is an error and stays as it is: Skynet must not guess who pays. Only
+an account that the user picks repairs a chat, and the damaged file is then kept under a new name.
+
+Nothing here reads, copies, moves or logs a credential. Sign-in, sign-out and status are the
+vendor's own commands; only the exit code of the status command is read, as its output can
+name the user.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import threading
+import uuid
+from collections import Counter
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from core.config import settings
+from core.local.chat_providers import kept_clis
+from core.local.claude_code import find_cli, search_path
+from core.local.cli_login_folders import claude_login_token
+from core.local.cli_probe import cli_env, cli_folder_env
+
+logger = logging.getLogger(__name__)
+
+# The user's present sign-in. Its folder is the vendor's own, so it can be renamed but not removed.
+FIRST = "first"
+
+CHOICE_FILE = "cli-accounts.json"
+_SESSION_FILE = "cli-session.json"
+# In the choice file: the account of this CLI was in a damaged file, so the user must pick again.
+_LOST = ""
+NAME_MAX_LENGTH = 64
+MAX_ACCOUNTS = 20
+_STATUS_SECONDS = 20.0
+_LOGOUT_SECONDS = 30.0
+# macOS 15 and later; an older macOS gets a move into ~/.Trash.
+_TRASH_BINARY = "/usr/bin/trash"
+
+
+@dataclass(frozen=True)
+class _Vendor:
+    """The folder variable and the account commands of a CLI whose terms allow several accounts."""
+
+    binary: str
+    folder_variable: str
+    login: tuple[str, ...]
+    logout: tuple[str, ...]
+    status: tuple[str, ...]
+
+
+VENDORS = {
+    "claude-code": _Vendor("claude", "CLAUDE_CONFIG_DIR", ("auth", "login"), ("auth", "logout"), ("auth", "status")),
+    "codex-cli": _Vendor("codex", "CODEX_HOME", ("login",), ("logout",), ("login", "status")),
+}
+
+
+@dataclass(frozen=True)
+class CliAccount:
+    """One account of a CLI.
+
+    Attributes:
+        id: :data:`FIRST`, or the random id that also names the account's folder.
+        provider_id: The CLI's chat provider.
+        name: The user's name for it; empty for the first account until the user names it.
+        default: Whether new chats use it.
+        paused: Whether new chats and subagents must not use it.
+    """
+
+    id: str
+    provider_id: str
+    name: str
+    default: bool = False
+    paused: bool = False
+
+
+class AccountError(Exception):
+    """An account that cannot be used or changed; ``reason`` is a stable code for the app."""
+
+    def __init__(self, reason: str, name: str = "", account_id: str = "") -> None:
+        """Keep the reason.
+
+        Args:
+            reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
+                ``chat_unreadable`` (the account of this chat), ``signed_out``, ``bad_name``, ``too_many``,
+                ``first_account``, ``is_default``, ``in_use``, ``not_installed``, ``logout_failed`` or
+                ``trash_failed``.
+            name: The account's name, when it is known.
+            account_id: The account's id, for ``signed_out``.
+        """
+        super().__init__(reason)
+        self.reason = reason
+        self.name = name
+        self.account_id = account_id
+
+
+# Guards the list file and the two marks below: routes and turns run on several threads.
+_lock = threading.RLock()
+_in_use: Counter[tuple[str, str]] = Counter()
+_removing: set[tuple[str, str]] = set()
+_signing_out: set[tuple[str, str]] = set()
+# Called with the provider and the account around each sign-in or sign-out of an added account.
+# ``cli_quota`` imports this module, so it adds itself here.
+login_change_listeners: list[Callable[[str, str], None]] = []
+
+
+def _root() -> Path | None:
+    """Return the folder of the list and the account folders.
+
+    Returns:
+        The folder, or ``None`` outside the Mac app.
+    """
+    return Path(settings.local_state_dir).absolute() / "cli-accounts" if settings.local_state_dir else None
+
+
+def _read() -> dict[str, list[CliAccount]]:
+    """Read the saved accounts by provider; the first account is not in the result until it was saved.
+
+    Returns:
+        The accounts of each provider in :data:`VENDORS`.
+
+    Raises:
+        AccountError: ``unreadable`` for a file that exists and is not a whole, valid list. A list with
+            a part left out would move chats to another account, or lose accounts at the next save.
+    """
+    root = _root()
+    if root is None:
+        return {provider_id: [] for provider_id in VENDORS}
+    try:
+        data = json.loads((root / "accounts.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as error:
+        raise AccountError("unreadable") from error
+    if not isinstance(data, dict):
+        raise AccountError("unreadable")
+    return {provider_id: _rows(provider_id, data.get(provider_id, [])) for provider_id in VENDORS}
+
+
+def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
+    """Check the saved accounts of one provider.
+
+    Args:
+        provider_id: The provider.
+        rows: The provider's value in the file.
+
+    Returns:
+        The accounts.
+
+    Raises:
+        AccountError: ``unreadable`` when a row is not an account.
+    """
+    if not isinstance(rows, list):
+        raise AccountError("unreadable")
+    found = []
+    for row in rows:
+        if not (isinstance(row, dict) and _valid_id(row.get("id")) and isinstance(row.get("name"), str)):
+            raise AccountError("unreadable")
+        if not all(isinstance(row.get(flag), bool) for flag in ("default", "paused")):
+            raise AccountError("unreadable")
+        found.append(
+            CliAccount(
+                row["id"],
+                provider_id,
+                row["name"],
+                default=row["default"],
+                paused=row["paused"],
+            )
+        )
+    return found
+
+
+def _valid_id(value: Any) -> bool:
+    """Tell whether a value is an id that Skynet made, so it is safe as a folder name.
+
+    Args:
+        value: The value.
+
+    Returns:
+        Whether it is :data:`FIRST` or 32 lowercase hex digits.
+    """
+    return isinstance(value, str) and (value == FIRST or (len(value) == 32 and set(value) <= set("0123456789abcdef")))
+
+
+def _write(saved: dict[str, list[CliAccount]]) -> None:
+    """Write the list through a temporary file, so a crash never leaves half a file.
+
+    Args:
+        saved: The accounts by provider.
+    """
+    root = _root()
+    if root is None:
+        raise AccountError("unknown_provider")
+    _private_dir(root)
+    body = {provider_id: [asdict(account) for account in rows] for provider_id, rows in saved.items()}
+    handle, name = tempfile.mkstemp(dir=root, prefix="accounts.", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(body))
+        tmp.replace(root / "accounts.json")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _private_dir(path: Path) -> None:
+    """Make a folder that only the user can open.
+
+    Args:
+        path: The folder.
+
+    Raises:
+        AccountError: ``unreadable`` for a symlink, as the change would go to a folder elsewhere.
+    """
+    if path.is_symlink():
+        raise AccountError("unreadable")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+
+
+def _complete(provider_id: str, rows: list[CliAccount]) -> list[CliAccount]:
+    """Put the first account in front, and make exactly one account the default.
+
+    Args:
+        provider_id: The provider.
+        rows: The saved accounts.
+
+    Returns:
+        Every account of the provider, the first account first.
+    """
+    first = next((row for row in rows if row.id == FIRST), CliAccount(FIRST, provider_id, ""))
+    ordered = [first, *(row for row in rows if row.id != FIRST)]
+    default = next((row.id for row in ordered if row.default), FIRST)
+    return [replace(row, default=row.id == default, paused=row.paused and row.id != default) for row in ordered]
+
+
+def accounts(provider_id: str) -> list[CliAccount]:
+    """List a provider's accounts.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The accounts, the first account first; a provider with one account only gives that one.
+
+    Raises:
+        AccountError: ``unreadable``.
+    """
+    return _complete(provider_id, _read().get(provider_id, []))
+
+
+def find(provider_id: str, account_id: str) -> CliAccount:
+    """Return one account.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        The account.
+
+    Raises:
+        AccountError: ``removed`` when there is no such account, or ``unreadable``.
+    """
+    for account in accounts(provider_id):
+        if account.id == account_id:
+            return account
+    raise AccountError("removed")
+
+
+def _clean_name(name: str) -> str:
+    """Trim an account name.
+
+    Args:
+        name: The name the user typed.
+
+    Returns:
+        The name.
+
+    Raises:
+        AccountError: ``bad_name`` for a name that is blank, too long, or has a control character.
+    """
+    text = name.strip()
+    if not text or len(text) > NAME_MAX_LENGTH or not text.isprintable():
+        raise AccountError("bad_name")
+    return text
+
+
+def _change(provider_id: str, edit: Callable[[list[CliAccount]], list[CliAccount]]) -> list[CliAccount]:
+    """Change a provider's accounts and save them.
+
+    Args:
+        provider_id: The provider.
+        edit: Makes the new list from the present one.
+
+    Returns:
+        The new accounts.
+
+    Raises:
+        AccountError: ``unknown_provider`` for a CLI with one account only, ``unreadable``, or what
+            ``edit`` raises.
+    """
+    if provider_id not in VENDORS or _root() is None:
+        raise AccountError("unknown_provider")
+    with _lock:
+        saved = _read()
+        saved[provider_id] = _complete(provider_id, edit(_complete(provider_id, saved[provider_id])))
+        _write(saved)
+        return saved[provider_id]
+
+
+def add(provider_id: str, name: str) -> CliAccount:
+    """Add an account with a new empty private folder. The user signs in to it afterwards.
+
+    Args:
+        provider_id: The provider.
+        name: The user's name for it.
+
+    Returns:
+        The account.
+
+    Raises:
+        AccountError: ``unknown_provider``, ``bad_name``, ``too_many`` or ``unreadable``.
+    """
+    account = CliAccount(uuid.uuid4().hex, provider_id, _clean_name(name))
+    made: list[Path] = []
+
+    def edit(rows: list[CliAccount]) -> list[CliAccount]:
+        """Make the folder and append the account.
+
+        Args:
+            rows: The present accounts.
+
+        Returns:
+            The new accounts.
+        """
+        if len(rows) >= MAX_ACCOUNTS:
+            raise AccountError("too_many")
+        folder = _folder_path(provider_id, account.id)
+        _private_dir(folder.parent.parent)
+        _private_dir(folder.parent)
+        _private_dir(folder)
+        made.append(folder)
+        return [*rows, account]
+
+    try:
+        _change(provider_id, edit)
+    except BaseException:
+        # A folder that no list names would stay for ever.
+        for path in made:
+            path.rmdir()
+        raise
+    return account
+
+
+def update(
+    provider_id: str, account_id: str, *, name: str | None = None, default: bool = False, paused: bool | None = None
+) -> list[CliAccount]:
+    """Rename an account, make it the default, or pause or resume it.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        name: The new name, or ``None`` to keep it.
+        default: Whether to make it the default. A paused account then resumes.
+        paused: Whether to pause it, or ``None`` to keep the state.
+
+    Returns:
+        The provider's accounts after the change.
+
+    Raises:
+        AccountError: ``removed``, ``bad_name``, ``unreadable``, or ``is_default`` for a pause of the default
+            account, as new chats would then have no account.
+    """
+    text = None if name is None else _clean_name(name)
+
+    def edit(rows: list[CliAccount]) -> list[CliAccount]:
+        """Apply the change to the account.
+
+        Args:
+            rows: The present accounts.
+
+        Returns:
+            The new accounts.
+        """
+        if all(row.id != account_id for row in rows):
+            raise AccountError("removed")
+        changed = []
+        for row in rows:
+            if row.id != account_id:
+                changed.append(replace(row, default=row.default and not default))
+                continue
+            if default and (provider_id, account_id) in _removing:
+                raise AccountError("removed", row.name)
+            if paused and (row.default or default):
+                raise AccountError("is_default", row.name)
+            changed.append(
+                replace(
+                    row,
+                    name=row.name if text is None else text,
+                    default=row.default or default,
+                    paused=False if default else row.paused if paused is None else paused,
+                )
+            )
+        return changed
+
+    return _change(provider_id, edit)
+
+
+def _folder_path(provider_id: str, account_id: str) -> Path:
+    """Name an added account's folder. The path always comes from the id, never from the file.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+
+    Returns:
+        The path, which may not exist.
+
+    Raises:
+        AccountError: ``removed`` for an id that Skynet did not make.
+    """
+    root = _root()
+    if root is None or provider_id not in VENDORS or account_id == FIRST or not _valid_id(account_id):
+        raise AccountError("removed")
+    return root / provider_id / account_id
+
+
+def folder(provider_id: str, account_id: str) -> Path:
+    """Return an added account's folder after a check that it is Skynet's own folder.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+
+    Returns:
+        The folder.
+
+    Raises:
+        AccountError: ``removed`` when the folder or one of Skynet's folders above it is missing or is a symlink.
+    """
+    path = _folder_path(provider_id, account_id)
+    for part in (path.parent.parent, path.parent, path):
+        try:
+            mode = part.lstat().st_mode
+        except OSError as error:
+            raise AccountError("removed") from error
+        if not stat.S_ISDIR(mode):
+            raise AccountError("removed")
+    return path
+
+
+def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
+    """Return the variable that points a CLI at an account's folder.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        One variable, or nothing for the first account: its folder is what the Mac app inherited.
+
+    Raises:
+        AccountError: ``removed`` when the folder is gone.
+    """
+    if account_id == FIRST:
+        return {}
+    return {VENDORS[provider_id].folder_variable: str(folder(provider_id, account_id))}
+
+
+def _chat_file(path: Path) -> dict[str, Any]:
+    """Read one of the chat's files that say which account it uses.
+
+    Args:
+        path: The file.
+
+    Returns:
+        Its values; empty when there is no file.
+
+    Raises:
+        AccountError: ``chat_unreadable`` for a file that exists and cannot be read.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise AccountError("chat_unreadable") from error
+    if not isinstance(data, dict):
+        raise AccountError("chat_unreadable")
+    return data
+
+
+def _choices(chat_folder: Path) -> dict[str, str]:
+    """Read which account each CLI uses in a chat.
+
+    Args:
+        chat_folder: The chat's folder.
+
+    Returns:
+        The account ids by provider id; :data:`_LOST` for a CLI whose choice was in a damaged file.
+
+    Raises:
+        AccountError: ``chat_unreadable``.
+    """
+    data = _chat_file(chat_folder / CHOICE_FILE)
+    if not all(isinstance(value, str) for value in data.values()):
+        raise AccountError("chat_unreadable")
+    return data
+
+
+def _write_choices(choices: dict[str, str], chat_folder: Path) -> None:
+    """Write a chat's choices through a temporary file.
+
+    Args:
+        choices: The account ids by provider id.
+        chat_folder: The chat's folder.
+    """
+    chat_folder.mkdir(parents=True, exist_ok=True)
+    path = chat_folder / CHOICE_FILE
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(choices), encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def remember(provider_id: str, account_id: str, chat_folder: Path | None) -> None:
+    """Keep the account of a chat, so a later change of the default does not move the chat.
+
+    :func:`choose` gives an account for a chat with a damaged file only when the user picked it. The
+    damaged file then stays under a new name, and the chat's other CLIs wait for a pick of their own.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+
+    Raises:
+        AccountError: ``chat_unreadable`` when a damaged file cannot be renamed.
+    """
+    if chat_folder is None or provider_id not in VENDORS:
+        return
+    choices: dict[str, str] = {}
+    damaged = []
+    try:
+        choices = _choices(chat_folder)
+    except AccountError:
+        damaged.append(chat_folder / CHOICE_FILE)
+    try:
+        _chat_file(chat_folder / _SESSION_FILE)
+    except AccountError:
+        damaged.append(chat_folder / _SESSION_FILE)
+    if not damaged and choices.get(provider_id) == account_id:
+        return
+    if damaged:
+        choices = dict.fromkeys(VENDORS, _LOST) | choices
+    for path in damaged:
+        try:
+            path.rename(path.with_name(f"{path.stem}.damaged-{uuid.uuid4().hex}.json"))
+        except OSError as error:
+            raise AccountError("chat_unreadable") from error
+    _write_choices(choices | {provider_id: account_id}, chat_folder)
+
+
+def copy_choices(source: Path, target: Path) -> None:
+    """Give a forked chat the accounts of its source chat.
+
+    Args:
+        source: The source chat's folder.
+        target: The fork's folder.
+
+    Raises:
+        AccountError: ``chat_unreadable``, as the fork would start on another account.
+    """
+    choices = _choices(source)
+    for provider_id in VENDORS:
+        if provider_id not in choices and (account_id := recorded(provider_id, source)) is not None:
+            choices[provider_id] = account_id
+    if choices:
+        _write_choices(choices, target)
+
+
+def recorded(provider_id: str, chat_folder: Path | None) -> str | None:
+    """Return the account id that a chat already uses, without a check that it still exists.
+
+    Args:
+        provider_id: The provider.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+
+    Returns:
+        The id; the first account for a chat with a CLI session from before the accounts; else ``None``.
+
+    Raises:
+        AccountError: ``chat_unreadable`` when a damaged file held the answer.
+    """
+    if chat_folder is None:
+        return None
+    if (found := _choices(chat_folder).get(provider_id)) is not None:
+        if found == _LOST:
+            raise AccountError("chat_unreadable")
+        return found
+    return FIRST if _chat_file(chat_folder / _SESSION_FILE).get("provider") == provider_id else None
+
+
+def choose(
+    provider_id: str, requested: str | None = None, chat_folder: Path | None = None, *, subagent: bool = False
+) -> CliAccount:
+    """Decide the account of a turn, a subagent or a terminal tab.
+
+    The user's pick wins, then the account the chat already uses, then the default. A missing
+    account or a damaged file is an error and never becomes another account: the user must choose
+    who pays.
+
+    Args:
+        provider_id: The CLI's chat provider.
+        requested: The account the user picked for this message, or ``None``.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+        subagent: Whether a subagent starts; it may not use a paused account.
+
+    Returns:
+        The account; the first one for a CLI that has one account only.
+
+    Raises:
+        AccountError: ``removed``, ``unreadable``, ``chat_unreadable`` without a pick, or ``paused`` for a
+            chat that does not use the paused account yet.
+    """
+    if provider_id not in VENDORS:
+        return CliAccount(FIRST, provider_id, "", default=True)
+    try:
+        present = recorded(provider_id, chat_folder)
+    except AccountError:
+        if not requested:
+            raise
+        present = None
+    wanted = requested or present
+    if wanted is None:
+        return next(account for account in accounts(provider_id) if account.default)
+    account = find(provider_id, wanted)
+    if account.paused and (subagent or wanted != present):
+        raise AccountError("paused", account.name)
+    return account
+
+
+@contextmanager
+def using(provider_id: str, account_id: str) -> Generator[None]:
+    """Mark an account as used by a running turn, so its removal waits.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Yields:
+        Nothing.
+
+    Raises:
+        AccountError: ``removed`` when the removal already runs.
+    """
+    key = (provider_id, account_id)
+    with _lock:
+        if key in _removing:
+            raise AccountError("removed")
+        _in_use[key] += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _in_use[key] -= 1
+
+
+def is_leaving(provider_id: str, account_id: str) -> bool:
+    """Tell whether the sign-out or the removal of an account runs now.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        ``True`` while no new CLI may use its login.
+    """
+    with _lock:
+        return (provider_id, account_id) in _signing_out | _removing
+
+
+def login_changed(provider_id: str, account_id: str) -> None:
+    """Tell each listener that the sign-in of an added account changes.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+    """
+    for listener in login_change_listeners:
+        listener(provider_id, account_id)
+
+
+def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
+    """Return the vendor's sign-in command for an account, to run on the Mac.
+
+    ``env`` sets the folder on the command itself, because the user's shell start-up files run
+    after Skynet's environment and can set another folder or a token of another account. The first
+    account gets the folder that its chats use: the inherited one, or none.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        binary: The CLI's path.
+
+    Returns:
+        The command and its arguments.
+
+    Raises:
+        AccountError: ``removed`` or ``unreadable``.
+    """
+    find(provider_id, account_id)
+    if (provider_id, account_id) in _removing:
+        raise AccountError("removed")
+    vendor = VENDORS[provider_id]
+    env = folder_env(provider_id, account_id) or cli_folder_env(vendor.folder_variable)
+    pairs = [f"{name}={value}" for name, value in env.items()] or ["-u", vendor.folder_variable]
+    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *pairs, binary, *vendor.login]
+
+
+def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
+    """Run one of the vendor's account commands on an account's folder and drop its output.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+        args: The command's arguments.
+        seconds: The time limit.
+
+    Returns:
+        The exit code, or ``None`` when the command could not run or took too long.
+
+    Raises:
+        AccountError: ``not_installed`` or ``removed``.
+    """
+    vendor = VENDORS[provider_id]
+    binary = find_cli(vendor.binary)
+    if binary is None:
+        raise AccountError("not_installed")
+    env = {
+        **cli_env(),
+        **cli_folder_env(vendor.folder_variable),
+        "PATH": search_path(),
+        **folder_env(provider_id, account_id),
+    }
+    try:
+        return subprocess.run(
+            [binary, *args],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=seconds,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def signed_in(provider_id: str, account_id: str) -> bool | None:
+    """Ask the vendor's CLI whether an account is signed in.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        Whether it is signed in, or ``None`` when the CLI gave no answer.
+
+    Raises:
+        AccountError: ``not_installed`` or ``removed``.
+    """
+    find(provider_id, account_id)
+    if account_id == FIRST and provider_id == "claude-code" and claude_login_token(settings):
+        # A chat on the first account uses the sign-in made in Skynet, not the Mac's own one.
+        return True
+    code = _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS)
+    # Both CLIs answer 1 when signed out. Another code is a failure, such as an old CLI without the command.
+    return {0: True, 1: False}.get(code) if code is not None else None
+
+
+def _to_trash(path: Path) -> None:
+    """Move a folder to the user's Trash, so a wrong click can be undone.
+
+    Args:
+        path: The folder.
+
+    Raises:
+        AccountError: ``trash_failed`` when the folder is still there.
+    """
+    try:
+        if Path(_TRASH_BINARY).exists():
+            subprocess.run([_TRASH_BINARY, str(path)], capture_output=True, timeout=30, check=False)
+        else:
+            shutil.move(str(path), str(Path.home() / ".Trash" / path.name))
+    except (OSError, subprocess.SubprocessError, shutil.Error) as error:
+        raise AccountError("trash_failed") from error
+    if path.exists():
+        raise AccountError("trash_failed")
+
+
+async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
+    """Sign an added account out, put its folder in the Trash and take it off the list.
+
+    The folder stays when the sign-out does not work, because the login would outlive it: Claude
+    Code keeps the login in the macOS keychain, under a name made from the folder.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+
+    Returns:
+        The provider's accounts after the change.
+
+    Raises:
+        AccountError: ``first_account``, ``is_default``, ``in_use``, ``removed``, ``not_installed``,
+            ``logout_failed`` or ``trash_failed``. The account stays on the list.
+    """
+    account = find(provider_id, account_id)
+    if account_id == FIRST:
+        raise AccountError("first_account", account.name)
+    key = (provider_id, account_id)
+    with _lock:
+        if find(provider_id, account_id).default:
+            raise AccountError("is_default", account.name)
+        if _in_use[key] or key in _removing:
+            raise AccountError("in_use", account.name)
+        _removing.add(key)
+    try:
+        # A symlink, broken or not, goes on to ``folder``, which refuses it.
+        path = _folder_path(provider_id, account_id)
+        if await asyncio.to_thread(os.path.lexists, path):
+            await sign_out(provider_id, account_id)
+            await asyncio.to_thread(_to_trash, folder(provider_id, account_id))
+        else:
+            # The user can delete the folder by hand, and a CLI that started before still runs.
+            await _stop_kept(provider_id, {VENDORS[provider_id].folder_variable: str(path)})
+
+        def edit(rows: list[CliAccount]) -> list[CliAccount]:
+            """Take the account off the list.
+
+            Args:
+                rows: The present accounts.
+
+            Returns:
+                The new accounts.
+            """
+            return [row for row in rows if row.id != account_id]
+
+        return _change(provider_id, edit)
+    finally:
+        with _lock:
+            _removing.discard(key)
+
+
+async def _stop_kept(provider_id: str, env: dict[str, str]) -> None:
+    """Stop the CLIs that still run for one account after their reply.
+
+    Args:
+        provider_id: The provider.
+        env: The account's folder variable, which names the account.
+    """
+    await kept_clis.stop_provider(provider_id, kept_clis.account_folder(provider_id, env))
+
+
+async def sign_out(provider_id: str, account_id: str) -> None:
+    """Sign an added account out with the vendor's own command, and stop the CLIs that hold its login.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+
+    Raises:
+        AccountError: ``first_account``, ``removed``, ``not_installed``, or ``logout_failed`` when the CLI
+            does not say that the account is signed out.
+    """
+    account = find(provider_id, account_id)
+    if account_id == FIRST:
+        raise AccountError("first_account", account.name)
+    env = folder_env(provider_id, account_id)
+    with _lock:
+        _signing_out.add((provider_id, account_id))
+    # A CLI that reads the limits now could write a renewed login after the sign-out.
+    login_changed(provider_id, account_id)
+    try:
+        await asyncio.to_thread(_command, provider_id, account_id, VENDORS[provider_id].logout, _LOGOUT_SECONDS)
+        if await asyncio.to_thread(signed_in, provider_id, account_id) is not False:
+            raise AccountError("logout_failed", account.name)
+    finally:
+        with _lock:
+            _signing_out.discard((provider_id, account_id))
+        login_changed(provider_id, account_id)
+        await _stop_kept(provider_id, env)
+
+
+def account_env(provider_id: str, requested: str | None = None, chat_folder: Path | None = None) -> dict[str, str]:
+    """Return the folder variable of the account that :func:`choose` gives.
+
+    Args:
+        provider_id: The provider.
+        requested: The account the user picked, or ``None``.
+        chat_folder: The chat's folder, or ``None`` for a draft or for work that belongs to no chat.
+
+    Returns:
+        One variable, or nothing for the first account.
+
+    Raises:
+        AccountError: What :func:`choose` raises. An empty answer would mean the first account.
+    """
+    return folder_env(provider_id, choose(provider_id, requested, chat_folder).id)
+
+
+def listing_env(provider_id: str, account: str | None) -> dict[str, str]:
+    """Return the folder variable of the account that the model menu lists for.
+
+    Args:
+        provider_id: The provider.
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        One variable, or nothing for the first account.
+
+    Raises:
+        AccountError: When the default cannot be used either.
+    """
+    if account:
+        try:
+            # No pause check: a chat keeps an account that the user paused later.
+            return folder_env(provider_id, find(provider_id, account).id)
+        except AccountError:
+            # With no rows the menu would move the chat's pick to another CLI. The list sends no
+            # chat text, and the turn itself still refuses the account.
+            pass
+    return account_env(provider_id)
+
+
+def chat_env(chat_folder: Path | None, requested: Mapping[str, str | None] | None = None) -> dict[str, str]:
+    """Return the folder variables of a chat's accounts, for its terminal tabs.
+
+    Args:
+        chat_folder: The chat's folder, or ``None`` for a draft.
+        requested: The accounts that the user picked, by provider id.
+
+    Returns:
+        A variable for each CLI on an added account.
+
+    Raises:
+        AccountError: What :func:`choose` raises, when the account of one CLI cannot be used.
+    """
+    env: dict[str, str] = {}
+    for provider_id in VENDORS:
+        env |= account_env(provider_id, (requested or {}).get(provider_id), chat_folder)
+    return env
+
+
+def added_folders(provider_id: str) -> list[Path]:
+    """List the folders of a provider's added accounts, for the token counts.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The folders that exist; none when the list cannot be read, so the first account still counts.
+    """
+    try:
+        listed = accounts(provider_id)
+    except AccountError as error:
+        logger.warning("Added %s accounts are not in the token counts: %s", provider_id, error.reason)
+        return []
+    found = []
+    for account in listed:
+        if account.id != FIRST:
+            try:
+                found.append(folder(provider_id, account.id))
+            except AccountError:
+                continue
+    return found

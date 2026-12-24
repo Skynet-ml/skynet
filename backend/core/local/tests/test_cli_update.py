@@ -18,8 +18,9 @@ from typing import Any
 import httpx
 import pytest
 
+from ...api.tests.turn_ends import quiet_background
 from .. import cli_busy, cli_update
-from ..chat_providers import acp_registry, registry
+from ..chat_providers import acp_registry, kept_clis, registry
 
 # The ``home`` fixture replaces both for the update tests.
 _download_size = cli_update._download_size
@@ -396,6 +397,28 @@ async def test_a_failed_update_gives_a_reason_without_secrets(home: Path, monkey
     assert result["reason"] == "npm_token=*** https://***@host.test/x *** no space in ~/x"
 
 
+@pytest.mark.parametrize("broken", ["_download_size", "_plan"])
+async def test_an_unexpected_failure_is_logged_once(
+    broken: str, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed update is one error and frees the CLI; a failed size read is a warning and the update goes on."""
+
+    def fail(*_args: Any) -> None:
+        """Fail in a way that the module does not handle."""
+        raise RuntimeError("unexpected")
+
+    _find(monkeypatch, fx=_fx(home, 'sleep 0.3; printf 1.1.0 > "$V"'))
+    _newest(monkeypatch, "1.1.0")
+    monkeypatch.setattr(cli_update, broken, fail)
+    lost = "A task that nobody waits for any more failed"
+    async with quiet_background(caplog) as expected:
+        expected += [lost] if broken == "_plan" else []
+        await cli_update.start_update("fx")
+        await _until(lambda: not cli_busy.is_updating("fx"))
+    assert cli_update.read_update("fx")["status"] == ("error" if broken == "_plan" else "updated")
+    assert [record.message for record in caplog.records].count(lost) == 1
+
+
 async def test_an_update_that_changes_nothing_is_not_a_success(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exit code 0 with the old version is ``unchanged``, and the updater's words explain it."""
     _find(monkeypatch, fx=_fx(home, "echo updates are off"))
@@ -423,16 +446,20 @@ async def test_a_claude_update_stops_the_kept_processes(
     body = f'if [ "$1" = update ]; then printf {new} > "{version}"; else cat "{version}"; fi'
     _find(monkeypatch, claude=_script(home / ".local/share/claude/versions/claude", body))
     _newest(monkeypatch, "2.1.0")
-    stopped: list[str] = []
+    stopped: list[tuple[str, str]] = []
 
-    async def stop() -> None:
-        """Record the version that is installed at the stop."""
-        stopped.append(version.read_text(encoding="utf-8"))
+    async def stop(provider_id: str) -> None:
+        """Record the provider and the version that is installed at the stop.
 
-    monkeypatch.setattr(cli_update, "stop_kept_clis", stop)
+        Args:
+            provider_id: The provider whose kept CLIs stop.
+        """
+        stopped.append((provider_id, version.read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(kept_clis, "retire_provider", stop)
     await cli_update.start_update("claude-code")
     assert (await _finish("claude-code"))["version"] == new
-    assert stopped == [new] * stops
+    assert stopped == [("claude-code", new)] * stops
 
 
 def _alive(pid: int) -> bool:
@@ -489,11 +516,11 @@ async def test_app_close_ends_a_running_update(home: Path, monkeypatch: pytest.M
 
 
 async def test_a_busy_cli_is_not_updated(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chat turn, or a Claude background task, refuses the update and starts nothing."""
+    """A chat turn, or background work of the CLI, refuses the update and starts nothing."""
     _find(monkeypatch, fx=_fx(home, "touch ran"))
     with cli_busy.turn("fx"):
         assert (await cli_update.start_update("fx"))["status"] == "busy"
-    monkeypatch.setattr(cli_update, "open_background_calls", lambda: {"task"})
+    monkeypatch.setattr(kept_clis, "works", lambda provider_id: provider_id == "claude-code")
     assert (await cli_update.start_update("claude-code"))["status"] == "busy"
     assert cli_update._tasks == set()
     assert cli_update.read_update("fx")["status"] == "idle"
@@ -547,6 +574,14 @@ class _Agent(acp_registry.RegistryProviderFactory):
         """
         return True
 
+    def installed_versions(self) -> set[str]:
+        """Return the older versions.
+
+        Returns:
+            Two versions that a text sort puts in the wrong order, and one that is not a version.
+        """
+        return {"1.9.0", "1.10.0", "nightly"}
+
     def index_is_fresh(self) -> bool:
         """Tell whether the index is recent.
 
@@ -583,13 +618,19 @@ async def test_a_registry_agent_updates_through_skynets_install(monkeypatch: pyt
     monkeypatch.setitem(registry.PROVIDERS, "acp:demo", agent)
     [entry] = await cli_update.read_updates()
     assert (entry["id"], entry["latest"], entry["status"]) == ("acp:demo", "2.0.0", "available")
+    assert entry["current"] == "1.10.0"
     agent.fresh = False
-    assert [each["status"] for each in await cli_update.read_updates()] == ["unknown"]
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["latest"], entry["status"]) == ("1.10.0", None, "unknown")
     agent.fresh = True
     await cli_update.start_update("acp:demo")
     result = await _finish("acp:demo")
     assert (result["status"], result["version"]) == ("updated", "2.0.0")
-    assert [each["status"] for each in await cli_update.read_updates()] == ["current"]
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["status"]) == ("2.0.0", "current")
+    agent.fresh = False
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["status"]) == ("2.0.0", "unknown")
     monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent(error=True))
     await cli_update.start_update("acp:demo")
     result = await _finish("acp:demo")

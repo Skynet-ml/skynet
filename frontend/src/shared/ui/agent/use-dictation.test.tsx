@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { asWritten, type Message } from "./model-parts";
+import type { ModelTag } from "./types";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -235,6 +237,8 @@ const refusal = (status: number, code: string) =>
 // The composer test below needs these browser parts too.
 Object.assign(globalThis, {
   localStorage: dom.window.localStorage,
+  // A file card needs this.
+  MutationObserver: dom.window.MutationObserver,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -254,6 +258,8 @@ const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { msg } = await import("@/shared/lib/messages");
 const { DictationWave } = await import("./dictation-wave");
+const { attachedFile, joinPastes } = await import("./pasted-text");
+const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
 type MessageKey = Parameters<typeof msg>[0];
 
 type Dictation = ReturnType<typeof useDictation>;
@@ -687,28 +693,40 @@ void it("puts Stop in the Send slot while a take records", async () => {
 });
 
 type HostProps = Partial<
-  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "disabled" | "sendBlocked" | "streaming">
+  Pick<React.ComponentProps<typeof Composer>, "chatKey" | "onUpdate" | "disabled" | "sendBlocked" | "streaming">
 >;
 type MidTurnQueue = NonNullable<React.ComponentProps<typeof Composer>["midTurn"]>;
 
 /** Mount a composer that keeps its draft, as a chat does, and count its sends. */
-async function mountDraftComposer(initial: string, midTurn?: MidTurnQueue) {
+async function mountDraftComposer(
+  initial: string,
+  midTurn?: MidTurnQueue,
+  first: HostProps = {},
+  tags: readonly ModelTag[] = [],
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const sent: string[] = [];
+  const sentTags: Array<readonly ModelTag[]> = [];
   const state = { value: initial, set: (_props: HostProps) => {} };
   function Host() {
     const [value, setValue] = React.useState(initial);
-    const [props, setProps] = React.useState<HostProps>({ chatKey: 1 });
+    const [modelTags, setModelTags] = React.useState(tags);
+    const [props, setProps] = React.useState<HostProps>({ chatKey: 1, ...first });
     state.value = value;
     state.set = (next) => setProps((current) => ({ ...current, ...next }));
     return (
       <Composer
         value={value}
-        onChange={setValue}
+        modelTags={modelTags}
+        onChange={(text, next) => {
+          setValue(text);
+          setModelTags(next ?? []);
+        }}
         onSubmit={() => {
           sent.push(value);
+          sentTags.push(modelTags);
           setValue("");
         }}
         sendAriaLabel="send"
@@ -734,6 +752,7 @@ async function mountDraftComposer(initial: string, midTurn?: MidTurnQueue) {
   return {
     named,
     sent,
+    sentTags,
     state,
     unmount: async () => {
       await React.act(async () => root.unmount());
@@ -760,6 +779,54 @@ void it("Send during a take ends it, waits for the words, then sends the draft w
   assert.equal(requests, 1);
   assert.deepEqual(sent, ["hello there"]);
 });
+
+const notes = attachedFile("notes.md", "Some notes");
+const dataset = attachedFile("rows.csv", "a,b");
+const withNotes = (text: string) => joinPastes({ text, pastes: [], files: [notes] });
+const haiku = (at: [number, number]): ModelTag => ({
+  value: "anthropic/claude-haiku-5-5",
+  label: "Haiku 5.5",
+  at: [at],
+});
+
+for (const [name, draft, sent, tags, sentTags] of [
+  ["a file card", withNotes("hello"), withNotes("hello there"), [], []],
+  ["a file card with no typed text", withNotes(""), withNotes("there"), [], []],
+  ["a file card, after a space", withNotes("hello "), withNotes("hello there"), [], []],
+  [
+    "a dataset card",
+    putDatasetChip("hello", dataset, null),
+    putDatasetChip("hello there", dataset, null),
+    [],
+    [],
+  ],
+  [
+    "a file card, after a model tag",
+    withNotes("Ask @Haiku 5.5"),
+    withNotes("Ask @Haiku 5.5 there"),
+    [haiku([4, 14])],
+    [haiku([4, 14])],
+  ],
+  [
+    "a file card, after a model tag that moves",
+    withNotes("  Ask @Haiku 5.5"),
+    withNotes("Ask @Haiku 5.5 there"),
+    [haiku([6, 16])],
+    [haiku([4, 14])],
+  ],
+] as Array<[string, string, string, ModelTag[], ModelTag[]]>) {
+  void it(`the words of a take join the typed text before ${name}`, async () => {
+    const composer = await mountDraftComposer(draft, undefined, {}, tags);
+    await React.act(async () => composer.named("send")!.click());
+    await React.act(async () => calls.at(-1)!.reply.resolve(ok("there")));
+    await settle();
+    const messages = [...composer.sent];
+    const messageTags = [...composer.sentTags];
+    await composer.unmount();
+    assert.deepEqual(messages, [sent]);
+    assert.deepEqual(messageTags, [sentTags]);
+  });
+}
 
 void it("Send during a take that fails sends nothing and keeps the draft", async () => {
   const composer = await mountDraftComposer("hello");
@@ -796,6 +863,21 @@ void it("a chat change after Send keeps the words in the draft and sends nothing
   await composer.unmount();
   assert.deepEqual(sent, []);
   assert.equal(draft, "hello there");
+});
+
+void it("a chat change ends a running take, and its words go to the chat it started in", async () => {
+  const words: Record<string, string> = { a: "hello", b: "" };
+  const onUpdate = (chat: string) => (update: (text: string) => Message) => {
+    words[chat] = asWritten(update(words[chat]!)).text;
+  };
+  const composer = await mountDraftComposer("hello", undefined, { onUpdate: onUpdate("a") });
+  await React.act(async () => composer.state.set({ chatKey: 2, onUpdate: onUpdate("b") }));
+  const stopped = recorders[0]!.state;
+  await React.act(async () => calls.at(-1)?.reply.resolve(ok("there")));
+  await settle();
+  await composer.unmount();
+  assert.equal(stopped, "inactive", "the microphone does not stay on in the other chat");
+  assert.deepEqual(words, { a: "hello there", b: "" });
 });
 
 for (const [name, props] of [

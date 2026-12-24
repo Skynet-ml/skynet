@@ -20,7 +20,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
@@ -32,58 +35,71 @@ from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
-from ...local import app_terminal
-from ...local.chat_providers.claude import open_background_calls
+from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
+from ...local.cli_accounts import AccountError, copy_choices
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import (
-    EXEC_COMMAND_TOOL,
-    held_chat_runner,
     local_workspace,
     rewrite_paths,
     sandbox_lifetime_seconds,
-    stop_chat_runner,
 )
+from ...service_gateway.agents.background_calls import (
+    as_utc,
+    command_session_id,
+    command_tables,
+    left_work_running,
+    mark_changed,
+    running_background_count,
+)
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
     cli_turn_running,
-    end_chat_cli,
     read_cli_file,
     runs_in_background,
 )
+from ...service_gateway.agents.command_groups import crashed_calls
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
-from ...service_gateway.agents.host_shell import held_host_runner
-from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
+from ...service_gateway.agents.late_helpers import open_late_calls
+from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
+from ...service_gateway.agents.subagents import SUBAGENT_TOOL, lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
+from ...storage.code_state import restore_lost_calls
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
     ChatMediaModel,
+    ChatScheduleModel,
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
+from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule_marks
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
+from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
 
 logger = logging.getLogger(__name__)
 
-# The result line of a command that ran past its wait (``format_result``).
-_RUNNING_SHELL = re.compile(r"Process running with session ID (\d+)")
+_WORDS = re.compile(r"\w+")
+_HYPHENATED = re.compile(r"\w+(?:-\w+)+")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
 DEFAULT_LIST = 50
 LOCAL_PROVIDER = "local"
+# The end that a fork gives the copy of a call whose work still runs for the source chat.
+_LOST_SOURCE_CHAT = "stays_in_source"
 ACTIVITY_WORKING = "working"
 ACTIVITY_APPROVAL = "approval"
 ACTIVITY_QUESTION = "question"
@@ -148,6 +164,13 @@ class ConversationSummary(BaseModel):
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
     last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
+    background_running: int = Field(
+        default=0, description="Commands and CLI tasks that still run after their tool call; the Mac app only."
+    )
+    schedule: Literal["active", "needs_user"] | None = Field(
+        default=None,
+        description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user.",
+    )
 
 
 class PaneTab(BaseModel):
@@ -181,6 +204,7 @@ class ConversationDetail(BaseModel):
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
+    tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
 
 
 class ConversationMessage(BaseModel):
@@ -200,6 +224,8 @@ class ConversationMessage(BaseModel):
     proposed_plan: bool | None = None
     # A host CLI's progress text and its last to-do list, from router_metadata.
     commentary: str | None = None
+    # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
+    scheduled: dict[str, str] | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
     narration: list[dict[str, Any]] | None = None
     todos: dict[str, Any] | None = None
@@ -213,6 +239,10 @@ class ConversationMessage(BaseModel):
     side_cents: float | None = None
     # The files attached to a user turn (id, name, kind), from router_metadata.
     media: list[dict[str, Any]] | None = None
+    # The models tagged in a user turn (value, label), from router_metadata.
+    model_tags: list[dict[str, Any]] | None = None
+    # The [start, end] places in a user turn's content that the user did not write, from router_metadata.
+    model_parts: list[list[int]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -234,12 +264,15 @@ class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
 
 
-def _row_to_summary(row: AgentConversationModel, preview: str | None) -> ConversationSummary:
+def _row_to_summary(
+    row: AgentConversationModel, preview: str | None, schedule: Literal["active", "needs_user"] | None = None
+) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
+        schedule: The mark of the chat's schedules, or ``None``.
 
     Returns:
         The serializable summary the route returns.
@@ -254,20 +287,10 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         preview=preview,
         workspace=row_workspace(row),
         activity=row_activity(row),
+        background_running=running_background_count(row.id),
         last_seen_at=row.last_seen_at,
+        schedule=schedule,
     )
-
-
-def _utc(value: datetime) -> datetime:
-    """Read a stored time as UTC; SQLite returns it without a time zone.
-
-    Args:
-        value: A time read from the database.
-
-    Returns:
-        The same time with a UTC time zone.
-    """
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _offers_choices(question: Any) -> bool:
@@ -331,7 +354,7 @@ def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "wai
         return "waiting"
     if row.activity not in (ACTIVITY_WORKING, ACTIVITY_APPROVAL) or row.activity_at is None:
         return "idle"
-    if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
+    if datetime.now(UTC) - as_utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
         return "idle"
     return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
 
@@ -346,7 +369,7 @@ def turn_may_run(row: AgentConversationModel) -> bool:
         True for a working or approval state with a fresh heartbeat, and
         for an end state whose ``activity_at`` is still in the future.
     """
-    if row.activity_at is not None and _utc(row.activity_at) > datetime.now(UTC):
+    if row.activity_at is not None and as_utc(row.activity_at) > datetime.now(UTC):
         return True
     return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
@@ -484,7 +507,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered]
+                    marks = schedule_marks(session, page_ids)
+                    return [_row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -515,7 +539,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in rows]
+            marks = schedule_marks(session, [r.id for r in rows])
+            return [_row_to_summary(r, previews.get(cast(str, r.id)), marks.get(r.id)) for r in rows]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -544,10 +569,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            detail = conversation_detail(session, row)
-            if settings.local_mode:
-                _end_lost_background_calls(detail)
-            _end_lost_shells(detail)
+            if not turn_may_run(row) and restore_lost_calls(
+                session, conversation_id, partial(late_work_runs, session, conversation_id)
+            ):
+                session.commit()
+            detail = conversation_detail(session, row, own=row.username == user.username)
+            _end_lost_work(detail.id, detail.messages)
             if row.username != user.username:
                 # The owner's workspace binding and pane tabs (a local path) stay private.
                 detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
@@ -686,9 +713,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
+            owner = lock_chats(session, AgentConversationModel.id == conversation_id).get(conversation_id)
+            if owner is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if owner != user.username:
+                raise DomainError("agent.conversation.forbidden", status=403)
+            delete_chat_schedules(session, [conversation_id])
             session.delete(row)
             session.commit()
-        _stop_chat(conversation_id)
+        stop_deleted_chat(conversation_id)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -713,7 +746,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 404 when unknown, 403 when the caller does not own it,
                 409 when the copies of its files would go over the storage quota,
-                and 409 ``agent.media.changed`` when its files change during the fork.
+                409 ``agent.media.changed`` when its files change during the fork,
+                and 409 ``agent.conversation.fork_accounts`` when its CLI accounts cannot be copied.
             HTTPException: 404 when one of its files is deleted during the fork.
         """
         with Session(job_store.engine) as session:
@@ -776,12 +810,13 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     role=m.role,
                     # A copy's file paths name the fork's own copies of the files.
                     content=rewrite_paths(m.content, held),
-                    tool_calls=m.tool_calls,
+                    tool_calls=calls,
                     model=m.model,
                     router_metadata=_fork_metadata(m.router_metadata, held),
+                    allowed_tools=m.allowed_tools,
                     created_at=m.created_at,
                 )
-                for m in kept
+                for m, calls in zip(kept, _forked_tool_calls(source.id, kept), strict=True)
             )
             # The scratch store keys on the chat id, so the fork gets its own
             # copies of the files that its copied turns can name.
@@ -796,6 +831,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
                 ).all()
             )
+            # Before the commit, so a fork that would lose its source's accounts leaves no chat.
+            if settings.local_mode:
+                _copy_accounts(conversation_id, row.id)
             session.commit()
             session.refresh(row)
             # Only the Mac app runs host CLIs; a hosted chat has no session file.
@@ -837,69 +875,107 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
         with Session(job_store.engine) as session:
-            owned = {
-                cast(str, row.id): row
-                for row in session.query(AgentConversationModel).filter(
-                    AgentConversationModel.id.in_(ordered_unique),
-                    AgentConversationModel.username == user.username,
-                )
-            }
-            release_conversation_artifacts(session, list(owned))
+            while True:
+                owned = {
+                    row.id: row
+                    for row in session.query(AgentConversationModel).filter(
+                        AgentConversationModel.id.in_(ordered_unique),
+                        AgentConversationModel.username == user.username,
+                    )
+                }
+                release_conversation_artifacts(session, list(owned))
+                owners = lock_chats(session, AgentConversationModel.id.in_(list(owned)))
+                if all(owner == user.username for owner in owners.values()):
+                    break
+                # A transfer won the lock: its chat stays and keeps its artifacts, so start again without it.
+                session.rollback()
+            delete_chat_schedules(session, list(owners))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
-                if row is None:
+                if row is None or conversation_id not in owners:
                     skipped.append(BulkDeleteByIdsSkipped(id=conversation_id, reason="not_found"))
                     continue
                 session.delete(row)
                 deleted.append(conversation_id)
             session.commit()
         for conversation_id in deleted:
-            _stop_chat(conversation_id)
+            stop_deleted_chat(conversation_id)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router
 
 
-def mark_changed(row: AgentConversationModel) -> None:
-    """Move a chat's change time to now, so open tabs read it again; a read chat stays read.
+def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) -> list[list[dict[str, Any]] | None]:
+    """Copy the tool calls of a chat for its fork, with the ends of their background work that are known now.
+
+    Work that is still open belongs to the source chat, which alone hears how it ends. The copy says so.
 
     Args:
-        row: The conversation.
+        source_id: The source chat.
+        messages: The source's stored turns that the fork keeps. They do not change.
+
+    Returns:
+        The calls of each turn.
     """
-    now = datetime.now(UTC)
-    if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
-        row.last_seen_at = cast(Any, now)
-    row.updated_at = cast(Any, now)
+    copies = [
+        ConversationMessage(
+            role=m.role,
+            content="",
+            tool_calls=m.tool_calls,
+            created_at=m.created_at,
+        )
+        for m in messages
+    ]
+    _end_lost_work(source_id, copies)
+    for copy in copies:
+        for index, call in enumerate(copy.tool_calls or []):
+            payload = call.get("payload") or {}
+            if copy.tool_calls and left_work_running(call) and not payload.get("backgroundEnd"):
+                end = {"backgroundEnd": "lost", "backgroundReason": _LOST_SOURCE_CHAT}
+                copy.tool_calls[index] = {**call, "payload": {**payload, **end}}
+    return [copy.tool_calls for copy in copies]
 
 
-def _stop_chat(conversation_id: str) -> None:
-    """Stop everything that a deleted chat keeps running.
+def _end_lost_work(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
+    """Fill in how the background work of a chat stands when its rows have no stored end.
+
+    A missing end names no cause. So a row says that the app closed only when the quit stored that, or when
+    the crash record of its process proves it.
 
     Args:
         conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
     """
-    # The runner's stop deletes the folder with the session file.
-    end_chat_cli(conversation_id)
-    stop_chat_runner(conversation_id)
-    app_terminal.close(conversation_id)
+    if settings.local_mode:
+        _end_lost_background_calls(conversation_id, messages)
+    _end_lost_shells(conversation_id, messages)
 
 
-def _end_lost_background_calls(detail: ConversationDetail) -> None:
-    """Show background work as stopped when the CLI that ran it is gone.
-
-    A CLI that ends between turns, or with the app, reports no end for its work.
+def _end_lost_background_calls(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
+    """Show background work as lost when the CLI that ran it is gone and stored no end.
 
     Args:
-        detail: The chat, as the reader gets it. The stored rows do not change.
+        conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
     """
-    if cli_turn_running(local_workspace(detail.id) / CLI_SESSION_FILE):
+    if cli_turn_running(local_workspace(conversation_id) / CLI_SESSION_FILE):
         return
     still_open = open_background_calls()
-    for message in detail.messages:
+    crashed = crashed_calls()
+    for message in messages:
         if message.tool_calls:
             message.tool_calls = [
-                {**call, "payload": {**(call.get("payload") or {}), "backgroundEnd": "cancelled"}}
+                {
+                    **call,
+                    "payload": {
+                        **(call.get("payload") or {}),
+                        "backgroundEnd": "lost",
+                        "backgroundReason": LOST_APP_CLOSED if call.get("id") in crashed else LOST_CLI_CLOSED,
+                    },
+                }
                 if runs_in_background(call)
+                # Skynet's own subagents are not the CLI's: ``with_lost_ends`` decides on them.
+                and not (call.get("payload") or {}).get("late")
                 and not (call.get("payload") or {}).get("backgroundEnd")
                 and call.get("id") not in still_open
                 else call
@@ -907,48 +983,114 @@ def _end_lost_background_calls(detail: ConversationDetail) -> None:
             ]
 
 
-def _end_lost_shells(detail: ConversationDetail) -> None:
-    """Show an ``exec_command`` that still ran at its reply as ended when the chat's runner says so.
+def _end_lost_shells(conversation_id: str, messages: Sequence[ConversationMessage]) -> None:
+    """Fill in how a Skynet command stands when its row has no stored end.
 
-    A new runner counts its ids from 1 again, so with several rows of one id
-    the newest rows are the commands that the live tables hold. The Mac app is
-    one process, so a command that no table holds is gone. On the web another
+    A command that this process runs gets its newest output and the time of
+    it, so the panel can tell an older read by the agent. The Mac app is
+    one process, so a command that no table holds is lost. On the web another
     process can hold the runner, so such a command counts as running until
     its box is surely gone: one box lifetime after its turn was saved.
 
     Args:
-        detail: The chat, as the reader gets it. The stored rows do not change.
+        conversation_id: The chat.
+        messages: Its turns, as the reader gets them. The stored rows do not change.
     """
-    tables = [
-        runner
-        for runner in (held_chat_runner(detail.id), held_host_runner(detail.id))
-        if isinstance(runner, SessionTable)
-    ]
+    sessions = {session.call_id: session for table in command_tables(conversation_id) for session in table.held()}
+    crashed = crashed_calls()
     box_gone = datetime.now(UTC) - timedelta(seconds=sandbox_lifetime_seconds())
-    held: dict[int, list[CommandSession]] = {}
-    for message in reversed(detail.messages):
+    for message in messages:
         calls = list(message.tool_calls or [])
-        for index in reversed(range(len(calls))):
-            payload = calls[index].get("payload") or {}
-            result = payload.get("result")
-            # A folder copy's commands give a dict; the chat lists no row for them.
-            started = _RUNNING_SHELL.search(result) if isinstance(result, str) else None
-            if calls[index].get("tool") != EXEC_COMMAND_TOOL or started is None:
+        for index, call in enumerate(calls):
+            payload = call.get("payload") or {}
+            if command_session_id(call) is None or payload.get("backgroundEnd"):
                 continue
-            number = int(started[1])
-            if number not in held:
-                found = [session for table in tables if (session := table.peek(number)) is not None]
-                held[number] = sorted(found, key=lambda session: session.last_used)
-            session = held[number].pop() if held[number] else None
-            if session is not None and session.done:
-                end = "failed" if session.exit_code else "completed"
-            elif session is None and (settings.local_mode or _aware(message.created_at) < box_gone):
-                end = "cancelled"
+            session = sessions.get(call.get("id"))
+            if session is not None:
+                # The time comes first, so the output holds everything that a read took before it.
+                at = int(datetime.now(UTC).timestamp() * 1000)
+                known = (
+                    session.end()
+                    if session.done
+                    else {"backgroundOutputAt": at, "backgroundOutput": session.last_output()}
+                )
+            elif settings.local_mode:
+                known = {"backgroundEnd": "lost"}
+                if call.get("id") in crashed:
+                    known["backgroundReason"] = LOST_APP_CLOSED
+            elif _aware(message.created_at) < box_gone:
+                known = {"backgroundEnd": "lost", "backgroundReason": LOST_TIME_LIMIT}
             else:
                 continue
-            calls[index] = {**calls[index], "payload": {**payload, "backgroundEnd": end}}
+            calls[index] = {**call, "payload": {**payload, **known}}
         if calls:
             message.tool_calls = calls
+
+
+def _lost_reply(calls: list[dict[str, Any]], last: AgentMessageModel) -> ConversationMessage:
+    """Show the subagents of a turn that Skynet did not finish as a reply with no text.
+
+    Args:
+        calls: The turn's subagent calls.
+        last: The turn's last stored row.
+
+    Returns:
+        The reply. It has no id, because no row stores it.
+    """
+    return ConversationMessage(role="assistant", content="", tool_calls=calls, created_at=last.created_at)
+
+
+def _texts(value: object) -> Iterator[str]:
+    """Yield every string in a stored value.
+
+    Args:
+        value: A string, list or dict.
+
+    Yields:
+        The strings, without the dict keys.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict | list):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _texts(item)
+
+
+def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> list[str]:
+    """Find the tools the chat offered its agent that the chat's own text names.
+
+    Only these go out: a shared chat must not show which connectors its owner has.
+
+    Args:
+        msgs: The chat's stored turns.
+        owner: The reader, when they own the chat; ``None`` for any other reader. A
+            connector's tool counts by its short name only in the turns that the owner ran.
+
+    Returns:
+        The full tool names, sorted.
+    """
+    offered: set[str] = set()
+    owners: set[str] = set()
+    for m in msgs:
+        meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
+        names = {*(m.allowed_tools or []), *(meta.get("cli_tools") or [])}
+        offered |= names
+        if owner is not None and meta.get("tools_user") == owner:
+            owners |= names
+    if not offered:
+        return []
+    words: set[str] = set()
+    for m in msgs:
+        meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
+        shown = [meta.get(key) for key in ("plan", "commentary", "narration", "thinking")]
+        helpers = [call for call in m.tool_calls or [] if call.get("tool") == SUBAGENT_TOOL]
+        for shown_text in _texts([m.content, *shown, helpers]):
+            words.update(_WORDS.findall(shown_text))
+            words.update(_HYPHENATED.findall(shown_text))
+    # The text can name a connector's tool without the connector: "search" for "mcp__docs__search".
+    # A plain word like that would show a reader another user's connector that the chat never named.
+    # A turn with no stored user can come from before a transfer, so it needs the full name too.
+    return sorted(name for name in offered if name in words or (name in owners and name.rsplit("__", 1)[-1] in words))
 
 
 def conversation_detail(
@@ -956,6 +1098,7 @@ def conversation_detail(
     row: AgentConversationModel,
     *,
     run_started_at: datetime | None = None,
+    own: bool = False,
 ) -> ConversationDetail:
     """Serialize one conversation and every persisted turn in order.
 
@@ -966,10 +1109,13 @@ def conversation_detail(
             time. The chat then ends with the turn that started the run,
             including the agent's reply saved after it; later turns are left
             out.
+        own: Whether the reader owns the chat.
 
     Returns:
         The ``ConversationDetail`` with messages ordered ``created_at`` ascending.
     """
+    # Read before the rows: a subagent leaves this list only after its end is stored.
+    live = open_late_calls(row.id)
     msgs = (
         session.query(AgentMessageModel)
         .filter(AgentMessageModel.conversation_id == row.id)
@@ -978,31 +1124,41 @@ def conversation_detail(
     )
     if run_started_at is not None:
         msgs = msgs[: _setup_end(msgs, _aware(run_started_at))]
+    lost = unanswered_helpers(msgs)
+    if turn_may_run(row):
+        lost.pop(len(msgs), None)
     messages = []
-    for m in msgs:
+    for index, m in enumerate(msgs):
+        if index in lost:
+            messages.append(_lost_reply(lost[index], msgs[index - 1]))
         meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
         messages.append(
             ConversationMessage(
                 role=cast(str, m.role),
                 content=cast(str, m.content),
-                tool_calls=cast("list[dict[str, Any]] | None", m.tool_calls),
+                tool_calls=_without_records(with_lost_ends(m.tool_calls, meta, live)),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
                 stats=meta.get("stats"),
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
+                scheduled=meta.get("scheduled"),
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
-                compaction=meta.get("compaction"),
+                compaction=without_author(meta.get("compaction")),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
+                model_tags=meta.get("model_tags"),
+                model_parts=meta.get("model_parts"),
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )
         )
+    if len(msgs) in lost:
+        messages.append(_lost_reply(lost[len(msgs)], msgs[-1]))
     if run_started_at is not None:
         # The owner's later pins, archives, bindings and turns are not part of this run's setup.
         return ConversationDetail(
@@ -1013,6 +1169,7 @@ def conversation_detail(
             created_at=cast(datetime, row.created_at),
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
+            tool_names=_named_tools(msgs, owner=row.username if own else None),
         )
     return ConversationDetail(
         id=cast(str, row.id),
@@ -1024,7 +1181,30 @@ def conversation_detail(
         messages=messages,
         workspace=row_workspace(row),
         pane_tabs=_pane_tabs(row),
+        tool_names=_named_tools(msgs, owner=row.username if own else None),
     )
+
+
+def _without_records(tool_calls: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Leave out the full record of a script's changes, which can hold thousands of calls.
+
+    Args:
+        tool_calls: The stored rows of a turn.
+
+    Returns:
+        The rows. ``outcome.more`` still counts the calls that have no row.
+    """
+    if not tool_calls:
+        return tool_calls
+    rows = []
+    for row in tool_calls:
+        payload = row.get("payload") or {}
+        outcome = payload.get("outcome") or {}
+        if "record" in outcome:
+            shown = {key: value for key, value in outcome.items() if key != "record"}
+            row = {**row, "payload": {**payload, "outcome": shown}}
+        rows.append(row)
+    return rows
 
 
 def _pane_tabs(row: AgentConversationModel) -> PaneTabs | None:
@@ -1095,6 +1275,32 @@ def kept_session_index(kept: list[AgentMessageModel], dropped_steer: bool) -> tu
     return None
 
 
+def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
+    """Find the subagents of turns that ended without a stored reply, because Skynet closed.
+
+    While a turn runs, its subagent calls are on its user row; the reply's row replaces them.
+
+    Args:
+        rows: The chat's rows in order, each with ``role`` and ``router_metadata``.
+
+    Returns:
+        For each such turn, the index after its last row, and its calls with their true end.
+    """
+    found: dict[int, list[dict[str, Any]]] = {}
+    calls: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        meta = row.router_metadata if isinstance(row.router_metadata, dict) else {}
+        if row.role == "user" and meta.get("steer"):
+            continue
+        if calls and row.role == "user":
+            found[index] = calls
+        helpers = meta.get("helpers")
+        calls = lost_calls(helpers) if row.role == "user" and isinstance(helpers, list) else []
+    if calls:
+        found[len(rows)] = calls
+    return found
+
+
 def is_steer(message: AgentMessageModel) -> bool:
     """Tell whether a stored row is a steer: a user message sent into a running turn.
 
@@ -1106,6 +1312,24 @@ def is_steer(message: AgentMessageModel) -> bool:
     """
     meta = message.router_metadata if isinstance(message.router_metadata, dict) else {}
     return message.role == "user" and bool(meta.get("steer"))
+
+
+def _copy_accounts(source_id: str, fork_id: str) -> None:
+    """Give a fork the CLI accounts of its source, also when it gets no session copy.
+
+    Args:
+        source_id: The forked conversation.
+        fork_id: The fork.
+
+    Raises:
+        DomainError: 409 when the source's file cannot be read or the copy cannot be written.
+    """
+    target = local_workspace(fork_id)
+    try:
+        copy_choices(local_workspace(source_id), target)
+    except (AccountError, OSError) as error:
+        shutil.rmtree(target, ignore_errors=True)
+        raise DomainError("agent.conversation.fork_accounts", status=409) from error
 
 
 def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | None) -> None:
@@ -1162,7 +1386,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes.
+    its cost goes. The subagents of a turn that still runs belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1173,9 +1397,10 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents")}
+    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", AUTHOR_KEY)}
     if isinstance(copy.get("compaction"), dict):
-        copy["compaction"] = {**copy["compaction"], "cents": None}
+        # As for the rows: the marks name the source chat's writers.
+        copy["compaction"] = {**without_author(copy["compaction"]), "cents": None}
     if isinstance(copy.get("media"), list):
         copy["media"] = [
             {**item, "id": held.get(item.get("id"), item.get("id"))} if isinstance(item, dict) else item
@@ -1241,6 +1466,8 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     Pinned conversations are preserved regardless of age — the user explicitly
     marked them as worth keeping. The setup chat of a run is preserved too,
     because the chat's own user and admins still read it from the run.
+    The home chat of a schedule is preserved while the schedule can still run,
+    and for ``threshold_days`` after its last change.
     Messages cascade via the ``ON DELETE CASCADE`` FK on
     :class:`AgentMessageModel.conversation_id`.
 
@@ -1254,16 +1481,25 @@ def purge_stale_conversations(engine: Engine, *, threshold_days: int) -> int:
     """
     cutoff = datetime.now(UTC) - timedelta(days=threshold_days)
     with Session(engine) as session:
+        stale = lock_chats(
+            session,
+            AgentConversationModel.pinned.is_(False),
+            # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
+            AgentConversationModel.id.not_in(
+                session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
+            ),
+            # A schedule works without a new message in its home chat: it may wait or write to new chats.
+            AgentConversationModel.id.not_in(
+                session.query(ChatScheduleModel.conversation_id).filter(
+                    or_(ChatScheduleModel.status.in_(("active", "paused")), ChatScheduleModel.updated_at >= cutoff)
+                )
+            ),
+            AgentConversationModel.updated_at < cutoff,
+        )
+        delete_chat_schedules(session, list(stale))
         deleted = (
             session.query(AgentConversationModel)
-            .filter(
-                AgentConversationModel.pinned.is_(False),
-                # NOT IN over a NULL matches nothing, so unbound runs stay out of the subquery.
-                AgentConversationModel.id.not_in(
-                    session.query(JobModel.conversation_id).filter(JobModel.conversation_id.isnot(None))
-                ),
-                AgentConversationModel.updated_at < cutoff,
-            )
+            .filter(AgentConversationModel.id.in_(list(stale)))
             .delete(synchronize_session=False)
         )
         session.commit()

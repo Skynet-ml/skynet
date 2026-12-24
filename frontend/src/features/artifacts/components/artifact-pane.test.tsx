@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { after, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PaneTabs, TabProps } from "../tabs/registry";
@@ -50,6 +51,7 @@ Object.assign(globalThis, {
   },
   IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   // By default the pane's artifact read never answers, so the tab stays in its loading state.
   fetch: (url: string) => respond(String(url)),
 });
@@ -688,7 +690,7 @@ void it("a placeholder's streamed text fills its Writing tab live, and its start
     call({ id: "pending:0", payload: { arguments: { content } } });
   const page = await mount(view(pending("<p>Hel")));
   const code = [...page.host.querySelectorAll<HTMLButtonElement>("button")].find(
-    (b) => b.textContent === msg("artifacts.code"),
+    (b) => b.getAttribute("aria-label") === msg("artifacts.code"),
   );
   await act(async () => code?.click());
   assert.ok(
@@ -967,10 +969,7 @@ void it("a version that is not in the versions list shows the latest, not a load
     !view.host.textContent?.includes(msg("artifacts.loading")),
     "the pane does not stay loading",
   );
-  assert.ok(
-    !view.host.textContent?.includes(msg("artifacts.show_latest")),
-    "no old-version notice",
-  );
+  assert.ok(view.host.querySelector("h1")?.textContent?.includes("x"), "the latest shows");
   respond = RESPOND;
   await view.unmount();
 });
@@ -1041,19 +1040,22 @@ void it("Send to agent sends the error and shows the chat", async () => {
         ? Response.json([])
         : Response.json({
             id: "a1",
-            title: "Page",
+            title: "Page @a.ts",
             kind: "html",
             content: "<p>x",
             latest_version: 1,
           }),
     );
   {
+    const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+      .__APP_MESSAGES__;
+    messages["artifacts.fix_prompt"] = "Fix {title}: {error}";
     const sent: string[] = [];
     let shown = 0;
     const view = await mount(
       <PaneHost
         changes={<p>{CHANGES_TEXT}</p>}
-        onSendError={(prompt) => void sent.push(prompt)}
+        onSendError={(prompt) => void sent.push(show(prompt))}
         onShowChat={() => void shown++}
       />,
     );
@@ -1068,7 +1070,7 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await act(async () => {
       window.dispatchEvent(
         new dom.window.MessageEvent("message", {
-          data: { type: FRAME_ERROR, token, message: "boom" },
+          data: { type: FRAME_ERROR, token, message: "boom $deploy" },
           source: iframe.contentWindow,
         }),
       );
@@ -1081,6 +1083,9 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await flush();
     await flush();
     assert.equal(sent.length, 1, "the error goes to the agent");
+    // The user wrote neither the title nor the error, so a file or a skill in them does not load.
+    assert.equal(sent[0], "Fix ⟦Page @a.ts⟧: ⟦boom $deploy⟧");
+    delete messages["artifacts.fix_prompt"];
     assert.equal(shown, 1, "the chat comes on screen");
     opener.remove();
     await view.unmount();
@@ -1221,11 +1226,11 @@ void it("a card title with no letter has no dir of its own", () => {
   }
 });
 
-void it("no old-version notice shows while the artifact loads", async () => {
+void it("no version menu shows while the artifact loads", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => void openArtifact({ id: "a1", version: 1 }));
   assert.ok(view.host.textContent?.includes(msg("artifacts.loading")));
-  assert.ok(!view.host.textContent?.includes(msg("artifacts.show_latest")));
+  assert.equal(view.host.querySelector("#artifact-version-trigger-a1"), null);
   await view.unmount();
 });
 
@@ -1661,7 +1666,7 @@ void it("an SVG link has no target, so a click cannot move the frame", async () 
   assert.match(DOMPurify.sanitize('<a href="#x">x</a>'), /href="#x"/);
 });
 
-void it("the old-version notice shows only for a version older than the latest", async () => {
+void it("an old version opens as asked, and an unknown version opens the latest", async () => {
   const version = (n: number) => ({
     artifact_id: "a1",
     number: n,
@@ -1681,20 +1686,17 @@ void it("the old-version notice shows only for a version older than the latest",
             latest_version: 2,
           }),
     );
-  for (const [n, notice] of [
-    [1, true],
-    [2, false],
-    [3, false],
+  for (const [n, shown] of [
+    [1, 1],
+    [2, 2],
+    [3, 2],
   ] as const) {
     const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
     await act(async () => void openArtifact({ id: "a1", version: n }));
     await flush();
     assert.ok(!view.host.textContent?.includes(msg("artifacts.loading")), `version ${n} loads`);
-    assert.equal(
-      view.host.textContent?.includes(msg("artifacts.show_latest")),
-      notice,
-      `version ${n}`,
-    );
+    assert.ok(view.host.querySelector("#artifact-version-trigger-a1"), `version ${n} has the menu`);
+    assert.equal(view.host.querySelector("h1")?.textContent, `v${shown}`, `version ${n}`);
     await view.unmount();
   }
   respond = RESPOND;
@@ -1919,13 +1921,71 @@ void it("a preview error notice goes when the preview mounts again", async () =>
     );
   });
   assert.ok(view.host.textContent?.includes("boom"));
-  const [preview, code] = view.host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
+  const [preview, code] = view.host.querySelectorAll<HTMLButtonElement>('[role="radio"]');
   await act(async () => void code?.click());
   await act(async () => void preview?.click());
   assert.ok(view.host.querySelector("iframe"));
   assert.ok(!view.host.textContent?.includes("boom"));
   await view.unmount();
   respond = RESPOND;
+});
+
+void it("the preview keeps running under the code, so going back does not load it again", async () => {
+  respond = (url) =>
+    Promise.resolve(
+      url.endsWith("/versions")
+        ? Response.json([])
+        : Response.json({ id: "a1", title: "Page", kind: "html", content: "<p>x", latest_version: 1 }),
+    );
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => void openArtifact({ id: "a1" }));
+  await flush();
+  const iframe = view.host.querySelector("iframe");
+  assert.ok(iframe);
+  assert.equal(view.host.querySelector("pre"), null, "no code before its first look");
+  const [preview, code] = view.host.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  await act(async () => void code?.click());
+  assert.ok(view.host.querySelector("pre"));
+  assert.ok(iframe.closest("[inert].invisible"), "the covered preview takes no input");
+  await act(async () => void preview?.click());
+  assert.equal(view.host.querySelector("iframe"), iframe);
+  assert.equal(iframe.closest(".invisible"), null);
+  await view.unmount();
+  respond = RESPOND;
+});
+
+void it("the old version stays on screen until the new one is ready, then goes", async () => {
+  const errors: string[] = [];
+  const page = (content: string) => (
+    <ArtifactFrame kind="html" content={content} title="T" onError={(m) => errors.push(m)} />
+  );
+  const view = await mount(page("<p>one"));
+  const post = async (iframe: HTMLIFrameElement | undefined, data: object) => {
+    const token = /,T="([^"]+)"/.exec(iframe?.getAttribute("srcdoc") ?? "")?.[1];
+    await act(async () => {
+      window.dispatchEvent(
+        new dom.window.MessageEvent("message", {
+          data: { ...data, token },
+          source: iframe?.contentWindow,
+        }),
+      );
+    });
+  };
+  const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 250))));
+  const one = view.host.querySelector("iframe") ?? undefined;
+  await post(one, { type: FRAME_READY });
+  await settle();
+  await view.render(page("<p>two"));
+  const [kept, two] = view.host.querySelectorAll("iframe");
+  assert.equal(kept, one, "the old frame does not load again");
+  assert.ok(two?.closest(".opacity-0"), "the new frame waits");
+  await post(one, { type: FRAME_ERROR, message: "late" });
+  assert.deepEqual(errors, [], "the old version's error is not the new one's");
+  await post(two, { type: FRAME_READY });
+  assert.equal(two?.closest(".opacity-0"), null);
+  await settle();
+  assert.deepEqual([...view.host.querySelectorAll("iframe")], [two]);
+  await view.unmount();
 });
 
 void it("a frame that loads another page before its own document loads never shows it", async () => {

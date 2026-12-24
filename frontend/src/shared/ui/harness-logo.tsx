@@ -1,7 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Antigravity, Cline, Codex, Goose, HermesAgent, OpenCode, OpenHands } from "@lobehub/icons";
+import Antigravity from "@lobehub/icons/es/Antigravity";
+import Cline from "@lobehub/icons/es/Cline";
+import Codex from "@lobehub/icons/es/Codex";
+import Goose from "@lobehub/icons/es/Goose";
+import HermesAgent from "@lobehub/icons/es/HermesAgent";
+import OpenCode from "@lobehub/icons/es/OpenCode";
+import OpenHands from "@lobehub/icons/es/OpenHands";
 import type { BlackboxHarness } from "@/shared/types/api";
 
 /**

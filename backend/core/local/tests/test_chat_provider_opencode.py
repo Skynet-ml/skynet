@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import sys
 import textwrap
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,6 +33,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -62,7 +65,7 @@ _FAKE = textwrap.dedent(
                 f.write(json.dumps(entry) + "\\n")
 
     log({"argv": sys.argv[1:], "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
-         "secret": os.environ.get("OPENAI_API_KEY")})
+         "secret": os.environ.get("OPENAI_API_KEY"), "flags": os.environ.get("OPENCODE_FLAGS")})
 
     def emit(kind, **props):
         events.put({"id": "evt", "type": kind, "properties": props})
@@ -95,6 +98,17 @@ _FAKE = textwrap.dedent(
                  metadata={}, always=["rm *"], tool={"messageID": "msg_a", "callID": "call_1"})
             emit("permission.asked", id="per_other", sessionID="ses_someone_else", permission="bash",
                  patterns=["x"], metadata={}, always=[])
+        elif scenario == "script":
+            def execute(status, calls, **state):
+                part(id="prt_x", messageID="msg_a", type="tool", callID="call_x", tool="execute",
+                     state={"status": status, "input": {"code": "await tools.bash()"},
+                            "metadata": {"toolCalls": calls}, **state})
+            bash = {"tool": "bash", "input": {"command": "ls", "description": "List files"}}
+            write = {"tool": "write", "input": {"filePath": "/w/a.py"}}
+            execute("running", [])
+            execute("running", [{**bash, "status": "running"}])
+            emit("permission.asked", id="per_1", sessionID=S, permission="edit", patterns=["/w/a.py"],
+                 metadata={}, always=[], tool={"messageID": "msg_a", "callID": "call_x"})
         elif scenario == "features":
             emit("todo.updated", sessionID=S, todos=[
                 {"content": "plan", "status": "completed", "priority": "high"},
@@ -162,6 +176,12 @@ _FAKE = textwrap.dedent(
             log({"method": method, "path": url.path, "query": parse_qs(url.query), "body": body})
             if self.headers.get("Authorization") != auth:
                 return self.answer({"error": "unauthorized"}, 401)
+            if url.path == "/api/info" or (scenario == "page" and url.path == "/event"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html;charset=UTF-8")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><html></html>")
+                return
             if url.path == "/event":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -362,6 +382,108 @@ async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Pat
         "parts": [{"type": "text", "text": "hi"}],
         "system": "be brief",
     }
+
+
+async def test_a_command_note_never_reaches_the_command_template(fake_opencode: Path, tmp_path: Path) -> None:
+    """OpenCode fills a template in and then runs its shell spans, so the note goes in a message of its own.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    note = "Use the `subagent` tool. First task: !`touch a` $(touch b); $1"
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "text", command_note=note), "/review main")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    command = _request(tmp_path, "POST", "/session/ses_new/command")["body"]
+    template = "!`git diff $ARGUMENTS`"
+    assert template.replace("$ARGUMENTS", command["arguments"]) == "!`git diff main`"
+    assert "touch" not in json.dumps(command)
+    message = _request(tmp_path, "POST", "/session/ses_new/message")["body"]
+    assert message["noReply"] is True
+    [part] = message["parts"]
+    # A synthetic text is no turn of the user, so a rewind does not count it.
+    assert part["synthetic"] is True
+    assert "/review" in part["text"]
+    assert note in part["text"]
+    paths = [entry.get("path") for entry in _log(tmp_path) if entry.get("method") == "POST"]
+    assert paths.index("/session/ses_new/message") < paths.index("/session/ses_new/command")
+
+
+async def test_a_stop_before_the_command_leaves_no_note(fake_opencode: Path, tmp_path: Path) -> None:
+    """A note with no command after it would give its tags to the next turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    find_command = session._find_command
+
+    async def find_then_stop(prompt: str) -> tuple[str, str] | None:
+        """Take the user's Stop while the setup looks for the command.
+
+        Args:
+            prompt: The user's message.
+
+        Returns:
+            The command.
+        """
+        found = await find_command(prompt)
+        await session.interrupt()
+        return found
+
+    session._find_command = find_then_stop  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(
+            _collect(session, _config(tmp_path, "text", command_note="ask GPT"), "/review main"), 10
+        )
+    finally:
+        await session.close()
+    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert not [
+        e
+        for e in _log(tmp_path)
+        if str(e.get("path", "")).endswith(("/message", "/command")) and e.get("method") == "POST"
+    ]
+
+
+async def test_a_rewind_drops_the_note_of_the_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note that stayed would give the tags to the next turn.
+
+    Args:
+        monkeypatch: Pytest's patch helper.
+    """
+    calls: list[Any] = []
+    note = {"type": "text", "text": f"{opencode._NOTE_HEAD}/review.", "synthetic": True}
+    history = [
+        {"info": {"id": "a1", "role": "assistant"}, "parts": [{"type": "text", "text": "hi"}]},
+        {"info": {"id": "note", "role": "user"}, "parts": [note]},
+        {"info": {"id": "u2", "role": "user"}, "parts": [{"type": "text", "text": "Review"}]},
+    ]
+
+    async def call(_self: Any, method: str, path: str, body: Any = None, **_kwargs: Any) -> Any:
+        """Answer as the OpenCode server.
+
+        Args:
+            _self: The session.
+            method: The HTTP method.
+            path: The request path.
+            body: The request body.
+            _kwargs: Unused.
+
+        Returns:
+            The answer.
+        """
+        calls.append((method, path, body))
+        return history if method == "GET" else {"id": "fork"}
+
+    monkeypatch.setattr(opencode.OpenCodeSession, "_call", call)
+    assert await opencode.OpenCodeSession("opencode")._fork("s", 1) == "fork"
+    assert calls[-1] == ("POST", "/session/s/fork", {"messageID": "note"})
 
 
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
@@ -569,6 +691,25 @@ async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path,
     assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
 
 
+async def test_a_web_page_in_place_of_events_ends_the_turn_with_a_clear_error(
+    fake_opencode: Path, tmp_path: Path
+) -> None:
+    """A server that knows neither event route answers with its web page, which must not hang the turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "page")), 10)
+    finally:
+        await session.close()
+    assert [type(event) for event in events] == [TurnCompleted]
+    assert events[0].stop_reason == "error"
+    assert "OpenCode answered /event with a web page" in events[0].error
+
+
 async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp_path: Path) -> None:
     """End the turn with an error when the server dies mid-turn.
 
@@ -637,6 +778,23 @@ async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None
     """
     models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
     assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
+
+
+@pytest.mark.parametrize(("listing", "signed_out"), [({"connected": [], "all": []}, True), ({}, False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    listing: dict[str, Any], signed_out: bool, fake_opencode: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer with no connected provider means no sign-in; an answer without the list says nothing.
+
+    Args:
+        listing: What ``GET /provider`` answers.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_opencode: The fake ``opencode`` executable.
+        monkeypatch: Replaces the server call.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    monkeypatch.setattr(session, "_call", AsyncMock(return_value=listing))
+    assert isinstance(await session.list_models(), SignedOutModels) is signed_out
 
 
 async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_opencode: Path, tmp_path: Path) -> None:
@@ -771,8 +929,8 @@ async def test_question_round_trip_and_steer(fake_opencode: Path, tmp_path: Path
             events.append(event)
             if isinstance(event, UserInputRequested):
                 assert await session.steer("steer")
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, {"question-0-db-choice": ["pg", "lite"]})
+                assert not await session.respond_input("unknown", {})
+                assert await session.respond_input(event.request_id, {"question-0-db-choice": ["pg", "lite"]})
     finally:
         await session.close()
     assert [e for e in events if isinstance(e, UserInputRequested)] == [
@@ -825,12 +983,13 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     session = opencode.OpenCodeSession("opencode")
     posts = []
 
-    async def start(cwd: Path, extra_env: dict[str, str]) -> None:
+    async def start(cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False) -> None:
         """Skip the server start.
 
         Args:
             cwd: Unused.
             extra_env: Unused.
+            code_mode: Unused.
         """
 
     async def open_session(config: SessionConfig) -> None:
@@ -861,7 +1020,9 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
         """
         connected.set_result(None)
 
-    async def call(method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
+    async def call(
+        method: str, path: str, body: Any = None, *, wait: bool = False, query: dict[str, Any] | None = None
+    ) -> Any:
         """Record each request path.
 
         Args:
@@ -869,6 +1030,7 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
             path: The request path.
             body: Unused.
             wait: Unused.
+            query: Unused.
 
         Returns:
             Nothing.
@@ -888,3 +1050,182 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     assert events[-1] == TurnCompleted("ses1")
     assert await session.steer("late") is False
     assert posts == ["/session/ses1/prompt_async"]
+
+
+@pytest.mark.parametrize(
+    ("code_mode", "present", "flags"),
+    [
+        (False, None, None),
+        (False, "other", "other"),
+        (True, None, "full_codemode"),
+        (True, "other,more", "other,more,full_codemode"),
+        (True, "full_codemode,other", "full_codemode,other"),
+    ],
+)
+async def test_the_code_mode_switch_reaches_only_the_flags_of_the_server(
+    fake_opencode: Path, tmp_path: Path, code_mode: bool, present: str | None, flags: str | None
+) -> None:
+    """The switch adds one flag, keeps the present flags, and changes nothing when it is off.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        code_mode: The switch.
+        present: The flags that the environment already has.
+        flags: The expected flags of the server.
+    """
+    config = _config(tmp_path, "text", code_mode=code_mode)
+    if present:
+        config.env["OPENCODE_FLAGS"] = present
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        await _collect(session, config)
+    finally:
+        await session.close()
+    start = _log(tmp_path)[0]
+    assert start["flags"] == flags
+    assert start["argv"][0] == "serve"
+    assert not any("code" in arg for arg in start["argv"])
+    assert "code" not in str(json.loads(start["config"]))
+
+
+@pytest.mark.parametrize("own", [None, "full_codemode"])
+async def test_with_the_switch_off_an_opencode_chat_is_the_same_as_before_the_switch(
+    fake_opencode: Path, tmp_path: Path, own: str | None
+) -> None:
+    """OpenCode runs scripts by itself too; the expected values are those of the adapter before the switch.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        own: The flags of the user's own environment.
+    """
+    config = _config(tmp_path, "script")
+    if own:
+        config.env["OPENCODE_FLAGS"] = own
+    base = {**opencode.cli_env(), "PATH": opencode.search_path(), **config.env}
+    assert opencode.opencode_env("pw", config.env) == {
+        **base,
+        "OPENCODE_SERVER_PASSWORD": "pw",
+        "OPENCODE_CONFIG_CONTENT": "{}",
+    }
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    start = _log(tmp_path)[0]
+    assert [re.sub(r"--port=\d+", "--port=N", arg) for arg in start["argv"]] == [
+        "serve",
+        "--hostname=127.0.0.1",
+        "--port=N",
+    ]
+    assert (start["config"], start["flags"]) == ("{}", own)
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "once"}
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == [
+        ToolStarted("call_x", "execute", "execute", {"code": "await tools.bash()"}),
+        ApprovalRequested(
+            "per_1", "file_change", "edit", "/w/a.py", {"permission": "edit", "patterns": ["/w/a.py"], "metadata": {}}
+        ),
+        ToolStarted("call_1", "bash", "rm", {"command": "ls"}, "command"),
+        ToolFinished("call_1", "done"),
+    ]
+
+
+async def test_a_nested_write_of_a_script_is_asked_and_its_refusal_reaches_opencode(
+    fake_opencode: Path, tmp_path: Path
+) -> None:
+    """A script's write asks with the write's own permission, and a refusal goes back as a reject.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "script", code_mode=True, interaction_mode="plan"), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.DECLINE)
+    finally:
+        await session.close()
+    [asked] = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert (asked.kind, asked.title, asked.detail) == ("file_change", "edit", "/w/a.py")
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "reject"}
+    assert (
+        ToolStarted(
+            "call_x/0", "bash", "List files", {"command": "ls", "description": "List files"}, "command", "call_x"
+        )
+        in events
+    )
+
+
+def _script(status: str, *calls: dict[str, Any]) -> dict[str, Any]:
+    """Build one update of an ``execute`` tool part.
+
+    Args:
+        status: The script's status.
+        *calls: The calls that the script made so far.
+
+    Returns:
+        The tool part.
+    """
+    state = {"status": status, "input": {"code": "x"}, "metadata": {"toolCalls": list(calls)}, "output": "ok"}
+    return {"callID": "x", "tool": "execute", "state": state}
+
+
+def test_the_calls_of_a_script_show_as_rows_with_one_start_and_one_end() -> None:
+    """Each nested call gets its own row under the script, also when the script ends first."""
+    session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
+    bash = {"tool": "bash", "input": {"command": "ls"}}
+    write = {"tool": "write", "input": {"filePath": "/w/a.py"}}
+    events = [
+        *session._on_tool(_script("running", {**bash, "status": "running"}), None),
+        *session._on_tool(_script("running", {**bash, "status": "completed"}, {**write, "status": "running"}), None),
+        *session._on_tool(
+            _script(
+                "running",
+                {**bash, "status": "completed"},
+                {**write, "status": "error"},
+                {"tool": "read", "status": "running"},
+            ),
+            None,
+        ),
+        *session._on_tool(
+            _script(
+                "completed",
+                {**bash, "status": "completed"},
+                {**write, "status": "error"},
+                {"tool": "read", "status": "running"},
+                {"tool": "grep", "status": "interrupted"},
+            ),
+            None,
+        ),
+    ]
+    started = {event.call_id: event for event in events if isinstance(event, ToolStarted)}
+    assert [event.call_id for event in events if isinstance(event, ToolStarted)] == ["x", "x/0", "x/1", "x/2", "x/3"]
+    assert [started[f"x/{index}"].name for index in range(4)] == ["bash", "write", "read", "grep"]
+    assert {started[f"x/{index}"].parent_call_id for index in range(4)} == {"x"}
+    ended = [(event.call_id, event.is_error) for event in events if isinstance(event, ToolFinished)]
+    assert ended == [("x/0", False), ("x/1", True), ("x/3", True), ("x/2", False), ("x", False)]
+
+
+@pytest.mark.parametrize("calls", [None, "text", [None, 3]])
+def test_a_script_with_unknown_call_data_keeps_its_plain_row(calls: Any) -> None:
+    """Call data that Skynet cannot read adds no rows and breaks nothing.
+
+    Args:
+        calls: The unreadable ``toolCalls`` value.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    session._code_mode = True
+    part = _script("completed")
+    part["state"]["metadata"]["toolCalls"] = calls
+    events = session._on_tool(part, None)
+    assert [event.call_id for event in events if isinstance(event, (ToolStarted, ToolFinished))] == ["x", "x"]

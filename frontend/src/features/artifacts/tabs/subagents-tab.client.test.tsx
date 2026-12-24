@@ -176,16 +176,20 @@ function publish(
   messages: AgentMessage[],
   defaults?: { modelId: string | null; effort: string | null },
   shells: BackgroundShell[] = [],
+  renderShell?: (shell: BackgroundShell) => React.ReactNode,
+  waiting?: string,
 ): Source {
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
     items: listSubagents(messages),
     shells,
+    renderShell,
     defaults: defaults && (() => defaults),
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
     formatElapsed: (ms) => `${ms} ms`,
     canStop: () => true,
+    isWaiting: (c) => c.id === waiting,
     stop: (id) => seen.stops.push(id),
     stopAll: () => {
       seen.stopAlls += 1;
@@ -266,6 +270,47 @@ void it("keeps a background subagent running after its launch, and never shows t
   assert.ok(!host.textContent!.includes("launched successfully"));
 });
 
+void it("shows that a running helper waits for the user, in its row and in its chat", async () => {
+  const helper = (id: string, over: Partial<AgentToolCall> = {}) =>
+    call(id, over, { kind: "subagent", arguments: { task: "Read every file\nin src", description: `Review ${id}` } });
+  const live = { status: "running", endedAt: null } as Partial<AgentToolCall>;
+  publish(
+    [{ role: "assistant", content: "", toolCalls: [helper("asks", live), helper("works", live)] }],
+    undefined,
+    [],
+    undefined,
+    "asks",
+  );
+  const host = await mount(<Pane initial={null} />);
+  const row = (id: string) => host.querySelector(`[data-subagent="${id}"]`)!;
+  assert.equal(row("asks").querySelector("[data-name]")!.textContent, "Review asks");
+  assert.equal(row("asks").querySelector("[data-state-label]")!.textContent, msg("sidebar.chats.status_waiting"));
+  assert.ok(row("asks").querySelector("[data-waiting]"));
+  assert.equal(row("works").querySelector("[data-state-label]")!.textContent, msg("agent.subagents.status.running"));
+  assert.equal(row("works").querySelector("[data-waiting]"), null);
+  await click(row("asks").querySelector("button"));
+  assert.ok(host.querySelector("[data-status-label]")!.textContent!.includes(msg("sidebar.chats.status_waiting")));
+});
+
+void it("lists one row for a helper with follow-ups, and its chat holds every task in order", async () => {
+  const ask = (id: string, task: string, helper?: string, over: Partial<AgentToolCall> = {}) =>
+    call(id, over, { kind: "subagent", arguments: { task, ...(helper ? { helper } : {}) }, result: `Did ${task}` });
+  const rows = (host: Element) => [...host.querySelectorAll("[data-subagent]")].map((el) => el.getAttribute("data-subagent"));
+  const turn = (...toolCalls: AgentToolCall[]): AgentMessage[] => [{ role: "assistant", content: "", toolCalls }];
+  publish(turn(ask("h1", "first"), ask("other", "alone"), ask("h2", "second", "h1"), ask("h3", "third", "h1")));
+  const host = await mount(<Pane initial={null} />);
+  assert.deepEqual(rows(host).sort(), ["h3", "other"]);
+  await click(host.querySelector('[data-subagent="h3"] button'));
+  const text = host.querySelector("[data-subagent-chat]")!.textContent!;
+  const places = ["Did first", "Did second", "Did third"].map((t) => text.indexOf(t));
+  assert.ok(places.every((p) => p >= 0) && places[0]! < places[1]! && places[1]! < places[2]!, text);
+  assert.ok(!text.includes("Did alone"));
+  await act(async () => {
+    publish(turn(ask("h1", "first", undefined, { status: "running", endedAt: null }), ask("h2", "second", "h1")));
+  });
+  assert.deepEqual(rows(host).sort(), ["h1", "h2"], "a task that still runs keeps its row and its Stop");
+});
+
 void it("reads a row's name, model and effort, status, time, calls, activity and report", () => {
   const items = listSubagents(savedTurn());
   assert.deepEqual(
@@ -295,9 +340,17 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(run!.elapsedMs, 12_000, "a running subagent shows its live time");
   assert.equal(run!.activity, "grep docs");
   assert.equal(run!.report, null);
+  const waits = { kind: "subagent", waiting: true };
+  const queued = call("q", { status: "running", endedAt: null }, waits);
+  assert.equal(tab.subagentInfo({ call: queued, children: [] }, T0).activity, msg("agent.subagent.waiting_memory"));
+  assert.equal(tab.subagentInfo({ call: call("e", { status: "error" }, waits), children: [] }, T0).activity, null);
   const failed = tab.subagentInfo({ call: call("f", { status: "error" }, { kind: "subagent" }), children: [] }, T0);
   assert.equal(failed.status, "failed");
   assert.equal(failed.name, msg("agent.subagents.unnamed"));
+  const closed = { kind: "subagent", backgroundEnd: "lost", backgroundReason: "app_closed", result: "The English report." };
+  const lost = tab.subagentInfo({ call: call("l", { status: "error" }, closed), children: [] }, T0);
+  assert.deepEqual([lost.status, lost.elapsedMs], ["lost", null], "nobody knows when it ended");
+  assert.equal(lost.report, null, "the status label says why, live and after a reload");
 });
 
 void it("lists Active and Done subagents and stops one or all", async () => {
@@ -439,6 +492,17 @@ void it("opens a subagent's own chat in order, and goes back to the list", async
   assert.ok(host.querySelector('[data-section="active"]'));
 });
 
+void it("says in a lost subagent's own chat why it was lost", async () => {
+  const messages = savedTurn();
+  const lost = messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === "sa-done")!;
+  lost.payload = { ...lost.payload, background: true, backgroundEnd: "lost", backgroundReason: "cli_closed" };
+  publish(messages);
+  const host = await mount(<Pane initial="sa-done" />);
+  const status = host.querySelector("header [data-status-label]")!;
+  assert.equal(status.getAttribute("data-status-label"), "lost");
+  assert.equal(status.querySelector("[data-reason]")!.textContent, msg("agent.background.reason.cli_closed"));
+});
+
 void it("shows a subagent's own to-do list calls in its chat", async () => {
   const messages = savedTurn();
   messages[1]!.toolCalls!.push(child("todo", "sa-done", { tool: "TodoWrite", reason: "2 to-dos" }));
@@ -521,10 +585,56 @@ void it("restores the open tab and its selected subagent after a reload", async 
   assert.ok(text.includes("It sleeps on a real clock."));
 });
 
+const SHELL: BackgroundShell = {
+  id: "sh",
+  name: "",
+  command: "",
+  state: "running",
+  startedAt: T0,
+  canStop: true,
+  endedAt: null,
+  reason: null,
+  exitCode: null,
+  output: null,
+};
+
+void it("stops a shell command, says why one was lost, and opens its command and output", async () => {
+  const seen = publish(
+    [],
+    undefined,
+    [
+      { ...SHELL, id: "run", name: "dev", command: "npm run dev", output: "ready" },
+      { ...SHELL, id: "gone", name: "old", state: "lost", reason: "app_closed" },
+    ],
+    (s) => <pre>{`${s.command}|${s.output}`}</pre>,
+  );
+  const host = await mount(<Pane initial={null} />);
+  const row = (id: string) => host.querySelector(`[data-task="${id}"]`)!;
+  assert.equal(row("gone").querySelector("[data-state-label]")!.textContent, msg("agent.subagents.status.lost"));
+  assert.equal(row("gone").querySelector("[data-reason]")!.textContent, msg("agent.background.reason.app_closed"));
+  assert.equal(row("run").querySelector("[data-command]"), null, "closed at first");
+  await click(row("run").querySelector("button[aria-expanded]"));
+  assert.equal(row("run").querySelector("[data-command]")!.textContent, "npm run dev|ready");
+  await click(row("run").querySelector(`button[aria-label="${formatMsg("agent.background.stop_named", { title: "dev" })}"]`));
+  assert.deepEqual(seen.stops, ["run"]);
+  await click(host.querySelector("[data-stop-all]"));
+  assert.equal(seen.stopAlls, 1, "Stop all reaches commands too");
+});
+
+void it("gives a command that no stop reaches no Stop of its own, only Stop all", async () => {
+  const seen = publish([], undefined, [{ ...SHELL, id: "run", name: "dev", canStop: false }]);
+  const host = await mount(<Pane initial={null} />);
+  const row = host.querySelector('[data-task="run"]')!;
+  const label = formatMsg("agent.background.stop_named", { title: "dev" });
+  assert.equal(row.querySelector(`button[aria-label="${label}"]`), null);
+  await click(host.querySelector("[data-stop-all]"));
+  assert.equal(seen.stopAlls, 1);
+});
+
 void it("lists shell commands and optimizations with subagents, running first, and stops only what it can", async () => {
   const shells: BackgroundShell[] = [
-    { id: "sh-run", name: "npm run dev", state: "running", startedAt: T0 + 20_000, endedAt: null },
-    { id: "sh-done", name: "", state: "done", startedAt: T0 + 1_000, endedAt: T0 + 4_000 },
+    { ...SHELL, id: "sh-run", name: "npm run dev", startedAt: T0 + 20_000 },
+    { ...SHELL, id: "sh-done", state: "done", startedAt: T0 + 1_000, endedAt: T0 + 4_000 },
   ];
   const runs: ChatRun[] = [
     { id: "run-1", name: "Tune the prompt", status: "running", message: null, created_at: new Date(T0 + 10_000).toISOString() },
@@ -544,7 +654,7 @@ void it("lists shell commands and optimizations with subagents, running first, a
   const row = (id: string) => host.querySelector(`[data-task="${id}"]`)!;
   assert.equal(row("sh-run").querySelector("[data-kind]")!.getAttribute("data-kind"), "shell");
   assert.equal(row("run-1").querySelector("[data-kind]")!.getAttribute("data-kind"), "optimization");
-  assert.equal(row("sh-run").querySelector("button"), null, "a shell command has no Stop");
+  assert.equal(row("sh-done").querySelector("button"), null, "an ended command has no Stop");
   assert.equal(
     row("run-1").querySelector("button")!.getAttribute("aria-label"),
     formatMsg("agent.background.stop_named", { title: "Tune the prompt" }),

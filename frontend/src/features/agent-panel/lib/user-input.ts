@@ -2,6 +2,10 @@ import type { AskAnswer } from "@/shared/ui/agent/types";
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, pickOption } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { automaticTurnBody } from "../../../shared/ui/agent/automatic-turn.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asMessage, asWritten, byModel, changed, joinWritten, typedCommand, type Message, type Written } from "../../../shared/ui/agent/model-parts.ts";
 
 import type { UserInputQuestion, UserInputRequestPayload } from "./types";
 
@@ -38,11 +42,13 @@ export function pickInputOption(
 export function withCustomAnswer(
   answers: readonly AskAnswer[],
   index: number,
-  text: string,
+  message: Message,
   count: number,
 ): AskAnswer[] {
+  const { text, modelParts } = asWritten(changed(message, (whole) => whole.trim()));
+  const answer = { picks: [], other: text, ...(modelParts.length ? { otherParts: modelParts } : {}) };
   return Array.from({ length: count }, (_, i) =>
-    i === index ? { picks: [], other: text.trim() } : (answers[i] ?? { picks: [], other: "" }),
+    i === index ? answer : (answers[i] ?? { picks: [], other: "" }),
   );
 }
 
@@ -68,21 +74,104 @@ export function advanceInput(
 export function userInputAnswers(
   questions: readonly UserInputQuestion[],
   answers: readonly AskAnswer[],
-): Record<string, string[]> {
-  return Object.fromEntries(questions.map((q, i) => [q.id, answerValues(q, answers[i])]));
+): Record<string, Message[]> {
+  return Object.fromEntries(
+    questions.map((q, i) => {
+      const { other = "", otherParts } = answers[i] ?? {};
+      const own = (value: string) => (otherParts && value === other ? { text: value, modelParts: otherParts } : value);
+      return [q.id, answerValues(q, answers[i]).map(own)];
+    }),
+  );
+}
+
+/** The question as a quote; one with no words quotes `choose`, as its card shows. */
+function quoted(question: UserInputQuestion, choose: string): Written {
+  const words = (question.question || question.header).trim() || choose;
+  return joinWritten(
+    words.split(/\r\n|[\n\r\u2028\u2029]/).map((line) => joinWritten(["> ", byModel(line)])),
+    "\n",
+  );
 }
 
 /**
- * The CLI question whose card shows, or null. An open edit of an earlier
- * message hides the card, and the composer then sends a normal message.
+ * The chat message that carries answers the CLI can no longer take: each
+ * question as a quote, then its answer.
+ *
+ * Args:
+ *   questions: The request's questions.
+ *   answers: Each question's values, keyed by question id.
+ *   choose: The words for a question that has none.
+ *   none: The words for a question answered with no option; without it, such a question drops out.
+ */
+export function lateAnswerMessage(
+  questions: readonly UserInputQuestion[],
+  answers: Record<string, Message[]>,
+  choose: string,
+  none = "",
+): Message {
+  const parts = questions.flatMap((q) => {
+    const answer = joinWritten(
+      (answers[q.id] ?? []).map((value) =>
+        typeof value === "string" && q.options.some((option) => option.label === value) ? byModel(value) : value,
+      ),
+      ", ",
+    );
+    if (!answer.text && !none) return [];
+    return [joinWritten([quoted(q, choose), answer.text ? answer : none], "\n")];
+  });
+  return asMessage(joinWritten(parts, "\n\n"));
+}
+
+/**
+ * A message can carry the picks of late questions. A slash command that the user wrote and the app's own automatic turn work
+ * only at the start of a message, so each goes alone and the cards stay. A second slash makes it a path.
+ */
+export function carriesPicks(message: Message): boolean {
+  const written = asWritten(message);
+  return !typedCommand(written) && automaticTurnBody(written.text) === null;
+}
+
+/**
+ * A message sent under late questions carries the answers picked so far, as those cards then close.
+ * A message that `carriesPicks` refuses goes alone.
+ *
+ * Args:
+ *   late: The late questions, the one on screen first.
+ *   states: Each card's answers and step, by request id.
+ *   text: The message.
+ *   choose: The words for a question that has none.
+ *   typed: The user typed the text under the card, so it answers the question on screen if that is open.
+ */
+export function withLatePicks(
+  late: readonly UserInputRequestPayload[],
+  states: Record<string, { answers: AskAnswer[]; step: number }>,
+  text: Message,
+  choose: string,
+  typed = false,
+): Message {
+  if (!carriesPicks(text)) return text;
+  const picked = late.map(({ requestId, questions }) =>
+    lateAnswerMessage(questions, userInputAnswers(questions, states[requestId]?.answers ?? []), choose),
+  );
+  const state = late[0] && states[late[0].requestId];
+  const step = state?.step ?? 0;
+  const shown = late[0]?.questions[step];
+  const names = typed && shown && asWritten(text).text && !answerValues(shown, state?.answers[step]).length;
+  const pieces = [...picked, names ? joinWritten([quoted(shown, choose), text], "\n") : text];
+  return asMessage(joinWritten(pieces.filter((piece) => asWritten(piece).text), "\n\n"));
+}
+
+/**
+ * The CLI question whose card shows, or null. A rewind hides the
+ * card with its turn, and the composer then sends a normal message.
  *
  * Args:
  *   pending: The chat's pending CLI questions, oldest first.
- *   editing: The user edits an earlier message.
+ *   rewound: The chat is rewound to an earlier message.
  */
 export function shownInput(
   pending: readonly UserInputRequestPayload[],
-  editing: boolean,
+  rewound: boolean,
 ): UserInputRequestPayload | null {
-  return editing ? null : (pending[0] ?? null);
+  return rewound ? null : (pending[0] ?? null);
 }

@@ -5,11 +5,13 @@ Each test that starts a shell sets ``HOME`` to a temp folder, so no dotfile of t
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,11 +24,27 @@ from fastapi.testclient import TestClient
 from core.api.auth import get_authenticated_user
 from core.api.routers import local_terminal
 from core.api.routers.local_runtime import require_local_mode
-from core.local import app_terminal
+from core.config import settings
+from core.local import app_terminal, cli_accounts
 from core.local.shell_integration import MarkReader, launch
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
+
+
+# The shell reports a command as started before it forks it, and a Ctrl+C in between reaches only the shell
+# (SKY-1430). This line prints ``ready-7`` from the command itself, so a test can press Ctrl+C when there is a
+# command to stop.
+_READY_SLEEP = "sh -c 'printf ready-%s 7; exec sleep 30'"
+
+
+async def _command_runs(terminal: app_terminal.AppTerminal) -> None:
+    """Wait until the command of ``_READY_SLEEP`` itself runs in the shell.
+
+    Args:
+        terminal: The shell.
+    """
+    assert await app_terminal._until(lambda: "ready-7" in terminal.output, 15.0)
 
 
 def _mark(nonce: str, body: str) -> str:
@@ -63,6 +81,62 @@ def test_bash_keeps_the_users_debug_trap(tmp_path: Path) -> None:
     )
     assert "user lastarg" in (tmp_path / "log").read_text().splitlines()
     assert _mark(nonce or "", "C") + "hi" in out.stdout
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_the_prompt_shows_the_environment_and_folder_in_bold(shell: str, tmp_path: Path) -> None:
+    """The prompt has the bold marks; a command sees the user's own prompt text.
+
+    Args:
+        shell: The shell's path.
+        tmp_path: The home folder.
+    """
+    zsh = shell.endswith("zsh")
+    plain = "(base) %1~ %# " if zsh else r"(base) \W \$ "
+    (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"PS1='{plain}'\n")
+    argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
+    script = """printf 'one=<%s>\\n' "$PS1"\nprintf 'two=<%s>\\n' "$PS1"\nexit\n"""
+    argv = [*argv, "-i"] if zsh else argv
+    done = subprocess.run(
+        argv, check=False, env=env, input=script, capture_output=True, text=True, timeout=30, cwd=tmp_path
+    )
+    shown = done.stdout + done.stderr
+    assert f"one=<{plain}>" in shown
+    assert f"two=<{plain}>" in shown
+    assert "\x1b[1m(base) \x1b[22m\x1b[1m" in shown
+
+
+@pytest.mark.parametrize(
+    ("shell", "line"),
+    [
+        (shell, line)
+        for shell, line in [
+            ("/bin/bash", r"PS1='\[\e]0;\w\a\]\W \$ '"),
+            ("/bin/zsh", r"PS1=$'%{\e]0;%~\a%}%1~ %# '"),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\e]0;%~\a")%}%1~ %# '"""),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\033]0;%~\a")%}%1~ %# '"""),
+        ]
+        if shell in _SHELLS
+    ],
+)
+def test_a_window_title_in_the_prompt_stays_as_it_is(shell: str, line: str, tmp_path: Path) -> None:
+    """A folder inside a title sequence gets no bold marks, because they would end the title early.
+
+    Args:
+        shell: The shell's path.
+        line: The prompt line of the user's startup file.
+        tmp_path: The home folder.
+    """
+    zsh = shell.endswith("zsh")
+    (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"{line}\n")
+    argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
+    argv = [*argv, "-i"] if zsh else argv
+    done = subprocess.run(
+        argv, check=False, env=env, input="exit\n", capture_output=True, text=True, timeout=30, cwd=tmp_path
+    )
+    shown = done.stdout + done.stderr
+    assert "\x1b]0;~\x07" in shown
+    assert "\x1b[1m~" not in shown
 
 
 @pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
@@ -146,8 +220,9 @@ async def test_run_line_follows_the_command_to_its_exit_code(chat: str) -> None:
 async def test_run_line_waits_out_a_busy_shell_and_stop_ends_it(chat: str) -> None:
     """A second line while a command runs is ``busy``; Ctrl+C stops the command with 130."""
     terminal = app_terminal.ensure(chat, "agent")
-    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
+    assert await app_terminal.run_line(terminal, _READY_SLEEP) == "typed"
     assert await app_terminal.run_line(terminal, "echo late") == "busy"
+    await _command_runs(terminal)
     assert await app_terminal.stop(terminal) == "idle"
     assert terminal.last_exit == 130
 
@@ -159,7 +234,8 @@ async def test_stop_works_when_the_server_ignores_ctrl_c(chat: str) -> None:
         terminal = app_terminal.ensure(chat, "agent")
     finally:
         signal.signal(signal.SIGINT, before)
-    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
+    assert await app_terminal.run_line(terminal, _READY_SLEEP) == "typed"
+    await _command_runs(terminal)
     assert await app_terminal.stop(terminal) == "idle"
     assert terminal.last_exit == 130
 
@@ -229,6 +305,28 @@ def test_agent_run_opens_the_tab_and_reports_the_end(client: TestClient) -> None
     assert "handed-off" in reply["terminal"]["screen"]
 
 
+def test_the_terminal_opens_on_the_pick_or_gives_the_reason(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unusable account is a 409 with its reason, and a run on it starts no shell."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    gone = {"accounts": {"codex-cli": "0" * 32}}
+    reply = client.post("/local/terminal/chat-route", json=gone)
+    assert (reply.status_code, reply.json()) == (409, {"detail": "removed"})
+    ran = client.post("/local/terminal/chat-route/run", json={"command": "true", **gone})
+    assert ran.json()["outcome"] == "shell_not_started"
+    assert app_terminal.get("chat-route") is None
+    work = cli_accounts.add("codex-cli", "Work").id
+    line = {"command": 'test "$(basename "$CODEX_HOME")" = "$W"'.replace("$W", work), "accounts": {"codex-cli": work}}
+    client.post("/local/terminal/chat-route/run", json=line)
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    deadline = time.monotonic() + 10
+    while terminal.last_exit is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert terminal.last_exit == 0
+
+
 def test_agent_run_refuses_a_broken_line(client: TestClient) -> None:
     """A line that does not parse is refused before any key is typed."""
     reply = client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "echo 'x"}).json()
@@ -249,7 +347,12 @@ def test_agent_stop_leaves_the_users_shell_alone(client: TestClient) -> None:
 
 def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
     """A command the agent started stops with Ctrl+C."""
-    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    client.post(
+        "/agent/terminal/run", json={"conversation_id": "chat-route", "command": _READY_SLEEP, "wait_seconds": 0}
+    )
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    asyncio.run(_command_runs(terminal))
     reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
     assert reply["terminal"]["phase"] == "idle"
     assert reply["terminal"]["last_exit"] == 130
@@ -263,6 +366,25 @@ def test_agent_close_keeps_the_ended_shell_for_the_tab(client: TestClient) -> No
     output = client.get("/local/terminal/chat-route/output")
     assert output.status_code == 200
     assert output.json()["status"] != "running"
+
+
+def test_the_agent_keeps_control_after_the_tab_starts_its_closed_shell_again(client: TestClient) -> None:
+    """The open tab starts a new shell at once, and the user typed nothing, so the agent may still stop it."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    client.post("/agent/terminal/stop", json={"conversation_id": "chat-route", "close": True})
+    assert client.post("/local/terminal/chat-route").json()["status"] == "running"
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
+    assert reply["status"] == "queued"
+    assert reply["terminal"]["phase"] == "idle"
+
+
+def test_a_shell_that_the_user_typed_in_starts_again_as_the_users(client: TestClient) -> None:
+    """After the user typed in the agent's shell, its replacement is the user's."""
+    first = app_terminal.ensure("chat-route", "agent")
+    first.user_typed = True
+    app_terminal.end("chat-route")
+    assert app_terminal.ensure("chat-route").opened_by == "user"
 
 
 def test_each_tab_has_its_own_shell(client: TestClient) -> None:
@@ -427,3 +549,15 @@ def test_a_late_request_with_an_adopted_draft_key_starts_no_shell(client: TestCl
     assert late["outcome"] == "shell_not_started"
     assert app_terminal.get(draft) is None
     assert app_terminal.get(app_terminal.key(draft, 1)) is None
+
+
+def test_agent_write_reports_an_unreadable_account_list(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``terminal_write`` answers with its error code when the shell has no usable account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    cli_accounts.add("codex-cli", "Work")
+    (tmp_path / "state/cli-accounts/accounts.json").write_text("{damaged")
+    body = {"conversation_id": "chat-route", "data": "x", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body)
+    assert reply.json() == {"status": "error", "code": "shell_not_started"}

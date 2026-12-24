@@ -25,7 +25,8 @@ import logging
 import os
 import signal
 import threading
-from collections.abc import AsyncIterator, Iterable
+import time
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from functools import partial
@@ -51,6 +52,7 @@ except ImportError:  # Optional dep: tests/CI can run without the Scalar docs UI
     DocumentDownloadType = None  # type: ignore[assignment, misc]
     get_scalar_api_reference = None  # type: ignore[assignment]
 
+from ..async_tasks import closing_tasks
 from ..billing import (
     StripeBillingService,
     start_issuing_funding_sweeper,
@@ -65,10 +67,15 @@ from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
 from ..local import app_terminal, cli_update
+from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.background_calls import clear_crash_records
+from ..service_gateway.agents.chat_stop import lose_turns
+from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
+from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
@@ -79,6 +86,7 @@ from ..service_gateway.language_models import install_openrouter_served_model_pa
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
 from ..storage.tree_compactor import start_tree_compactor
+from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from .directory_client import build_directory_client
@@ -121,6 +129,7 @@ from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
@@ -135,8 +144,9 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
-from .routers.generalist_agent import create_generalist_agent_router
+from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
+from .routers.local_accounts import create_local_accounts_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
@@ -529,8 +539,11 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 """
 
 # The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
-# (``main.run_server``), so the judge scores and the worker get this long each, in local mode only.
+# (``main.run_server``), so each step that can wait gets this long in local mode.
 _LOCAL_STOP_STEP_SECONDS = 3.0
+# The cloud kills the process 120 s after the stop signal (infra/terraform/modules/environment/services.tf,
+# stop_timeout). Every wait at the lifespan's end shares this one deadline, which counts from the signal.
+_STOP_SECONDS = 105.0
 
 _OPENAPI_TAGS = [
     {
@@ -550,48 +563,64 @@ _OPENAPI_TAGS = [
 
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
+    loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[..., None],
     original_handler: Any,
     signum: int,
-    frame: FrameType | None,
+    _frame: FrameType | None,
 ) -> None:
-    """Stop the background worker on SIGTERM, then chain to the original handler.
+    """Stop the background worker on SIGTERM, let the scheduled chats finish, then chain to the original handler.
+
+    Uvicorn's handler closes the server at once, and with it the tools of every running
+    turn. So it waits until the scheduled chats ended or their time is over. Without a
+    running scheduled chat it follows immediately. The time counts from here, also while
+    the worker's stop blocks the event loop.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
 
     Args:
         worker: The background worker to stop, or ``None`` when not yet started.
+        loop: The app's event loop.
+        close_schedules: Starts the end of the scheduled chats and calls ``then`` after their time; runs on the loop.
         original_handler: The previously installed SIGTERM handler.
         signum: The signal number forwarded by the runtime.
-        frame: The current stack frame at signal delivery, or ``None``.
+        _frame: Unused; the original handler runs later, outside this frame.
     """
+    lose_turns()
     logger.info("SIGTERM received, stopping worker gracefully")
+    chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
+    then = partial(original_handler, signum, None) if chained else None
+    loop.call_soon_threadsafe(partial(close_schedules, then=then, since=time.monotonic()))
     if worker:
         worker.stop()
-    if callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN):
-        original_handler(signum, frame)
 
 
 def _local_stop_handler(
     loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[[], None],
     original_handler: Any,
     signum: int,
     frame: FrameType | None,
 ) -> None:
-    """Close the Mac app's shells on a stop signal, then chain to uvicorn's handler.
+    """Close the Mac app's shells and commands on a stop signal, then chain to uvicorn's handler.
 
     Uvicorn waits for open requests before the lifespan ends, and a request can wait on a
     shell for longer than the Mac app waits for the backend. The worker stops in the
     lifespan: a join here would hold that wait back.
 
     Args:
-        loop: The app's event loop. It starts the thread, because a signal handler can
+        loop: The app's event loop. It starts the threads, because a signal handler can
             interrupt code that holds a lock which a thread start needs.
+        close_schedules: Starts the end of the scheduled chats; runs on the loop.
         original_handler: The previously installed handler of the signal.
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
-    loop.call_soon_threadsafe(lambda: threading.Thread(target=app_terminal.close_all, daemon=True).start())
+    lose_turns()
+    for end in (app_terminal.close_all, quit_commands):
+        loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
+    loop.call_soon_threadsafe(close_schedules)
     if callable(original_handler):
         original_handler(signum, frame)
 
@@ -809,6 +838,7 @@ def create_app(
     embedding_sweeper = None
     notification_hold_sweeper = None
     continuous_sweeper = None
+    schedule_runner = ChatScheduleRunner(job_store)
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -836,6 +866,7 @@ def create_app(
             tree_compactor, \
             worker
         app_terminal.reopen()
+        allow_commands()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -845,6 +876,8 @@ def create_app(
         if settings.local_mode:
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
+            await asyncio.to_thread(sweep_crashed)
+            await asyncio.to_thread(clear_crash_records, getattr(job_store, "engine", None))
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -884,6 +917,7 @@ def create_app(
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
+        schedule_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -938,11 +972,13 @@ def create_app(
         can_register_signal = threading.current_thread() is threading.main_thread()
         stop_signals = (signal.SIGTERM, signal.SIGINT) if settings.local_mode else (signal.SIGTERM,)
         original_handlers = {sig: signal.getsignal(sig) for sig in stop_signals} if can_register_signal else {}
+        loop = asyncio.get_running_loop()
         for sig, original_handler in original_handlers.items():
             stop_handler = (
-                partial(_local_stop_handler, asyncio.get_running_loop(), original_handler)
+                # The Mac app kills the backend after 15 s, so its runs get no time to finish.
+                partial(_local_stop_handler, loop, partial(schedule_runner.close, 0.0), original_handler)
                 if settings.local_mode
-                else partial(_graceful_shutdown_handler, worker, original_handler)
+                else partial(_graceful_shutdown_handler, worker, loop, schedule_runner.close, original_handler)
             )
             signal.signal(sig, stop_handler)
 
@@ -962,44 +998,49 @@ def create_app(
             for sig, original_handler in original_handlers.items():
                 if original_handler is not None:
                     signal.signal(sig, original_handler)
-            # First, because the Mac app kills a backend that takes too long to stop.
-            await asyncio.to_thread(app_terminal.close_all)
-            await asyncio.to_thread(cli_update.stop_updates)
-            # A background judge score needs the app's database to store its outcome, so it ends first.
+            stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.to_thread(drain_judge_scores),
-                    timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
-                )
+                async with asyncio.timeout_at(stop_at):
+                    # First, because the Mac app kills a backend that takes too long to stop.
+                    await asyncio.to_thread(app_terminal.close_all)
+                    await asyncio.to_thread(quit_commands)
+                    kept_clis.quit_all()
+                    await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
+                    await asyncio.to_thread(cli_update.stop_updates)
+                    # A background judge score needs the app's database to store its outcome, so it ends first.
+                    await asyncio.wait_for(
+                        # The scores also ran while the scheduled chats finished, and the platform counts that time.
+                        asyncio.to_thread(drain_judge_scores, schedule_runner.seconds_closed),
+                        timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
+                    )
             if worker:
                 if settings.local_mode:
                     worker.stop(timeout=_LOCAL_STOP_STEP_SECONDS)
                 else:
-                    worker.stop()
+                    worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
-            if queue_metrics_refresher:
-                queue_metrics_refresher.stop()
-            if orphan_sweeper:
-                orphan_sweeper.stop()
-            if stale_conversation_sweeper:
-                stale_conversation_sweeper.stop()
-            if staged_dataset_sweeper:
-                staged_dataset_sweeper.stop()
-            if openrouter_float_sweeper:
-                openrouter_float_sweeper.stop()
-            if issuing_funding_sweeper:
-                issuing_funding_sweeper.stop()
-            if embedding_sweeper:
-                embedding_sweeper.stop()
-            if notification_hold_sweeper:
-                notification_hold_sweeper.stop()
-            if continuous_sweeper:
-                continuous_sweeper.stop()
-            if tree_compactor:
-                tree_compactor.stop()
-            if loop_lag_monitor:
-                loop_lag_monitor.stop()
-            await close_transcription_http_client()
+            # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
+            runner_stop = loop.create_task(schedule_runner.stop())
+            await asyncio.wait({runner_stop, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            for sweeper in (
+                queue_metrics_refresher,
+                orphan_sweeper,
+                stale_conversation_sweeper,
+                staged_dataset_sweeper,
+                openrouter_float_sweeper,
+                issuing_funding_sweeper,
+                embedding_sweeper,
+                notification_hold_sweeper,
+                continuous_sweeper,
+                tree_compactor,
+                loop_lag_monitor,
+            ):
+                # Each stop can wait 2 s for a daemon thread, which the exit ends anyway.
+                if sweeper and loop.time() < stop_at:
+                    sweeper.stop()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(stop_at):
+                    await close_transcription_http_client()
 
     app = FastAPI(
         title=APP_NAME,
@@ -1453,7 +1494,10 @@ def create_app(
     app.include_router(create_transcription_router(job_store=job_store), tags=["Transcription"])
     app.include_router(create_docs_agent_router(), tags=["Docs"])
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
-    app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(
+        create_generalist_agent_router(job_store=job_store, schedule_runner=schedule_runner), tags=["Optimizations"]
+    )
+    app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
@@ -1477,6 +1521,7 @@ def create_app(
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
     app.include_router(create_local_terminal_router(job_store=job_store))
+    app.include_router(create_local_accounts_router(job_store=job_store))
     app.include_router(create_local_workspace_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])

@@ -67,7 +67,6 @@ function VersionRow({
   const version = versions[index];
   if (!version) return null;
   const delta = deltaFromPrevious(versions, index);
-  const isLatest = versions.length > 1 && index === versions.length - 1;
   return (
     <DropdownMenuItem
       onSelect={onSelect}
@@ -78,7 +77,7 @@ function VersionRow({
         className={cn("size-3.5 shrink-0 text-primary", !selected && "invisible")}
         aria-hidden="true"
       />
-      <span className={cn("w-8 shrink-0 font-mono", selected && "font-semibold")}>
+      <span className={cn("min-w-8 shrink-0", selected && "font-semibold")}>
         {formatMsg("optimization.blackbox.versions.label", { n: version.number })}
       </span>
       {version.score !== undefined && (
@@ -91,7 +90,6 @@ function VersionRow({
       )}
       <span className="ms-auto flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
         {version.isBest && <BestMark />}
-        {isLatest && <span>{msg("optimization.blackbox.versions.latest")}</span>}
         {version.isSeed && <span>{msg("optimization.blackbox.versions.starting_point")}</span>}
       </span>
     </DropdownMenuItem>
@@ -145,7 +143,7 @@ export function VersionRail({
         >
           <CaretLeft aria-hidden="true" />
         </Button>
-        <DropdownMenu>
+        <DropdownMenu dir="ltr">
           <DropdownMenuTrigger asChild>
             <Button
               id={triggerId}
@@ -176,22 +174,20 @@ export function VersionRail({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"
-            className={cn("overflow-hidden p-0", scored ? "w-72" : "w-auto min-w-28")}
+            className={cn(
+              "max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))]",
+              scored ? "w-72" : "min-w-36",
+            )}
           >
-            <div
-              className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto py-1"
-              dir="ltr"
-            >
-              {newestFirst.map((i) => (
-                <VersionRow
-                  key={versions[i]?.number ?? i}
-                  versions={versions}
-                  index={i}
-                  selected={i === index}
-                  onSelect={() => onSelect(i)}
-                />
-              ))}
-            </div>
+            {newestFirst.map((i) => (
+              <VersionRow
+                key={versions[i]?.number ?? i}
+                versions={versions}
+                index={i}
+                selected={i === index}
+                onSelect={() => onSelect(i)}
+              />
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
         <Button

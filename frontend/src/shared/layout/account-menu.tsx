@@ -2,8 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { endSession } from "@/shared/lib/end-session";
 import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -18,7 +19,7 @@ import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import {
   type LinkedAccount,
   unlinkHostedAccount,
@@ -132,7 +133,7 @@ export function AccountMenu({
   const isRtl = dir === "rtl";
   // The collapsed-rail tooltip reads toward the content area: right in LTR, left in RTL.
   const tooltipSide = isRtl ? "left" : "right";
-  const { setOpen: setSettingsOpen } = useSettingsModal();
+  const { setOpen: setSettingsOpen } = useSettingsActions();
   const [open, setOpen] = React.useState(false);
   // Read the link again on each open: the sign-in finishes in the browser.
   const [reads, setReads] = React.useState(0);
@@ -272,11 +273,7 @@ export function AccountMenu({
               type="button"
               onClick={() => {
                 close();
-                if (!local) {
-                  void signOut({ callbackUrl: "/login" });
-                  return;
-                }
-                unlinkHostedAccount().catch(() =>
+                (local ? unlinkHostedAccount() : endSession("/login")).catch(() =>
                   toast.error(msg("local_identity.sign_out_failed")),
                 );
               }}

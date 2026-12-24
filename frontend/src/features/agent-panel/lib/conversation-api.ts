@@ -10,6 +10,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
+import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -18,10 +19,13 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { hideKickoffs } from "./screen-agent";
+import { noteTools } from "./known-tools";
 import { parseStoredMedia } from "./stored-media";
+import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -39,14 +43,16 @@ export interface ConversationSummary {
   createdAt: string;
   updatedAt: string;
   preview: string | null;
-  /** "hosted" for a chat on the linked web account; its id is a hosted key. */
-  source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
+  /** How many commands and CLI tasks still run after their tool call; absent when none do. */
+  backgroundRunning?: number;
+  /** The chat has a loop or a schedule: it runs by itself, or its last run needs the user. */
+  schedule?: "active" | "needs_user";
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -66,6 +72,8 @@ interface RawSummary {
   workspace?: unknown;
   activity?: unknown;
   last_seen_at?: string | null;
+  background_running?: number;
+  schedule?: unknown;
 }
 
 interface RawMessage {
@@ -85,19 +93,28 @@ interface RawMessage {
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
+  model_tags?: unknown;
+  scheduled?: { title?: unknown } | null;
+  model_parts?: unknown;
   id?: number | null;
   created_at: string;
 }
 
 interface RawDetail extends RawSummary {
   messages: RawMessage[];
+  tool_names?: string[];
+}
+
+/** Read a chat's messages, and note the tools that its text names. */
+function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
+  noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
+  return raw.messages.map(toMessage);
 }
 
 /** Map a server conversation row to the app's shape; exported for its unit test. */
 export function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
   return {
     id: sourceKey(source, raw.id),
-    ...(source === "hosted" ? { source } : {}),
     title: raw.title,
     pinned: Boolean(raw.pinned),
     archivedAt: raw.archived_at,
@@ -109,6 +126,10 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       ? { activity: raw.activity }
       : {}),
     ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
+    ...(raw.background_running ? { backgroundRunning: raw.background_running } : {}),
+    ...(raw.schedule === "active" || raw.schedule === "needs_user"
+      ? { schedule: raw.schedule }
+      : {}),
   };
 }
 
@@ -119,7 +140,13 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
-  const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
+  const modelTags =
+    role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
+  const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
+  const notices = storedNotices(raw.notices, {
+    compaction: msg("agent.cli.compacted"),
+    wakes_paused: msg("agent.subagent.wakes_paused"),
+  });
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(
@@ -144,6 +171,11 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
+    ...(modelTags.length ? { modelTags } : {}),
+    ...(modelParts ? { modelParts } : {}),
+    ...(role === "user" && typeof raw.scheduled?.title === "string"
+      ? { scheduled: { title: raw.scheduled.title } }
+      : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };
@@ -264,7 +296,7 @@ export async function loadConversation(
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     return {
-      detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
+      detail: { ...toSummary(raw, source), messages: readMessages(raw, source) },
       missing: false,
     };
   } catch {
@@ -348,7 +380,10 @@ export async function deleteConversation(conversationId: string): Promise<boolea
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
-    if (res.ok) endComputerChat(conversationId);
+    if (res.ok) {
+      endComputerChat(conversationId);
+      forgetChatDraft(conversationId);
+    }
     return res.ok;
   } catch {
     return false;
@@ -413,7 +448,7 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       owner: raw.owner,
       conversation: {
         ...toSummary(raw.conversation),
-        messages: hideKickoffs(raw.conversation.messages.map(toMessage)),
+        messages: hideKickoffs(readMessages(raw.conversation)),
       },
     };
   } catch {

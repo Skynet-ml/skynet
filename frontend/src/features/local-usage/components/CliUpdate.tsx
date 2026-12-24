@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -17,6 +17,9 @@ import {
   type CliUpdateProgress,
 } from "../lib/cli-update";
 import { clearUpdateResult, readUpdates, runUpdate, subscribeUpdates } from "../lib/update-store";
+
+// The check mark stays, then fades out in the last 300 ms.
+const DONE_MS = 2_000;
 
 /** A ring that fills as the download arrives; with no known size it spins as a short arc. */
 function ProgressRing({ fraction }: { fraction: number | null }) {
@@ -53,23 +56,30 @@ function ProgressRing({ fraction }: { fraction: number | null }) {
   );
 }
 
-/** The update button of one CLI. While the update runs, it shows the progress. */
+/** Skynet can update this CLI now, so its button shows. */
+const canUpdate = (update: CliUpdate | undefined) => update?.status === "available" && update.automatic;
+
+/** The update button of one CLI. It shows the progress of the update, then a check mark that fades out. */
 export function CliUpdateButton({
   name,
   update,
   progress,
   onUpdate,
+  buttonRef,
 }: {
   name: string;
   update: CliUpdate | undefined;
   progress: CliUpdateProgress | undefined;
   onUpdate: () => void;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const running = progress?.status === "running";
-  if (!running && !(update?.status === "available" && update.automatic)) return null;
+  const done = progress?.status === "updated";
+  if (!running && !done && !canUpdate(update)) return null;
   const locale = getActiveIntlLocale();
   const fraction = progress ? updateFraction(progress) : null;
   let label = msg("localUsage.update", { cli: name, version: update?.latest ?? "" });
+  if (done) label = msg("localUsage.updated", { cli: name, version: progress.version ?? "" });
   if (running) {
     label =
       fraction === null || progress.bytes === null || progress.total === null
@@ -86,17 +96,27 @@ export function CliUpdateButton({
       <TooltipTrigger asChild>
         {/* Not `disabled` while it runs: a disabled button gets no hover, so the progress would not show. */}
         <Button
+          ref={buttonRef}
           size="icon-sm"
-          variant="outline"
+          variant="plain"
           aria-label={label}
-          aria-disabled={running || undefined}
-          className={cn(running && "cursor-default")}
-          onClick={running ? undefined : onUpdate}
+          aria-disabled={running || done || undefined}
+          className={cn(
+            (running || done) && "cursor-default",
+            done &&
+              "animate-out fade-out fill-mode-forwards duration-300 [--tw-animation-delay:1700ms] motion-reduce:animate-none",
+          )}
+          onClick={running || done ? undefined : onUpdate}
         >
           {running ? (
             <ProgressRing fraction={fraction} />
+          ) : done ? (
+            <Check
+              className="size-4 text-[var(--success)] animate-in fade-in zoom-in-75 duration-150 motion-reduce:animate-none"
+              aria-hidden="true"
+            />
           ) : (
-            <DownloadSimple className="size-4" aria-hidden="true" />
+            <DownloadSimple className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
           )}
         </Button>
       </TooltipTrigger>
@@ -107,7 +127,7 @@ export function CliUpdateButton({
   );
 }
 
-/** What the button cannot say: how the update ended, a failed check, or the command to run by hand. */
+/** What the button cannot say: a failed update or check, or the command to run by hand. A success is only for screen readers. */
 export function CliUpdateNote({
   name,
   update,
@@ -125,7 +145,6 @@ export function CliUpdateNote({
     case "running":
       break;
     case "updated":
-      icon = <Check className="mt-0.5 size-3.5 shrink-0 text-[var(--success)]" aria-hidden="true" />;
       text = msg("localUsage.updated", { cli: name, version: progress.version ?? "" });
       break;
     case "busy":
@@ -155,7 +174,15 @@ export function CliUpdateNote({
       }
   }
   return (
-    <div role="status" className="flex items-start gap-1.5 text-xs text-muted-foreground empty:hidden">
+    // The empty region stays in the page: a screen reader reads only a change in a region it knows.
+    <div
+      role="status"
+      className={
+        text && progress?.status !== "updated"
+          ? "flex items-start gap-1.5 text-xs text-muted-foreground"
+          : "sr-only"
+      }
+    >
       {icon}
       {text && (
         <div className="flex min-w-0 flex-col items-start gap-1">
@@ -171,14 +198,37 @@ export function CliUpdateNote({
   );
 }
 
-/** The update button and note of one Usage tab. Both are empty for a CLI that is not on this Mac. */
-export function useCliUpdate(tab: string, name: string): { button: ReactNode; note: ReactNode } {
+/**
+ * The update button and note of one Usage tab. Both are empty for a CLI that is not on this Mac.
+ * `row` holds the CLI switcher, which takes the focus of a button that goes away.
+ */
+export function useCliUpdate(
+  tab: string,
+  name: string,
+  row: RefObject<HTMLElement | null>,
+): { button: ReactNode; note: ReactNode } {
   const id = updateId(tab);
   const state = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
-  // A result shows until the user leaves the tab. A result that comes after that waits for the next visit.
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // A success goes after DONE_MS; another result shows until the user leaves the tab.
+  // A result that comes after the user left waits for the next visit.
   useEffect(() => () => clearUpdateResult(id), [id]);
   const update = state.updates.find((item) => item.id === id);
   const progress = state.progress[id];
+  const done = progress?.status === "updated";
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(() => {
+      // The focus of a removed button falls back to the top of the page. The button stays when an
+      // even newer version is available.
+      const stays = canUpdate(readUpdates().updates.find((item) => item.id === id));
+      if (!stays && buttonRef.current && document.activeElement === buttonRef.current) {
+        row.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+      }
+      clearUpdateResult(id);
+    }, DONE_MS);
+    return () => clearTimeout(timer);
+  }, [id, done, row]);
   if (!update && !progress) return { button: null, note: null };
   return {
     button: (
@@ -187,6 +237,7 @@ export function useCliUpdate(tab: string, name: string): { button: ReactNode; no
         update={update}
         progress={progress}
         onUpdate={() => void runUpdate(id)}
+        buttonRef={buttonRef}
       />
     ),
     note: <CliUpdateNote name={name} update={update} progress={progress} />,

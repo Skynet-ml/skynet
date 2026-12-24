@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -13,8 +14,9 @@ from fastapi.testclient import TestClient
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
-from core.local.chat_providers import acp_registry, provider_choices, registry
-from core.local.chat_providers.base import ProviderModel
+from core.local import cli_accounts
+from core.local.chat_providers import acp_registry, codex, provider_choices, registry
+from core.local.chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
 
 
@@ -212,6 +214,10 @@ def test_installed_any_version(tmp_path: Path) -> None:
     command.parent.mkdir()
     command.touch()
     assert catalog.installed_any_version(agent)
+    odd = catalog.tools_dir / "goose" / "1.1.0%2Bbuild" / "darwin-aarch64" / "goose"
+    odd.parent.mkdir(parents=True)
+    odd.touch()
+    assert catalog.installed_versions(agent) == {"1.0.0", "1.1.0+build"}
     binary = catalog.tools_dir / "devin" / "1.0.0" / "darwin-aarch64" / "devin"
     binary.parent.mkdir(parents=True)
     binary.touch()
@@ -235,6 +241,34 @@ def test_matches_every_word() -> None:
     assert not provider_choices.matches(agent, "goose cursor")
 
 
+@pytest.mark.usefixtures("state")
+async def test_the_codex_models_are_the_chats_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan decides the Codex models, so the menu asks with the chat's account.
+
+    Args:
+        monkeypatch: Replaces the Codex provider's lists.
+    """
+    monkeypatch.setitem(registry.PROVIDERS, "codex-cli", codex.PROVIDER)
+
+    async def listed(account: str | None = None) -> list[ProviderModel]:
+        """List one model named after the account.
+
+        Args:
+            account: The account asked for.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel(id=account or "default", label="Model")]
+
+    monkeypatch.setattr(codex.PROVIDER, "available", lambda: True)
+    monkeypatch.setattr(codex.PROVIDER, "list_models", listed)
+    monkeypatch.setattr(codex.PROVIDER, "list_account_models", listed)
+    values = [row["value"] for row in await registry.host_cli_models("work")]
+    assert "codex-cli/work" in values
+    assert "codex-cli/default" in [row["value"] for row in await registry.host_cli_models()]
+
+
 async def test_models_show_only_installed_and_added(state: Path) -> None:
     """The composer lists installed CLIs and added or installed agents, with the user's label.
 
@@ -248,6 +282,114 @@ async def test_models_show_only_installed_and_added(state: Path) -> None:
     rows = await registry.host_cli_models()
     assert {row["provider"]: row["provider_label"] for row in rows} == {"acp:goose": "My Goose", "acp:devin": "Devin"}
     assert provider_choices.load(state)["acp:goose"].label == "My Goose"
+
+
+async def test_the_listing_names_the_signed_out_clis(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed-out CLI keeps its rows for the model menu and is named beside them, with the user's label.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Signs the fake CLI out.
+    """
+    assert (await registry.host_cli_listing())[1] == []
+    signed_out = AsyncMock(return_value=SignedOutModels([ProviderModel("m", "Model")]))
+    monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", signed_out)
+    await registry.save_provider("claude-code", enabled=True, label="Work Claude")
+    rows, out = await registry.host_cli_listing()
+    assert rows == await registry.host_cli_models()
+    assert "claude-code/m" in {row["value"] for row in rows}
+    assert out == [{"provider": "claude-code", "provider_label": "Work Claude"}]
+    await registry.save_provider("claude-code", enabled=False, label=None)
+    assert (await registry.host_cli_listing())[1] == []
+
+
+async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One signed-out Claude account does not take the Claude models from a chat on another account.
+
+    Args:
+        state: The choices file.
+        tmp_path: Holds the accounts.
+        monkeypatch: Signs only the added account in.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "accounts"))
+    work = cli_accounts.add("claude-code", "Work").id
+    signed_in = cli_accounts.folder_env("claude-code", work)
+
+    async def list_account_models(folder: dict[str, str]) -> list[ProviderModel]:
+        """List one model.
+
+        Args:
+            folder: The account's folder variable.
+
+        Returns:
+            The model, marked as signed out for each other account.
+        """
+        models = [ProviderModel("m", "Model")]
+        return models if folder == signed_in else SignedOutModels(models)
+
+    provider = registry.PROVIDERS["claude-code"]
+    monkeypatch.setattr(provider, "list_models", lambda: list_account_models({}))
+    monkeypatch.setattr(provider, "list_account_models", list_account_models, raising=False)
+
+    async def signed_out(account: str | None) -> list[str]:
+        """Return the signed-out CLIs for a chat.
+
+        Args:
+            account: The chat's Claude account.
+
+        Returns:
+            The provider ids.
+        """
+        return [row["provider"] for row in (await registry.host_cli_listing(None, account))[1]]
+
+    assert await signed_out(work) == []
+    assert await signed_out(cli_accounts.FIRST) == ["claude-code"]
+    assert await signed_out(None) == ["claude-code"]
+    # A chat with no account of its own uses the default, and keeps its own account when the user pauses it.
+    cli_accounts.update("claude-code", work, default=True)
+    assert await signed_out(None) == []
+    cli_accounts.update("claude-code", cli_accounts.FIRST, default=True)
+    cli_accounts.update("claude-code", work, paused=True)
+    assert await signed_out(work) == []
+
+
+async def test_the_listing_offers_only_efforts_that_a_request_accepts(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI's own extra levels are not offered: the request schema refuses them or reads them as ``max``.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Gives the fake CLI its levels.
+    """
+    levels = ("low", "medium", "max", "ultra", "persistent")
+    listed = AsyncMock(return_value=[ProviderModel("m", "Model", efforts=levels)])
+    monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", listed)
+    rows = {row["value"]: row["reasoning_efforts"] for row in await registry.host_cli_models()}
+    assert rows["claude-code/m"] == ["low", "medium", "max"]
+
+
+async def test_the_listing_offers_only_what_each_model_takes(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row names the model's own modes, and Fast only for a model that takes it.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Gives the fake CLI its features and models.
+    """
+    provider = registry.PROVIDERS["claude-code"]
+    listed = [
+        ProviderModel("quick", "Quick"),
+        ProviderModel("slow", "Slow", fast=False, modes=(ChatMode.SUPERVISED, ChatMode.FULL_ACCESS)),
+    ]
+    monkeypatch.setattr(provider, "capabilities", frozenset({"fast_mode", "steer"}))
+    monkeypatch.setattr(provider, "list_models", AsyncMock(return_value=listed))
+    rows = {row["value"]: row for row in await registry.host_cli_models()}
+    assert rows["claude-code/quick"]["capabilities"] == ["fast_mode", "steer"]
+    assert rows["claude-code/quick"]["modes"] == [mode.value for mode in ChatMode]
+    assert rows["claude-code/slow"]["capabilities"] == ["steer"]
+    assert rows["claude-code/slow"]["modes"] == ["supervised", "full_access"]
 
 
 async def test_provider_list_and_registry_search(state: Path) -> None:

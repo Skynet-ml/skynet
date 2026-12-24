@@ -10,14 +10,13 @@ import type { ITheme, Terminal as XTerm } from "@xterm/xterm";
 import * as React from "react";
 import {
   type CodePalette,
-  DEFAULT_CODE_SIZE,
   codePalette,
   safeFontFamily,
   useCodeAppearance,
 } from "@/shared/lib/code-appearance";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { cn } from "@/shared/lib/utils";
-import { type CommandTracker, trackCommands } from "./xterm-commands";
+import { type CommandTracker, fadeIn, trackCommands } from "./xterm-commands";
 
 /** One read of the shell: the output after an offset, and the offset to ask for next. */
 export interface ShellChunk {
@@ -42,6 +41,8 @@ export interface XtermControl {
 }
 
 const IDLE_MS = 1000;
+/** The text size until the user sets one in Settings > Code: near the chat's own text. */
+const TERMINAL_SIZE = 14;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Turn any CSS color (oklch, var-resolved, named) into the rgb() form xterm.js reads. */
@@ -86,8 +87,19 @@ function useDarkMode(): boolean {
   );
 }
 
-/** A code palette on the app's own grey, with the app's red as its accent. */
-type TerminalPalette = CodePalette & { accent: string };
+/** The terminal's colors: its ground, its text and the hues that programs ask for. */
+type TerminalPalette = {
+  bg: string;
+  text: string;
+  muted: string;
+  accent: string;
+  red: string;
+  green: string;
+  yellow: string;
+  blue: string;
+  magenta: string;
+  cyan: string;
+};
 
 /**
  * Read one of the app's color tokens. The canvas in `toRgb` cannot resolve `var()`.
@@ -105,11 +117,55 @@ function appVar(name: string, fallback: string): string {
 }
 
 /**
+ * The terminal's colors. The Skynet theme uses the app's own greys and red: blue, cyan
+ * and magenta only decorate, so they are greys; green and yellow keep their meaning.
+ * Another Settings > Code theme gives its own token colors.
+ *
+ * Args:
+ *   code: The Settings > Code theme's palette.
+ *   own: Whether that theme is Skynet's.
+ *
+ * Returns:
+ *   The palette, on the same ground as the pane around it.
+ */
+function terminalPalette(code: CodePalette, own: boolean): TerminalPalette {
+  const bg = appVar("--background", code.bg);
+  const accent = appVar("--primary", code.fn);
+  if (!own)
+    return {
+      bg,
+      accent,
+      text: code.text,
+      muted: code.comment,
+      red: code.keyword,
+      green: code.string,
+      yellow: code.type,
+      blue: code.fn,
+      magenta: code.number,
+      cyan: `color-mix(in oklab, ${code.fn}, ${code.string})`,
+    };
+  const text = appVar("--foreground", code.text);
+  const muted = appVar("--muted-foreground", code.comment);
+  return {
+    bg,
+    accent,
+    text,
+    muted,
+    red: accent,
+    green: appVar("--success", code.string),
+    yellow: `color-mix(in oklab, ${appVar("--warning", code.type)}, ${muted} 50%)`,
+    blue: muted,
+    magenta: `color-mix(in oklab, ${text}, ${accent} 45%)`,
+    cyan: text,
+  };
+}
+
+/**
  * The look every terminal in the app shares: Settings > Code decides its theme,
  * font and size, as for code blocks.
  *
  * Returns:
- *   The code palette, the font family and the font size in pixels.
+ *   The palette, the font family and the font size in pixels.
  */
 function useTerminalLook(): {
   palette: TerminalPalette;
@@ -121,12 +177,12 @@ function useTerminalLook(): {
   const theme = dark ? appearance.dark : appearance.light;
   const palette = React.useMemo(() => {
     const code = codePalette(dark ? "dark" : "light", theme);
-    return { ...code, bg: appVar("--bg", code.bg), accent: appVar("--primary", code.fn) };
+    return terminalPalette(code, theme === "skynet");
   }, [dark, theme]);
   return {
     palette,
     codeFont: safeFontFamily(appearance.font),
-    fontSize: appearance.size > 0 ? appearance.size : DEFAULT_CODE_SIZE,
+    fontSize: appearance.size > 0 ? appearance.size : TERMINAL_SIZE,
   };
 }
 
@@ -155,39 +211,52 @@ export function TerminalFrame({ className, style, ...props }: React.ComponentPro
 }
 
 /**
- * The xterm.js colors: the app's grey ground, the app's red cursor and selection,
- * and ANSI colors from the Settings > Code theme's token colors.
+ * The xterm.js colors, with the app's scrollbar. The canvas-drawn terminal cannot read CSS variables.
  *
  * Args:
- *   c: The code theme's palette.
+ *   c: The terminal's palette.
  *
  * Returns:
  *   The xterm.js theme.
  */
 function terminalTheme(c: TerminalPalette): ITheme {
-  const mix = (a: string, b: string) => toRgb(`color-mix(in oklab, ${a}, ${b})`);
+  const [text, muted, red, green, yellow, blue, magenta, cyan] = [
+    c.text,
+    c.muted,
+    c.red,
+    c.green,
+    c.yellow,
+    c.blue,
+    c.magenta,
+    c.cyan,
+  ].map(toRgb);
+  const thumb = toRgb(appVar("--scrollbar-thumb", c.muted));
+  const thumbHover = toRgb(appVar("--scrollbar-thumb-hover", c.muted));
   return {
     background: toRgb(c.bg),
-    foreground: toRgb(c.text),
+    foreground: text,
     cursor: toRgb(c.accent),
     cursorAccent: toRgb(c.bg),
-    selectionBackground: mix(c.accent, "transparent 72%"),
-    black: toRgb(c.punct),
-    red: toRgb(c.keyword),
-    green: toRgb(c.string),
-    yellow: toRgb(c.type),
-    blue: toRgb(c.fn),
-    magenta: toRgb(c.number),
-    cyan: mix(c.fn, c.string),
-    white: toRgb(c.text),
-    brightBlack: toRgb(c.comment),
-    brightRed: toRgb(c.keyword),
-    brightGreen: toRgb(c.string),
-    brightYellow: toRgb(c.type),
-    brightBlue: toRgb(c.fn),
-    brightMagenta: toRgb(c.number),
-    brightCyan: mix(c.fn, c.string),
-    brightWhite: toRgb(c.text),
+    selectionBackground: toRgb(`color-mix(in oklab, ${c.accent}, transparent 72%)`),
+    scrollbarSliderBackground: thumb,
+    scrollbarSliderHoverBackground: thumbHover,
+    scrollbarSliderActiveBackground: thumbHover,
+    black: muted,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white: text,
+    brightBlack: muted,
+    brightRed: red,
+    brightGreen: green,
+    brightYellow: yellow,
+    brightBlue: blue,
+    brightMagenta: magenta,
+    brightCyan: cyan,
+    brightWhite: text,
   };
 }
 
@@ -275,7 +344,9 @@ export function XtermView({
         lineHeight: 1.5,
         cursorStyle: prefs.cursorStyle,
         cursorBlink: prefs.cursorBlink,
-        cursorInactiveStyle: "outline",
+        cursorWidth: 2,
+        cursorInactiveStyle: prefs.cursorStyle === "block" ? "outline" : prefs.cursorStyle,
+        fontWeightBold: 600,
         macOptionIsMeta: true,
         scrollback: prefs.scrollback,
         // Decorations draw the rail beside a failed command's output.
@@ -284,6 +355,7 @@ export function XtermView({
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(host);
+      if (term.element) fadeIn(term.element);
       termRef.current = term;
       trackerRef.current = trackCommands(term);
       let size = "";
@@ -373,6 +445,7 @@ export function XtermView({
     if (!term) return;
     term.options.disableStdin = !running;
     term.options.cursorStyle = cursorStyle;
+    term.options.cursorInactiveStyle = cursorStyle === "block" ? "outline" : cursorStyle;
     term.options.cursorBlink = running && cursorBlink;
     term.options.scrollback = scrollback;
   }, [running, cursorStyle, cursorBlink, scrollback]);
@@ -396,7 +469,11 @@ export function XtermView({
       ref={hostRef}
       aria-label={label}
       style={{ background: palette.bg }}
-      className={cn("overflow-hidden font-mono", className)}
+      // xterm.js paints its own viewport black; the host's ground must show instead.
+      className={cn(
+        "overflow-hidden font-mono [&_.xterm-viewport]:!bg-transparent",
+        className,
+      )}
     />
   );
 }

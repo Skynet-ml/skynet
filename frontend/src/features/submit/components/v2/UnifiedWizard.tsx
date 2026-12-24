@@ -17,7 +17,7 @@ import { toast } from "react-toastify";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { ChatSetupContext } from "@/features/artifacts";
 import { useAddFundsAction } from "@/features/billing";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -248,7 +248,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       ),
     [floorCents, budgetUncapped, maxCostCents, balance, w.costSettled, w.limitCleared],
   );
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const addFunds = useAddFundsAction();
   // The hook returns a new object each render; a ref keeps ``forward`` stable.
   const addFundsRef = useRef(addFunds);

@@ -11,6 +11,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { SetupSummary } from "../hooks/use-wizard-state";
+import type { GeneralistAgentHandlers } from "../lib/stream";
 
 // The billing feature index, which the launch summary uses, reaches a skeleton stylesheet that Node cannot load.
 registerHooks({
@@ -104,6 +105,62 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   await press(container, "2");
   assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
   await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval names its home chat and its permission mode", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    {
+      id: "c1",
+      tool: "resume_schedule",
+      arguments: { schedule_id: "s1" },
+      schedule: { title: "Build", chat_title: "Release", this_chat: false, trust_mode: "full_access" },
+    },
+    () => "",
+  );
+  const { container, root } = await mount(payload);
+  const shown = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+  assert.match(shown, /Build/);
+  assert.match(shown, /In the chat: Release/);
+  assert.match(shown, /Permission mode: Full access/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval shows how often it runs and its whole prompt", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  const shownFor = async (plan: Record<string, unknown>) => {
+    let payload: Record<string, unknown> = {};
+    dispatchGeneralistEvent(
+      { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+      "pending_approval",
+      {
+        id: "c1",
+        tool: "create_schedule",
+        arguments: {},
+        schedule: { title: "Build", chat_title: "", this_chat: true, trust_mode: "supervised", ...plan },
+      },
+      () => "",
+    );
+    const { container, root } = await mount(payload);
+    const text = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+    await React.act(async () => root.unmount());
+    return text;
+  };
+  const prompt = `Check the build. ${"Then report. ".repeat(30)}THE END`;
+  const loop = { kind: "interval", interval_seconds: 600, rule: null, timezone: "UTC", prompt };
+  const shown = await shownFor({ ...loop, next_at: "2026-12-24T10:00:00Z", target: "new_chat" });
+  assert.match(shown, /Every 10 minutes/);
+  assert.match(shown, /THE END/);
+  assert.doesNotMatch(shown, /Next run/);
+  const once = { ...loop, kind: "once", interval_seconds: null, target: "chat" };
+  const onceShown = await shownFor({ ...once, next_at: "2026-12-24T10:00:00Z" });
+  assert.match(onceShown, /Once on Dec 24, 2026 at 10:00/);
+  assert.doesNotMatch(onceShown, /Next run/, "its words hold the time already");
+  // A plan with a missing part shows no rule at all.
+  assert.doesNotMatch(await shownFor({ ...loop, interval_seconds: null }), /Every|Once/);
 });
 
 void test("a tool no chat rule may cover shows no 'for this chat' answer", async () => {
@@ -434,4 +491,54 @@ void test("Escape sends nothing when the CLI offers no decline", async () => {
   await press(container, "Escape");
   assert.deepEqual(calls, []);
   await React.act(async () => root.unmount());
+});
+
+void test("a yes with a note is the last answer, and only when the note reaches the agent", async () => {
+  const optionsOf = (root: Element) =>
+    [...root.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const plain = await mount({ chat_rule: true });
+  assert.ok(!optionsOf(plain.container).includes("comment"));
+  await React.act(async () => plain.root.unmount());
+
+  const { container, calls, root } = await mount({ chat_rule: true, comment: true });
+  assert.deepEqual(optionsOf(container), ["once", "conversation", "decline", "comment"]);
+  await press(container, "4");
+  const input = container.querySelector("input");
+  assert.ok(input, container.innerHTML);
+  assert.equal(input.getAttribute("aria-label"), "Note for the agent");
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await React.act(async () => {
+    setValue?.call(input, " Keep a copy ");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  const form = container.querySelector("form");
+  assert.ok(form);
+  await React.act(async () => {
+    form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(calls, [[true, { note: "Keep a copy" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a script that waits for approval shows its purpose and its whole code, with no click", async () => {
+  const code = 'await delete_job({ id: "j1" });\nreturn 1;';
+  for (const extra of [{}, { auto_review: { denied: true } }]) {
+    const { container, root } = await mount({
+      tool: "run_code",
+      arguments: { description: "Delete one job", code },
+      ...extra,
+    });
+    const text = container.textContent ?? "";
+    assert.match(text, /Run code/);
+    assert.doesNotMatch(text, /Ran code/);
+    assert.match(text, /Delete one job/);
+    const shown = container.querySelector('[data-testid="approval-detail"]');
+    assert.equal(shown?.textContent, code);
+    assert.equal(shown?.getAttribute("dir"), "ltr");
+    assert.equal(text.split("Delete one job").length, 2, "the purpose shows once");
+    await React.act(async () => root.unmount());
+  }
 });

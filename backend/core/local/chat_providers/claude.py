@@ -19,6 +19,7 @@ import codecs
 import contextlib
 import difflib
 import json
+import logging
 import os
 import re
 import secrets
@@ -28,12 +29,15 @@ import sys
 import tempfile
 import time
 import uuid
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
+from core.config import settings
+from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
     ApprovalDecision,
@@ -57,19 +61,46 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     SessionConfig,
     SessionTitled,
+    SignedOutModels,
     SubagentOutcome,
     TextDelta,
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import (
+    LOST_CHAT_REWOUND,
+    LOST_CLI_CLOSED,
+    LOST_SETTINGS_CHANGED,
+    LOST_SIGNED_OUT,
+    LOST_TIME_LIMIT,
+    LOST_TOO_MANY,
+    LOST_TURN_ENDED,
+    KeptCli,
+    open_calls,
+)
 from core.local.claude_code import claude_env, find_claude
-from core.local.cli_catalog import CLI_LABELS, CLI_MODELS
+from core.local.cli_catalog import (
+    CLAUDE_EFFORTS,
+    CLAUDE_INITIALIZE,
+    CLAUDE_LIST_ARGS,
+    CLI_LABELS,
+    CLI_MODELS,
+    ClaudeModel,
+    cli_fast,
+    parse_claude_catalog,
+    parse_claude_models,
+)
+from core.local.cli_login_folders import claude_login_token
+
+logger = logging.getLogger(__name__)
 
 PROVIDER_ID = "claude-code"
 
@@ -81,18 +112,50 @@ PERMISSION_MODES: dict[ChatMode, str] = {
     ChatMode.FULL_ACCESS: "bypassPermissions",
 }
 
+# Claude Code's code mode: the tool that runs a script, and how the ids of the script's own calls start.
+_SCRIPT_TOOL = "REPL"
+_NESTED_IDS = ("repl_", "toolu_cc_")
+_NO_RESULT = "Claude Code did not report a result for this call."
+
 # T3 CLAUDE_T3_MCP_TOOL_TIMEOUT_MS: an approval can wait far past Claude's 60 s default.
 _MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1000
 # A tool result line can be megabytes; asyncio's 64 KiB default would break the stream.
 _LINE_LIMIT = 64 * 1024 * 1024
 _STDERR_TAIL_LINES = 20
 _TERM_GRACE_SECONDS = 2.0
+_AUTH_STATUS_SECONDS = 5.0
+# Shorter than the registry's limit for the whole list, so a slow CLI still gives the catalog file's models.
+_MODEL_LIST_SECONDS = 14.0
+_MODEL_LIST_CACHE_SECONDS = 30 * 60.0
+# A read that got no answer is tried again soon.
+_MODEL_LIST_RETRY_SECONDS = 2 * 60.0
 # Reasons why Claude skipped a compaction. The turn goes on, so they are not errors.
 _SKIPPED_COMPACTIONS = frozenset({"aborted", "too_few_groups"})
 # T3 ClaudeAdapter.stopSubagent waits this long for the task's native outcome.
 _SUBAGENT_STOP_SECONDS = 2.0
 # T3 claudeTaskOutcome: a ``task_notification`` status as the subagent's outcome.
-_TASK_OUTCOMES: dict[str, SubagentOutcome] = {"completed": "completed", "stopped": "cancelled", "failed": "failed"}
+_TASK_OUTCOMES: dict[str, SubagentOutcome] = {
+    "completed": "completed",
+    "stopped": "cancelled",
+    "killed": "cancelled",
+    "failed": "failed",
+}
+# How the CLI's summary of a background shell command starts, and the exit code that it names.
+_SHELL_SUMMARY = "Background command "
+_SUMMARY_EXIT_CODE = re.compile(r"exit code (-?\d+)")
+# The newest text that an end keeps, as Skynet's own commands keep it.
+_END_OUTPUT_CHARS = 2_000
+# The most text that a background subagent's report keeps: the limit of Skynet's own tool results.
+_REPORT_CHARS = 40_000
+# The same reasons in the notice about a lost reply, for each reason that can end a CLI that owes one.
+_LOST_REPLY = {
+    LOST_CLI_CLOSED: "Claude Code closed.",
+    LOST_TIME_LIMIT: "Claude Code reached its time limit.",
+    LOST_TOO_MANY: "Too many chats kept Claude Code open.",
+    LOST_SIGNED_OUT: "The account was signed out.",
+    LOST_SETTINGS_CHANGED: "The settings changed.",
+    LOST_CHAT_REWOUND: "The chat went back.",
+}
 # The CLI sends prompt_suggestion after the result; a CLI that never sends one must not hold the turn.
 _SUGGESTION_WAIT_SECONDS = 10.0
 # Claude Desktop names a new session with the CLI's ``generate_session_title``: it sends the first
@@ -105,16 +168,11 @@ _SPARE_TTL_SECONDS = 600.0
 _SPARE_MISS_LIMIT = 3
 _SPARE_MISS_WINDOW_SECONDS = 600.0
 _SPARE_CLAIM_SECONDS = 10.0
-# Claude Desktop keeps a chat's CLI up between turns: an idle one closes after 15 min, and only
-# the most recent few stay up. A kept CLI must take the new MCP server within 10 s.
-_LIVE_IDLE_SECONDS = 15 * 60.0
-_LIVE_LIMIT = 4
+# A kept CLI must take the new MCP server within 10 s.
 _LIVE_REUSE_SECONDS = 10.0
 # A kept CLI never reaches stdin EOF, so the turn waits this long for the prompt_suggestion
 # that the CLI sends about 1 s after its result, not the full suggestion wait.
 _LIVE_SUGGESTION_SECONDS = 2.0
-# How long a kept CLI with background tasks may wait for them; Claude Code keeps such a CLI up too.
-_LIVE_TASK_SECONDS = 2 * 60 * 60.0
 # Stands in for the private MCP file in a kept CLI's start key: each turn writes a new one.
 _LIVE_MCP_PATH = Path("mcp.json")
 # T3 ClaudeTaskOutputTail: poll interval, find attempts and the first-read cap.
@@ -166,7 +224,9 @@ _OVERAGE_INCLUDED = "seven_day_overage_included"
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
 # The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
-_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_EFFORTS = CLAUDE_EFFORTS
+# These models have no xhigh level (T3 ``model-manifest.json``).
+_NO_XHIGH = frozenset({"anthropic/claude-opus-4.5", "anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6"})
 _PLAN_CAPTURED = (
     "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation "
     "request in a later turn."
@@ -1038,6 +1098,20 @@ class _Tail:
         return self.decoder.decode(data)
 
 
+def _code_mode(config: SessionConfig) -> bool:
+    """Tell whether Skynet turns Claude Code's code mode on for a chat.
+
+    Args:
+        config: The turn's settings.
+
+    Returns:
+        Whether the switch is on and the chat is not in Auto mode.
+    """
+    # In auto mode Claude's classifier reviews a script's code once and none of its calls, so a path that the
+    # script computes gets no review. The other modes ask for each call.
+    return config.code_mode and config.mode is not ChatMode.AUTO
+
+
 def claude_settings(config: SessionConfig) -> dict[str, Any]:
     """Build the ``--settings`` flag settings (T3 ``claudeFlagSettings``).
 
@@ -1045,11 +1119,21 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode and thinking-summary settings.
+        The fast mode, thinking-summary and code mode settings.
     """
     return {
-        **({"fastMode": True} if config.options.fast_mode else {}),
+        # Off is explicit, because the user's own settings can turn fast mode on.
+        "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
+        **(
+            {
+                "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
+                # Plan mode uses the same classifier by default, and the model can enter plan mode by itself.
+                "useAutoModeDuringPlan": False,
+            }
+            if _code_mode(config)
+            else {}
+        ),
     }
 
 
@@ -1158,14 +1242,12 @@ class _Spare:
     home: tempfile.TemporaryDirectory[str]
     loop: asyncio.AbstractEventLoop
     born: float
+    account: str = ""
 
 
 _spare: _Spare | None = None
 _spare_misses: deque[float] = deque()
 _spare_lock = asyncio.Lock()
-# A Claude Code sign-out bumps this. A turn or prewarm that began before it keeps no CLI, since
-# that CLI may still hold the old login.
-_generation = 0
 
 
 def _spare_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -1201,6 +1283,18 @@ def _spare_live(spare: _Spare) -> bool:
     )
 
 
+def _remove_home(home: tempfile.TemporaryDirectory[str]) -> None:
+    """Remove a stopped CLI's folder; a failure must not keep the next CLI up.
+
+    Args:
+        home: The folder.
+    """
+    try:
+        home.cleanup()
+    except OSError:
+        logger.exception("The folder of a stopped Claude Code was not removed")
+
+
 async def _drop_spare(spare: _Spare) -> None:
     """Kill a spare's process group and remove its folder.
 
@@ -1212,7 +1306,7 @@ async def _drop_spare(spare: _Spare) -> None:
             os.killpg(spare.proc.pid, signal.SIGKILL)
         if spare.loop is asyncio.get_running_loop():
             await spare.proc.wait()
-    spare.home.cleanup()
+    _remove_home(spare.home)
 
 
 def _expire_spare(spare: _Spare) -> None:
@@ -1227,7 +1321,7 @@ def _expire_spare(spare: _Spare) -> None:
         # The loop's child watcher reaps the killed process.
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(spare.proc.pid, signal.SIGKILL)
-        spare.home.cleanup()
+        _remove_home(spare.home)
 
 
 async def prewarm(config: SessionConfig) -> bool:
@@ -1243,14 +1337,15 @@ async def prewarm(config: SessionConfig) -> bool:
         Whether a spare that fits the config is parked.
     """
     global _spare
-    generation = _generation if config.login_generation is None else config.login_generation
+    account = kept_clis.account_folder(PROVIDER_ID, config.env)
+    generation = login_generation(account) if config.login_generation is None else config.login_generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
     env = claude_env() | config.env
     key = _spare_key(binary, config, env)
     async with _spare_lock:
-        if generation != _generation:
+        if generation != login_generation(account):
             return False
         old = _spare
         if old is not None and old.key == key and _spare_live(old):
@@ -1280,8 +1375,9 @@ async def prewarm(config: SessionConfig) -> bool:
             home.cleanup()
             _spare_misses.append(now)
             return False
+        kept_clis.record_cli(proc)
         loop = asyncio.get_running_loop()
-        _spare = _Spare(key, proc, home, loop, now)
+        _spare = _Spare(key, proc, home, loop, now, account)
         loop.call_later(_SPARE_TTL_SECONDS, _expire_spare, _spare)
         return True
 
@@ -1437,73 +1533,276 @@ def _begins_turn(line: bytes) -> bool:
     return record.get("type") in _TURN_TYPES
 
 
-def _note_task(line: bytes, tasks: set[str]) -> dict[str, Any] | None:
-    """Keep a set of open task ids current from one stdout line.
+def _note_text(record: dict[str, Any], texts: dict[str, str]) -> None:
+    """Keep the newest text of each subagent; the last one is its report.
+
+    Args:
+        record: One stream-json message.
+        texts: The newest text by the call that started the subagent; changed in place.
+    """
+    call_id = record.get("parent_tool_use_id")
+    if record.get("type") != "assistant" or not isinstance(call_id, str):
+        return
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    text = _tool_result_text(content) if isinstance(content, list) else ""
+    if text.strip():
+        texts[call_id] = text[:_REPORT_CHARS]
+
+
+def _still_waits(record: dict[str, Any]) -> bool:
+    """Tell whether a ``task_notification`` is only a pause of a subagent that waits for its own agents.
+
+    The CLI sends it with the status ``completed`` and notifies again when the subagent ends.
+
+    Args:
+        record: The notification.
+
+    Returns:
+        Whether the subagent still runs.
+    """
+    return record.get("waiting_on_agents") is True or record.get("summary_ends_in_waiting_note") is True
+
+
+def _task_ended(record: dict[str, Any], paused: set[str]) -> dict[str, Any] | None:
+    """Tell whether a task's ``system`` message says that the task ended.
+
+    A stopped subagent that waits for its own agents gets no ``task_notification``, only a ``task_updated``
+    with the status ``killed``. Any other task gets both, and its notification holds the output.
+
+    Args:
+        record: The message.
+        paused: The tasks that wait for their own agents; changed in place.
+
+    Returns:
+        The message with the task's final ``status``, or ``None`` when the task did not end.
+    """
+    task_id, subtype = record.get("task_id"), record.get("subtype")
+    if not isinstance(task_id, str):
+        return None
+    if subtype == "task_started":
+        paused.discard(task_id)
+    elif subtype == "task_notification":
+        if not _still_waits(record):
+            return record
+        paused.add(task_id)
+    elif subtype == "task_updated" and task_id in paused:
+        patch = record.get("patch")
+        if "killed" in (record.get("status"), patch.get("status") if isinstance(patch, dict) else None):
+            # No end clears ``paused``: the next turn reads this message again from the kept CLI's buffer.
+            return {**record, "status": "killed"}
+    return None
+
+
+def _note_task(line: bytes, tasks: set[str], paused: set[str], texts: dict[str, str]) -> dict[str, Any] | None:
+    """Keep the open task ids and the subagents' newest texts current from one stdout line.
 
     Args:
         line: One line of the CLI's stdout.
         tasks: The open task ids; changed in place.
+        paused: The tasks that wait for their own agents; changed in place.
+        texts: The newest text of each subagent; changed in place.
 
     Returns:
-        The parsed ``task_notification`` when the line says that a task ended, else ``None``.
+        The parsed message when the line says that an open task ended, else ``None``.
     """
     with contextlib.suppress(ValueError):
         record = json.loads(line)
-        if not isinstance(record, dict) or record.get("type") != "system":
+        if not isinstance(record, dict):
             return None
+        _note_text(record, texts)
         task_id = record.get("task_id")
-        if not isinstance(task_id, str):
+        if record.get("type") != "system" or not isinstance(task_id, str):
             return None
         if record.get("subtype") == "task_started":
             tasks.add(task_id)
-        elif record.get("subtype") == "task_notification":
+        ended = _task_ended(record, paused)
+        if ended is not None and task_id in tasks:
             tasks.discard(task_id)
-            return record
+            return ended
     return None
 
 
-def _open_calls(calls: Mapping[str, str], tasks: set[str]) -> list[ProviderEvent]:
-    """End the calls whose background tasks stop with their CLI.
+def _read_end(path: Path) -> str:
+    """Read the end of a task's output file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        At most ``_END_OUTPUT_CHARS`` characters, or ``""`` when the file cannot be read.
+    """
+    try:
+        with path.open("rb") as handle:
+            # A character takes at most four bytes.
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 4 * _END_OUTPUT_CHARS))
+            return handle.read().decode("utf-8", errors="replace")[-_END_OUTPUT_CHARS:]
+    except OSError:
+        return ""
+
+
+def _subagent_report(record: dict[str, Any], text: str) -> str:
+    """Read what a completed background subagent reported.
+
+    CLI 2.1.353 describes these fields: ``handback_report`` replaces the summary, and the
+    summary is the report only under ``summary_is_report``.
+
+    Args:
+        record: The subagent's ``task_notification``.
+        text: The newest text that the subagent wrote.
+
+    Returns:
+        The report, or ``""`` when the CLI held it back or gave none.
+    """
+    handback = record.get("handback_report")
+    if isinstance(handback, dict) and isinstance(handback.get("text"), str):
+        report = handback["text"]
+    elif record.get("handback") == "withheld":
+        report = ""
+    elif record.get("summary_is_report") is True and isinstance(record.get("summary"), str):
+        report = record["summary"]
+    else:
+        report = text
+    return report.strip()[:_REPORT_CHARS]
+
+
+def _task_end(record: dict[str, Any], call_id: str, root: Path | None, text: str = "") -> BackgroundEnded:
+    """Read the end of a background task from its ``task_notification``.
+
+    Args:
+        record: The notification.
+        call_id: The call that started the task.
+        root: The CLI's task output root; a file outside it is not read.
+        text: The newest text that the call's subagent wrote.
+
+    Returns:
+        The end. A shell command gives its exit code and last output, a subagent its summary and its report.
+    """
+    # T3's ``claudeTaskOutcome``: any other status is a failure.
+    outcome = _TASK_OUTCOMES.get(str(record.get("status")), "failed")
+    raw = record.get("summary")
+    summary = raw if isinstance(raw, str) else ""
+    if record.get("summary_is_report") is True or not summary.startswith(_SHELL_SUMMARY):
+        return BackgroundEnded(
+            call_id=call_id,
+            outcome=outcome,
+            output=summary[-_END_OUTPUT_CHARS:],
+            report=_subagent_report(record, text) if outcome == "completed" else "",
+        )
+    code = _SUMMARY_EXIT_CODE.search(summary)
+    output = ""
+    file = record.get("output_file")
+    if root is not None and isinstance(file, str) and file:
+        path = Path(file).resolve()
+        if path.is_relative_to(root.resolve()):
+            output = _read_end(path)
+    return BackgroundEnded(
+        call_id=call_id, outcome=outcome, exit_code=int(code[1]) if code is not None else None, output=output
+    )
+
+
+def _lost_work(calls: Mapping[str, str], tasks: set[str], owes: bool, reason: str) -> list[BackgroundEnded | Notice]:
+    """Word what stops with a CLI that no turn takes.
 
     Args:
         calls: The call that started each task, by task id.
         tasks: The open task ids.
+        owes: Whether the CLI still owed a reply about a task that ended.
+        reason: Why the CLI ends.
 
     Returns:
-        One ``BackgroundEnded`` for each call.
+        The ends of the open calls, and a notice about the reply.
     """
-    return [BackgroundEnded(call_id=call, outcome="cancelled") for task, call in calls.items() if task in tasks]
+    lost: list[BackgroundEnded | Notice] = [*open_calls(calls, tasks, reason)]
+    if owes:
+        # The CLI does not show whether it already used the task's result, so the text does not say that it did not.
+        message = f"{_LOST_REPLY[reason]} Claude Code may not have replied to a background task that ended."
+        lost.append(Notice(level="warning", message=message))
+    return lost
 
 
-@dataclass
-class _Live:
-    """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message."""
+@dataclass(kw_only=True, eq=False)
+class _Live(KeptCli):
+    """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message.
 
-    key: tuple[Any, ...]
-    proc: asyncio.subprocess.Process
-    tmpdir: tempfile.TemporaryDirectory[str] | None
+    The table above :class:`KeptCli` gives the states. ``ClaudeCodeSession._park`` sets the first one, and
+    :func:`_watch_live` moves the CLI on.
+    """
+
     stderr_task: asyncio.Task[None] | None
     reader: asyncio.Future[bytes] | None
     stderr_tail: deque[str]
-    loop: asyncio.AbstractEventLoop
-    timer: asyncio.TimerHandle | None = None
-    # Background tasks that run on after the turn; when they end, the CLI starts a turn by itself.
-    open_tasks: set[str] = field(default_factory=set)
-    # The call that started each task whose end no turn streamed yet, by task id.
-    task_calls: dict[str, str] = field(default_factory=dict)
-    # Reads stdout while the CLI is kept with open tasks, to see the turn that the CLI starts.
-    watcher: asyncio.Task[None] | None = None
-    on_wake: Callable[[], None] | None = None
-    # Called when the CLI ends with work in ``task_calls``, except for a deleted chat or a turn that takes it.
-    on_lost: Callable[[], None] | None = None
+    # The subagents that wait for their own agents.
+    paused_tasks: set[str] = field(default_factory=set)
+    # The newest text of each subagent, by the call that started it.
+    texts: dict[str, str] = field(default_factory=dict)
+    # The end that each requested stop waits for, by task id.
+    stops: dict[str, asyncio.Future[SubagentOutcome]] = field(default_factory=dict)
+    # Where the CLI writes the output of its tasks.
+    tail_root: Path | None = None
     # The ends of background tasks and the first line of the turn that the CLI started by itself,
     # kept for the next turn that takes the CLI.
     buffer: deque[bytes] = field(default_factory=deque)
-    woke: bool = False
     # Whether permission requests between turns get the answer of Full access, and not a decline.
     full_access: bool = False
+    # Whether the CLI started in code mode; the switch can change while it runs.
+    code_mode: bool = False
     # The last total spend that the CLI reported, or None when no turn read one after a resume.
     spent: float | None = None
+
+    def lost(self, reason: str) -> list[BackgroundEnded | Notice]:
+        """Word what stops with this CLI, with the notice about a reply that was due.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            The ends of the open calls, and the notice. An app close gives no notice.
+        """
+        return _lost_work(self.task_calls, self.open_tasks, self.owes and reason in _LOST_REPLY, reason)
+
+    async def shut(self) -> None:
+        """Stop the CLI as a turn's close does."""
+        session = ClaudeCodeSession()
+        session._adopt(self)
+        await session._stop_process()
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Stop one background task; :func:`_watch_live` reads its end.
+
+        Args:
+            task_id: The task.
+
+        Returns:
+            How the task ended, or ``None`` when no end comes within two seconds.
+        """
+        if self.proc.stdin is None:
+            return None
+        request = {
+            "type": "control_request",
+            "request_id": f"stop-{uuid.uuid4()}",
+            "request": {"subtype": "stop_task", "task_id": task_id},
+        }
+        end = self.stops.setdefault(task_id, asyncio.get_running_loop().create_future())
+        try:
+            self.proc.stdin.write(json.dumps(request).encode() + b"\n")
+            await self.proc.stdin.drain()
+            return await asyncio.wait_for(asyncio.shield(end), _SUBAGENT_STOP_SECONDS)
+        except (OSError, TimeoutError):
+            return None
+
+
+def _live(session_id: str) -> _Live | None:
+    """Return the kept ``claude`` of a session.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        The kept CLI, or ``None``.
+    """
+    entry = kept_clis.kept.get(session_id)
+    return entry if isinstance(entry, _Live) else None
 
 
 async def _watch_live(session_id: str, entry: _Live) -> None:
@@ -1519,22 +1818,34 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
     if stdout is None:
         return
     while True:
-        if entry.reader is None:
-            entry.reader = asyncio.ensure_future(stdout.readline())
-        try:
-            line = await asyncio.shield(entry.reader)
-        except ValueError:
-            line = b" "
-        entry.reader = None
+        if entry.unread:
+            line = entry.unread.popleft()
+        else:
+            if entry.reader is None:
+                entry.reader = asyncio.ensure_future(stdout.readline())
+            try:
+                line = await asyncio.shield(entry.reader)
+            except ValueError:
+                line = b" "
+            entry.reader = None
         if not line:
             entry.watcher = None
-            if _live.get(session_id) is entry:
-                del _live[session_id]
-                _lose_live(entry)
+            kept_clis.lose(session_id, entry, LOST_CLI_CLOSED)
             return
         if _is_task_output(line):
-            if _note_task(line, entry.open_tasks) is not None:
+            if (ended := _note_task(line, entry.open_tasks, entry.paused_tasks, entry.texts)) is not None:
                 entry.buffer.append(line)
+                entry.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+                # The next turn may come hours later, so the chat learns of the end now.
+                call_id = entry.task_calls.get(ended["task_id"])
+                if call_id is not None:
+                    end = _task_end(ended, call_id, entry.tail_root, entry.texts.get(call_id, ""))
+                    stop = entry.stops.pop(ended["task_id"], None)
+                    if stop is not None and not stop.done():
+                        stop.set_result(_TASK_OUTCOMES.get(str(ended.get("status")), "failed"))
+                    if entry.on_background_end is not None:
+                        entry.on_background_end([end])
+            kept_clis.set_limit(session_id, entry)
             continue
         answer = _between_turns_answer(line, entry.full_access)
         if answer is not None and entry.proc.stdin is not None:
@@ -1547,15 +1858,10 @@ async def _watch_live(session_id: str, entry: _Live) -> None:
         entry.buffer.append(line)
         entry.woke = True
         entry.watcher = None
+        kept_clis.set_limit(session_id, entry)
         if entry.on_wake is not None:
-            entry.on_wake()
+            entry.wake = entry.on_wake()
         return
-
-
-# The kept CLIs by session id, oldest use first.
-_live: OrderedDict[str, _Live] = OrderedDict()
-# Background closes of kept CLIs; the loop holds tasks only weakly.
-_live_ends: set[asyncio.Task[None]] = set()
 
 
 def _live_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -1579,87 +1885,6 @@ def _live_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[
     )
 
 
-def _kill_live(entry: _Live) -> None:
-    """Kill a kept CLI's process group at once and remove its folder.
-
-    Args:
-        entry: The kept CLI.
-    """
-    if entry.timer is not None:
-        entry.timer.cancel()
-    if entry.watcher is not None:
-        entry.watcher.cancel()
-    if entry.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(entry.proc.pid, signal.SIGKILL)
-    if entry.tmpdir is not None:
-        entry.tmpdir.cleanup()
-
-
-async def _end_live(entry: _Live) -> None:
-    """Stop a kept CLI as a turn's close does; a CLI of another loop is killed at once.
-
-    Args:
-        entry: The kept CLI.
-    """
-    if entry.loop is not asyncio.get_running_loop():
-        _kill_live(entry)
-        return
-    if entry.timer is not None:
-        entry.timer.cancel()
-    if entry.watcher is not None:
-        entry.watcher.cancel()
-    session = ClaudeCodeSession()
-    session._adopt(entry)
-    await session._stop_process()
-
-
-def _end_live_soon(entry: _Live) -> None:
-    """Stop a kept CLI in the background, so the caller does not wait for its exit.
-
-    Args:
-        entry: The kept CLI.
-    """
-    task = entry.loop.create_task(_end_live(entry))
-    _live_ends.add(task)
-    task.add_done_callback(_live_ends.discard)
-
-
-def _tell_lost(entry: _Live) -> None:
-    """Tell the chat of a kept CLI that its background work ended with the CLI.
-
-    The caller takes the CLI out of ``_live`` first, so a chat read that follows finds no open work.
-
-    Args:
-        entry: The kept CLI that ends.
-    """
-    if entry.on_lost is not None and entry.task_calls:
-        with contextlib.suppress(RuntimeError):
-            entry.loop.call_soon_threadsafe(entry.on_lost)
-
-
-def _lose_live(entry: _Live) -> None:
-    """Stop a kept CLI that no turn takes, and tell its chat.
-
-    Args:
-        entry: The kept CLI.
-    """
-    _end_live_soon(entry)
-    _tell_lost(entry)
-
-
-def _expire_live(session_id: str, entry: _Live) -> None:
-    """Close a kept CLI after its idle time, if no turn took or replaced it.
-
-    Args:
-        session_id: The CLI's session id.
-        entry: The kept CLI.
-    """
-    if _live.get(session_id) is entry:
-        del _live[session_id]
-        _lose_live(entry)
-
-
 async def _take_live(session_id: str, key: tuple[Any, ...] | None) -> _Live | None:
     """Take the kept CLI of a session when it fits a turn; one that does not fit is stopped.
 
@@ -1672,103 +1897,63 @@ async def _take_live(session_id: str, key: tuple[Any, ...] | None) -> _Live | No
     Returns:
         The kept CLI, or ``None`` for a cold start.
     """
-    entry = _live.pop(session_id, None)
+    entry = _live(session_id)
     if entry is None:
         return None
+    del kept_clis.kept[session_id]
     if (
         key is not None
         and entry.key == key
         and entry.proc.returncode is None
         and entry.loop is asyncio.get_running_loop()
     ):
-        if entry.timer is not None:
-            entry.timer.cancel()
-        if entry.watcher is not None:
-            entry.watcher.cancel()
-            entry.watcher = None
+        kept_clis.release(entry)
         return entry
-    await _end_live(entry)
+    await kept_clis.end(entry)
     return None
 
 
-def _kill_all_live() -> None:
-    """Kill every kept CLI and the spare at interpreter exit, so no ``claude`` outlives the backend."""
-    while _live:
-        _kill_live(_live.popitem()[1])
+def _kill_spare() -> None:
+    """Kill the spare at interpreter exit, so no ``claude`` outlives the backend."""
     if _spare is not None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(_spare.proc.pid, signal.SIGKILL)
 
 
-atexit.register(_kill_all_live)
+atexit.register(_kill_spare)
 
 
-def woken(session_id: str) -> bool:
-    """Tell whether a chat's kept CLI began a turn by itself that no turn streams yet.
-
-    Args:
-        session_id: The CLI's session id.
-
-    Returns:
-        Whether a wake turn can stream it.
-    """
-    entry = _live.get(session_id)
-    return entry is not None and entry.woke
-
-
-def open_background_calls() -> set[str]:
-    """Return the tool calls whose background work still runs in a kept CLI.
-
-    Returns:
-        The call ids. A call whose end no turn streamed yet counts as open.
-    """
-    return {call for entry in list(_live.values()) for call in list(entry.task_calls.values())}
-
-
-def end_session(session_id: str) -> None:
-    """Stop the kept CLI of a deleted chat and its background work.
-
-    Safe to call from any thread.
-
-    Args:
-        session_id: The CLI's session id.
-    """
-    entry = _live.pop(session_id, None)
-    if entry is not None:
-        try:
-            entry.loop.call_soon_threadsafe(_end_live_soon, entry)
-        except RuntimeError:
-            # The loop is closed, so nothing else reads this CLI.
-            _kill_live(entry)
-
-
-def login_generation() -> int:
-    """Return the Claude Code sign-out count.
+def login_generation(account: str = "") -> int:
+    """Return the Claude Code sign-out count of one account; an update of the CLI counts for each account.
 
     A caller reads it before the login token and passes it as ``SessionConfig.login_generation``,
     so a sign-out between the two reads keeps no CLI with the old token.
 
+    Args:
+        account: The added account's folder, or ``""`` for the first account.
+
     Returns:
         The count.
     """
-    return _generation
+    return kept_clis.login_count(PROVIDER_ID, account)
 
 
-async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
+async def _stop_spare(account: str | None) -> None:
+    """Stop the spare, so it keeps no login that the user signed out of, and no old binary.
 
-    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    Args:
+        account: The account's folder, or ``None`` for each account.
     """
-    global _spare, _generation
-    _generation += 1
+    global _spare
+    spare = None
     async with _spare_lock:
-        spare, _spare = _spare, None
+        if _spare is not None and account in (None, _spare.account):
+            spare, _spare = _spare, None
     if spare is not None:
         await _drop_spare(spare)
-    while _live:
-        entry = _live.popitem()[1]
-        _kill_live(entry)
-        _tell_lost(entry)
+
+
+kept_clis.spare_stops[PROVIDER_ID] = _stop_spare
 
 
 class ClaudeCodeSession:
@@ -1782,13 +1967,20 @@ class ClaudeCodeSession:
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._reader: asyncio.Future[bytes] | None = None
-        # Lines a spare's claim read before its answer; the turn reads them first.
+        # Lines read ahead of the turn, as before a claim's answer, or not handled by it; they come before stdout.
         self._early: deque[bytes] = deque()
         self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
         self._pending: dict[str, dict[str, Any]] = {}
         self._inputs: dict[str, dict[str, Any]] = {}
         self._started_tools: set[str] = set()
         self._tool_names: dict[str, str] = {}
+        # Rows that only a permission request opened, with their script if it is certain. The CLI may never
+        # report such a call's end, so the answer, the script's end or the turn's end closes the row.
+        self._asked: dict[str, str | None] = {}
+        self._code_mode = False
+        self._ended: set[str] = set()
+        self._ends: list[ToolFinished] = []
+        self._scripts: set[str] = set()
         self._tails: dict[str, _Tail] = {}
         self._subagents: dict[str, str] = {}
         self._task_outcomes: dict[str, SubagentOutcome] = {}
@@ -1799,6 +1991,8 @@ class ClaudeCodeSession:
         self._prompt_queued = False
         # The session also got a turn that the CLI began by itself, so it holds more prompts than this turn sent.
         self._joined = False
+        # The turn's last own message is the CLI's typed "authentication_failed" error.
+        self._auth_failed = False
         self._held: TurnCompleted | None = None
         self._announced_limits: set[str] = set()
         self._usage_request: str | None = None
@@ -1833,17 +2027,54 @@ class ClaudeCodeSession:
         self._keep = False
         # Tasks with a task_started and no task_notification; such a task can start a turn after this one.
         self._open_tasks: set[str] = set()
+        self._paused_tasks: set[str] = set()
         self._task_calls: dict[str, str] = {}
+        # The newest text of each subagent, by the call that started it.
+        self._texts: dict[str, str] = {}
         # Starts a turn when the kept CLI begins one by itself, as after background tasks end.
-        self._on_wake: Callable[[], None] | None = None
-        self._on_lost: Callable[[], None] | None = None
+        self._on_wake: Callable[[], asyncio.Task[None] | None] | None = None
+        self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
         self._away = False
-        # The first line of a turn that the CLI began by itself while this turn read after its result.
-        self._after: list[bytes] = []
-        self._generation = _generation
+        # A background task ended and the CLI began no turn since, so it can still begin one about that end.
+        self._reply_due = False
+        # The calls whose tool result came. A task that ends before its call's result ran in the foreground.
+        self._finished_tools: set[str] = set()
+        self._account = ""
+        self._generation = 0
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Start ``claude``, send the prompt and stream the turn's events.
+
+        Each way out of the turn passes here, so a CLI that does not stay up ends its open calls in the turn.
+
+        Args:
+            config: The session config.
+            prompt: The user message.
+
+        Yields:
+            Provider events, ending with exactly one ``TurnCompleted``.
+        """
+        async for event in self._run_turn(config, prompt):
+            if isinstance(event, TurnCompleted) and not self._keep:
+                for lost in self._lose_tasks(LOST_CLI_CLOSED if event.stop_reason == "end_turn" else LOST_TURN_ENDED):
+                    yield lost
+            yield event
+
+    def _lose_tasks(self, reason: str) -> list[BackgroundEnded]:
+        """End the calls whose tasks stop with this turn's CLI, once.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            One ``BackgroundEnded`` for each open call.
+        """
+        lost = open_calls(self._task_calls, self._open_tasks, reason)
+        self._open_tasks.clear()
+        return lost
+
+    async def _run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Run the turn for :meth:`run_turn`, which ends the calls that this leaves open.
 
         Args:
             config: The session config.
@@ -1853,11 +2084,14 @@ class ClaudeCodeSession:
             Provider events, ending with exactly one ``TurnCompleted``.
         """
         self._session_id = config.resume_id
-        self._generation = _generation if config.login_generation is None else config.login_generation
+        self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
+        self._generation = (
+            login_generation(self._account) if config.login_generation is None else config.login_generation
+        )
         self._title_message = title_input(config.title_message)
         # In a plan turn that the user chose, the CLI's asks still go to the user.
         self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
-        self._on_wake, self._on_lost = config.on_wake, config.on_lost
+        self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
         self._away = config.wake
         binary = await asyncio.to_thread(find_claude)
         if binary is None:
@@ -1872,29 +2106,41 @@ class ClaudeCodeSession:
         reused = False
         if config.wake:
             # The kept CLI began this turn by itself; it streams here with no user message.
-            woken = _live.get(resume_id or "")
+            woken = _live(resume_id or "")
             # The background work belongs to the folder and settings of the CLI that started it, so the wake
             # keeps that CLI's own key: a later turn with other settings starts a new CLI.
             key = woken.key if woken is not None else key
             self._keep_key = key if config.keep_alive else None
-            live = await _take_live(resume_id, key) if woken is not None and woken.woke and resume_id else None
+            taken = woken if woken is not None and woken.woke else None
+            gone = open_calls(taken.task_calls, taken.open_tasks, LOST_CLI_CLOSED) if taken is not None else []
+            live = await _take_live(resume_id, key) if taken is not None and resume_id else None
             if live is None or not await self._reuse(live, config):
+                for event in gone:
+                    yield event
                 yield TurnCompleted(
                     resume_id=resume_id, stop_reason="error", error="The background work ended.", resume_failed=True
                 )
                 return
             reused = True
         elif resume_id:
-            # A fork or rollback rewrites the session, so it needs a new CLI.
-            fits = None if config.fork or config.rollback_turns else key
-            kept = _live.get(resume_id)
+            # The table above ``KeptCli`` gives the decisions. A rollback rewrites the session, so it needs a new CLI.
+            fits = None if config.rollback_turns else key
+            kept = _live(resume_id)
             # The CLI's own turn is in the session even when this turn cannot take that CLI.
             self._joined = kept is not None and kept.woke
-            lost = _open_calls(kept.task_calls, kept.open_tasks) if kept is not None else []
-            # A CLI that already works on a turn of its own ends that turn first, whatever this turn's settings are.
-            owned = kept.key if fits is not None and kept is not None and kept.woke else fits
-            live = await _take_live(resume_id, owned)
+            if config.fork:
+                # A fork writes a new session. The kept CLI is the source chat's, with its work and its reply.
+                kept = None
+            # A CLI that owes a reply of its own gives it first, whatever this turn's settings are.
+            owned = kept.key if fits is not None and kept is not None and kept.owes else fits
+            lost: list[BackgroundEnded | Notice] = []
+            if kept is not None:
+                reason = LOST_CLI_CLOSED if fits == kept.key else LOST_SETTINGS_CHANGED if fits else LOST_CHAT_REWOUND
+                lost = _lost_work(kept.task_calls, kept.open_tasks, kept.owes, reason)
+            live = await _take_live(resume_id, owned) if kept is not None else None
             reused = live is not None and await self._reuse(live, config)
+            if live is not None and reused and owned != key:
+                await self._await_own_turn(min(live.reply_until, time.monotonic() + kept_clis.BEGIN_SECONDS))
             if reused and any(map(_begins_turn, self._early)):
                 self._joined = True
                 said = False
@@ -1909,13 +2155,28 @@ class ClaudeCodeSession:
                     yield TextDelta(text="\n\n")
                 self._turn_done, self._last_usage = False, {}
             if reused and (owned != key or self._proc is None or self._proc.returncode is not None):
-                lost = _open_calls(self._task_calls, self._open_tasks)
+                for line in list(self._early):
+                    # A task can end during the wait, so its real end counts.
+                    if (ended := _note_task(line, self._open_tasks, self._paused_tasks, self._texts)) is not None:
+                        self._reply_due = True
+                        for event in self._settle_task(ended):
+                            yield event
+                reason = LOST_SETTINGS_CHANGED if owned != key else LOST_CLI_CLOSED
+                lost = _lost_work(self._task_calls, self._open_tasks, self._reply_due, reason)
                 await self._stop_process()
                 reused = False
             if not reused:
                 for event in lost:
                     yield event
         if resume_id and not reused:
+            if config.leave_session:
+                yield TurnCompleted(
+                    resume_id=None,
+                    stop_reason="error",
+                    error="The turn needs a new session.",
+                    resume_failed=True,
+                )
+                return
             transcript = await asyncio.to_thread(_transcript_path, env, resume_id, config.cwd)
             if transcript is not None and config.fork and transcript.parent.name != project_folder_name(config.cwd):
                 transcript = await asyncio.to_thread(_fork_transcript, env, transcript, config.cwd)
@@ -1930,6 +2191,8 @@ class ClaudeCodeSession:
                     resume_failed=True,
                 )
                 return
+        if not reused:
+            self._code_mode = _code_mode(config)
         spare = None if resume_id else await _take_spare(_spare_key(binary, config, env))
         claimed = spare is not None and await self._claim(spare, config)
         if not claimed and not reused:
@@ -1977,6 +2240,7 @@ class ClaudeCodeSession:
             message = self._user_message(content)
             self._prompt_uuid = message["uuid"]
             self._prompt_queued = False
+            self._auth_failed = False
             await self._send(message)
         self._prompted = True
         if self._title_message and not config.wake:
@@ -2003,10 +2267,8 @@ class ClaudeCodeSession:
             # Claude Code keeps the CLI up while background tasks run, and their end starts a new turn.
             and (not self._open_tasks or self._on_wake is not None)
             and not self._stray
+            and self._can_park()
         )
-        if not self._keep:
-            for event in _open_calls(self._task_calls, self._open_tasks):
-                yield event
         yield final
 
     async def _stream_turn(self) -> AsyncIterator[ProviderEvent]:
@@ -2017,7 +2279,10 @@ class ClaudeCodeSession:
         """
         final: TurnCompleted | None = None
         while final is None:
-            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails else None)
+            while self._ends:
+                yield self._ends.pop(0)
+            # A denied call sends no line, so an open one keeps the loop awake for its end.
+            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails or self._asked else None)
             for event in self._poll_tails():
                 yield event
             if line is None:
@@ -2040,6 +2305,9 @@ class ClaudeCodeSession:
         for event in self._poll_tails(final=True):
             yield event
         self._tails.clear()
+        self._end_asked(list(self._asked), _NO_RESULT, is_error=final.stop_reason != "end_turn")
+        while self._ends:
+            yield self._ends.pop(0)
         yield final
 
     async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
@@ -2052,6 +2320,8 @@ class ClaudeCodeSession:
         pending = self._pending.pop(request_id, None)
         if pending is None:
             return
+        if pending["once"] and decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+            decision = ApprovalDecision.ACCEPT
         result = permission_result(
             decision,
             pending["tool_name"],
@@ -2061,25 +2331,29 @@ class ClaudeCodeSession:
             **({"declined": USER_AWAY} if self._away else {}),
         )
         await self._reply(request_id, result)
+        if result["behavior"] == "deny":
+            self._end_asked([str(pending["tool_use_id"] or "")], result["message"], is_error=True)
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``).
 
         Args:
             request_id: The ``UserInputRequested.request_id``.
             answers: Question id (its text) to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
         tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
         if self._away and not answers:
             # An empty answer reads as if the user saw the questions.
-            await self._reply(request_id, {"behavior": "deny", "message": USER_AWAY, **tool_use})
-            return
-        await self._reply(
+            return await self._reply(request_id, {"behavior": "deny", "message": USER_AWAY, **tool_use})
+        return await self._reply(
             request_id,
             {
                 "behavior": "allow",
@@ -2126,16 +2400,18 @@ class ClaudeCodeSession:
         )
 
     async def stop_subagent(self, call_id: str) -> SubagentOutcome | None:
-        """Stop one subagent with the SDK's ``stop_task`` control request (T3 ``stopSubagent``).
+        """Stop one subagent or background command with the SDK's ``stop_task`` request (T3 ``stopSubagent``).
 
         Args:
-            call_id: The ``tool_use_id`` of the call that started the subagent.
+            call_id: The ``tool_use_id`` of the call that started the work.
 
         Returns:
             The outcome of the task's ``task_notification``, or ``None`` when the task is
             unknown, the CLI is gone, or no outcome comes within two seconds.
         """
-        task_id = self._subagents.get(call_id)
+        task_id = self._subagents.get(call_id) or next(
+            (task for task, call in self._task_calls.items() if call == call_id), None
+        )
         if task_id is None:
             return None
         if task_id in self._task_outcomes:
@@ -2167,6 +2443,10 @@ class ClaudeCodeSession:
             return
         self._closed = True
         if not (self._keep and not self._interrupted and self._park()):
+            # The turn's last event said that the CLI stays, so its stream cannot tell this end.
+            lost = self._lose_tasks(LOST_CLI_CLOSED) if self._keep else []
+            if lost and self._on_background_end is not None:
+                self._on_background_end([*lost])
             await self._stop_process()
 
     async def _claim(self, spare: _Spare, config: SessionConfig) -> bool:
@@ -2211,6 +2491,22 @@ class ClaudeCodeSession:
         await self._stop_process()
         return False
 
+    async def _await_own_turn(self, deadline: float) -> None:
+        """Wait until the reused CLI begins a turn by itself; the lines stay in ``_early``.
+
+        Args:
+            deadline: The end of the wait, on the monotonic clock.
+        """
+        lines: list[bytes] = []
+        while not self._interrupted and not any(map(_begins_turn, lines[-1:])):
+            left = deadline - time.monotonic()
+            # A line that is already read costs no wait, also after the deadline.
+            line = await self._read_line(left) if self._early or left > 0 else None
+            if not line:
+                break
+            lines.append(line)
+        self._early.extendleft(reversed(lines))
+
     def _adopt(self, entry: _Live) -> None:
         """Make a kept CLI this session's process.
 
@@ -2220,9 +2516,29 @@ class ClaudeCodeSession:
         self._proc, self._tmpdir, self._stderr_task = entry.proc, entry.tmpdir, entry.stderr_task
         self._reader, self._stderr_tail = entry.reader, entry.stderr_tail
         self._early.extend(entry.buffer)
+        self._early.extend(entry.unread)
+        self._reply_due = self._reply_due or time.monotonic() < entry.reply_until
         self._open_tasks |= entry.open_tasks
+        self._paused_tasks |= entry.paused_tasks
         self._task_calls |= entry.task_calls
+        self._texts |= entry.texts
         self._spent = self._spent_before = entry.spent
+        self._code_mode = entry.code_mode
+
+    def _can_park(self) -> bool:
+        """Tell whether the CLI is up, and no sign-out or update came since the turn began.
+
+        Returns:
+            Whether :meth:`_park` can keep it.
+        """
+        proc = self._proc
+        return (
+            self._generation == login_generation(self._account)
+            and proc is not None
+            and proc.returncode is None
+            and proc.stdin is not None
+            and not proc.stdin.is_closing()
+        )
 
     def _park(self) -> bool:
         """Keep the CLI up for the chat's next turn, and close the oldest kept CLI over the cap.
@@ -2231,43 +2547,42 @@ class ClaudeCodeSession:
             Whether the CLI is kept; when not, the caller stops it.
         """
         proc, key, session_id = self._proc, self._keep_key, self._session_id
-        if key is None or not session_id or proc is None or proc.returncode is not None:
+        if key is None or not session_id or proc is None or not self._can_park():
             return False
-        if self._generation != _generation:
-            return False
-        if proc.stdin is None or proc.stdin.is_closing():
-            return False
-        watched = self._on_wake is not None and bool(self._open_tasks or self._after)
-        others = [kept for sid, kept in _live.items() if sid != session_id]
-        if not watched and len(others) >= _LIVE_LIMIT and all(kept.open_tasks or kept.woke for kept in others):
+        watched = self._on_wake is not None and bool(self._open_tasks or self._reply_due or self._early)
+        if not watched and kept_clis.full_of_work(session_id):
             # The cap would end this idle CLI next. The caller waits for its stop, so the chat's next
             # turn cannot resume the session while this CLI still runs.
             return False
         loop = asyncio.get_running_loop()
-        entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
-        entry.spent = self._spent
-        wait = _LIVE_TASK_SECONDS if watched else _LIVE_IDLE_SECONDS
-        entry.timer = loop.call_later(wait, _expire_live, session_id, entry)
+        entry = _Live(
+            provider_id=PROVIDER_ID,
+            account=self._account,
+            key=key,
+            proc=proc,
+            tmpdir=self._tmpdir,
+            stderr_task=self._stderr_task,
+            reader=self._reader,
+            stderr_tail=self._stderr_tail,
+            loop=loop,
+            spent=self._spent,
+            code_mode=self._code_mode,
+            unread=deque(self._early),
+        )
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)
-        old = _live.pop(session_id, None)
-        _live[session_id] = entry
-        if old is not None:
-            _end_live_soon(old)
         if watched:
             entry.on_wake, entry.open_tasks = self._on_wake, set(self._open_tasks)
+            entry.paused_tasks = set(self._paused_tasks)
             entry.task_calls = dict(self._task_calls)
-            entry.full_access, entry.on_lost = self._full_access, self._on_lost
-            if self._after:
-                entry.buffer.extend(self._after)
-                entry.woke = True
-                loop.call_soon(entry.on_wake)
-            else:
-                entry.watcher = loop.create_task(_watch_live(session_id, entry))
-        while len(_live) > _LIVE_LIMIT:
-            # A CLI whose background tasks still run goes last, so its tasks are not cut off.
-            idle = [sid for sid, kept in _live.items() if not kept.open_tasks and not kept.woke]
-            _lose_live(_live.pop(idle[0] if idle else next(iter(_live))))
+            entry.texts = {call: text for call, text in self._texts.items() if call in self._task_calls.values()}
+            entry.full_access, entry.on_background_end = self._full_access, self._on_background_end
+            entry.tail_root = self._tail_root
+            if self._reply_due or self._early:
+                entry.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+            entry.watcher = loop.create_task(_watch_live(session_id, entry))
+            entry.watcher.add_done_callback(log_failure)
+        kept_clis.park(session_id, entry)
         return True
 
     async def _await_answer(self, request: dict[str, Any], wait_seconds: float) -> bool:
@@ -2398,7 +2713,10 @@ class ClaudeCodeSession:
         self._early.clear()
         self._stderr_tail.clear()
         self._open_tasks.clear()
+        self._paused_tasks.clear()
         self._task_calls.clear()
+        self._texts.clear()
+        self._reply_due = False
 
     async def _start(
         self, binary: str, config: SessionConfig, env: dict[str, str], resume_id: str | None, resume_at: str | None
@@ -2429,6 +2747,7 @@ class ClaudeCodeSession:
             start_new_session=True,
             limit=_LINE_LIMIT,
         )
+        kept_clis.record_cli(self._proc)
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:
@@ -2547,8 +2866,9 @@ class ClaudeCodeSession:
             if not line:
                 break
             if keep and self._on_wake is not None and not _is_idle_output(line) and _is_task_output(line):
-                ended = _note_task(line, self._open_tasks)
+                ended = _note_task(line, self._open_tasks, self._paused_tasks, self._texts)
                 if ended is not None:
+                    self._reply_due = True
                     events += self._settle_task(ended)
                 continue
             answer = _between_turns_answer(line, self._full_access) if keep else None
@@ -2559,7 +2879,7 @@ class ClaudeCodeSession:
                 if not _begins_turn(line):
                     continue
                 # The CLI began a turn by itself, as after background tasks end; a wake turn streams it.
-                self._after.append(line)
+                self._early.appendleft(line)
                 break
             if keep and not _is_idle_output(line):
                 # A turn the CLI started by itself; reading on would hide it from the next turn's check.
@@ -2637,29 +2957,36 @@ class ClaudeCodeSession:
             **({"priority": priority} if priority else {}),
         }
 
-    async def _send(self, message: dict[str, Any]) -> None:
+    async def _send(self, message: dict[str, Any]) -> bool:
         """Write one stream-json line to the CLI.
 
         Args:
             message: The message.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
         proc = self._proc
         if proc is None or proc.stdin is None or proc.returncode is not None or proc.stdin.is_closing():
-            return
+            return False
         try:
             proc.stdin.write(json.dumps(message).encode() + b"\n")
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return False
+        return True
 
-    async def _reply(self, request_id: str, response: dict[str, Any]) -> None:
+    async def _reply(self, request_id: str, response: dict[str, Any]) -> bool:
         """Answer a control request from the CLI.
 
         Args:
             request_id: The CLI's request id.
             response: The success body.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
-        await self._send(
+        return await self._send(
             {
                 "type": "control_response",
                 "response": {"subtype": "success", "request_id": request_id, "response": response},
@@ -2684,6 +3011,36 @@ class ClaudeCodeSession:
                 events.append(ToolOutputDelta(call_id=tail.call_id, text=text))
         return events
 
+    def _end_asked(self, call_ids: list[str], output: str, is_error: bool) -> None:
+        """Queue the end of rows that only a permission request opened; other rows end with the CLI's result.
+
+        Args:
+            call_ids: The calls to end.
+            output: The text to show as the result.
+            is_error: Whether the calls failed.
+        """
+        for call_id in call_ids:
+            if call_id in self._asked:
+                del self._asked[call_id]
+                self._ended.add(call_id)
+                self._finished_tools.add(call_id)
+                self._ends.append(ToolFinished(call_id=call_id, output=output, is_error=is_error))
+
+    def _script_of(self, call_id: str, request: dict[str, Any]) -> str | None:
+        """Find the script that makes a call, only when no other script can be the one.
+
+        Args:
+            call_id: The call's id.
+            request: The ``can_use_tool`` request.
+
+        Returns:
+            The script's call id, or ``None`` when it is not certain.
+        """
+        # A subagent runs scripts too, and its script can have no row here.
+        if not self._code_mode or not call_id.startswith(_NESTED_IDS) or request.get("agent_id") or self._open_tasks:
+            return None
+        return next(iter(self._scripts)) if len(self._scripts) == 1 else None
+
     def _tool_started(
         self, call_id: str, name: str, tool_input: Any, parent_call_id: str | None = None
     ) -> list[ProviderEvent]:
@@ -2702,6 +3059,8 @@ class ClaudeCodeSession:
             return []
         self._started_tools.add(call_id)
         self._tool_names[call_id] = name
+        if name == _SCRIPT_TOOL:
+            self._scripts.add(call_id)
         server, tool = mcp_name(name)
         return [
             ToolStarted(
@@ -2733,6 +3092,7 @@ class ClaudeCodeSession:
             # T3 shows a subagent's text from its whole messages, not from its partial stream.
             return self._stream_event(record) if parent is None else []
         if kind == "assistant":
+            _note_text(record, self._texts)
             if parent is not None and parent not in self._started_tools:
                 # A background agent of an earlier turn: this turn has no row to put its work under.
                 return []
@@ -2772,6 +3132,8 @@ class ClaudeCodeSession:
         Returns:
             The events.
         """
+        if parent is None:
+            self._auth_failed = record.get("error") == "authentication_failed"
         content = (record.get("message") or {}).get("content") or []
         events: list[ProviderEvent] = []
         for block in content if isinstance(content, list) else []:
@@ -2779,6 +3141,9 @@ class ClaudeCodeSession:
                 continue
             if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                 name = str(block.get("name") or "")
+                if not str(block.get("id") or "").startswith(_NESTED_IDS):
+                    # The CLI reports this call itself, so its result ends the row.
+                    self._asked.pop(str(block.get("id") or ""), None)
                 events += self._tool_started(str(block.get("id") or ""), name, block.get("input"), parent)
                 plan = todo_plan(block.get("input")) if name == "TodoWrite" and parent is None else None
                 if plan is not None:
@@ -2809,6 +3174,10 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         for block in blocks:
             call_id = str(block.get("tool_use_id") or "")
+            if call_id in self._ended:
+                continue
+            self._asked.pop(call_id, None)
+            self._finished_tools.add(call_id)
             tail = self._tails.pop(call_id, None)
             if tail is not None:
                 text = tail.read(self._tail_root) + tail.decoder.decode(b"", final=True)
@@ -2816,13 +3185,25 @@ class ClaudeCodeSession:
                     events.append(ToolOutputDelta(call_id=call_id, text=text))
             name = self._tool_names.get(call_id, "")
             command = _command_output(detail) if tool_kind(name) == "command" else None
+            background = isinstance(detail, dict) and detail.get("status") == "async_launched"
+            if call_id in self._scripts and not background:
+                self._scripts.discard(call_id)
+                # A nested call with no certain script ends with the last open script.
+                nested = [
+                    asked
+                    for asked, script in self._asked.items()
+                    if script == call_id or (script is None and not self._scripts and asked.startswith(_NESTED_IDS))
+                ]
+                self._end_asked(nested, _NO_RESULT, is_error=bool(block.get("is_error")))
+                events += self._ends
+                self._ends.clear()
             events.append(
                 ToolFinished(
                     call_id=call_id,
                     output=command if command is not None else _tool_result_text(block.get("content")),
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
-                    background=isinstance(detail, dict) and detail.get("status") == "async_launched",
+                    background=background,
                 )
             )
         return events
@@ -2837,6 +3218,11 @@ class ClaudeCodeSession:
             The events.
         """
         subtype = record.get("subtype")
+        if subtype == "init":
+            self._reply_due = False
+            tools = record.get("tools")
+            names = tuple(name for name in tools if isinstance(name, str)) if isinstance(tools, list) else ()
+            return [ToolsListed(names)] if names else []
         if subtype == "compact_boundary":
             metadata = record.get("compact_metadata") or {}
             trigger: Literal["auto", "manual"] = "manual" if metadata.get("trigger") == "manual" else "auto"
@@ -2887,9 +3273,13 @@ class ClaudeCodeSession:
                     self._task_calls[task_id] = record["tool_use_id"]
             self._track_subagent(record)
             self._tail_task(record)
-        elif subtype == "task_notification":
+        ended = _task_ended(record, self._paused_tasks)
+        if ended is not None:
             self._open_tasks.discard(task_id)
-            return self._settle_task(record)
+            call_id = self._task_calls.get(str(task_id))
+            if call_id not in self._started_tools or call_id in self._finished_tools:
+                self._reply_due = True
+            return self._settle_task(ended)
         return []
 
     def _track_subagent(self, record: dict[str, Any]) -> None:
@@ -2908,7 +3298,7 @@ class ClaudeCodeSession:
         """Record a task's outcome and give it to a waiting ``stop_subagent``.
 
         Args:
-            record: A ``task_notification`` message.
+            record: The message that ended the task, from :func:`_task_ended`.
 
         Returns:
             A ``BackgroundEnded`` when the call that started the task is known.
@@ -2917,13 +3307,14 @@ class ClaudeCodeSession:
         if not isinstance(task_id, str) or not isinstance(status, str):
             return []
         # T3's ``claudeTaskOutcome``: any other status is a failure.
-        outcome = _TASK_OUTCOMES.get(status, "failed")
-        self._task_outcomes[task_id] = outcome
+        self._task_outcomes[task_id] = outcome = _TASK_OUTCOMES.get(status, "failed")
         waiter = self._stop_waiters.get(task_id)
         if waiter is not None and not waiter.done():
             waiter.set_result(outcome)
         call_id = self._task_calls.pop(task_id, None)
-        return [BackgroundEnded(call_id=call_id, outcome=outcome)] if call_id is not None else []
+        if call_id is None:
+            return []
+        return [_task_end(record, call_id, self._tail_root, self._texts.pop(call_id, ""))]
 
     def _tail_task(self, record: dict[str, Any]) -> None:
         """Start tailing a foreground Bash task's output file (T3 ``ClaudeTaskOutputTail``).
@@ -2952,7 +3343,7 @@ class ClaudeCodeSession:
             record: A ``rate_limit_event`` message.
 
         Returns:
-            A ``Notice`` the first time a limit blocks, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time a limit blocks, else nothing.
         """
         info = record.get("rate_limit_info")
         if not isinstance(info, dict):
@@ -2996,7 +3387,7 @@ class ClaudeCodeSession:
             info: The event's ``rate_limit_info``.
 
         Returns:
-            A ``Notice`` the first time, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time, else nothing.
         """
         if info.get("status") != "rejected":
             return []
@@ -3011,7 +3402,11 @@ class ClaudeCodeSession:
             return []
         self._announced_limits.add(key)
         message = _usage_limit_notice(info, time.time(), self._overage_included)
-        return [Notice(level="error", message=message, kind="rate_limit")]
+        resets_at = info.get("resetsAt")
+        return [
+            Notice(level="error", message=message, kind="rate_limit"),
+            UsageLimitReached(float(resets_at) if isinstance(resets_at, int | float) else None),
+        ]
 
     def _command_lifecycle(self, record: dict[str, Any]) -> list[ProviderEvent]:
         """Track the CLI's handling of the queued prompt and of queued steers.
@@ -3123,7 +3518,11 @@ class ClaudeCodeSession:
             # The agent's own line adds the row; the request does not say which agent asks.
             await self._reply(request_id, automatic)
             return []
-        events = [] if tool_name == "Agent" else self._tool_started(str(tool_use_id or ""), tool_name, tool_input)
+        call_id = str(tool_use_id or "")
+        script = self._script_of(call_id, request)
+        events = [] if tool_name == "Agent" else self._tool_started(call_id, tool_name, tool_input, script)
+        if events and self._code_mode:
+            self._asked[call_id] = script
         reason = _strip_vt(request.get("decision_reason"))
         tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}
         if tool_name == "AskUserQuestion":
@@ -3145,11 +3544,24 @@ class ClaudeCodeSession:
             or request.get("decision_reason")
             or summarize_tool(tool_name, tool_input)
         )
+        suggestions = request.get("permission_suggestions")
+        once = False
+        if self._code_mode and isinstance(suggestions, list):
+            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``.
+            kept = [
+                item
+                for item in suggestions
+                if not (isinstance(item, dict) and item.get("type") == "setMode" and item.get("mode") == "auto")
+            ]
+            # An empty list means that the CLI suggests nothing, and then the answer allows the whole tool.
+            once = bool(suggestions) and not kept
+            suggestions = kept
         self._pending[request_id] = {
             "tool_name": tool_name,
             "input": tool_input,
             "tool_use_id": tool_use_id,
-            "suggestions": request.get("permission_suggestions"),
+            "suggestions": suggestions,
+            "once": once,
         }
         suppress = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
         server, tool = mcp_name(tool_name)
@@ -3162,7 +3574,7 @@ class ClaudeCodeSession:
                 detail=command or ("" if reason == prompt else reason),
                 input=tool_input,
                 reason="" if reason == prompt else reason,
-                session_scope=suppress is not True,
+                session_scope=suppress is not True and not once,
                 mcp_server=server,
                 mcp_tool=tool,
             )
@@ -3193,6 +3605,7 @@ class ClaudeCodeSession:
         if self._prompt_queued and not self._interrupted:
             self._spent_before = self._spent
             self._joined = True
+            self._auth_failed = False
             return []
         events: list[ProviderEvent] = []
         model_usage = record.get("modelUsage")
@@ -3214,6 +3627,7 @@ class ClaudeCodeSession:
                     resume_id=self._session_id,
                     stop_reason="error",
                     error=str(text or record.get("subtype") or "error"),
+                    signed_out=self._auth_failed,
                 ),
             ]
         echoed = record.get("user_message_uuids")
@@ -3229,6 +3643,172 @@ class ClaudeCodeSession:
         return [*events, done]
 
 
+async def _signed_out(folder: Mapping[str, str]) -> bool:
+    """Ask ``claude auth status`` whether nobody is signed in to the account that a chat uses.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        Whether the CLI said so; a failure or no answer in time is not such an answer.
+    """
+    # The first account runs on the account signed in to Skynet, which the CLI's own status does not show.
+    if not folder and await asyncio.to_thread(claude_login_token, settings):
+        return False
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            "auth",
+            "status",
+            "--json",
+            env={**claude_env(), **folder},
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), _AUTH_STATUS_SECONDS)
+        status = json.loads(stdout)
+    except (TimeoutError, ValueError):
+        return False
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+    return isinstance(status, dict) and status.get("loggedIn") is False
+
+
+async def _ask_models(binary: str, token: str | None, folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Ask Claude Code which models it offers, with no prompt and so no model call.
+
+    Args:
+        binary: The ``claude`` binary.
+        token: The token of the account signed in to Skynet, which a chat of the first account uses first.
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models in the CLI's order; empty for a failure or no answer in time.
+    """
+    env = {**claude_env(), **folder}
+    # With this switch, the CLI can keep an old model catalog.
+    env.pop("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", None)
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    with tempfile.TemporaryDirectory(prefix="skynet-claude-models-", ignore_cleanup_errors=True) as cwd:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                *CLAUDE_LIST_ARGS,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+                limit=_LINE_LIMIT,
+            )
+        except OSError:
+            return []
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        try:
+            async with asyncio.timeout(_MODEL_LIST_SECONDS):
+                proc.stdin.write(f"{CLAUDE_INITIALIZE}\n".encode())
+                await proc.stdin.drain()
+                async for line in proc.stdout:
+                    if b'"control_response"' in line:
+                        return parse_claude_models(line.decode(errors="replace"))
+        except (TimeoutError, OSError, ValueError):
+            return []
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            await proc.wait()
+    return []
+
+
+# Each account's last answer: what it is for, when it ends, and the models.
+_listed: dict[tuple[tuple[str, str], ...], tuple[tuple[Any, ...], float, list[ClaudeModel]]] = {}
+_list_lock = asyncio.Lock()
+
+
+async def _cli_models(folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Return the models that Claude Code names, from the cache or from one read.
+
+    An update replaces the binary, so the next list comes from the new version at once.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models; empty when the CLI is missing or gave no answer.
+    """
+    account = tuple(sorted(folder.items()))
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return []
+    async with _list_lock:
+        generation = login_generation()
+        # Only the first account runs on the account signed in to Skynet.
+        token = None if folder else await asyncio.to_thread(claude_login_token, settings)
+        try:
+            real = await asyncio.to_thread(Path(binary).resolve, True)
+            changed = (await asyncio.to_thread(real.stat)).st_mtime_ns
+        except OSError:
+            return []
+        key = (real, changed, generation, bool(token))
+        last = _listed.get(account)
+        if last is not None and last[0] == key and time.monotonic() < last[1]:
+            return last[2]
+        models = await _ask_models(binary, token, folder)
+        logger.info("Claude Code listed %d models", len(models))
+        keep = _MODEL_LIST_CACHE_SECONDS if models else _MODEL_LIST_RETRY_SECONDS
+        _listed[account] = (key, time.monotonic() + keep, models)
+        return models
+
+
+def _catalog_models(folder: Mapping[str, str]) -> tuple[list[ClaudeModel], frozenset[str]]:
+    """Read the newest model catalog that Claude Code saved on this host.
+
+    Its picker shows the older models of this file behind a "more" row, and the CLI's answer leaves them out.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models, and the ids that the catalog turns off; both empty with no readable file.
+    """
+    saved = _config_dir({**claude_env(), **folder}) / "cache" / "model-catalog"
+    try:
+        newest = max(saved.glob("*-cc.json"), key=lambda path: path.stat().st_mtime)
+        return parse_claude_catalog(newest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], frozenset()
+
+
+def _known_models() -> list[ClaudeModel]:
+    """Return Skynet's own table of Claude models.
+
+    Returns:
+        The models, in the table's order.
+    """
+    return [
+        ClaudeModel(
+            CLI_MODELS["claude"][slug],
+            label,
+            tuple(level for level in _EFFORTS if level != "xhigh" or slug not in _NO_XHIGH),
+            cli_fast("claude", slug),
+        )
+        for slug, label in CLI_LABELS["claude"].items()
+    ]
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
@@ -3238,6 +3818,7 @@ class ClaudeCodeProviderFactory:
     capabilities = frozenset(
         {
             "attachments",
+            "background_work",
             "effort",
             "fast_mode",
             "fork",
@@ -3261,15 +3842,37 @@ class ClaudeCodeProviderFactory:
         return find_claude() is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """List the bundled model catalog, as T3's ``BUNDLED_CLAUDE_MODEL_CATALOG`` does.
+        """List the models for the first account.
 
         Returns:
             One row per ``claude-code/<id>`` model, in the CLI's picker order.
         """
-        return [
-            ProviderModel(id=CLI_MODELS["claude"][slug], label=label, efforts=_EFFORTS)
-            for slug, label in CLI_LABELS["claude"].items()
+        return await self.list_account_models({})
+
+    async def list_account_models(self, folder: Mapping[str, str]) -> list[ProviderModel]:
+        """List the models that the installed Claude Code offers, so a CLI update brings its new models.
+
+        The CLI's own answer is first, then its saved catalog. Skynet's table adds only the older models that
+        ``--model`` still takes, and it is the whole list when the CLI gives nothing.
+
+        Args:
+            folder: The folder variable of the added account whose sign-in counts; empty for the first account.
+
+        Returns:
+            One row per ``claude-code/<id>`` model, in the CLI's picker order.
+        """
+        signed_out, live, (saved, off) = await asyncio.gather(
+            _signed_out(folder), _cli_models(folder), asyncio.to_thread(_catalog_models, folder)
+        )
+        rows: dict[str, ClaudeModel] = {}
+        for model in [*live, *saved, *(known for known in _known_models() if known.id not in off)]:
+            row = rows.setdefault(model.id, model)
+            # The CLI's answer can leave out a fact that its catalog has.
+            rows[model.id] = row._replace(efforts=row.efforts or model.efforts, fast=row.fast or model.fast)
+        models = [
+            ProviderModel(id=row.id, label=row.label, efforts=row.efforts, fast=row.fast) for row in rows.values()
         ]
+        return SignedOutModels(models) if signed_out else models
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

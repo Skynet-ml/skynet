@@ -3,8 +3,9 @@
 import * as React from "react";
 import { ArrowSquareOut, Square } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { subagentEnd, type BackgroundState, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, type BackgroundState, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import { cn } from "@/shared/lib/utils";
+import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { subagentReport, type WaitedAgent } from "../lib/agent-results";
@@ -16,16 +17,11 @@ import { Section, ToolProse } from "./ToolProse";
 /** The chat's subagents, newest first; a wait or message row reads the agents it is about here. */
 export const SubagentItemsContext = React.createContext<readonly SubagentItem[]>([]);
 
-const STATES = {
-  running: { label: "agent.subagents.status.running", tone: "text-[var(--status-running)]" },
-  done: { label: "agent.subagents.status.done", tone: "text-[var(--status-success)]" },
-  failed: { label: "agent.subagents.status.failed", tone: "text-[var(--status-failed)]" },
-  stopped: { label: "agent.subagents.status.stopped", tone: "text-[var(--status-cancelled)]" },
-} as const;
-
-function AgentState({ state }: { state: BackgroundState }) {
+function AgentState({ state, reason }: { state: BackgroundState; reason?: string | null }) {
   return (
-    <span className={cn("shrink-0 text-[0.6875rem]", STATES[state].tone)}>{msg(STATES[state].label)}</span>
+    <span className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
+      <BackgroundStateLabel state={state} reason={reason} colored />
+    </span>
   );
 }
 
@@ -75,7 +71,7 @@ export function SubagentBody({
   const hasReport = report !== "" || status === "running" || call.payload?.background === true;
   return (
     <div className="flex min-w-0 flex-col gap-2.5" data-testid="tool-native-subagent">
-      <AgentState state={status} />
+      <AgentState state={status} reason={backgroundOf(call).reason} />
       {task && (
         <Section label={msg("agent.tool.section.task")}>
           <AgentText text={task} />
@@ -140,11 +136,14 @@ export function WaitedAgentsBody({
   agents,
   note,
   lost,
+  nameShown,
 }: {
   agents: readonly WaitedAgent[];
   note: string;
   /** The wait finished and its result told nothing, so a report that is missing did not arrive. */
   lost: boolean;
+  /** The line above names the one agent of this wait. */
+  nameShown: boolean;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="tool-native-agents">
@@ -153,15 +152,17 @@ export function WaitedAgentsBody({
         {agents.map((agent, i) => (
           <li key={i} className="flex min-w-0 flex-col gap-1">
             <div className="flex min-w-0 items-baseline gap-2">
-              <span dir="auto" className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground">
-                {agent.name || msg("agent.subagents.unnamed")}
-              </span>
+              {!nameShown && (
+                <span dir="auto" className="min-w-0 truncate text-[0.8125rem] font-medium text-foreground">
+                  {agent.name || msg("agent.subagents.unnamed")}
+                </span>
+              )}
               {!agent.name && agent.id && (
                 <bdi dir="ltr" className="min-w-0 truncate font-mono text-[0.6875rem]">
                   {agent.id}
                 </bdi>
               )}
-              {agent.state && <AgentState state={agent.state} />}
+              {agent.state && <AgentState state={agent.state} reason={agent.reason} />}
             </div>
             {(agent.report || agent.state === "running" || (lost && !agent.rest)) && (
               <Report text={agent.report} state={agent.state} />
@@ -174,16 +175,28 @@ export function WaitedAgentsBody({
   );
 }
 
-/** A message to an agent: who gets it, its text, and what came of it. */
+// A host's bare word for "it went out", which a sent message already says.
+const SENT_RE = /^(ok|okay|done|sent|success)[.!]?$/i;
+
+/** What came of a message; empty when it only says that the message went out, or repeats it. */
+export function messageStatus({ text, outcome, failed }: { text: string; outcome: string; failed: boolean }): string {
+  const told = outcome.trim();
+  return !failed && (SENT_RE.test(told) || told === text.trim()) ? "" : told;
+}
+
+/**
+ * A message to an agent: its text in a quiet block, and what came of it as a
+ * status line. A part is empty when the line above shows it or it says nothing new.
+ */
 export function MessageBody({
   to,
   text,
-  outcome,
+  status,
   failed,
 }: {
   to: string;
   text: string;
-  outcome: string;
+  status: string;
   failed: boolean;
 }) {
   return (
@@ -193,10 +206,20 @@ export function MessageBody({
           {formatMsg("agent.tool.message_to", { name: to })}
         </div>
       )}
-      <AgentText text={text} />
-      {outcome && (
-        <div dir="auto" className={cn("wrap-anywhere", failed && "text-[var(--status-failed)]")}>
-          {parseJsonText(outcome) ? <AgentText text={outcome} /> : outcome}
+      {text.trim() && (
+        <div className="rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5">
+          <AgentText text={text} />
+        </div>
+      )}
+      {status && (
+        <div
+          dir="auto"
+          className={cn(
+            "text-[0.6875rem] wrap-anywhere",
+            failed ? "text-[var(--status-failed)]" : "text-muted-foreground/70",
+          )}
+        >
+          {parseJsonText(status) ? <AgentText text={status} /> : status}
         </div>
       )}
     </div>

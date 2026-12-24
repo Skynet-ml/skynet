@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import FastAPI
@@ -25,15 +25,18 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK
+from ...local import cli_busy
 from ...local.chat_providers import acp_registry
+from ...local.chat_providers.base import BackgroundEnded, Notice
 from ...models import ModelConfig
-from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings
+from ...service_gateway.agents.background_calls import as_utc, end_background_call
+from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
 from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers import local_runtime
-from ..routers.agent_history import ACTIVITY_QUESTION
+from ..routers.agent_history import ACTIVITY_QUESTION, create_agent_history_router
 
 _USER = "alice@example.com"
 _PICK = "claude-code/claude-haiku-5-5"
@@ -113,7 +116,7 @@ def test_the_hosted_app_refuses_a_host_cli_pick(client: TestClient, monkeypatch:
         pick: The host CLI pick.
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", False)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     started: list[dict[str, Any]] = []
     monkeypatch.setattr(agent_mod, "run_generalist_agent", lambda **kwargs: started.append(kwargs))
     response = _turn(client, pick)
@@ -198,20 +201,43 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
-    async def models() -> list[dict[str, str]]:
-        """Return the fixed rows.
+    signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
+    asked: list[tuple[str | None, str | None, str | None, bool]] = []
+
+    async def listing(
+        codex_account: str | None = None,
+        claude_account: str | None = None,
+        provider_id: str | None = None,
+        *,
+        user_asked: bool = False,
+    ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Note the accounts and return the fixed listing.
+
+        Args:
+            codex_account: The chat's Codex account.
+            claude_account: The chat's Claude Code account.
+            provider_id: The only provider to list.
+            user_asked: Whether a user action needs the provider.
 
         Returns:
-            The rows.
+            The rows and the signed-out CLIs.
         """
-        return rows
+        asked.append((codex_account, claude_account, provider_id, user_asked))
+        return rows, signed_out
 
-    monkeypatch.setattr(local_runtime.registry, "host_cli_models", models)
+    monkeypatch.setattr(local_runtime.registry, "host_cli_listing", listing)
     app = FastAPI()
     app.include_router(local_runtime.create_local_runtime_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     monkeypatch.setattr(local_runtime.settings, "local_mode", True)
-    assert TestClient(app).get("/local/host-cli/models").json() == {"models": rows}
+    assert TestClient(app).get("/local/host-cli/models").json() == {
+        "models": rows,
+        "signed_out": signed_out,
+        "failed": False,
+    }
+    TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
+    TestClient(app).get("/local/host-cli/models?provider=antigravity")
+    assert asked == [(None, None, None, False), ("work", "home", None, False), (None, None, "antigravity", True)]
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 
@@ -277,6 +303,7 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "interaction_mode": "plan",
         "reasoning_effort": "high",
         "fast_mode": True,
+        "code_mode": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     settings = seen[0]["cli_settings"]
@@ -285,8 +312,8 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     assert callable(settings.on_title)
     assert callable(settings.on_wake)
     assert dataclasses.replace(
-        settings, title_message="", on_title=None, on_wake=None, on_lost=None
-    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
+        settings, title_message="", on_title=None, on_wake=None, on_background_end=None
+    ) == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan", code_mode=True)
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
@@ -527,7 +554,7 @@ def test_a_turn_on_another_model_drops_the_chats_cli_session(
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", True)
     monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda job_store, username, model: "openai/gpt-x")
     monkeypatch.setattr(
         agent_mod,
@@ -700,6 +727,7 @@ class _WakingChat:
         self.wake: Any = None
         self.lost: Any = None
         self.auth_headers: list[str | None] = []
+        self.tags: list[Any] = []
         self.break_first = False
 
     async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -712,8 +740,9 @@ class _WakingChat:
             The turn's events.
         """
         cli = kwargs["cli_settings"]
-        self.wake, self.lost = cli.on_wake, cli.on_lost
+        self.wake, self.lost = cli.on_wake, cli.on_background_end
         self.auth_headers.append(kwargs["auth_header"])
+        self.tags.append(kwargs["model_tags"])
         self.ran.append("wake" if cli.wake else kwargs["user_message"])
         self.started.set()
         if cli.wake or kwargs["user_message"] == "slow":
@@ -727,6 +756,12 @@ class _WakingChat:
             if self.break_first:
                 raise RuntimeError("the turn broke")
             self.store_session()
+        if kwargs["user_message"] == "early end":
+            yield {"event": "tool_start", "data": {"id": "c1", "tool": "bash", "arguments": {}}}
+            yield {"event": "tool_end", "data": {"id": "c1", "tool": "bash", "status": "ok", "background": True}}
+            # The kept CLI reports the end before the server stores this reply.
+            self.lost([BackgroundEnded("c1", "completed", exit_code=0)])
+            await asyncio.sleep(0.2)
         reply = self.wake_reply if cli.wake else f"re: {kwargs['user_message']}"
         yield {"event": "done", "data": {"assistant_message": reply, "model": _PICK}}
 
@@ -765,15 +800,16 @@ class _WakingChat:
         assert response.status_code == 200, response.text
         return response.text
 
-    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event) -> None:
+    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event, **extra: Any) -> None:
         """Send one user message on a connection that the client closes.
 
         Args:
             text: The message.
             conversation_id: The chat, or None for a new one.
             left: The client leaves when it is set.
+            **extra: More request fields.
         """
-        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK}
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK, **extra}
         payload = json.dumps({**body, "conversation_id": conversation_id}).encode()
         parts = [{"type": "http.request", "body": payload, "more_body": False}]
 
@@ -813,9 +849,9 @@ class _WakingChat:
         await self.app(scope, receive, send)
 
     async def settle(self) -> None:
-        """Wait for the wake turns that the server started."""
-        while agent_mod._WAKE_TASKS:
-            await asyncio.gather(*agent_mod._WAKE_TASKS)
+        """Wait for the wake turns and the saves of ends that the server started."""
+        while tasks := agent_mod._WAKE_TASKS | agent_mod._END_SAVES:
+            await asyncio.gather(*tasks)
 
     def rows(self) -> list[str]:
         """Read the stored messages.
@@ -852,6 +888,41 @@ def waking_chat(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     session_file.parent.mkdir(parents=True, exist_ok=True)
     session_file.write_text(json.dumps({"provider": "claude-code", "cwd": "/r", "resume_id": "s-1"}), encoding="utf-8")
     return chat
+
+
+async def test_a_wake_turn_carries_no_tag_of_the_message_before_it(waking_chat: _WakingChat) -> None:
+    """The user typed nothing for that turn, so nothing in it asks for the tagged model again.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    tag = {"value": "codex-cli/gpt", "label": "GPT"}
+    await chat.send("one", model_tags=[tag])
+    chat.gate.set()
+    chat.begin()
+    await chat.settle()
+    assert chat.ran[-2:] == ["one", "wake"]
+    assert chat.tags[-2:] == [[tag], []]
+    with Session(chat.engine) as session:
+        [row] = session.query(AgentMessageModel).filter_by(content=agent_mod._WAKE_MARK).all()
+        assert "model_tags" not in (row.router_metadata or {})
+
+
+async def test_an_end_before_the_reply_is_stored_still_reaches_the_row(waking_chat: _WakingChat) -> None:
+    """Work can end while its turn's reply is on the way to the database, and the row still gets that end.
+
+    Args:
+        waking_chat: The chat.
+    """
+    await waking_chat.send("early end")
+    await waking_chat.settle()
+    with Session(waking_chat.engine) as session:
+        last = session.query(AgentMessageModel).order_by(AgentMessageModel.id.desc()).first()
+        assert last is not None
+        [call] = last.tool_calls or []
+    assert call["payload"]["backgroundEnd"] == "completed"
+    assert call["payload"]["backgroundExitCode"] == 0
 
 
 async def test_a_message_sent_during_a_wake_turn_is_stored_and_runs_after_it(waking_chat: _WakingChat) -> None:
@@ -893,19 +964,58 @@ async def test_a_kept_cli_that_ends_with_background_work_marks_its_chat_changed(
     with Session(chat.engine) as session:
         row = session.get(AgentConversationModel, chat.conversation_id)
         assert row is not None
+        reply = (
+            session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id.desc()).first()
+        )
+        assert reply is not None
+        reply.tool_calls = [{"id": "agent-1", "tool": "Agent", "payload": {"background": True}}]  # type: ignore[assignment]
         row.updated_at, row.last_seen_at = old, old if read else None  # type: ignore[assignment]
         session.commit()
-    chat.lost()
+    chat.lost([BackgroundEnded(call_id="agent-1", outcome="lost", reason="cli_closed")])
     await chat.settle()
     with Session(chat.engine) as session:
         row = session.get(AgentConversationModel, chat.conversation_id)
         assert row is not None
         assert row.updated_at.replace(tzinfo=None) > old
         assert row.last_seen_at == (row.updated_at if read else None)
+        reply = (
+            session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id.desc()).first()
+        )
+        assert reply is not None
+        assert reply.tool_calls is not None
+        assert reply.tool_calls[0]["payload"]["backgroundReason"] == "cli_closed"
         session.delete(row)
         session.commit()
-    chat.lost()
+    chat.lost([BackgroundEnded(call_id="nobody", outcome="lost", reason="cli_closed")])
     await chat.settle()
+
+
+async def test_a_delete_stops_the_turn_that_the_kept_cli_began(
+    waking_chat: _WakingChat, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A wake turn has no client that could stop it, so only the delete does (BG-j-1), without an error (BG-k-1).
+
+    Args:
+        waking_chat: The chat.
+        caplog: Records the logs.
+    """
+    chat = waking_chat
+    chat.app.include_router(create_agent_history_router(job_store=_Store(chat.engine)))
+    await chat.send("one")
+    chat.started.clear()
+    chat.begin()
+    await asyncio.wait_for(chat.started.wait(), 5)
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as http:
+        assert (await http.delete(f"/agent/conversations/{chat.conversation_id}")).status_code == 204
+    try:
+        await asyncio.wait_for(asyncio.shield(asyncio.gather(*agent_mod._WAKE_TASKS)), 5)
+    finally:
+        chat.gate.set()
+        await chat.settle()
+    with Session(chat.engine) as session:
+        assert session.get(AgentConversationModel, chat.conversation_id) is None
+    assert "the agents are done" not in chat.rows()
+    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 async def test_background_work_that_ends_during_the_first_turn_still_gets_its_reply(waking_chat: _WakingChat) -> None:
@@ -1002,6 +1112,30 @@ async def test_a_wake_turn_waits_for_the_running_message(waking_chat: _WakingCha
     assert chat.rows()[-4:] == ["slow", "re: slow", "<wake>", "the agents are done"]
 
 
+async def test_a_wake_turn_waits_for_the_running_update(waking_chat: _WakingChat) -> None:
+    """An update refuses turns, and nothing would start the wake turn a second time.
+
+    Args:
+        waking_chat: The chat.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    chat.gate.set()
+    assert cli_busy.begin_update("claude-code")
+    try:
+        chat.woke = True
+        wake = chat.wake()
+        await asyncio.sleep(0.05)
+        # The wait does not hold the chat, so a message gets its refusal at once.
+        assert not agent_mod._turn_order_lock(chat.conversation_id).locked()
+        assert chat.ran == ["hi", "one"]
+        assert not wake.done()
+    finally:
+        cli_busy.end_update("claude-code")
+    await asyncio.wait_for(wake, 5)
+    assert chat.rows()[-2:] == ["<wake>", "the agents are done"]
+
+
 async def test_a_wake_turn_that_a_message_already_streamed_stores_nothing(waking_chat: _WakingChat) -> None:
     """A message's own turn can stream what the CLI began, so the late wake turn has nothing to add.
 
@@ -1016,6 +1150,41 @@ async def test_a_wake_turn_that_a_message_already_streamed_stores_nothing(waking
         chat.woke = False
     await chat.settle()
     assert chat.rows()[-2:] == ["one", "re: one"]
+
+
+async def test_a_wake_turn_ends_its_stream_with_done(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn that the kept CLI began has the same end event as a message's turn.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Records what the streams send.
+    """
+    chat = waking_chat
+    await chat.send("one")
+    sent: list[str] = []
+    serialize = agent_mod.sse_from_events
+
+    async def recorded(source: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+        """Record the stream's text.
+
+        Args:
+            source: The events.
+
+        Yields:
+            The same text.
+        """
+        async for text in serialize(source):
+            sent.append(text)
+            yield text
+
+    monkeypatch.setattr(agent_mod, "sse_from_events", recorded)
+    chat.gate.set()
+    chat.begin()
+    await chat.settle()
+    assert chat.ran[-1] == "wake"
+    ends = [text for text in sent if text.startswith(("event: done\n", "event: error\n"))]
+    assert len(ends) == 1
+    assert ends[0].startswith("event: done\n")
 
 
 async def test_a_wake_turn_with_no_reply_leaves_no_row(waking_chat: _WakingChat) -> None:
@@ -1261,6 +1430,64 @@ async def test_the_end_of_background_work_is_stored_on_the_call_that_started_it(
     assert [event["data"]["id"] for event in second if event["event"] == "background_end"] == ["b2"]
 
 
+@pytest.mark.parametrize("wrote", [None, "Interim", "The report."], ids=["silent", "interim", "same-text"])
+@pytest.mark.parametrize("later", [False, True], ids=["same-turn", "later-turn"])
+async def test_a_background_agents_report_is_its_last_stored_text(
+    waking_chat: _WakingChat, later: bool, wrote: str | None
+) -> None:
+    """A reload reads the report where the panel reads a subagent's text, and never twice.
+
+    Args:
+        waking_chat: The chat.
+        later: Whether the agent ends in a later turn than the one that started it.
+        wrote: The text that the agent wrote while its turn ran.
+    """
+    chat = waking_chat
+    agent = {"tool": "Agent", "arguments": {"prompt": "look"}}
+    started = [
+        {"event": "tool_start", "data": {"id": "a1", **agent}},
+        {"event": "tool_start", "data": {"id": "c1", "tool": "Read", "arguments": {}, "parent_id": "a1"}},
+        {"event": "tool_end", "data": {"id": "c1", "tool": "Read", "status": "ok", "result": "x", "parent_id": "a1"}},
+        *([{"event": "message_patch", "data": {"chunk": wrote, "parent_id": "a1"}}] if wrote else []),
+        {"event": "tool_end", "data": {"id": "a1", "tool": "Agent", "status": "ok", "background": True}},
+    ]
+    end = background_end_data(BackgroundEnded(call_id="a1", outcome="completed", report="The report."))
+    ended = [{"event": "background_end", "data": end}]
+    done = {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+    sent: list[dict[str, Any]] = []
+    for events in [started, ended] if later else [[*started, *ended]]:
+
+        async def source(turn: list[dict[str, Any]] = events) -> AsyncIterator[dict[str, Any]]:
+            """Replay one turn.
+
+            Args:
+                turn: The turn's events before ``done``.
+
+            Yields:
+                Each event, then ``done``.
+            """
+            for event in [*turn, done]:
+                yield event
+
+        wrapped = agent_mod._wrap_with_persistence(
+            source(),
+            job_store=SimpleNamespace(engine=chat.engine),
+            conversation_id=chat.conversation_id,
+            title="t",
+            user_message_id=None,
+        )
+        sent += [event["data"] async for event in wrapped if event["event"] == "background_end"]
+    assert [data["backgroundReport"] for data in sent] == ["The report."]
+    with Session(chat.engine) as session:
+        rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+        payload = next(call["payload"] for row in rows for call in row.tool_calls or [] if call["id"] == "a1")
+    assert "backgroundReport" not in payload
+    texts = [entry for entry in payload["transcript"] if entry["kind"] == "text"]
+    assert [entry["text"] for entry in texts] == (["Interim"] if wrote == "Interim" else []) + ["The report."]
+    assert set(texts[-1]) == {"kind", "text", "at", "end", "tools"}
+    assert texts[-1]["tools"] == 1
+
+
 async def test_a_wake_turn_signs_a_new_session_token(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first message's token can expire while the agents run, so the wake turn does not reuse it.
 
@@ -1294,7 +1521,7 @@ async def test_a_cli_message_waits_until_a_hosted_turn_forgets_the_cli_session(
         monkeypatch: Routes the hosted model and holds back the forget.
     """
     chat = waking_chat
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda job_store, username, model: "openai/gpt-x")
     monkeypatch.setattr(
         agent_mod,
@@ -1337,3 +1564,286 @@ async def test_a_cli_message_waits_until_a_hosted_turn_forgets_the_cli_session(
     go_on.set()
     await asyncio.gather(hosted, cli)
     assert resumed == {"hosted": False, "cli": False}
+
+
+def _early_end_turn(
+    chat: _WakingChat,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Literal["lost", "completed"],
+    finish: Any,
+    *,
+    after_close: bool = False,
+) -> None:
+    """Answer the next turns with one that leaves work running, whose end comes before the reply is stored.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Replaces the agent.
+        outcome: How the work ended.
+        finish: Gives the turn's last event; it can raise.
+        after_close: Whether the CLI reports the end only when the turn's stream closes.
+    """
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start background work, report its end outside the stream, and finish.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        chat.lost = kwargs["cli_settings"].on_background_end
+        end = BackgroundEnded("tu_a", outcome, "cli_closed" if outcome == "lost" else "")
+        yield {
+            "event": "tool_start",
+            "data": {"id": "tu_a", "tool": "Bash", "arguments": {"command": "x", "run_in_background": True}},
+        }
+        yield {
+            "event": "tool_end",
+            "data": {"id": "tu_a", "tool": "Bash", "status": "ok", "result": "started", "background": True},
+        }
+        try:
+            if not after_close:
+                chat.lost([end])
+                # An end that is saved at once finds no stored reply.
+                await chat.settle()
+            yield await finish()
+        finally:
+            if after_close:
+                chat.lost([end])
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+
+
+def _stored_end(chat: _WakingChat) -> str | None:
+    """Read the stored end of the call ``tu_a``.
+
+    Args:
+        chat: The chat.
+
+    Returns:
+        The end, or None while the call shows as running.
+    """
+    with Session(chat.engine) as session:
+        for row in session.query(AgentMessageModel).all():
+            for call in row.tool_calls or []:
+                if call["id"] == "tu_a":
+                    return call["payload"].get("backgroundEnd")
+    raise AssertionError("the call is not stored")
+
+
+async def _done() -> dict[str, Any]:
+    """Finish a turn.
+
+    Returns:
+        The last event.
+    """
+    return {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+
+@pytest.mark.parametrize("outcome", ["lost", "completed"])
+async def test_an_end_before_the_reply_is_stored_reaches_the_open_chat_and_the_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, outcome: Literal["lost", "completed"]
+) -> None:
+    """The open chat learns of the end before ``done``, after which it reads nothing.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        outcome: How the work ended.
+    """
+    _early_end_turn(waking_chat, monkeypatch, outcome, _done)
+    stream = await waking_chat.send("go")
+    names = [line.removeprefix("event: ") for line in stream.splitlines() if line.startswith("event: ")]
+    assert names.count("background_end") == 1
+    assert names.index("background_end") < names.index("done")
+    data = stream.split("event: background_end\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0]
+    assert (json.loads(data)["id"], json.loads(data)["backgroundEnd"]) == ("tu_a", outcome)
+    assert _stored_end(waking_chat) == outcome
+    with Session(waking_chat.engine) as session:
+        changed = as_utc(session.query(AgentConversationModel).one().updated_at)
+    # The end is a write after the reply, so a tab that missed it reads the chat again.
+    assert changed > datetime.fromisoformat(_event(stream, "done")["updated_at"])
+
+
+def _event(stream: str, name: str) -> dict[str, Any]:
+    """Read the data of one streamed event.
+
+    Args:
+        stream: The turn's response.
+        name: The event's name.
+
+    Returns:
+        The data of the first such event.
+    """
+    return json.loads(stream.split(f"event: {name}\n", 1)[1].split("data: ", 1)[1].split("\n", 1)[0])
+
+
+async def test_the_turn_events_name_the_saved_times_that_their_writes_join(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tab can tell from the times that an end was stored after ``done``, or between two writes.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start background work and finish.
+
+        Args:
+            **_kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {
+            "event": "tool_start",
+            "data": {"id": "tu_a", "tool": "Bash", "arguments": {"command": "x", "run_in_background": True}},
+        }
+        yield {
+            "event": "tool_end",
+            "data": {"id": "tu_a", "tool": "Bash", "status": "ok", "result": "started", "background": True},
+        }
+        yield await _done()
+
+    def saved() -> str:
+        """Read the chat's saved time.
+
+        Returns:
+            The time as the events write it.
+        """
+        with Session(waking_chat.engine) as session:
+            return as_utc(session.query(AgentConversationModel).one().updated_at).isoformat()
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    before = saved()
+    stream = await waking_chat.send("go")
+    meta, done = _event(stream, "conversation_meta"), _event(stream, "done")
+    assert meta["updated_from"] == before
+    assert done["updated_from"] == meta["updated_at"]
+    assert done["updated_at"] == saved()
+    assert meta["updated_at"] < done["updated_at"]
+
+    end = {"backgroundEnd": "completed"}
+    assert end_background_call(waking_chat.engine, waking_chat.conversation_id, "tu_a", end)
+    ended = saved()
+    assert ended > done["updated_at"]
+    assert _event(await waking_chat.send("next"), "conversation_meta")["updated_from"] == ended
+
+    new_chat = _event(await waking_chat.send("new", conversation_id=None), "conversation_meta")
+    assert new_chat["updated_from"] is None
+    assert new_chat["updated_at"] > ended
+
+
+async def test_a_lost_reply_between_turns_is_a_notice_on_the_stored_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No turn runs when the CLI stops, so the chat's record gets the notice and a new saved time.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+    _early_end_turn(waking_chat, monkeypatch, "completed", _done)
+    done = _event(await waking_chat.send("go"), "done")
+    for text in ("one", "two"):
+        waking_chat.lost([Notice(level="warning", message=text)])
+        await waking_chat.settle()
+    with Session(waking_chat.engine) as session:
+        replies = session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id).all()
+        earlier, notices = [(reply.router_metadata or {}).get("notices") or [] for reply in replies]
+        saved = as_utc(session.query(AgentConversationModel).one().updated_at).isoformat()
+    assert [(row["level"], row["message"]) for row in notices] == [("warning", "one"), ("warning", "two")]
+    assert all(row["at"] > 0 for row in notices)
+    assert earlier == []
+    assert saved > done["updated_at"]
+    assert _stored_end(waking_chat) == "completed"
+
+
+async def test_an_end_before_a_failed_turn_is_stored_reaches_the_open_chat_and_the_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed turn stores its reply only after its stream, so the end goes out before the error.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+
+    async def fail() -> dict[str, Any]:
+        """Fail the turn.
+
+        Returns:
+            The last event.
+        """
+        return {"event": "error", "data": {"error": "broken"}}
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", fail)
+    stream = await waking_chat.send("go")
+    await waking_chat.settle()
+    assert 0 < stream.find("event: background_end") < stream.find("event: error")
+    assert _stored_end(waking_chat) == "lost"
+
+
+@pytest.mark.parametrize("after_close", [False, True])
+async def test_an_end_around_a_stop_is_stored_with_the_stopped_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, after_close: bool
+) -> None:
+    """The user stops the turn; the CLI reports the end before or after the reply is stored.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        after_close: Whether the end comes after the stop.
+    """
+    left = asyncio.Event()
+
+    async def stopped() -> dict[str, Any]:
+        """Run until the client leaves.
+
+        Returns:
+            Nothing: the stop ends the wait.
+        """
+        left.set()
+        await asyncio.Event().wait()
+        return {}
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", stopped, after_close=after_close)
+    await asyncio.wait_for(waking_chat.send_until("go", waking_chat.conversation_id, left), 10)
+    await waking_chat.settle()
+    assert _stored_end(waking_chat) == "lost"
+
+
+async def test_an_end_of_a_turn_whose_chat_is_deleted_is_dropped(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No reply holds the call, so the open chat gets no end and the late ends of the turn raise nothing.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+        caplog: Reads the errors.
+    """
+
+    async def deleted() -> dict[str, Any]:
+        """Delete the chat, then finish.
+
+        Returns:
+            The last event.
+        """
+        with Session(waking_chat.engine) as session:
+            session.query(AgentMessageModel).delete()
+            session.query(AgentConversationModel).delete()
+            session.commit()
+        return await _done()
+
+    _early_end_turn(waking_chat, monkeypatch, "lost", deleted)
+    stream = await waking_chat.send("go")
+    waking_chat.lost([BackgroundEnded("tu_a", "lost", "cli_closed")])
+    await waking_chat.settle()
+    assert "event: background_end" not in stream
+    assert "The end of the background work was not saved" not in caplog.text
+    assert waking_chat.rows() == []

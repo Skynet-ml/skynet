@@ -40,7 +40,7 @@ export async function setupAgentComputer(options: {
   const hostBundleId = app.isPackaged && ownPath ? await bundleIdOf(ownPath) : undefined;
   const driver = new CuaDriver(binary, { hostBundleId, log: options.log });
   const computer = new AgentComputer(driver, {
-    // The dev build is Electron.app renamed to com.skynet.desktop.dev (scripts/bundle-resources.mjs); the
+    // The dev build is Electron.app renamed to com.skynet.desktop.dev.<copy> (scripts/bundle-resources.mjs); the
     // path and pid catch any other build, so the agent can never answer its own approval cards.
     ownBundleIds: ["com.skynetml.desktop", "com.skynetml.desktop.staging", "com.skynet.desktop.dev"],
     ownPath,

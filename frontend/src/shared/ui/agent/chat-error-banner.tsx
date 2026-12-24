@@ -9,7 +9,8 @@ import { cn } from "@/shared/lib/utils";
 interface ChatErrorBannerProps {
   message: React.ReactNode;
   retryLabel?: string;
-  onRetry?: () => void;
+  /** `automatic` is true when the countdown retries, and false for the user's click. */
+  onRetry?: (automatic: boolean) => void;
   /**
    * For a model capacity error: seconds until the chat retries by itself.
    * Absent or null shows the plain retry button. Give the banner a new key for
@@ -57,7 +58,7 @@ export function ChatErrorBanner({
       {onRetry && retryLabel && retryInSeconds == null && (
         <RetryIconButton
           label={retryLabel}
-          onClick={onRetry}
+          onClick={() => onRetry(false)}
           className={CHAT_ERROR_ICON_BUTTON_CLASS}
         />
       )}

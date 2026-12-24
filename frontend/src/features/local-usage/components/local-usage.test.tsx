@@ -12,14 +12,10 @@ import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { FULL_TRANSLATION_LOCALES } from "@/shared/lib/locale";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
-import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
 import type { CliUpdate, CliUpdateProgress } from "../lib/cli-update";
-import { resetLogoutsForTests } from "../lib/logout-store";
-import { resetUpdatesForTests } from "../lib/update-store";
-import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
 import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
-import { useCliTokenUsage } from "../hooks/use-cli-token-usage";
 import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
   SIGN_IN_POLL_MS,
@@ -34,10 +30,18 @@ import {
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 // Radix picks its layout effect when it loads and skips it with no document, so a
-// dialog could never open in the DOM tests below. Show it a document for the import only.
+// dialog or tooltip could never open in the DOM tests below. Show it a document for the import only.
+// Each module that loads Radix must load here, not in the static imports above.
 (globalThis as { document?: unknown }).document = new JSDOM("").window.document;
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
+const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliUpdateButton, CliUpdateNote } = await import("./CliUpdate");
+const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
+const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
+const { resetLogoutsForTests } = await import("../lib/logout-store");
+const { resetSetupsForTests } = await import("../hooks/use-local-cli-usage");
+const { useCliTokenUsage } = await import("../hooks/use-cli-token-usage");
+const { AccountInfo } = await import("./AccountInfo");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 delete (globalThis as { document?: unknown }).document;
 
@@ -136,6 +140,48 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   ...over,
 });
 
+void describe("LocalCliUsageView with several accounts", () => {
+  const withAccounts = (status: "ok" | "reconnect", accountName = ""): CliUsageReport => ({
+    ...report,
+    clis: report.clis.map((entry) =>
+      entry.cli === "claude"
+        ? {
+            ...entry,
+            account_name: accountName,
+            accounts: [
+              { id: "a", name: "Work", quota: { status, windows: status === "ok" ? [{ window: "5h", used_percent: 37, resets_at: null }] : [] } },
+            ],
+          }
+        : entry,
+    ),
+  });
+
+  /** The used percent of each bar, before and after the added account's title. */
+  const bars = (html: string) =>
+    html.split(">Work<").map((part) => [...part.matchAll(/aria-valuenow="([\d.]+)"/g)].map((match) => Math.round(Number(match[1]))));
+
+  void it("shows the limits of each account under its own name", () => {
+    const html = render({ report: withAccounts("ok"), tokens: tokens() });
+    assert.deepEqual(bars(html), [[100, 22], [37]]);
+    assert.match(html, /cli_accounts\.this_mac/);
+    assert.match(html, /localUsage\.tokens\.allAccounts/);
+    const named = render({ report: withAccounts("ok", "Home") });
+    assert.match(named, />Home</);
+    assert.doesNotMatch(named, /cli_accounts\.this_mac/);
+  });
+
+  void it("says that an added account is signed out and keeps the others", () => {
+    const html = render({ report: withAccounts("reconnect") });
+    assert.deepEqual(bars(html), [[100, 22], []]);
+    assert.match(html.split(">Work<")[1] ?? "", /localUsage\.signedOut/);
+  });
+
+  void it("shows no account name with one account", () => {
+    const html = render({ report, tokens: tokens() });
+    assert.doesNotMatch(html, /cli_accounts\.this_mac|localUsage\.tokens\.allAccounts/);
+  });
+});
+
 void describe("LocalCliUsageView", () => {
   void it("shows only a percent bar for each window, session first, with no heading, totals, note or button", () => {
     const html = render({ report });
@@ -198,7 +244,7 @@ void describe("LocalCliUsageView", () => {
       version: "1.0.0",
       reason,
     });
-    const show = (update: CliUpdate, progress?: CliUpdateProgress) => {
+    const read = (update: CliUpdate, progress?: CliUpdateProgress) => {
       const html = renderToStaticMarkup(
         <TooltipProvider>
           <CliUpdateButton name="fx" update={update} progress={progress} onUpdate={() => {}} />
@@ -210,7 +256,13 @@ void describe("LocalCliUsageView", () => {
         button: page.querySelector("button")?.getAttribute("aria-label") ?? null,
         note: page.querySelector("[role=status] p")?.textContent ?? null,
         code: page.querySelector('code[dir="ltr"]')?.textContent ?? null,
+        visibleNote: !page.querySelector("[role=status]")!.classList.contains("sr-only"),
       };
+    };
+    const show = (...args: Parameters<typeof read>) => {
+      const { visibleNote, ...rest } = read(...args);
+      assert.equal(visibleNote, rest.note !== null, "a note that has text shows");
+      return rest;
     };
     const button = "localUsage.update";
     assert.deepEqual(show(base), { button, note: null, code: null });
@@ -235,6 +287,13 @@ void describe("LocalCliUsageView", () => {
       button: "localUsage.updating",
       note: null,
       code: null,
+    });
+    // A success shows only the check mark; the text is for screen readers.
+    assert.deepEqual(read({ ...base, status: "current" }, ended("updated")), {
+      button: "localUsage.updated",
+      note: "localUsage.updated",
+      code: null,
+      visibleNote: false,
     });
     // After a failure the button stays, for one more try.
     for (const [status, note] of [
@@ -335,7 +394,35 @@ void describe("LocalCliUsageView", () => {
       const signedOut = render({ report: entry("reconnect"), defaultCli: cli, ...wiring });
       assert.match(signedOut, /localUsage\.terminal\.label/);
       assert.doesNotMatch(signedOut, /aria-label="localUsage\.signOut"/);
+      // Another connected CLI keeps the row, so sign-in has a button where sign-out was.
+      const added = {
+        id: "acp:kiro",
+        name: "Kiro",
+        usage_key: null,
+        needs_access: false,
+        quota: { status: "none" as const, windows: [] },
+      };
+      const withRow = render({
+        report: { ...entry("reconnect"), providers: [added] },
+        defaultCli: cli,
+        ...wiring,
+      });
+      assert.match(withRow, /aria-label="local_providers\.wizard\.step\.sign_in"/);
+      assert.doesNotMatch(signedIn, /local_providers\.wizard\.step\.sign_in/);
     }
+  });
+
+  void it("offers sign-in for an added provider until its limits read", () => {
+    const kiro = (status: "none" | "ok"): CliUsageReport => ({
+      ...report,
+      providers: [
+        { id: "acp:kiro", name: "Kiro", usage_key: null, needs_access: false, quota: { status, windows: [] } },
+      ],
+    });
+    const signIn = /aria-label="local_providers\.wizard\.step\.sign_in"/;
+    const props = { defaultCli: "acp:kiro" as CliProvider, connect: true };
+    assert.match(render({ report: kiro("none"), ...props }), signIn);
+    assert.doesNotMatch(render({ report: kiro("ok"), ...props }), signIn);
   });
 
   void it("shows no sign-out button when sign-out is not wired, or the status is unknown", () => {
@@ -409,6 +496,17 @@ void describe("LocalCliUsageView", () => {
     assert.notEqual(text("he"), text("en"));
   });
 
+  void it("has each catalog key once, so no later text replaces an earlier one", () => {
+    const ui = new URL("../../../../../i18n/locales/ui/", import.meta.url);
+    for (const locale of FULL_TRANSLATION_LOCALES) {
+      const keys = [...readFileSync(new URL(`${locale}.json`, ui), "utf8").matchAll(/^ {2}"([^"]+)":/gm)].map(
+        (match) => match[1],
+      );
+      assert.ok(keys.length > 1_000, locale);
+      assert.deepEqual(keys.filter((key, i) => keys.indexOf(key) !== i), [], locale);
+    }
+  });
+
   void it("ends no empty-state title with a full stop, in any language", () => {
     const ui = new URL("../../../../../i18n/locales/ui/", import.meta.url);
     for (const locale of FULL_TRANSLATION_LOCALES) {
@@ -437,21 +535,16 @@ void describe("LocalCliUsageView", () => {
     });
     assert.match(html, /aria-label="localUsage\.accountInfo"/);
     assert.doesNotMatch(html, /dev@example\.com|Claude Max/);
-    // A CLI that does not report its account, such as agy, still gets the icon.
-    const agy: CliUsageReport["clis"][number] = {
-      cli: "antigravity",
-      last_used_at: null,
-      windows: { "5h": zero, "7d": zero },
-      quota: { status: "ok", windows: [] },
-    };
-    const agyHtml = render({ report: { ...report, clis: [agy] }, defaultCli: "antigravity" });
-    assert.match(agyHtml, /aria-label="localUsage\.accountInfo"/);
-    assert.doesNotMatch(render({ report: null }), /localUsage\.accountInfo/);
-    // A signed-out CLI has no account to describe.
-    assert.doesNotMatch(
-      render({ report: withQuota("claude", { status: "reconnect", windows: [] }) }),
-      /localUsage\.accountInfo/,
-    );
+    // Every CLI has the icon: signed out, not read yet, added by the user, or known only from its logs.
+    const kiro = { id: "acp:kiro", name: "Kiro", usage_key: null, needs_access: false, quota: { status: "none" as const, windows: [] } };
+    const cases: Array<Parameters<typeof render>[0]> = [
+      { report: null },
+      { report: withQuota("claude", { status: "reconnect", windows: [] }) },
+      { report, defaultCli: "antigravity" as const },
+      { report: { ...report, providers: [kiro] }, defaultCli: "acp:kiro" as CliProvider },
+      { report, tokens: tokens(), defaultCli: "pi" as CliProvider },
+    ];
+    for (const props of cases) assert.match(render(props), /aria-label="localUsage\.accountInfo"/);
   });
 
   void it("shows the same model section for both CLIs, and credits only for Codex", () => {
@@ -1001,6 +1094,8 @@ void describe("LocalCliUsagePanel sign-out", () => {
     container: HTMLElement;
     /** Start a usage read now, as a window focus does. */
     readNow: () => Promise<void>;
+    /** Add a signed-in account to the panel's CLI, as the Providers settings do. */
+    addAccount: (name: string) => Promise<void>;
     /** Keep the next usage reads open until `releaseReads`. */
     holdReads: () => void;
     releaseReads: () => Promise<void>;
@@ -1080,6 +1175,12 @@ void describe("LocalCliUsagePanel sign-out", () => {
             act(async () => {
               window.dispatchEvent(new window.Event("focus"));
             }),
+          addAccount: (name) =>
+            act(async () => {
+              const accounts = [{ id: name, name, quota: { status: "ok" as const, windows: [] } }];
+              usage = { ...usage, clis: usage.clis.map((item) => (item.cli === cli ? { ...item, accounts } : item)) };
+              window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT));
+            }),
           holdReads: () => {
             held = [];
           },
@@ -1115,6 +1216,228 @@ void describe("LocalCliUsagePanel sign-out", () => {
     }
   };
 
+  /** Open the info card with the keyboard and return its rows as label, value and direction. */
+  const cardRows = async (container: HTMLElement) => {
+    const { act } = await import("react");
+    const icon = container.querySelector<HTMLElement>('[aria-label="localUsage.accountInfo"]')!;
+    await act(async () => icon.focus());
+    const card = document.querySelector('[role="tooltip"] dl')!;
+    const rows = [...card.querySelectorAll("dt")].map((term) => {
+      const value = term.nextElementSibling!;
+      return [term.lastChild!.textContent, value.textContent, value.querySelector("bdi")?.getAttribute("dir") ?? null];
+    });
+    const logo = card.querySelector("dt:last-of-type > [aria-hidden=true]");
+    await act(async () => icon.blur());
+    return { rows, logo };
+  };
+
+  void it("gives every CLI the same three rows, with Unknown for what nobody reports", async () => {
+    const entry = (id: string, current: string | null, status: CliUpdate["status"]): CliUpdate => ({
+      id,
+      current,
+      latest: status === "unknown" ? null : current,
+      status,
+      automatic: id !== "pi",
+      manual: null,
+    });
+    const realFetch = globalThis.fetch;
+    let answer: () => Response = () =>
+      new Response(
+        JSON.stringify({
+          updates: [
+            entry("claude-code", "2.1.0", "current"),
+            // An offline check still knows the installed version.
+            entry("codex-cli", "0.180.0", "unknown"),
+            entry("pi", "0.9.1", "current"),
+            entry("acp:kiro", null, "unknown"),
+          ],
+        }),
+      );
+    globalThis.fetch = (input) =>
+      Promise.resolve(
+        String(input).endsWith("/updates") ? answer() : new Response("", { status: 404 }),
+      );
+    const unknown = "localUsage.valueUnknown";
+    const rows = (email: string | null, plan: string | null, version: string | null) => [
+      ["localUsage.account", email ?? unknown, email && "ltr"],
+      ["localUsage.plan", plan ?? unknown, plan && "auto"],
+      ["localUsage.cliVersion", version ?? unknown, version && "ltr"],
+    ];
+    try {
+      await inDom(async ({ mount, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        await loadUpdates();
+        const read = async (tab: string, account: React.ComponentProps<typeof AccountInfo>["account"]) => {
+          await mount(<AccountInfo key={tab} tab={tab} account={account} />);
+          const card = await cardRows(container);
+          assert.ok(card.logo, `${tab} has a logo`);
+          return card.rows;
+        };
+        const full = { email: "dev@example.com", plan: "Max" };
+        assert.deepEqual(await read("claude", full), rows("dev@example.com", "Max", "2.1.0"));
+        assert.deepEqual(await read("claude", null), rows(null, null, "2.1.0"));
+        assert.deepEqual(await read("codex", { ...full, plan: null }), rows("dev@example.com", null, "0.180.0"));
+        assert.deepEqual(await read("pi", null), rows(null, null, "0.9.1"));
+        assert.deepEqual(await read("acp:kiro", null), rows(null, null, null));
+        assert.deepEqual(await read("grok", null), rows(null, null, null));
+        // A check that gives no answer keeps the version.
+        answer = () => new Response("", { status: 500 });
+        await refreshUpdates();
+        assert.deepEqual(await read("claude", null), rows(null, null, "2.1.0"));
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  });
+
+  void it("shows a short word for an unknown value in every language, not the format error", async () => {
+    try {
+      await inDom(async ({ mount }) => {
+        for (const locale of FULL_TRANSLATION_LOCALES) {
+          const catalog = buildActiveCatalog(locale);
+          window.__APP_MESSAGES__ = catalog;
+          await mount(<AccountInfo key={locale} tab="grok" account={null} />);
+          const { act } = await import("react");
+          const icon = document.querySelector<HTMLElement>(`[aria-label="${catalog["localUsage.accountInfo"]}"]`)!;
+          await act(async () => icon.focus());
+          const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent!);
+          assert.equal(values.length, 3, locale);
+          for (const value of values) {
+            assert.ok(value.length > 0 && value.length < 25 && !/[{}.]/.test(value), `${locale}: ${value}`);
+          }
+          if (locale === "en") assert.deepEqual(values, ["Unknown", "Unknown", "Unknown"]);
+          assert.match(catalog["localUsage.unknown"]!, /\{cli\}/, "the format error keeps its text");
+        }
+        window.__APP_MESSAGES__ = {};
+        // The catalog is kept outside the window, so read the empty one before the next test.
+        await mount(<AccountInfo tab="grok" account={null} />);
+      });
+    } finally {
+      resetUpdatesForTests();
+    }
+  });
+
+  /** An update from 1.0.0 to 1.1.0 of Codex, whose later checks answer with `after`. */
+  const updateCodex = (after: () => unknown, steps: (page: Page, button: HTMLElement) => Promise<void>) => {
+    const offered: CliUpdate = {
+      id: "codex-cli",
+      current: "1.0.0",
+      latest: "1.1.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    let posted = false;
+    return withPanel(
+      "codex",
+      async (page) => {
+        const { act } = await import("react");
+        const button = page.container.querySelector<HTMLElement>('[aria-label="localUsage.update"]')!;
+        button.focus();
+        await page.click("localUsage.update");
+        await act(async () => {});
+        assert.equal(button.getAttribute("aria-label"), "localUsage.updated");
+        await steps(page, button);
+      },
+      (method, path) => {
+        if (path.endsWith("/updates")) return posted ? after() : { updates: [offered] };
+        assert.equal(method, "POST");
+        posted = true;
+        return { status: "updated", bytes: null, total: null, version: "1.1.0", reason: null };
+      },
+    );
+  };
+  const noVersion = (): { updates: CliUpdate[] } => ({
+    updates: [
+      { id: "codex-cli", current: null, latest: null, status: "unknown", automatic: true, manual: null },
+    ],
+  });
+
+  void it("keeps the version of the update when the check after it cannot read one", async () => {
+    await updateCodex(noVersion, async ({ container }) => {
+      assert.equal((await cardRows(container)).rows[2]![1], "1.1.0");
+    });
+  });
+
+  void it("shows the updated version when a check during the update missed the CLI", async () => {
+    const realFetch = globalThis.fetch;
+    let release: (value: Response) => void = () => {};
+    let checks = 0;
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    globalThis.fetch = (input) => {
+      if (!String(input).endsWith("/updates")) {
+        return Promise.resolve(json({ status: "updated", bytes: null, total: null, version: "1.1.0", reason: null }));
+      }
+      checks += 1;
+      // The first check is slow and answers after the update; the one after the update fails.
+      if (checks > 1) return Promise.resolve(new Response("", { status: 500 }));
+      return new Promise<Response>((resolve) => (release = resolve));
+    };
+    try {
+      await inDom(async () => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        const slow = loadUpdates();
+        assert.equal(loadUpdates(), slow, "a second reader shares the running check");
+        await runUpdate("codex-cli");
+        assert.equal(checks, 2, "the end of an update starts its own check");
+        release(json({ updates: [{ ...noVersion().updates[0], current: "1.0.0" }] }));
+        await slow;
+        assert.deepEqual(
+          readUpdates().updates.map((item) => [item.id, item.current]),
+          [["codex-cli", "1.1.0"]],
+        );
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+      resetUpdatesForTests();
+    }
+  });
+
+  void it("moves the focus to the selected tab when the check mark goes", async () => {
+    await updateCodex(noVersion, async ({ container }, button) => {
+      const { act } = await import("react");
+      assert.ok(document.activeElement === button);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+      assert.equal(button.isConnected, false);
+      const tab = container.querySelector('[role="radio"][aria-checked="true"]');
+      assert.ok(tab?.getAttribute("aria-label")?.startsWith("subscription.cli.codex"));
+      assert.ok(document.activeElement === tab, "the selected tab has the focus");
+    });
+  });
+
+  void it("keeps the focus on the button when an even newer version is available", async () => {
+    const newer: CliUpdate = {
+      id: "codex-cli",
+      current: "1.1.0",
+      latest: "1.2.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    };
+    await updateCodex(
+      () => ({ updates: [newer] }),
+      async (_page, button) => {
+        const { act } = await import("react");
+        await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+        assert.equal(button.isConnected, true);
+        assert.equal(button.getAttribute("aria-label"), "localUsage.update");
+        assert.ok(document.activeElement === button, "the button keeps the focus");
+      },
+    );
+  });
+
+  void it("leaves the focus where the user moved it during the check mark", async () => {
+    await updateCodex(noVersion, async ({ container }, button) => {
+      const { act } = await import("react");
+      const other = container.querySelector<HTMLElement>('[aria-label="localUsage.signOut"]')!;
+      await act(async () => other.focus());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+      assert.equal(button.isConnected, false);
+      assert.ok(document.activeElement === other, "the focus stays");
+    });
+  });
+
   void it("updates a CLI on the click, keeps the progress over a remount and shows the result", async () => {
     const offered: CliUpdate = {
       id: "codex-cli",
@@ -1139,22 +1462,101 @@ void describe("LocalCliUsagePanel sign-out", () => {
         await remount();
         assert.ok(container.querySelector('[aria-label="localUsage.updateProgress"][aria-disabled]'));
         update = { ...update, status: "updated", version: "1.1.0" };
-        offered.status = "current";
+        const button = container.querySelector<HTMLElement>('[aria-label="localUsage.updateProgress"]')!;
+        const size = [...button.classList].filter((name) => name.startsWith("size-"));
+        button.focus();
         await act(() => new Promise((resolve) => setTimeout(resolve, 1_200)));
-        assert.equal(container.querySelector('[role="status"]')?.textContent, "localUsage.updated");
-        assert.equal(container.querySelector('[aria-label^="localUsage.update"]'), null);
+        const status = container.querySelector('[role="status"]')!;
+        assert.equal(status.textContent, "localUsage.updated");
+        assert.ok(status.classList.contains("sr-only"));
+        // The ring became a check mark in the same button, which keeps its size and the focus.
+        assert.equal(button.getAttribute("aria-label"), "localUsage.updated");
+        assert.equal(button.getAttribute("aria-disabled"), "true");
+        assert.deepEqual([...button.classList].filter((name) => name.startsWith("size-")), size);
+        assert.match(button.className, /motion-reduce:animate-none/);
+        assert.equal(document.activeElement, button);
         assert.equal(calls.filter((each) => each.startsWith("POST")).length, 1);
         assert.equal(changed, 1, "the model list reads again");
-        // The result belongs to its tab, and goes when the user leaves it.
-        await click("subscription.cli.claude");
-        await click("subscription.cli.codex");
-        assert.doesNotMatch(container.innerHTML, /localUsage\.updated/);
+        // The check after the update failed to see the new version, but the card has it.
+        assert.equal((await cardRows(container)).rows[2]![1], "1.1.0");
+        await act(() => new Promise((resolve) => setTimeout(resolve, 2_000)));
+        assert.equal(button.isConnected, false, "the check mark is gone");
+        assert.equal(container.querySelector('[aria-label^="localUsage.update"]'), null);
+        assert.ok(container.querySelector('[aria-label="localUsage.signOut"]'));
+        assert.equal(container.querySelector('[role="status"]')?.textContent, "");
       },
       (method, path) => {
         calls.push(`${method} ${path}`);
-        return path.endsWith("/updates") ? { updates: [offered] } : update;
+        if (!path.endsWith("/updates")) return update;
+        // The check after the update answers with nothing that the app can read.
+        return update.status === "updated" ? null : { updates: [offered] };
       },
     );
+  });
+
+  void it("shows the check mark of each CLI once, on its own tab", async () => {
+    const offer = (id: string): CliUpdate => ({
+      id,
+      current: "1.0.0",
+      latest: "1.1.0",
+      status: "available",
+      automatic: true,
+      manual: null,
+    });
+    const offers = [offer("claude-code"), offer("codex-cli")];
+    const progress = { bytes: null, total: null, version: null, reason: null };
+    const ended = new Set<string>();
+    await withPanel(
+      "codex",
+      async ({ click, container, remount }) => {
+        const { act } = await import("react");
+        const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+        const done = () => container.querySelector('[aria-label="localUsage.updated"]') !== null;
+        const running = () => container.querySelector('[aria-label="localUsage.updating"]') !== null;
+        await click("localUsage.update");
+        await click("subscription.cli.claude");
+        await click("localUsage.update");
+        // Codex ends while the Claude Code tab shows, and Claude Code still runs.
+        ended.add("codex-cli");
+        await wait(1_200);
+        assert.deepEqual([done(), running()], [false, true]);
+        // The result waits for the visit, then goes when the user leaves in the middle of it.
+        await wait(2_100);
+        await click("subscription.cli.codex");
+        assert.equal(done(), true);
+        await click("subscription.cli.claude");
+        assert.deepEqual([done(), running()], [false, true]);
+        await click("subscription.cli.codex");
+        assert.equal(done(), false);
+        // Closing the panel during the check mark ends it too, with no timer left behind.
+        await click("subscription.cli.claude");
+        ended.add("claude-code");
+        await wait(1_200);
+        assert.equal(done(), true);
+        await remount();
+        await click("subscription.cli.claude");
+        assert.deepEqual([done(), running()], [false, false]);
+      },
+      (method, path) => {
+        if (path.endsWith("/updates"))
+          return { updates: offers.map((each) => (ended.has(each.id) ? { ...each, current: "1.1.0", status: "current" } : each)) };
+        const id = decodeURIComponent(path.split("/").at(-2)!);
+        return ended.has(id)
+          ? { ...progress, status: "updated", version: "1.1.0" }
+          : { ...progress, status: "running" };
+      },
+    );
+  });
+
+  void it("shows a new account at once and keeps it when the first account signs out", async () => {
+    await withPanel("claude", async ({ click, container, addAccount }) => {
+      assert.doesNotMatch(container.innerHTML, />Work</);
+      await addAccount("Work");
+      assert.match(container.innerHTML, />Work</);
+      await click("localUsage.signOut");
+      assert.match(container.innerHTML, /localUsage\.signedOut/);
+      assert.match(container.innerHTML, />Work</);
+    });
   });
 
   for (const cli of ["claude", "codex", "antigravity"] as const) {

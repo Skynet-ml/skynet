@@ -18,8 +18,8 @@ registerHooks({
     if (specifier === "@/shared/lib/sse") {
       return { shortCircuit: true, url: new URL("../../../shared/lib/sse.ts", import.meta.url).href };
     }
-    if (specifier === "./stream-events") {
-      return { shortCircuit: true, url: new URL("./stream-events.ts", import.meta.url).href };
+    if (specifier === "./stream-events" || specifier === "./pending-tool-calls") {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, import.meta.url).href };
     }
     return nextResolve(specifier, context);
   },
@@ -324,4 +324,120 @@ test("a connection that drops after the send while it was online does not resend
   }
   assert.equal(calls, 1);
   assert.equal(errors.length, 1);
+});
+
+test("a turn whose CLI account is not known sends nothing and asks for a choice", async () => {
+  let calls = 0;
+  const errors: string[] = [];
+  await withFetch(
+    async () => {
+      calls += 1;
+      return doneResponse();
+    },
+    () =>
+      streamGeneralistAgent(
+        { cli_account: "" } as never,
+        { onDone: () => {}, onError: (message: string) => errors.push(message) } as never,
+      ),
+  );
+  assert.equal(calls, 0);
+  assert.deepEqual(errors, ["cli_accounts.unknown"]);
+});
+
+test("a stream that breaks off is a lost connection, and an error event is not", async () => {
+  const codes: unknown[] = [];
+  const handlers = { onError: (_message: string, code?: string) => codes.push(code) } as never;
+  const broken = new ReadableStream({ start: (controller) => controller.error(new Error("socket closed")) });
+  const failed = 'event: error\ndata: {"error": "limit reached"}\n\n';
+  for (const body of [broken, failed]) {
+    await withFetch(async () => new Response(body), () => streamGeneralistAgent({} as never, handlers));
+  }
+  assert.equal(codes[0], "connection_lost");
+  assert.equal(codes.length, 2);
+  assert.notEqual(codes[1], "connection_lost");
+});
+
+const DONE = 'event: done\ndata: {"assistant_message": "hi"}\n\n';
+const FAILED = 'event: error\ndata: {"error": "limit", "code": "limit"}\n\n';
+const PART = 'event: message_patch\ndata: {"chunk": "partial"}\n\n';
+
+/** A response that sends `text`, and then closes, breaks off, or stays open until `signal` aborts. */
+function endingResponse(text: string, end: "close" | "drop" | "stop", signal?: AbortSignal | null): Response {
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (!sent && text) {
+          sent = true;
+          return controller.enqueue(new TextEncoder().encode(text));
+        }
+        if (end === "close") return controller.close();
+        if (end === "drop") return controller.error(new Error("socket closed"));
+        signal!.addEventListener("abort", () => controller.error(new DOMException("stopped", "AbortError")));
+      },
+    }),
+  );
+}
+
+for (const [name, text, end, ends] of [
+  ["a close without done or error", PART, "close", ["connection_lost"]],
+  ["a close before any event", "", "close", ["connection_lost"]],
+  ["done", PART + DONE, "close", ["done"]],
+  ["an error event", PART + FAILED, "close", ["limit"]],
+  ["Stop", PART, "stop", []],
+  ["a network drop", PART, "drop", ["connection_lost"]],
+  ["a network drop after done", DONE, "drop", ["done"]],
+  ["a network drop after an error event", FAILED, "drop", ["limit"]],
+  ["an error event after done", DONE + FAILED, "close", ["done"]],
+  ["Stop after done", DONE, "stop", ["done"]],
+] as const) {
+  test(`a turn that ends with ${name} calls its end handler ${ends.length ? "once" : "never"}`, async () => {
+    const seen: unknown[] = [];
+    const page = new AbortController();
+    const handlers = {
+      signal: page.signal,
+      onMessagePatch: () => {},
+      onDone: () => seen.push("done"),
+      onError: (_message: string, code?: string) => seen.push(code),
+    } as never;
+    await withFetch(
+      async (_url, init) => {
+        if (end === "stop") setImmediate(() => setImmediate(() => page.abort()));
+        return endingResponse(text, end, init.signal);
+      },
+      () => streamGeneralistAgent({} as never, handlers),
+    );
+    assert.deepEqual(seen, ends);
+  });
+}
+
+test("a stream that the server closes normally after the user's Stop is no error", async () => {
+  const seen: unknown[] = [];
+  const page = new AbortController();
+  const handlers = { signal: page.signal, onError: () => seen.push("error") } as never;
+  await withFetch(
+    async () => {
+      page.abort();
+      return endingResponse("", "close");
+    },
+    () => streamGeneralistAgent({} as never, handlers),
+  );
+  assert.deepEqual(seen, []);
+});
+
+test("a validation error shows a message, never its JSON", async () => {
+  for (const status of [422, 503]) {
+    const errors: string[] = [];
+    let calls = 0;
+    await withFetch(
+      async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ detail: [{ loc: ["body", "media_ids"], msg: "too long" }] }), { status });
+      },
+      () => streamGeneralistAgent({} as never, { onError: (message: string) => errors.push(message) } as never),
+    );
+    assert.equal(calls, 1);
+    assert.equal(errors.length, 1);
+    assert.doesNotMatch(errors[0]!, /[{[]|media_ids/);
+  }
 });

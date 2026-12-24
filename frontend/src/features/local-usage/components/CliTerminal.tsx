@@ -417,7 +417,7 @@ function CliMenu({
                     : setupStatusKey(setup),
                 )}
                 {signedIn && (
-                  <AccountInfo cli={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
+                  <AccountInfo tab={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
                 )}
               </span>
             </li>

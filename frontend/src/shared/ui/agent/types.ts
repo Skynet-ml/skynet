@@ -1,6 +1,7 @@
 import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
+import type { ModelParts } from "./model-parts";
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -36,8 +37,18 @@ export interface AgentMessage {
   stats?: TurnStats | null;
   /** A user turn the app sent on the user's behalf: the transcript shows no bubble for it. */
   hidden?: boolean;
+  /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
+  scheduled?: { title: string };
+  /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
+  unsent?: boolean;
+  /** The saved message that an unsent edit replaces: its text, and how many earlier user messages have that text. */
+  editOf?: { text: string; occurrence: number };
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
+  /** The models a user turn tags, as picked in the "@" menu. */
+  modelTags?: readonly ModelTag[];
+  /** The places in a user turn's `content` that the user did not write; no name in them acts. */
+  modelParts?: ModelParts;
   /**
    * The turn's reasoning, one segment per stretch between tool calls or
    * prose, kept on the message so it streams live and earlier turns still show it.
@@ -68,6 +79,21 @@ export interface AgentMessage {
   proposedPlan?: boolean;
 }
 
+/** A model or CLI that a message tags, so the chat's agent gives it a part of the work. */
+export interface ModelTag {
+  /** The model id a request sends. */
+  value: string;
+  /** The model's name, with its CLI or key when it has one. */
+  label: string;
+  /** The reasoning effort the user chose; without it the chat's agent chooses. */
+  effort?: string;
+  /**
+   * Where the tag stands in the message's Markdown text: the start and the end of each place. The
+   * user's pick or typing makes it. Without it, as in an older message, the text shows no tag.
+   */
+  at?: ReadonlyArray<readonly [number, number]>;
+}
+
 /** One step of a local CLI's to-do list. */
 export interface TodoStep {
   step: string;
@@ -82,12 +108,24 @@ export interface TodoList {
   steps: TodoStep[];
 }
 
+/** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
+export interface AccountLimit {
+  /** The CLI's provider id. */
+  provider: string;
+  account: { id: string; name: string };
+  others: Array<{ id: string; name: string }>;
+  /** When the limit resets (ms), or null when the CLI does not say. */
+  resetsAt: number | null;
+}
+
 /** A local CLI's notice in the turn, for example a retry or a rate limit. */
 export interface ProviderNotice {
   level: "info" | "warning" | "error";
   kind: string;
   message: string;
   retryInS: number | null;
+  /** Set for a usage limit when another account of the CLI can continue; the notice then has no message. */
+  limit?: AccountLimit;
   /** When the notice arrived (ms); it places the notice among the turn's calls. */
   at?: number;
 }
@@ -174,6 +212,8 @@ export interface AskAnswer {
   picks: string[];
   /** Text typed in the question's "Other" row; empty when unused. */
   other: string;
+  /** The places in `other` that the user did not write, such as text of a recalled message. */
+  otherParts?: ModelParts;
 }
 
 // The answer picker's rules: pure, so ask-user.test.ts covers them without a DOM.

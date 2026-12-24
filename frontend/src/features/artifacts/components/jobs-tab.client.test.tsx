@@ -8,6 +8,7 @@ import { registerHooks } from "node:module";
 import { after, afterEach, it, mock } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { act } from "react";
 
 import type { ArtifactJob } from "../lib/api";
@@ -393,7 +394,7 @@ void it("shows only one line for a chat with no tasks and for an empty library",
   libraryReads = "ok";
   const prompts: string[] = [];
   const view = await mount(
-    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(p)} />,
+    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(show(p))} />,
   );
   await openKind("tasks");
   const empty = view.host.querySelector("[data-empty]");
@@ -416,7 +417,7 @@ void it("shows a loading line until the lists load, and a Retry when a read fail
   listsFail = true;
   const prompts: string[] = [];
   const view = await mount(
-    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(p)} />,
+    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(show(p))} />,
   );
   const buttons = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
   await openKind("tasks");
@@ -459,7 +460,7 @@ void it("shows a plain line for a hosted chat", async () => {
   libraryReads = "ok";
   const prompts: string[] = [];
   const view = await mount(
-    <PaneHost changes={<p>{CHANGES}</p>} chatKey="hosted:h1" conversationId={null} onSendError={(p) => prompts.push(p)} />,
+    <PaneHost changes={<p>{CHANGES}</p>} chatKey="hosted:h1" conversationId={null} onSendError={(p) => prompts.push(show(p))} />,
   );
   await openKind("tasks");
   // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
@@ -12,18 +12,27 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
-    "export const localAgentModel = async () => globalThis.cliModel ?? null;" +
+    "export class ModelNotSentError extends Error {}" +
+    "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
+    " args[3]?.listed?.(globalThis.turnLists ?? null);" +
+    " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = (...args) => { (globalThis.turnRefusals ??= []).push(args); };" +
+    "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
+    "export const hostCliChatModes = () => ['supervised', 'auto_accept_edits', 'auto', 'full_access'];" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
+    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
+    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out' };",
   "@/shared/lib/user-error":
-    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
+    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
+    " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
@@ -37,13 +46,18 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async (...args) => {" +
     " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
     " return globalThis.approvalOk ?? true; };" +
-    "export const submitUserInput = async () => {" +
-    " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
-    "export const stopCliSubagent = async (id) => {" +
+    "export const submitUserInput = async (...args) => {" +
+    " (globalThis.inputCalls ??= []).push(args);" +
+    " await globalThis.inputGate; return globalThis.inputOutcome ?? 'sent'; };" +
+    "export const stopCliSubagent = async (id, _source, chat) => {" +
+    " if (chat) (globalThis.backgroundStops ??= []).push([id, chat]);" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
-    "export const prewarmHostCli = async () => {};",
-  "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
+    "export const stopTurn = async (...args) => {" +
+    " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
+    "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
+  "../lib/conversation-api":
+    "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
 const src = new URL("../../../", import.meta.url);
@@ -51,6 +65,10 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
+    }
+    // The hook takes only these helpers from the tab, which node cannot load as a .tsx file.
+    if (specifier === "@/features/artifacts/tabs/subagents-tab") {
+      return { shortCircuit: true, url: new URL("features/artifacts/lib/background-tasks.ts", src).href };
     }
     const base = specifier.startsWith("@/")
       ? new URL(specifier.slice(2), src)
@@ -65,12 +83,23 @@ registerHooks({
     }
     return nextResolve(specifier, context);
   },
+  // node strips types only, so the banner and its buttons need their JSX compiled.
+  load(url, context, nextLoad) {
+    if (!url.endsWith(".tsx") || url.includes("/node_modules/")) return nextLoad(url, context);
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
+    });
+    return { format: "module", source: outputText, shortCircuit: true };
+  },
 });
 
 const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
   "./use-generalist-agent.ts"
 );
 const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
+const { withLatePicks } = await import("../lib/user-input.ts");
+const { partsFromWire } = await import("../../../shared/ui/agent/model-parts.ts");
+const { show, written } = await import("../../../shared/ui/agent/__fixtures__/written.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Call {
@@ -79,9 +108,10 @@ interface Call {
   close: () => void;
 }
 type Agent = ReturnType<typeof useGeneralistAgent>;
+type SavedMessages = import("./use-generalist-agent.ts").SavedMessages;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount() {
+async function mount(wizardState: Record<string, unknown> = {}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -96,7 +126,7 @@ async function mount() {
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
-      wizardState: {} as never,
+      wizardState: wizardState as never,
       trustMode: "supervised",
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
@@ -112,6 +142,64 @@ async function mount() {
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
 
+test("a turn whose model is not known starts nothing, and keeps its message with a retry", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string>; modelAsks?: unknown[][] };
+  try {
+    await act(() => agent().setCliAccount("codex-cli", "work"));
+    await act(() => agent().setModel("codex-cli/a"));
+    let refuse: (error: Error) => void = () => {};
+    globals.modelAnswer = () => new Promise((_resolve, reject) => (refuse = reject));
+    globals.modelAsks = [];
+    await act(() => agent().send("go"));
+    // The turn asks for the models of its own chat and account.
+    const [model, hosted, web, { listed: _, ...of }] = globals.modelAsks.at(-1) as [string, boolean, boolean, object & { listed: unknown }];
+    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    await act(() => refuse(new Error("this account does not have it")));
+    assert.equal(calls.length, 0);
+    assert.equal(agent().error, "this account does not have it");
+    assert.equal(agent().status, "error");
+    assert.equal(agent().messages[0]!.content, "go");
+
+    // A pick that changes while the list loads belongs to the next message.
+    let resolve: (model: string) => void = () => {};
+    globals.modelAnswer = () => new Promise((done) => (resolve = done));
+    await act(() => agent().retry());
+    await act(() => agent().setCliAccount("codex-cli", "first"));
+    await act(() => resolve("codex-cli/a"));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.req.model, "codex-cli/a");
+    assert.equal(calls[0]!.req.cli_account, "work");
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("a turn that the user stops while its model is not known shows no refusal and starts nothing", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string> };
+  try {
+    for (const end of ["refused", "known"]) {
+      let settle = () => {};
+      globals.modelAnswer = () =>
+        new Promise((resolve, reject) => {
+          settle = () => (end === "known" ? resolve("codex-cli/a") : reject(new Error("no models")));
+        });
+      await act(() => agent().send("go"));
+      await act(() => agent().stop());
+      await act(() => settle());
+      assert.equal(agent().error, null);
+      assert.notEqual(agent().status, "error");
+      // The request of a stopped turn has an aborted signal, so it does not go out.
+      assert.ok(calls.every((call) => call.handlers.signal!.aborted));
+    }
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
 test("a refusal shows the translation of its code, or the server's text", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -121,12 +209,36 @@ test("a refusal shows the translation of its code, or the server's text", async 
       [["Codex is updating now.", "agent.cli.updating"], "Codex is updating now."],
       [["Something else.", "agent.cli.unknown", {}], "Something else."],
       [["No credit.", "funds", {}], "agent.error.insufficient_funds"],
+      [["Signed out.", "agent.cli.account_signed_out", { name: "Work" }], "agent.cli.account_signed_out:Work"],
+      // The first account has no name, so the CLI's own text stays.
+      [["No login.", "agent.cli.account_signed_out", { provider: "codex-cli", account: "first" }], "No login."],
     ] as const) {
       await act(() => agent().send("go"));
       await act(() => calls.at(-1)!.handlers.onError!(...args));
       assert.equal(agent().error, shown);
     }
   } finally {
+    await unmount();
+  }
+});
+
+test("a failed turn hands its code and its own lists to the model list once, and a stopped turn never", async () => {
+  const globals = globalThis as { turnLists?: object; turnRefusals?: unknown[][] };
+  const { agent, calls, act, unmount } = await mount();
+  const params = { provider: "codex-cli", account: "first" };
+  try {
+    const lists = (globals.turnLists = { accounts: "codex_account=first", at: 7 });
+    globals.turnRefusals = [];
+    await act(() => agent().send("go"));
+    globals.turnLists = { accounts: "", at: 9 };
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.deepEqual(globals.turnRefusals, [[lists, "agent.cli.account_signed_out", params]]);
+    await act(() => agent().send("again"));
+    await act(() => agent().stop());
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.equal(globals.turnRefusals.length, 1);
+  } finally {
+    delete globals.turnLists;
     await unmount();
   }
 });
@@ -152,6 +264,39 @@ test("an error after done leaves the next turn untouched", async () => {
     assert.equal(calls[1]!.handlers.signal.aborted, true);
   } finally {
     await unmount();
+  }
+});
+
+test("a turn asks for code mode only while the setting is on", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.code_mode, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    Object.assign(globalThis, { codeMode: true });
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.code_mode, true);
+  } finally {
+    Object.assign(globalThis, { codeMode: false });
+    await unmount();
+  }
+});
+
+test("a prewarmed CLI gets code mode only while the setting is on, as its first turn does", async () => {
+  const g = globalThis as { prewarmed?: Record<string, unknown>[] };
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
+  try {
+    for (const codeMode of [false, true]) {
+      g.prewarmed = [];
+      Object.assign(globalThis, { codeMode });
+      const { act, unmount } = await mount();
+      await act(() => {});
+      await unmount();
+      assert.deepEqual(g.prewarmed.map((body) => body.code_mode), [codeMode || undefined]);
+    }
+  } finally {
+    Object.assign(globalThis, { codeMode: false, cliCaps: null, cliModel: null });
+    delete g.prewarmed;
   }
 });
 
@@ -217,6 +362,27 @@ test("a dropped stream fails the running call but keeps its live output (SKY-100
     await unmount();
   }
 });
+
+for (const code of ["connection_lost", undefined]) {
+  test(`open work ends as ${code ?? "failed"} on screen, as a reload shows it`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    try {
+      await act(() => agent().send("one"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onToolStart!({ id: "a", tool: "subagent", kind: "subagent", arguments: {} }));
+      await act(() => h.onToolStart!({ id: "b", tool: "exec_command", kind: "command", arguments: {} }));
+      await act(() => h.onError!("the stream ended", code));
+      const rows = agent().messages.at(-1)!.toolCalls!;
+      const end = code ? ["lost", code] : [undefined, undefined];
+      assert.deepEqual(
+        rows.map((row) => [row.status, row.payload?.backgroundEnd, row.payload?.backgroundReason]),
+        [["error", ...end], [code ? "done" : "error", ...end]],
+      );
+    } finally {
+      await unmount();
+    }
+  });
+}
 
 test("the live output keeps only its newest LIVE_OUTPUT_MAX_CHARS (SKY-1006)", () => {
   const live = tailOutput("a".repeat(LIVE_OUTPUT_MAX_CHARS), "bcd", false);
@@ -375,6 +541,57 @@ test("a stream that ends in an error but stays open counts against the cap", asy
     assert.equal(calls.length, 5);
     assert.equal(calls[0]!.handlers.signal.aborted, true);
   } finally {
+    await unmount();
+  }
+});
+
+test("a user's stop reaches the server before the stream closes, and an unmount sends none", async () => {
+  const g = globalThis as { turnStops?: unknown[][]; turnStopGate?: Promise<void> };
+  g.turnStops = [];
+  let answer = () => {};
+  g.turnStopGate = new Promise((resolve) => (answer = resolve));
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => calls[0]!.handlers.onToolStart!({ id: "t1", tool: "exec_command", arguments: {} }));
+    await act(() => agent().stop());
+    assert.equal(agent().status, "idle", "the chat does not wait for the server");
+    assert.deepEqual(g.turnStops, [[calls[0]!.req.steer_key, "local"]]);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "a close before the stop would read as a lost connection");
+    await act(() => answer());
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+
+    // A turn that the server did not start has nothing to stop, and must not start later.
+    await act(() => agent().send("two"));
+    await act(() => agent().stop());
+    assert.equal(calls[1]!.handlers.signal.aborted, true);
+
+    await act(() => agent().send("three"));
+    await act(() => calls[2]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+  } finally {
+    await unmount();
+    delete g.turnStopGate;
+  }
+  assert.equal(calls[2]!.handlers.signal.aborted, true);
+  assert.equal(g.turnStops.length, 1);
+});
+
+test("a stop that gets no answer still closes the stream", async (t) => {
+  const g = globalThis as { turnStopGate?: Promise<void> };
+  g.turnStopGate = new Promise(() => {});
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    agent().stop();
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    t.mock.timers.tick(2_000);
+    assert.equal(calls[0]!.handlers.signal.aborted, true);
+  } finally {
+    t.mock.timers.reset();
+    delete g.turnStopGate;
     await unmount();
   }
 });
@@ -989,18 +1206,77 @@ test("a chat whose goal was cleared leaves memory after a switch", async () => {
   }
 });
 
+/** The message of a request, with ⟦ ⟧ around what the request says the user did not write. */
+function marked(call: { req: Record<string, unknown> } | undefined): string {
+  const text = call?.req.user_message as string;
+  return show({ text, modelParts: partsFromWire(text, call?.req.model_parts) });
+}
+
+test("the chat holds clean text, and each later request names what the user did not write", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const plan = "# Plan\n- run $deploy";
+  const sent = `Do this:\n⟦${plan}⟧`;
+  const end = () =>
+    act(() => {
+      calls.at(-1)!.handlers.onDone!(done);
+      calls.at(-1)!.close();
+    });
+  try {
+    await act(() => agent().send(written(sent)));
+    // The bubble shows and copies this text, so a mark in it would break the plan's heading and list.
+    assert.equal(agent().messages[0]!.content, `Do this:\n${plan}`);
+    assert.equal(marked(calls[0]), sent);
+    await end();
+    await act(() => agent().retry());
+    assert.equal(marked(calls[1]), sent);
+    await end();
+    await act(() => void agent().editAndResend(0, written("Do this:\n# Plan\n- run ⟦$deploy⟧ and $mine")));
+    assert.equal(marked(calls[2]), "Do this:\n# Plan\n- run ⟦$deploy⟧ and $mine");
+    await act(() => calls[2]!.handlers.onSteerApplied!({ ids: ["s1"], text: "> $lint?\nNo", modelParts: [[2, 8]] }));
+    await end();
+    await act(() => agent().send("go on"));
+    assert.deepEqual(calls[3]!.req.model_parts, undefined);
+    const users = (calls[3]!.req.chat_history as { role: string; content: string; model_parts?: [number, number][] }[]).filter(
+      (turn) => turn.role === "user",
+    );
+    assert.equal(users[0]!.content, `Do this:\n${plan} and $mine`);
+    assert.deepEqual(users[0]!.model_parts, [[22, 29]]);
+    assert.deepEqual([users[1]!.content, users[1]!.model_parts], ["> $lint?\nNo", [[2, 8]]]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit with the picks of a late question keeps the places of both", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const states = { q1: { answers: [{ picks: [], other: "Hide it" }], step: 0 } };
+  const asks = { ...lateQuestion, questions: [{ ...lateQuestion.questions[0]!, question: "Run $lint?" }] };
+  try {
+    await act(() => agent().send(written("⟦$deploy⟧ it")));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(asks));
+    await act(() => {
+      calls[0]!.handlers.onDone!(done);
+      calls[0]!.close();
+    });
+    await act(() => void agent().editAndResend(0, withLatePicks(agent().lateInputs, states, written("⟦$deploy⟧ it now"), "Choose")));
+    assert.equal(marked(calls[1]), "> ⟦Run $lint?⟧\nHide it\n\n⟦$deploy⟧ it now");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a failed answer brings no old card into the next queued turn", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as {
     approvalCalls?: unknown[][];
     approvalOk?: boolean;
     approvalGate?: Promise<void>;
-    inputOk?: boolean;
+    inputOutcome?: string;
     inputGate?: Promise<void>;
   };
   g.approvalCalls = [];
   g.approvalOk = false;
-  g.inputOk = false;
+  g.inputOutcome = "gone";
   let open!: () => void;
   const gate = new Promise<void>((resolve) => {
     open = resolve;
@@ -1027,12 +1303,377 @@ test("a failed answer brings no old card into the next queued turn", async () =>
     assert.equal(agent().status, "streaming");
     assert.deepEqual(agent().pendingApprovals, []);
     assert.deepEqual(agent().pendingInputs, []);
+    // The answer itself is not lost: it runs after the turn that took its place.
+    await act(() => {
+      calls[1]!.handlers.onDone!(done);
+      calls[1]!.close();
+    });
+    assert.equal(marked(calls[2]), "> ⟦Which?⟧\ny");
   } finally {
     delete g.approvalCalls;
     delete g.approvalOk;
     delete g.approvalGate;
-    delete g.inputOk;
+    delete g.inputOutcome;
     delete g.inputGate;
+    await unmount();
+  }
+});
+
+const lateQuestion = {
+  requestId: "q1",
+  questions: [{ id: "x", question: "Hide the header?", header: "", options: [], multiSelect: false }],
+};
+
+test("an answer after the time limit becomes the next message, once", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string };
+  g.inputOutcome = "gone";
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    // The CLI got no answer and goes on, but the card stays.
+    await act(() => h.onUserInputResolved!("q1", true));
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    assert.equal(calls.length, 2);
+    assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it");
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    delete g.inputOutcome;
+    await unmount();
+  }
+});
+
+test("a late answer while the turn goes on waits for its end", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string };
+  g.inputOutcome = "gone";
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => h.onUserInputResolved!("q1", true));
+    await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+    assert.equal(calls.length, 1, "the running turn is not replaced");
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it");
+  } finally {
+    delete g.inputOutcome;
+    await unmount();
+  }
+});
+
+test("an answer the server no longer waits for, or that the CLI did not take, becomes the next message", async () => {
+  for (const way of ["gone", "undelivered"]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string };
+    if (way === "gone") g.inputOutcome = "gone";
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(() => void agent().answerInput("q1", { x: ["Hide it", { text: "Keep $deploy", modelParts: [[0, 12]] }] }));
+      if (way === "undelivered") {
+        // The server gives the answer back as text only.
+        await act(() => h.onUserInputUndelivered!({ questions: lateQuestion.questions, answers: { x: ["Hide it", "Keep $deploy"] } }));
+      }
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it, ⟦Keep $deploy⟧", way);
+    } finally {
+      delete g.inputOutcome;
+      await unmount();
+    }
+  }
+});
+
+test("a slash command keeps the late questions for the next message", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    for (const [turn, text] of ["/goal ship it", "go on"].entries()) {
+      await act(() => {
+        calls[turn]!.handlers.onDone!(done);
+        calls[turn]!.close();
+      });
+      assert.deepEqual(agent().lateInputs, [lateQuestion], text);
+      await act(() => agent().send(text));
+      assert.equal(calls[turn + 1]!.req.user_message, text);
+    }
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+// Each path that sends a user message, and each kind of message. The panel adds the picks with `withPicks`.
+for (const path of ["send", "edit", "regenerate", "retry"] as const) {
+  for (const [kind, text] of [
+    ["message", "fix it"],
+    ["path", "/Users/me/app"],
+    ["command", "/goal ship it"],
+    ["automatic turn", "[Automatic setup check] It failed."],
+  ] as const) {
+    test(`the picks of a late question arrive once: ${path}, ${kind}`, async () => {
+      const { agent, calls, act, unmount } = await mount();
+      const states = { q1: { answers: [{ picks: [], other: "Hide it" }], step: 0 } };
+      const withPicks = (typed: string) => withLatePicks(agent().lateInputs, states, typed, "Choose");
+      const end = () =>
+        act(() => {
+          calls.at(-1)!.handlers.onDone!(done);
+          calls.at(-1)!.close();
+        });
+      try {
+        await act(() => agent().send(text));
+        await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+        await end();
+        assert.deepEqual(agent().lateInputs, [lateQuestion]);
+
+        if (path === "send") await act(() => agent().send(withPicks(text)));
+        else if (path === "retry") await act(() => agent().retry(false, withPicks));
+        else await act(() => void agent().editAndResend(0, withPicks(path === "edit" ? `${text} now` : text)));
+        const carried = kind === "message" || kind === "path";
+        assert.equal(calls.length, 2);
+        assert.ok((calls[1]!.req.user_message as string).includes(text));
+        assert.deepEqual(agent().lateInputs, carried ? [] : [lateQuestion]);
+        // The server finds the stored turn by its old text.
+        if (path === "retry") assert.equal(calls[1]!.req.edit_user_text, carried ? text : undefined);
+        await end();
+        await act(() => agent().send(withPicks("go on")));
+
+        const picks = "> ⟦Hide the header?⟧\nHide it\n\n";
+        const sent = calls.slice(1).map(marked);
+        assert.deepEqual(sent.map((message) => message.startsWith(picks)), [carried, !carried]);
+        assert.deepEqual(agent().lateInputs, []);
+      } finally {
+        await unmount();
+      }
+    });
+  }
+}
+
+test("a retry of a hidden request leaves the late question open", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("hidden", undefined, { hidden: true }));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    await act(() => {
+      calls[0]!.handlers.onError!("boom");
+      calls[0]!.close();
+    });
+    await act(() => agent().retry(false, (text: string) => `picks ${text}`));
+    assert.equal(calls[1]!.req.user_message, "hidden");
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a failed answer after a Stop brings the question back instead of starting a turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputOutcome?: string; inputGate?: Promise<void> };
+  g.inputOutcome = "failed";
+  let open!: () => void;
+  g.inputGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    let answered!: Promise<unknown>;
+    await act(() => {
+      answered = agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    await act(() => agent().stop());
+    open();
+    await React.act(async () => answered);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+  } finally {
+    delete g.inputOutcome;
+    delete g.inputGate;
+    await unmount();
+  }
+});
+
+/** Answer the open question `q1`; `during` runs while the answer is on its way. */
+async function answerDuring(
+  { agent, act }: Awaited<ReturnType<typeof mount>>,
+  outcome: string,
+  during: () => Promise<unknown>,
+) {
+  const g = globalThis as { inputOutcome?: string; inputGate?: Promise<void> };
+  g.inputOutcome = outcome;
+  let open!: () => void;
+  g.inputGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    let answered!: Promise<boolean>;
+    await act(() => {
+      answered = agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    await during();
+    open();
+    let result!: boolean;
+    await React.act(async () => {
+      result = await answered;
+    });
+    return result;
+  } finally {
+    delete g.inputOutcome;
+    delete g.inputGate;
+  }
+}
+
+test("a question that waits as its turn ends stays on screen as a late one, an approval does not", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    assert.deepEqual(agent().pendingApprovals, []);
+    // An approval that is over starts nothing.
+    await act(() => void agent().confirmApproval("a1", true));
+    assert.equal(calls.length, 1);
+    await act(() => agent().closeLateInputs());
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a failed answer never shows as open again once the CLI stopped waiting", async () => {
+  for (const way of ["expired", "done", "error"]) {
+    const view = await mount();
+    const { agent, calls, act, unmount } = view;
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      const sent = await answerDuring(view, "failed", () =>
+        act(() => {
+          if (way === "expired") return h.onUserInputResolved!("q1", true);
+          if (way === "done") h.onDone!(done);
+          else h.onError!("boom");
+          calls[0]!.close();
+        }),
+      );
+      assert.equal(sent, false, way);
+      assert.deepEqual(agent().pendingInputs, [], way);
+      assert.deepEqual(agent().lateInputs, [lateQuestion], way);
+      // Nobody knows if the answer arrived, so no paid turn starts on its own.
+      assert.equal(calls.length, 1, way);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("an answer that the CLI took is not sent again when its response got lost", async () => {
+  const view = await mount();
+  const { agent, calls, act, unmount } = view;
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    assert.equal(await answerDuring(view, "failed", () => act(() => h.onUserInputResolved!("q1", false))), true);
+    assert.deepEqual([agent().pendingInputs, agent().lateInputs], [[], []]);
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.equal(calls.length, 1);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a late answer asks the server first, and starts no turn when it arrived before or nobody knows", async () => {
+  for (const [outcome, stays] of [["sent", false], ["failed", true]] as const) {
+    const view = await mount();
+    const { agent, calls, act, unmount } = view;
+    const g = globalThis as { inputCalls?: unknown[][] };
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(() => h.onUserInputResolved!("q1", true));
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      g.inputCalls = [];
+      await answerDuring(view, outcome, async () => {});
+      assert.deepEqual(g.inputCalls.map((args) => args[0]), ["q1"], outcome);
+      assert.equal(calls.length, 1, outcome);
+      assert.deepEqual(agent().lateInputs, stays ? [lateQuestion] : [], outcome);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+test("an answer sent as the user leaves the chat goes to the chat that asked", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { inputCalls?: unknown[][] };
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => h.onUserInputRequest!(lateQuestion));
+    await act(() => agent().openConversation("c2", []));
+    g.inputCalls = [];
+    let sent!: boolean;
+    await React.act(async () => {
+      sent = await agent().answerInput("q1", { x: ["Hide it"] });
+    });
+    assert.equal(sent, true);
+    assert.deepEqual(g.inputCalls.map((args) => args.slice(0, 2)), [["q1", { x: ["Hide it"] }]]);
+    await act(() => void agent().activateConversation("c1"));
+    assert.deepEqual(agent().pendingInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a question outlives a lost stream, and the user's own next message closes it", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    await act(() => {
+      calls[0]!.handlers.onError!("boom");
+      calls[0]!.close();
+    });
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => agent().send("hidden", undefined, { hidden: true }));
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => agent().send("never mind"));
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
     await unmount();
   }
 });
@@ -1151,6 +1792,41 @@ function panelReload(): (context: Record<string, unknown>) => (id: string) => Pr
   return (context) => new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 
+/** The panel's own error banner element, with the real banner and countdown button. */
+async function panelBanner(): Promise<(agent: Agent) => React.ReactNode> {
+  const text = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("panel.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let banner = "";
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === "ChatErrorBanner") banner = node.getText(tree);
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(banner);
+  const code = ts.transpileModule(`(${banner})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+    fileName: "banner.tsx",
+  }).outputText;
+  const { ChatErrorBanner } = await import("@/shared/ui/agent/chat-error-banner");
+  const { CAPACITY_ERROR_CODE, capacityRetryDelay } = await import("@/shared/ui/agent/capacity-retry");
+  const context = {
+    React,
+    ChatErrorBanner,
+    CAPACITY_ERROR_CODE,
+    capacityRetryDelay,
+    msg: (key: string) => key,
+    I18N_KEY: { BILLING_INSUFFICIENT_FUNDS: "funds" },
+  };
+  const render = new Function(...Object.keys(context), "agent", "retryWithPicks", `return ${code}`);
+  return (agent) =>
+    agent.error
+      ? render(...Object.values(context), agent, (automatic: boolean) => agent.retry(automatic, (message) => message))
+      : null;
+}
+
+/** The server's saved time ``n``. */
+const time = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+
 for (const end of ["error", "stop"] as const) {
   const reply = end === "error" ? "waits behind the error" : "still shows";
   test(`a pin of the open chat after a turn ends by ${end} keeps its session, and a server reply ${reply}`, async () => {
@@ -1172,16 +1848,16 @@ for (const end of ["error", "stop"] as const) {
         reloadLiveChat: reloadConversation,
         openShownChat: openConversation,
         liveChatRef: { current: { id, messages, busy } },
-        getConversation: async () => (reads++, { messages: saved }),
+        getConversation: async () => (reads++, { messages: saved, updatedAt: at }),
         hideKickoffs: (m: unknown) => m,
         noteMissedReply: (chat: string) => missed.push(chat),
       });
       const rows = React.useMemo(() => [{ id: "c1", updatedAt: at }], [at]);
-      useReloadOnServerTurn(id, busy, idle, rows, reload);
+      useReloadOnServerTurn(id, busy, idle, rows, agent.savedAt, reload);
       return null;
     }
     const root = createRoot(document.getElementById("root")!);
-    const savedAt = (at: string) => React.act(async () => root.render(React.createElement(Probe, { at })));
+    const savedAt = (n: number) => React.act(async () => root.render(React.createElement(Probe, { at: time(n) })));
     const session = () => ({
       key: agent.sessionKey,
       error: agent.error,
@@ -1191,17 +1867,18 @@ for (const end of ["error", "stop"] as const) {
       usage: agent.contextUsage,
     });
     try {
-      await savedAt("1");
+      await savedAt(1);
       await React.act(async () => agent.send("one"));
       const h = calls[0]!.handlers;
       await React.act(async () => {
-        h.onConversationMeta!({ conversation_id: "c1", title: "one" });
+        h.onConversationMeta!({ conversation_id: "c1", title: "one", updated_from: null, updated_at: time(1) });
         h.onGoalUpdate!({ objective: "Ship it", status: "active" });
         h.onContextUsage!({ used_tokens: 10, max_tokens: 100 });
       });
       await React.act(async () => agent.midTurn.queue("later"));
       await React.act(async () => (end === "error" ? h.onError!("model failed") : agent.stop()));
-      await savedAt("2");
+      // The server saves what the ended turn wrote.
+      await savedAt(2);
       const before = session();
       assert.equal(Boolean(before.error), end === "error");
       assert.equal(before.goal, "Ship it");
@@ -1210,18 +1887,18 @@ for (const end of ["error", "stop"] as const) {
 
       // A pin moves the saved time and adds no message.
       saved = [{ role: "user", content: "one" }];
-      await savedAt("3");
+      await savedAt(3);
       assert.deepEqual(session(), before);
 
       saved = [...saved, { role: "assistant", content: "server reply" }];
-      await savedAt("4");
+      await savedAt(4);
       assert.deepEqual(session(), before);
       if (end === "stop") {
-        assert.equal(reads, 2);
+        assert.equal(reads, 3);
         assert.equal(agent.messages.at(-1)?.content, "server reply");
       } else {
         // The error and its Retry stay on view, so the panel notes the chat for a later read.
-        assert.deepEqual(missed, ["c1", "c1"]);
+        assert.deepEqual(missed, ["c1", "c1", "c1"]);
       }
     } finally {
       await React.act(async () => root.unmount());
@@ -1241,6 +1918,35 @@ test("a live turn's plan is no proposal and the turn sends no plan mode", async 
     await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
     assert.equal(agent().messages.at(-1)?.plan, "1. Fix it");
     assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+test("a picked CLI account goes with a send in the same tick, and only for its own CLI", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(), cliModel: "claude-code/opus" });
+  const sent = (n: number) =>
+    React.act(async () => {
+      while (calls.length < n) await new Promise((r) => setTimeout(r, 0));
+    });
+  try {
+    await act(() => agent().send("one"));
+    await sent(1);
+    assert.equal(calls[0]!.req.cli_account, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => {
+      agent().setCliAccount("claude-code", "work");
+      agent().send("two");
+    });
+    await sent(2);
+    assert.equal(calls[1]!.req.cli_account, "work");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    Object.assign(globalThis, { cliModel: "codex-cli/gpt" });
+    await act(() => agent().send("three"));
+    await sent(3);
+    assert.equal(calls[2]!.req.cli_account, undefined);
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();
@@ -1375,6 +2081,120 @@ test("the end of background work of an earlier turn reaches its call", async () 
   }
 });
 
+test("a subagent that waits for memory shows it on its call until it starts", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const waiting = () => agent().messages[1]?.toolCalls?.[0]?.payload?.waiting;
+    await act(() => {
+      calls[0]!.handlers.onToolStart!({ id: "s", tool: "subagent", arguments: {} });
+      calls[0]!.handlers.onSubagentWaiting!({ id: "s", waiting: true });
+    });
+    assert.equal(waiting(), true);
+    await act(() => calls[0]!.handlers.onSubagentWaiting!({ id: "s", waiting: false }));
+    assert.equal(waiting(), false);
+  } finally {
+    await unmount();
+  }
+});
+
+test("Stop ends work that an earlier turn left running, and never the turn that runs now", async () => {
+  const g = globalThis as {
+    backgroundStops?: string[][];
+    subagentStops?: string[];
+    subagentStopOutcome?: string;
+    toastErrors?: string[];
+  };
+  g.toastErrors = [];
+  const { agent, calls, act, unmount } = await mount();
+  const left = (id: string, payload: Record<string, unknown>, tool = "Agent") =>
+    ({ id, tool, reason: "", status: "done", startedAt: 1, endedAt: 2, payload }) as const;
+  const shell = { arguments: { cmd: "npm start" }, result: "Process running with session ID 7" };
+  const agentWork = { kind: "subagent", background: true, stoppable: true };
+  const payloadOf = (id: string) =>
+    agent().messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === id)?.payload;
+  try {
+    await act(() =>
+      agent().openConversation("c1", [
+        { role: "user", content: "one" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            left("sh", shell, "exec_command"),
+            left("ag", agentWork),
+            // A chat from before the field was stored.
+            left("old", { kind: "subagent", background: true }),
+            left("bound", { ...agentWork, stoppable: false }),
+            left("over", { ...agentWork, backgroundEnd: "completed" }),
+          ],
+        },
+      ]),
+    );
+    await act(() => agent().send("two"));
+
+    g.subagentStopOutcome = "failed";
+    await act(() => agent().stopSubagent("sh"));
+    assert.equal(payloadOf("sh")?.backgroundEnd, undefined, "no confirmed stop, no end");
+    assert.equal(g.toastErrors.length, 1);
+    assert.equal(calls[0]!.handlers.signal.aborted, false, "the turn goes on");
+
+    g.subagentStopOutcome = "cancelled";
+    g.backgroundStops = [];
+    await act(() => agent().stopAllSubagents());
+    assert.deepEqual(g.backgroundStops, [["old", "c1"], ["ag", "c1"], ["sh", "c1"]], "only work that a stop can reach");
+    for (const id of ["sh", "ag", "old"]) {
+      assert.equal(payloadOf(id)?.backgroundEnd, "cancelled");
+      assert.equal(payloadOf(id)?.backgroundReason, "user");
+    }
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+  } finally {
+    delete g.backgroundStops;
+    delete g.subagentStops;
+    delete g.subagentStopOutcome;
+    delete g.toastErrors;
+    await unmount();
+  }
+});
+
+test("Stop all ends the reply when work in it has no stop of its own", async () => {
+  const g = globalThis as { backgroundStops?: string[][]; subagentStops?: string[] };
+  g.backgroundStops = [];
+  g.subagentStops = [];
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const { handlers } = calls[0]!;
+    await act(() => {
+      handlers.onToolStart!({ id: "sh", tool: "bash", reason: "", arguments: { command: "npm start" }, kind: "command" });
+      handlers.onToolEnd!({ id: "sh", tool: "bash", status: "ok", result: "", background: true, stoppable: false });
+    });
+    await act(() => agent().stopAllSubagents());
+    assert.equal(handlers.signal.aborted, true);
+    assert.deepEqual([g.backgroundStops, g.subagentStops], [[], []], "no stop call that cannot work");
+    const payload = agent().messages.at(-1)!.toolCalls![0]!.payload!;
+    assert.equal(payload.backgroundEnd, "lost");
+  } finally {
+    delete g.backgroundStops;
+    delete g.subagentStops;
+    await unmount();
+  }
+});
+
+test("a mid-turn context report keeps the cost of the last full one", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const numbers = { contextWindow: 1000, inputTokens: null, cachedInputTokens: null, outputTokens: null };
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onContextUsage!({ ...numbers, usedTokens: 100, costUsd: 0.5 }));
+    await act(() => calls[0]!.handlers.onContextUsage!({ ...numbers, usedTokens: 150, costUsd: null }, true));
+    assert.equal(agent().contextUsage?.usedTokens, 150);
+    assert.equal(agent().contextUsage?.costUsd, 0.5);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a turn that followed the server's own turn tells the panel, once per such turn", async () => {
   const { agent, calls, afterWake, act, unmount } = await mount();
   try {
@@ -1430,6 +2250,9 @@ async function firstTurn({ agent, calls, act }: Awaited<ReturnType<typeof mount>
   });
 }
 
+/** Saved messages as a chat read gives them. */
+const at = (messages: Agent["messages"]): SavedMessages => ({ messages, updatedAt: "2026-01-01T00:00:00Z" });
+
 test("a reload after the server's own turn keeps the queue that Stop holds, the goal and the context use", async () => {
   const hook = await mount();
   const { agent, calls, act, unmount } = hook;
@@ -1443,7 +2266,7 @@ test("a reload after the server's own turn keeps the queue that Stop holds, the 
     assert.ok(usage);
     const saved = said("one", "hi", "two", "", "woke", "it ended");
     await React.act(async () => {
-      assert.equal(await agent().reloadConversation("c1", async () => saved), true);
+      assert.equal(await agent().reloadConversation("c1", async () => at(saved)), true);
     });
     assert.deepEqual(texts(agent()), saved.map((m) => m.content));
     assert.equal(agent().sessionKey, key);
@@ -1463,7 +2286,7 @@ test("a reloaded chat shows the new reply after a switch to another chat and bac
   try {
     await firstTurn(hook, true);
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => said("one", "hi", "woke", "it ended"));
+      await agent().reloadConversation("c1", async () => at(said("one", "hi", "woke", "it ended")));
     });
     await act(() => agent().openConversation("c2", []));
     await act(() => assert.equal(agent().activateConversation("c1"), true));
@@ -1479,12 +2302,12 @@ test("a reload that answers after a new turn started leaves that turn alone", as
   const { agent, calls, act, unmount } = hook;
   try {
     await firstTurn(hook);
-    let answer!: (saved: ReturnType<typeof said>) => void;
+    let answer!: (saved: SavedMessages) => void;
     const reload = agent().reloadConversation("c1", () => new Promise((resolve) => (answer = resolve)));
     await act(() => agent().send("two"));
     let taken = true;
     await React.act(async () => {
-      answer(said("one", "hi", "woke", "it ended"));
+      answer(at(said("one", "hi", "woke", "it ended")));
       taken = await reload;
     });
     assert.equal(taken, false);
@@ -1501,18 +2324,18 @@ test("a reload that answers after a whole new turn reads the chat again", async 
   const { agent, calls, act, unmount } = hook;
   try {
     await firstTurn(hook);
-    const answers: Array<(saved: ReturnType<typeof said>) => void> = [];
+    const answers: Array<(saved: SavedMessages) => void> = [];
     const reload = agent().reloadConversation("c1", () => new Promise((resolve) => answers.push(resolve)));
     await act(() => agent().send("two"));
     await act(() => {
       calls[1]!.handlers.onDone!(done);
       calls[1]!.close();
     });
-    await act(() => answers[0]!(said("one", "hi", "woke", "it ended")));
+    await act(() => answers[0]!(at(said("one", "hi", "woke", "it ended"))));
     assert.deepEqual(texts(agent()).slice(0, 3), ["one", "hi", "two"]);
     const saved = said("one", "hi", "woke", "it ended", "two", "hi");
     await React.act(async () => {
-      answers[1]!(saved);
+      answers[1]!(at(saved));
       assert.equal(await reload, true);
     });
     assert.deepEqual(texts(agent()), saved.map((m) => m.content));
@@ -1532,11 +2355,11 @@ test("a reload keeps a message that Stop cut off before the server saved it", as
       m.content === BACKGROUND_WAKE ? { ...m, hidden: true } : m,
     );
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => wake);
+      await agent().reloadConversation("c1", async () => at(wake));
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent", ""]);
     await React.act(async () => {
-      await agent().reloadConversation("c1", async () => [...wake, ...said("unsent")]);
+      await agent().reloadConversation("c1", async () => at([...wake, ...said("unsent")]));
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent"]);
   } finally {
@@ -1571,11 +2394,1226 @@ test("a reload leaves a failed turn on view with its error", async () => {
     await act(() => calls[1]!.handlers.onError!("socket closed"));
     let taken = true;
     await React.act(async () => {
-      taken = await agent().reloadConversation("c1", async () => said("one", "hi"));
+      taken = await agent().reloadConversation("c1", async () => at(said("one", "hi")));
     });
     assert.equal(taken, false);
     assert.ok(agent().error);
     assert.deepEqual(texts(agent()).slice(0, 3), ["one", "hi", "two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the outcome of a script reaches its row before a reload", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    const outcome = { state: "time", calls: 3, output: ["one"] };
+    await act(() => h.onToolStart!({ id: "r1", tool: "run_code", arguments: { code: "1" } } as never));
+    await act(() => h.onToolEnd!({ id: "r1", tool: "run_code", status: "error", result: "x", outcome } as never));
+    const row = agent().messages.at(-1)!.toolCalls!.find((call) => call.id === "r1")!;
+    assert.deepEqual(row.payload!.outcome, outcome);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a lost connection ends a script and its calls as stopped, and another call as failed", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolStart!({ id: "direct", tool: "read_file", arguments: {} } as never));
+    await act(() => h.onToolStart!({ id: "code", tool: "run_code", arguments: {}, kind: "code" } as never));
+    await act(() =>
+      h.onToolStart!({ id: "nested", tool: "send_mail", arguments: {}, parentId: "code" } as never),
+    );
+    await act(() => h.onError!("socket closed"));
+    assert.deepEqual(
+      agent().messages.at(-1)!.toolCalls!.map((c) => [c.id, c.status, c.payload?.stopped === true]),
+      [
+        ["direct", "error", false],
+        ["code", "done", true],
+        ["nested", "done", true],
+      ],
+    );
+  } finally {
+    await unmount();
+  }
+});
+
+test("/loop during a reply waits its turn and does not stop the reply", async () => {
+  // Runs the panel's own command body: node cannot load the panel itself.
+  const panel = readFileSync(new URL("../components/GeneralistPanel.tsx", import.meta.url), "utf8");
+  const body = /case "loop":([\s\S]*?)\n        case "copy"/.exec(panel)![1]!;
+  const loop = new Function("agent", "arg", "setupChat", "toast", "msg", "formatMsg", "activeBusy", body);
+  const run = (agent: Agent) =>
+    loop(agent, "10m check", false, {}, String, (_: string, p: { request: string }) => `LOOP ${p.request}`, agent.status === "streaming");
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("long task"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "t" }));
+    await act(() => run(agent()));
+    assert.equal(calls[0]!.handlers.signal.aborted, false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(agent().midTurn.queued.map((q) => q.text), ["LOOP 10m check"]);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => {});
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.user_message, "LOOP 10m check");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => run(agent()));
+    assert.equal(calls.length, 3);
+  } finally {
+    await unmount();
+  }
+});
+
+/**
+ * One tab on one saved chat: the real hooks and the panel's own reload, with a server that keeps
+ * the messages and their saved time. ``poll`` is the tab's next list read.
+ */
+async function savedChat(view: (agent: Agent) => React.ReactNode = () => null) {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const reloadWith = panelReload();
+  const command = (payload: object) => ({
+    id: "sh",
+    tool: "exec_command",
+    status: "done",
+    startedAt: 1,
+    payload: { arguments: { cmd: "npm start" }, result: "Process running with session ID 7", ...payload },
+  });
+  const server = { now: 0, reads: 0, missed: 0, offline: false, messages: [] as Agent["messages"] };
+  const write = (messages: Agent["messages"]) => {
+    const updated_from = server.now ? time(server.now) : null;
+    server.messages = messages;
+    return { updated_from, updated_at: time(++server.now) };
+  };
+  const idle = new Set<string>();
+  let agent!: Agent;
+  let setRows!: (rows: { id: string; updatedAt: string }[]) => void;
+  function Probe() {
+    const [rows, set] = React.useState<{ id: string; updatedAt: string }[]>([]);
+    setRows = set;
+    agent = useGeneralistAgent({
+      wizardState: {} as never,
+      trustMode: "supervised",
+      onConversationMeta: (id, _title, _ctx, updatedAt) =>
+        set([{ id, updatedAt: updatedAt ?? new Date().toISOString() }]),
+    });
+    const reload = reloadWith({
+      reloadLiveChat: agent.reloadConversation,
+      getConversation: async () => {
+        server.reads++;
+        return server.offline ? null : { messages: server.messages, updatedAt: time(server.now) };
+      },
+      hideKickoffs: (m: unknown) => m,
+      noteMissedReply: () => server.missed++,
+    });
+    const latest = React.useRef(reload);
+    latest.current = reload;
+    const stable = React.useCallback((id: string) => void latest.current(id), []);
+    const busy = agent.status === "streaming" || agent.status === "queued";
+    const refused = agent.errorCode === "agent.schedule.running";
+    useReloadOnServerTurn(agent.conversationId, busy, idle, rows, agent.savedAt, stable, refused);
+    return view(agent);
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const act = (work: () => unknown) => React.act(async () => void (await work()));
+  await act(() => root.render(React.createElement(Probe)));
+  const user = (content: string) => [...server.messages, { role: "user", content }] as Agent["messages"];
+  const send = async (text: string) => {
+    await act(() => agent.send(text));
+    const call = calls.at(-1)!;
+    await act(() => call.handlers.onConversationMeta!({ conversation_id: "c1", title: "t", ...write(user(text)) }));
+    return call;
+  };
+  /** Save a reply that leaves a command running. */
+  const reply = () =>
+    write([
+      ...server.messages,
+      { role: "assistant", content: "hi", toolCalls: [command({})] } as never,
+    ]);
+  return {
+    server,
+    send,
+    reply,
+    /** Save a reply with no command. */
+    plainReply: () => write([...server.messages, { role: "assistant", content: "hi" }] as Agent["messages"]),
+    act,
+    agent: () => agent,
+    finish: (call: Call, times: object) =>
+      act(() => {
+        call.handlers.onDone!({ ...done, ...times });
+        call.close();
+      }),
+    /** The server stores the command's end, and this tab gets no event. */
+    end: () =>
+      write(
+        server.messages.map((m) =>
+          m.toolCalls ? { ...m, toolCalls: [command({ backgroundEnd: "completed" })] as never } : m,
+        ),
+      ),
+    open: () => act(() => agent.openConversation("c1", server.messages, { savedAt: time(server.now) })),
+    poll: () => act(() => setRows([{ id: "c1", updatedAt: time(server.now) }])),
+    shownEnd: () =>
+      agent.messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === "sh")?.payload?.backgroundEnd,
+    unmount: () => act(() => root.unmount()),
+  };
+}
+
+type SavedChat = Awaited<ReturnType<typeof savedChat>>;
+/** How each case gets a chat whose saved end this tab did not get. */
+const MISSED_ENDS: Record<string, (chat: SavedChat) => Promise<void>> = {
+  "after the first turn of a new chat": async (chat) => {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+  },
+  "after a turn of a chat opened from the list": async (chat) => {
+    chat.server.messages = said("old", "reply") as never;
+    chat.server.now = 1;
+    await chat.open();
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+  },
+  "after a turn that Stop ended": async (chat) => {
+    await chat.send("one");
+    await chat.act(() => chat.agent().stop());
+    chat.reply();
+    chat.end();
+  },
+  "between the chat's load and the first list read": async (chat) => {
+    chat.reply();
+    await chat.open();
+    chat.end();
+  },
+  "before this tab's next message": async (chat) => {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.end();
+    const next = await chat.send("two");
+    await chat.finish(next, chat.plainReply());
+  },
+  "while another chat showed": async (chat) => {
+    const call = await chat.send("one");
+    // The tab keeps a chat with a goal, so the switch back loads nothing.
+    await chat.act(() => call.handlers.onGoalUpdate!({ objective: "Ship it", status: "active" } as never));
+    await chat.finish(call, chat.reply());
+    await chat.act(() => chat.agent().openConversation("c2", []));
+    chat.end();
+    await chat.poll();
+    await chat.act(() => assert.equal(chat.agent().activateConversation("c1"), true));
+  },
+};
+for (const [when, arrange] of Object.entries(MISSED_ENDS)) {
+  test(`an end that the server saved ${when} shows after one read`, async () => {
+    const chat = await savedChat();
+    try {
+      await arrange(chat);
+      for (let i = 0; i < 4; i++) await chat.poll();
+      assert.equal(chat.shownEnd(), "completed");
+      assert.equal(chat.server.reads, 1);
+    } finally {
+      await chat.unmount();
+    }
+  });
+}
+
+test("a chat that nothing else changed is never read again, after a load and after its own turns", async () => {
+  const chat = await savedChat();
+  try {
+    await chat.finish(await chat.send("one"), chat.reply());
+    await chat.poll();
+    await chat.finish(await chat.send("two"), chat.plainReply());
+    await chat.poll();
+    await chat.open();
+    await chat.poll();
+    await chat.poll();
+    assert.equal(chat.server.reads, 0);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("a chat whose read fails, or whose turn failed, is read once for each saved time", async () => {
+  const chat = await savedChat();
+  try {
+    await chat.finish(await chat.send("one"), chat.reply());
+    chat.server.offline = true;
+    chat.end();
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.deepEqual([chat.server.reads, chat.server.missed], [1, 1]);
+    chat.server.offline = false;
+    const failed = await chat.send("two");
+    await chat.act(() => failed.handlers.onError!("model failed"));
+    // The error stays on view, so each saved time is noted once for later and nothing is read.
+    chat.plainReply();
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.deepEqual([chat.server.reads, chat.server.missed], [1, 3]);
+    assert.ok(chat.agent().error);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("a turn on a copy whose saved time is not known is followed by one read", async () => {
+  const chat = await savedChat();
+  try {
+    chat.reply();
+    chat.end();
+    await chat.act(() => chat.agent().openConversation("c1", said("one", "hi") as never));
+    await chat.finish(await chat.send("two"), chat.plainReply());
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.equal(chat.shownEnd(), "completed");
+    assert.equal(chat.server.reads, 1);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+test("Stop all after a reload shows the saved end of each subagent that is over", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const { agent, act, unmount } = await mount();
+  const chat = (end: Record<string, unknown>) =>
+    [
+      { role: "user", content: "one" },
+      {
+        role: "assistant",
+        content: "",
+        // The second row is from before the server stored `stoppable`.
+        toolCalls: [{ stoppable: true }, {}].map((payload, i) => ({
+          id: `a${i}`,
+          tool: "Agent",
+          reason: "",
+          status: "done",
+          startedAt: 1,
+          endedAt: 2,
+          payload: { kind: "subagent", background: true, ...payload, ...end },
+        })),
+      },
+    ] as Agent["messages"];
+  try {
+    g.toastErrors = [];
+    g.subagentStopOutcome = "ended";
+    g.savedDetail = { messages: chat({ backgroundEnd: "lost", backgroundReason: "cli_closed" }) };
+    await act(() => agent().openConversation("c1", chat({})));
+    await act(() => agent().stopAllSubagents());
+    const rows = agent().messages.at(-1)!.toolCalls!;
+    assert.deepEqual(rows.map((c) => c.payload?.backgroundEnd), ["lost", "lost"]);
+    assert.deepEqual(g.toastErrors, []);
+  } finally {
+    delete g.toastErrors;
+    delete g.subagentStopOutcome;
+    delete g.savedDetail;
+    await unmount();
+  }
+});
+
+for (const outcome of ["ended", "unknown"]) {
+  test(`Stop on a command that is over (${outcome}) shows its saved end`, async () => {
+    const g = globalThis as Record<string, unknown>;
+    const chat = await savedChat();
+    try {
+      chat.reply();
+      await chat.open();
+      g.toastErrors = [];
+      g.subagentStopOutcome = outcome;
+      // The server has no end yet: the row stays, and only an unknown command is an error.
+      g.savedDetail = { messages: chat.server.messages };
+      await chat.act(() => chat.agent().stopSubagent("sh"));
+      assert.equal(chat.shownEnd(), undefined);
+      assert.equal((g.toastErrors as unknown[]).length, outcome === "ended" ? 0 : 1);
+      chat.end();
+      g.savedDetail = { messages: chat.server.messages };
+      await chat.act(() => chat.agent().stopSubagent("sh"));
+      assert.equal(chat.shownEnd(), "completed");
+      assert.equal((g.toastErrors as unknown[]).length, outcome === "ended" ? 0 : 1);
+    } finally {
+      delete g.toastErrors;
+      delete g.subagentStopOutcome;
+      delete g.savedDetail;
+      await chat.unmount();
+    }
+  });
+}
+test("a turn sends its tagged models with their effort, and an edit and a retry send them again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const gpt = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const modelTags = [{ ...gpt, effort: "high", at: [[4, 15]] as const }];
+  const finish = (n: number) =>
+    act(() => {
+      calls[n]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[n]!.handlers.onDone!(done);
+    });
+  try {
+    await act(() => agent().send("ask @GPT-6\u00a0High", undefined, { modelTags }));
+    assert.deepEqual(calls[0]!.req.model_tags, modelTags);
+    assert.deepEqual(agent().messages[0]?.modelTags, modelTags);
+    await finish(0);
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0High again", modelTags));
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+    await act(() => agent().retry());
+    assert.deepEqual(calls[2]!.req.model_tags, modelTags);
+    await finish(2);
+    const low = [{ ...gpt, effort: "low", at: [[4, 14]] as const }];
+    await act(() => agent().editAndResend(0, "ask @GPT-6\u00a0Low again", low));
+    assert.deepEqual(calls[3]!.req.model_tags, low);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a send and an edit that trim the message move its tags with the text", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const spaced = [{ ...tag, at: [[6, 12]] as const }];
+  const sent = [{ ...tag, at: [[4, 10]] }];
+  try {
+    await act(() => agent().send("  ask @GPT-6 ", undefined, { modelTags: spaced }));
+    assert.deepEqual(calls[0]!.req.model_tags, sent);
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, " \nask @GPT-6 again", spaced));
+    assert.deepEqual(calls[1]!.req.model_tags, sent);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit that records no tag sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("Start the plan with @GPT-6"));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "ask" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() => agent().editAndResend(0, "Start the plan with @GPT-6 now"));
+    assert.equal("model_tags" in calls[1]!.req, false);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit with its own tags, files and settings sends those in place of the old ones", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const old = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }];
+  const next = [{ value: "claude-cli/opus", label: "Opus · Claude", at: [[4, 9]] as [number, number][] }];
+  const shot = { id: "m-1", name: "a.png", kind: "image" as const, url: "" };
+  const other = { ...shot, id: "m-2", name: "b.png" };
+  try {
+    await act(() => agent().send("first", undefined, { modelTags: old, media: [shot] }));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "first" });
+      calls[0]!.handlers.onDone!(done);
+    });
+    await act(() =>
+      agent().editAndResend(0, "ask @Opus", next, {
+        media: [other],
+        override: { job_name: "from the edit" },
+      }),
+    );
+    assert.deepEqual(calls[1]!.req.model_tags, next);
+    assert.deepEqual(calls[1]!.req.media_ids, ["m-2"]);
+    assert.equal(calls[1]!.req.wizard_state?.job_name, "from the edit");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    // The user removed the tag and the text, and kept a file.
+    await act(() => agent().editAndResend(0, "", undefined, { media: [other] }));
+    assert.equal(calls.length, 3);
+    assert.equal("model_tags" in calls[2]!.req, false);
+    assert.deepEqual(calls[2]!.req.media_ids, ["m-2"]);
+    await act(() => calls[2]!.handlers.onDone!(done));
+    // The user removed the last file, so the old message's file does not come back.
+    await act(() => agent().editAndResend(0, "no file", undefined, { media: undefined }));
+    assert.equal(calls[3]!.req.media_ids, undefined);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an edit that uploads a dataset drops the wizard's library dataset, and later turns keep the upload", async () => {
+  const library = {
+    source_dataset_id: "lib-1",
+    input_fields: ["old"],
+    expected_field: "old",
+    columns_configured: true,
+  };
+  const { agent, calls, act, unmount } = await mount(library);
+  const wizard = (n: number) => calls[n]!.req.wizard_state as Record<string, unknown>;
+  try {
+    await act(() => agent().send("first"));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    assert.equal(wizard(0).source_dataset_id, "lib-1");
+    // The override that the dataset card gives for an upload.
+    await act(() =>
+      agent().editAndResend(0, "use it", undefined, {
+        override: {
+          staged_dataset_id: "up-1",
+          source_dataset_id: undefined,
+          dataset_ready: true,
+          dataset_columns: ["q", "a"],
+          input_fields: undefined,
+          expected_field: undefined,
+          columns_configured: undefined,
+        },
+      }),
+    );
+    assert.equal(wizard(1).staged_dataset_id, "up-1");
+    for (const field of Object.keys(library)) {
+      assert.equal(wizard(1)[field], undefined, `the edit still sends the old ${field}`);
+    }
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => agent().send("next"));
+    assert.equal(wizard(2).staged_dataset_id, "up-1");
+    assert.deepEqual(wizard(2).dataset_columns, ["q", "a"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a first edit in a chat loaded from history leaves the state that a first send leaves", async () => {
+  const up = (id: string) => ({ staged_dataset_id: id, source_dataset_id: undefined, dataset_ready: true });
+  const media = [{ id: "m1", name: "shot.png", kind: "image" as const, url: "/i" }];
+  // Each path sends d1 in chat A, d2 in chat B, then a follow-up and a retry of it in A.
+  const run = async (first: (agent: Agent) => void) => {
+    const wizard: Record<string, unknown> = {};
+    const { agent, calls, act, unmount } = await mount(wizard);
+    try {
+      await act(() => agent().openConversation("A", said("one", "reply")));
+      await act(() => first(agent()));
+      wizard.staged_dataset_id = "d1";
+      await act(() => agent().openConversation("B", []));
+      await act(() => void agent().send("other", up("d2")));
+      wizard.staged_dataset_id = "d2";
+      await act(() => void agent().activateConversation("A"));
+      await act(() => calls[0]!.handlers.onDone!(done));
+      await act(() => void agent().send("again"));
+      await act(() => calls[2]!.handlers.onDone!(done));
+      await act(() => agent().retry());
+      assert.equal(calls.length, 4);
+      const ids = calls.map((c) => (c.req.wizard_state as Record<string, unknown>).staged_dataset_id);
+      // The history before the first turn differs by design, and each turn has its own steer key.
+      const later = calls.slice(2).map(({ req }) => ({ ...req, chat_history: null, steer_key: null }));
+      return { ids, later };
+    } finally {
+      await unmount();
+    }
+  };
+  const tags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[4, 10]] as const }];
+  const sent = await run((agent) => void agent.send("ask @GPT-6", up("d1"), { media, modelTags: tags }));
+  const edited = await run((agent) => void agent.editAndResend(0, "ask @GPT-6", tags, { media, override: up("d1") }));
+  assert.deepEqual(sent.ids, ["d1", "d2", "d1", "d1"]);
+  assert.deepEqual(edited, sent);
+});
+
+test("a turn with no tagged models sends none, whatever its text says", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("ask @GPT-6"));
+    assert.equal("model_tags" in calls[0]!.req, false);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a tagged message that a scheduled run refused keeps its tags when it goes again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[4, 10]] as const }];
+  try {
+    await act(() => agent().send("ask @GPT-6", undefined, { modelTags }));
+    await act(() => calls[0]!.handlers.onError!("A scheduled run works.", "agent.schedule.running"));
+    await act(() => agent().retry());
+    assert.equal(calls[1]!.req.user_message, "ask @GPT-6");
+    assert.deepEqual(calls[1]!.req.model_tags, modelTags);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a refused message keeps its model parts and takes the late picks when it goes again", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[10, 16]] as const }];
+  const states = { q1: { answers: [{ picks: [], other: "Hide it" }], step: 0 } };
+  const withPicks = (message: Message) => withLatePicks(agent().lateInputs, states, message, "Choose");
+  try {
+    await act(() => agent().send("fix it"));
+    await act(() => calls[0]!.handlers.onUserInputRequest!(lateQuestion));
+    await act(() => {
+      calls[0]!.handlers.onDone!(done);
+      calls[0]!.close();
+    });
+    // The message quotes the agent's "$lint", and it goes with no picks, so the card stays.
+    await act(() => agent().send({ text: "/ask $lint @GPT-6", modelParts: [[5, 10]] }, undefined, { modelTags: [] }));
+    await act(() => calls[1]!.handlers.onError!("A scheduled run works.", "agent.schedule.running"));
+    await act(() => agent().retry(false, withPicks));
+    assert.equal(marked(calls[2]), "/ask ⟦$lint⟧ @GPT-6");
+    assert.deepEqual(agent().lateInputs, [lateQuestion]);
+    await act(() => calls[2]!.handlers.onError!("A scheduled run works.", "agent.schedule.running"));
+    await act(() => agent().send(withPicks({ text: "ask $lint @GPT-6", modelParts: [[4, 9]] }), undefined, { modelTags }));
+    assert.deepEqual(agent().lateInputs, []);
+  } finally {
+    await unmount();
+  }
+});
+
+test("an open chat shows a scheduled run's messages after one read, also when no list read saw it run", async () => {
+  const chat = await savedChat();
+  try {
+    await chat.finish(await chat.send("one"), chat.plainReply());
+    await chat.poll();
+    const { messages } = chat.server;
+    chat.server.messages = [
+      ...messages,
+      { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
+    ] as Agent["messages"];
+    chat.server.now++;
+    chat.plainReply();
+    for (let i = 0; i < 4; i++) await chat.poll();
+    assert.deepEqual(
+      chat.agent().messages.slice(-2).map((m) => [m.role, m.content, m.scheduled?.title]),
+      [["user", "Check the build.", "Build"], ["assistant", "hi", undefined]],
+    );
+    assert.equal(chat.server.reads, 1);
+  } finally {
+    await chat.unmount();
+  }
+});
+
+for (const how of ["send", "hidden send", "retry of a saved message"] as const) {
+  test(`a ${how} that a scheduled run refused gets the run's reply, and Retry sends all of it`, async () => {
+    const chat = await savedChat();
+    const calls = (globalThis as unknown as { agentTestCalls: Call[] }).agentTestCalls;
+    try {
+      await chat.finish(await chat.send("one"), chat.plainReply());
+      await chat.poll();
+      chat.server.messages = [
+        ...chat.server.messages,
+        { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
+      ] as Agent["messages"];
+      chat.server.now++;
+      const saved = how === "retry of a saved message";
+      await chat.act(() =>
+        saved
+          ? chat.agent().retry()
+          : chat.agent().send("What did it find?", undefined, { hidden: how === "hidden send" }),
+      );
+      const refused = calls.at(-1)!;
+      await chat.act(() => {
+        refused.handlers.onError!("A scheduled run works.", "agent.schedule.running");
+        refused.close();
+      });
+      // One read shows the run's prompt, and the next one its reply.
+      for (let i = 0; i < 3; i++) await chat.poll();
+      chat.plainReply();
+      for (let i = 0; i < 3; i++) await chat.poll();
+      const run = [["user", "one"], ["assistant", "hi"], ["user", "Check the build."], ["assistant", "hi"]];
+      const shown = chat.agent().messages.map((m) => [m.role, m.content]);
+      if (saved) {
+        // The saved chat holds the message, so nothing is left to send again.
+        assert.deepEqual(shown, run);
+        assert.deepEqual([chat.agent().status, chat.agent().error], ["idle", null]);
+        return;
+      }
+      assert.deepEqual(shown, [...run, ["user", "What did it find?"]]);
+      assert.ok(chat.agent().error);
+      await chat.act(() => chat.agent().retry());
+      const { req } = calls.at(-1)!;
+      assert.notEqual(calls.at(-1), refused);
+      assert.equal(req.user_message, "What did it find?");
+      assert.deepEqual(
+        (req.chat_history as { role: string; content: string }[]).map((m) => [m.role, m.content]),
+        run,
+      );
+    } finally {
+      await chat.unmount();
+    }
+  });
+}
+
+type Saved = Agent["messages"][number];
+/** What the user does before the refused text is sent again, and the user's texts that the server then holds. */
+const GUARDED: Record<
+  string,
+  {
+    act: (tab: GuardedTab) => Promise<void>;
+    saved: string[];
+    /** The user's texts on view after a refusal, when an edit still has to replace its message. */
+    shown?: string[];
+    seen?: true;
+  }
+> = {
+  send: { act: (t) => t.say("AAA"), saved: ["one", "two", "AAA"] },
+  "send with a file": {
+    act: (t) => t.say("AAA", { media: [FILE] }),
+    saved: ["one", "two", "AAA"],
+  },
+  "two sends": {
+    act: async (t) => {
+      await t.say("AAA");
+      await t.say("BBB");
+    },
+    saved: ["one", "two", "AAA", "BBB"],
+  },
+  "two sends while the chat cannot reload": {
+    act: async (t) => {
+      t.chat.server.offline = true;
+      await t.say("AAA");
+      t.chat.server.offline = false;
+      await t.say("BBB");
+    },
+    saved: ["one", "two", "AAA", "BBB"],
+  },
+  "a hidden send, then a send": {
+    act: async (t) => {
+      await t.say("Kickoff", { hidden: true });
+      await t.say("BBB");
+    },
+    saved: ["one", "two", "Kickoff", "BBB"],
+  },
+  "queued message": {
+    act: async (t) => {
+      // The run starts in the moment between the turn's end and the queued send.
+      const run = t.runNow;
+      t.runNow = false;
+      await t.chat.act(() => t.chat.agent().send("three"));
+      await t.chat.act(() => t.chat.agent().midTurn.queue("QQQ"));
+      await t.serve();
+      t.runNow = run;
+      await t.serve();
+    },
+    saved: ["one", "two", "three", "QQQ"],
+  },
+  edit: {
+    act: (t) => t.edit("two", "two!"),
+    saved: ["one", "two!"],
+    shown: ["one", "two", "two!"],
+  },
+  "edit, then a send": {
+    act: async (t) => {
+      t.chat.server.offline = true;
+      await t.edit("two", "two!");
+      t.chat.server.offline = false;
+      await t.say("NEW");
+    },
+    saved: ["one", "two!", "NEW"],
+    shown: ["one", "two", "two!", "NEW"],
+  },
+  "edit of the refused message": {
+    act: async (t) => {
+      await t.say("AAA");
+      await t.edit("AAA", "AAA!");
+    },
+    saved: ["one", "two", "AAA!"],
+  },
+  "edit that deletes later messages": {
+    act: (t) => t.edit("one", "two"),
+    saved: ["two"],
+    shown: ["one", "two", "two"],
+  },
+  "try again": { act: (t) => t.again(), saved: ["one", "two"] },
+  "try again on a message with a compaction and a run on view": {
+    act: async (t) => {
+      t.compact("two");
+      await t.chat.open();
+      await t.again();
+    },
+    saved: ["one", "two"],
+    seen: true,
+  },
+  "edit of a message with a compaction, then a send": {
+    act: async (t) => {
+      t.compact("two");
+      await t.chat.open();
+      await t.edit("two", "two!");
+      await t.say("NEW");
+    },
+    saved: ["one", "two!", "NEW"],
+    seen: true,
+  },
+  "send after another tab's message": {
+    act: async (t) => {
+      t.store({ role: "user", content: "Other tab" }, { role: "assistant", content: "hi" });
+      await t.say("AAA");
+    },
+    saved: ["one", "two", "Other tab", "AAA"],
+  },
+};
+const FILE = { id: "f1", name: "a.png", kind: "image" } as unknown as NonNullable<Saved["media"]>[number];
+
+/** A tab on a chat whose server saves ids and refuses a view older than the latest run, as the backend does. */
+async function guardedTab(runNow: boolean, view?: (agent: Agent) => React.ReactNode) {
+  const chat = await savedChat(view);
+  const calls = (globalThis as unknown as { agentTestCalls: Call[] }).agentTestCalls;
+  const { server } = chat;
+  let nextId = 1;
+  let served = 0;
+  const tab = {
+    chat,
+    /** Whether a scheduled run is stored just before the next turn reaches the server. */
+    runNow,
+    refusals: 0,
+    requests: calls,
+    store: (...messages: Partial<Saved>[]) => {
+      server.messages = [...server.messages, ...messages.map((m) => ({ ...m, id: nextId++ }) as Saved)];
+      server.now++;
+    },
+    run: () =>
+      tab.store(
+        { role: "user", content: "Check the build.", scheduled: { title: "Build" } },
+        { role: "assistant", content: "Run report." },
+      ),
+    compact: (text: string) => {
+      server.messages = server.messages.map((m) =>
+        m.content === text ? ({ ...m, compaction: { summary: "Sum." } } as unknown as Saved) : m,
+      );
+    },
+    /** Answer the latest request. */
+    serve: async () => {
+      assert.equal(calls.length, served + 1, "one request waits");
+      const call = calls[served++]!;
+      if (tab.runNow) tab.run();
+      tab.runNow = false;
+      const { req } = call as unknown as { req: Record<string, unknown> };
+      const latestRun = server.messages.findLast((m) => m.scheduled)?.id ?? 0;
+      const named = (req.chat_history as { id?: number }[]).map((m) => m.id ?? 0);
+      const shown = (req.seen_message_id as number | undefined) ?? Math.max(0, ...named);
+      // The reply's id follows the prompt's id.
+      if (latestRun && latestRun + 1 > shown) {
+        tab.refusals++;
+        await chat.act(() => {
+          call.handlers.onError!("A scheduled run works.", "agent.schedule.running");
+          call.close();
+        });
+        return;
+      }
+      const updated_from = time(server.now);
+      const users = server.messages.filter((m) => m.role === "user");
+      let from: Saved | undefined;
+      if (req.edit_user_text !== undefined) {
+        from = users.filter((m) => m.content === req.edit_user_text)[(req.edit_user_occurrence as number) ?? 0];
+      } else if (req.regenerate && users.at(-1)?.content === req.user_message) from = users.at(-1);
+      if (from) server.messages = server.messages.slice(0, server.messages.indexOf(from));
+      const user_message_id = nextId;
+      const ids = (req.media_ids as string[] | undefined) ?? [];
+      assert.ok(ids.length <= 20, "the server takes 20 files");
+      const media = ids.length ? { media: ids.map((id) => ({ ...FILE, id })) } : {};
+      tab.store({ role: "user", content: req.user_message as string, ...media });
+      await chat.act(() =>
+        call.handlers.onConversationMeta!({
+          conversation_id: "c1",
+          title: "t",
+          user_message_id,
+          updated_from,
+          updated_at: time(server.now),
+        } as never),
+      );
+      const before = time(server.now);
+      tab.store({ role: "assistant", content: "hi" });
+      await chat.finish(call, { updated_from: before, updated_at: time(server.now) });
+    },
+    /** End the request that waits with an error, by default a network error. */
+    fail: async (message = "network", code?: string) => {
+      const call = calls[served++]!;
+      await chat.act(() => {
+        call.handlers.onError!(message, code);
+        call.close();
+      });
+    },
+    /** Answer the request that waits, and each one that the chat's queue sends after it. */
+    serveAll: async () => {
+      do await tab.serve();
+      while (calls.length > served);
+    },
+    say: async (text: string, options?: { hidden?: boolean; media?: Saved["media"] }) => {
+      await chat.act(() => chat.agent().send(text, undefined, options));
+      await tab.serveAll();
+    },
+    edit: async (text: string, next: string) => {
+      const at = chat.agent().messages.findLastIndex((m) => m.role === "user" && m.content === text);
+      await chat.act(() => chat.agent().editAndResend(at, next));
+      await tab.serveAll();
+    },
+    again: async () => {
+      await chat.act(() => chat.agent().retry());
+      await tab.serveAll();
+    },
+  };
+  return tab;
+}
+type GuardedTab = Awaited<ReturnType<typeof guardedTab>>;
+
+for (const [how, { act, saved, shown = saved, seen }] of Object.entries(GUARDED)) {
+  for (const run of [false, true]) {
+    test(`${how} ${run ? "with" : "without"} a scheduled run in between loses nothing and sends nothing twice`, async () => {
+      const tab = await guardedTab(run && !seen);
+      const { chat } = tab;
+      const texts = (messages: Saved[]) =>
+        messages.filter((m) => m.role === "user" && !m.scheduled).map((m) => m.content);
+      try {
+        tab.store({ role: "user", content: "one" }, { role: "assistant", content: "hi" });
+        if (run && seen) tab.run();
+        tab.store({ role: "user", content: "two" }, { role: "assistant", content: "hi" });
+        await chat.open();
+        await act(tab);
+        assert.equal(tab.refusals > 0, run && !seen);
+        for (let i = 0; i < 2; i++) await chat.poll();
+        if (chat.agent().error) {
+          // The chat shows the run, and each refused text after it.
+          const tray = chat.agent().midTurn.queued.map((m) => m.text);
+          assert.deepEqual([...texts(chat.agent().messages), ...tray], shown);
+          assert.equal(chat.agent().messages.at(-2)?.content, "Run report.");
+          const { refusals } = tab;
+          await tab.again();
+          assert.equal(tab.refusals, refusals, "the next send works");
+        }
+        for (let i = 0; i < 2; i++) await chat.poll();
+        assert.equal(chat.agent().error, null);
+        assert.deepEqual(texts(chat.server.messages), saved);
+        assert.deepEqual(texts(chat.agent().messages), saved);
+        // An edit of an earlier message replaces all that follows it, also the run that is now on view.
+        assert.equal(chat.server.messages.filter((m) => m.scheduled).length, run && shown === saved ? 1 : 0);
+        assert.equal(chat.server.messages.some((m) => m.media), how === "send with a file");
+      } finally {
+        await chat.unmount();
+      }
+    });
+  }
+}
+
+const FILES = Array.from({ length: 20 }, (_, i) => ({ ...FILE, id: `f${i}`, name: `${i}.png` }));
+/** The refused message under test: how the user sends it, and the request that must carry it. */
+const REFUSED: Record<string, { act: (t: GuardedTab) => Promise<void>; text: string; files?: number; edits?: string }> = {
+  message: { act: (t) => t.say("MMM"), text: "MMM" },
+  "/command": { act: (t) => t.say("/review now"), text: "/review now" },
+  "message with 20 files": { act: (t) => t.say("MMM", { media: FILES }), text: "MMM", files: 20 },
+  "edit of an earlier message": { act: (t) => t.edit("two", "two!"), text: "two!", edits: "two" },
+};
+
+for (const [what, { act, text, files = 0, edits }] of Object.entries(REFUSED)) {
+  for (const waiting of [0, 1, 2]) {
+    for (const next of ["Retry", "Edit", "new send", "reload"]) {
+      test(`refused ${what}, ${waiting} unsent before it, then ${next}: each goes alone, once and in order`, async () => {
+        const tab = await guardedTab(true);
+        const { chat } = tab;
+        const plain = (content: string) => ({ text: content, files: 0, edits: undefined as string | undefined });
+        const expected = [
+          ...["U1", "U2"].slice(0, waiting).map(plain),
+          { text, files, edits },
+        ];
+        // An edit cuts the chat, so it goes before the messages that wait.
+        if (edits) expected.unshift(expected.pop()!);
+        const onView = () => [
+          ...chat.agent().messages.filter((m) => m.role === "user" && m.unsent).map((m) => m.content),
+          ...chat.agent().midTurn.queued.map((m) => m.text),
+        ];
+        try {
+          tab.store({ role: "user", content: "one" }, { role: "assistant", content: "hi" });
+          tab.store({ role: "user", content: "two" }, { role: "assistant", content: "hi" });
+          await chat.open();
+          for (const before of ["U1", "U2"].slice(0, waiting)) {
+            await tab.say(before);
+            // The chat shows the last run by now, so another one must refuse the next turn.
+            tab.runNow = true;
+          }
+          await act(tab);
+          for (let i = 0; i < 2; i++) await chat.poll();
+          assert.deepEqual(onView(), expected.map((m) => m.text));
+          if (next === "reload") {
+            // A second run refuses the first Retry, and the chat loads again. Only the user starts a turn.
+            tab.runNow = true;
+            await tab.again();
+            const { length } = tab.requests;
+            for (let i = 0; i < 3; i++) await chat.poll();
+            assert.equal(tab.requests.length, length, "a load starts no turn");
+            assert.deepEqual(onView(), expected.map((m) => m.text));
+          }
+          const from = tab.requests.length;
+          const { refusals } = tab;
+          if (next === "Edit") {
+            const [first] = expected;
+            await tab.edit(first!.text, `${first!.text}?`);
+            expected[0] = { ...first!, text: `${first!.text}?` };
+          } else if (next === "new send") {
+            await tab.say("NEW");
+            expected.push(plain("NEW"));
+          } else await tab.again();
+          assert.equal(tab.refusals, refusals);
+          assert.deepEqual(
+            tab.requests.slice(from).map(({ req }) => ({
+              text: req.user_message,
+              files: (req.media_ids as string[] | undefined)?.length ?? 0,
+              edits: req.edit_user_text,
+            })),
+            expected,
+          );
+          for (let i = 0; i < 2; i++) await chat.poll();
+          const saved = [...(edits ? ["one"] : ["one", "two"]), ...expected.map((m) => m.text)];
+          const texts = (messages: Saved[]) =>
+            messages.filter((m) => m.role === "user" && !m.scheduled).map((m) => m.content);
+          assert.deepEqual(texts(chat.server.messages), saved);
+          assert.deepEqual(texts(chat.agent().messages), saved);
+          assert.deepEqual([chat.agent().error, chat.agent().midTurn.queued.length], [null, 0]);
+        } finally {
+          await chat.unmount();
+        }
+      });
+    }
+  }
+}
+
+/** How the resend of a refused message ends, and what the user does next. `sent` is each request after that resend. */
+const HOLD_EXITS: Record<
+  string,
+  { act: (t: GuardedTab, fail: () => Promise<void>) => Promise<void>; sent: string[]; visibleSent?: string[] }
+> = {
+  "the resend works": { act: (t) => t.serveAll(), sent: ["WAITS"] },
+  "refused again, then Retry": {
+    act: async (t) => {
+      t.runNow = true;
+      await t.serveAll();
+      for (let i = 0; i < 2; i++) await t.chat.poll();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "network error, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "two network errors, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.chat.act(() => t.chat.agent().retry());
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "AAA", "WAITS"],
+  },
+  // The tray shows a visible message, so it waits there for the user.
+  "network error, then a new send": {
+    act: async (t, fail) => {
+      await fail();
+      await t.say("NEXT");
+    },
+    sent: ["NEXT", "WAITS"],
+    visibleSent: ["NEXT"],
+  },
+  "network error, then an edit": {
+    act: async (t, fail) => {
+      await fail();
+      await t.edit("AAA", "AAA!");
+    },
+    sent: ["AAA!", "WAITS"],
+    visibleSent: ["AAA!"],
+  },
+  Stop: {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+    },
+    sent: [],
+  },
+  "Stop, then a new send": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+      await t.say("NEXT");
+    },
+    sent: ["NEXT", "WAITS"],
+    visibleSent: ["NEXT"],
+  },
+  "Stop, then Retry": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().stop());
+      await fail();
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+    visibleSent: ["AAA"],
+  },
+  "the chat is deleted": {
+    act: async (t, fail) => {
+      await t.chat.act(() => t.chat.agent().discardConversation("c1"));
+      await fail();
+    },
+    sent: [],
+  },
+  "network error, another chat and back, then Retry": {
+    act: async (t, fail) => {
+      await fail();
+      await t.chat.act(() => t.chat.agent().newSession());
+      await t.chat.act(() => t.chat.agent().activateConversation("c1"));
+      await t.again();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "another chat while the resend works": {
+    act: async (t) => {
+      await t.chat.act(() => t.chat.agent().newSession());
+      await t.serveAll();
+      await t.chat.act(() => t.chat.agent().activateConversation("c1"));
+    },
+    sent: ["WAITS"],
+  },
+};
+
+for (const [how, { act, sent, visibleSent = sent }] of Object.entries(HOLD_EXITS)) {
+  for (const hidden of [true, false]) {
+    test(`a ${hidden ? "hidden" : "visible"} request behind a refused message: ${how}`, async () => {
+      const tab = await guardedTab(true);
+      const { chat } = tab;
+      const requests = (from: number) => tab.requests.slice(from).map(({ req }) => req.user_message);
+      try {
+        tab.store({ role: "user", content: "one" }, { role: "assistant", content: "hi" });
+        await chat.open();
+        await tab.say("AAA");
+        for (let i = 0; i < 2; i++) await chat.poll();
+        await chat.act(() => chat.agent().send("WAITS", undefined, { hidden }));
+        const from = tab.requests.length;
+        assert.equal(tab.requests.at(-1)!.req.user_message, "AAA");
+        await act(tab, tab.fail);
+        for (let i = 0; i < 2; i++) await chat.poll();
+        const expected = hidden ? sent : visibleSent;
+        assert.deepEqual(requests(from), expected);
+        // The user can always see what is still held.
+        const held = !expected.includes("WAITS") && how !== "the chat is deleted";
+        const { queued, paused } = chat.agent().midTurn;
+        assert.deepEqual([queued.map((m) => m.text), paused], [held && !hidden ? ["WAITS"] : [], held]);
+        if (held || how === "the chat is deleted") return;
+        // Nothing holds a later follow-up.
+        await chat.act(() => chat.agent().send("LAST"));
+        await chat.act(() => chat.agent().midTurn.queue("QQQ"));
+        await tab.serveAll();
+        assert.deepEqual(requests(from), [...expected, "LAST", "QQQ"]);
+      } finally {
+        await chat.unmount();
+      }
+    });
+  }
+}
+
+/** What the user does after a capacity failure held WAITS. `sent` is each request after that failure. */
+const CAPACITY_EXITS: Record<
+  string,
+  { act: (t: GuardedTab, wait: (seconds: number) => Promise<void>, click: () => Promise<void>) => Promise<void>; sent: string[] }
+> = {
+  "a click on the countdown": {
+    act: async (t, _wait, click) => {
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "the automatic retry works": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+    },
+    sent: ["AAA"],
+  },
+  "the automatic retry works, then a new send": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+      await t.say("NEXT");
+    },
+    sent: ["AAA", "NEXT", "WAITS"],
+  },
+  "the automatic retry works, then a send from the tray": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.serveAll();
+      const { midTurn } = t.chat.agent();
+      await t.chat.act(() => midTurn.promote(midTurn.queued[0]!.id));
+      await t.serveAll();
+    },
+    sent: ["AAA", "WAITS"],
+  },
+  "two automatic retries": {
+    act: async (t, wait) => {
+      await wait(10);
+      await t.fail("busy", "capacity");
+      await wait(30);
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA"],
+  },
+  "the automatic retry fails, then a click": {
+    act: async (t, wait, click) => {
+      await wait(10);
+      await t.fail("busy", "capacity");
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA", "WAITS"],
+  },
+  "each automatic retry fails, then a click on the plain button": {
+    act: async (t, wait, click) => {
+      for (const seconds of [10, 30, 120, 300]) {
+        await wait(seconds);
+        await t.fail("busy", "capacity");
+      }
+      await wait(600);
+      await click();
+      await t.serveAll();
+    },
+    sent: ["AAA", "AAA", "AAA", "AAA", "AAA", "WAITS"],
+  },
+};
+
+for (const [how, { act, sent }] of Object.entries(CAPACITY_EXITS)) {
+  test(`a message that waits behind a capacity failure: ${how}`, async () => {
+    const tab = await guardedTab(false, await panelBanner());
+    const { chat } = tab;
+    mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    // The button uses window timers; jsdom has its own, so route them to the mocked ones.
+    Object.assign(window, {
+      setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+      clearInterval: (id: ReturnType<typeof setInterval>) => clearInterval(id),
+    });
+    const wait = (seconds: number) => chat.act(() => mock.timers.tick(seconds * 1000));
+    const click = () => chat.act(() => document.querySelector("button")!.click());
+    try {
+      await chat.act(() => chat.agent().send("AAA"));
+      await chat.act(() => chat.agent().midTurn.queue("WAITS"));
+      await tab.fail("busy", "capacity");
+      const from = tab.requests.length;
+      const tray = () => [chat.agent().midTurn.queued.map((m) => m.text), chat.agent().midTurn.paused];
+      assert.deepEqual(tray(), [["WAITS"], true]);
+      await act(tab, wait, click);
+      assert.deepEqual(tab.requests.slice(from).map(({ req }) => req.user_message), sent);
+      assert.deepEqual(tray(), sent.includes("WAITS") ? [[], false] : [["WAITS"], true]);
+      assert.equal(chat.agent().error, null);
+    } finally {
+      await chat.unmount();
+      mock.timers.reset();
+    }
+  });
+}
+test("a background chat's tool names go to that chat, not to the one on screen", async () => {
+  const { knownTools } = await import("../lib/known-tools.ts");
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => void agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "names-1", title: "one" }));
+    await act(() => agent().newSession());
+    await act(() => void agent().send("two"));
+    // No id yet: the names have no chat to go to.
+    await act(() => calls[1]!.handlers.onToolNames!(["too_early"]));
+    await act(() => calls[1]!.handlers.onConversationMeta!({ conversation_id: "names-2", title: "two" }));
+    await act(() => calls[0]!.handlers.onToolNames!(["tool_one"]));
+    await act(() => calls[1]!.handlers.onToolNames!(["tool_two"]));
+    assert.equal(agent().conversationId, "names-2");
+    assert.deepEqual([...knownTools("names-1").keys()], ["tool_one"]);
+    assert.deepEqual([...knownTools("names-2").keys()], ["tool_two"]);
   } finally {
     await unmount();
   }

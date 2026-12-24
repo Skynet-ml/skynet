@@ -15,9 +15,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from core.api.model_catalog import REASONING_EFFORTS
 from core.config import settings
-from core.local.chat_providers import acp_registry, provider_choices
-from core.local.chat_providers.base import ProviderFactory
+from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
+from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
+from core.local.cli_accounts import FIRST, AccountError, choose, listing_env
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,13 @@ _MODULES = (
 )
 # A CLI that hangs on its model list must not hold the model menu.
 _LIST_TIMEOUT_SECONDS = 20.0
+_CODEX = "codex-cli"
+_ANTIGRAVITY = "antigravity"
+# A listing starts ``agy acp``, which opens a browser sign-in when it is signed out. So only a user action
+# starts it, and until then the menu has this one row, which runs the CLI's own default model.
+_ANTIGRAVITY_DEFAULT = ProviderModel("default", "Default")
+# The last Codex rows of each account, by account id.
+_codex_rows: dict[str, list[dict[str, Any]]] = {}
 
 
 def _load() -> dict[str, ProviderFactory]:
@@ -115,36 +124,87 @@ def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
     return provider_choices.shows(choice, registry_agent=False, installed=True)
 
 
-async def _rows(provider: ProviderFactory, label: str | None = None) -> list[dict[str, Any]]:
+def _claude_folder(account: str | None) -> dict[str, str]:
+    """Return the folder variable of the Claude Code account whose sign-in the listing reports.
+
+    Args:
+        account: The chat's account, or ``None`` for the default.
+
+    Returns:
+        One variable, or nothing for the first account and when no account can be used: the models
+        are the same for each account, so the menu keeps them.
+    """
+    try:
+        return listing_env("claude-code", account)
+    except AccountError:
+        return {}
+
+
+async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list[ProviderModel]:
+    """Return the Antigravity models that this process knows, and list them again only for the user.
+
+    Args:
+        provider: The Antigravity provider.
+        user_asked: Whether a user action needs Antigravity, so its CLI may start.
+
+    Returns:
+        The default row, then the models of the last listing that answered; signed out when it said so.
+    """
+    sign_in = antigravity_sign_in.SIGN_IN
+    if user_asked:
+        # No list limit: the user can be in the middle of the sign-in, and can stop it.
+        await sign_in.list_models(provider.list_models)
+    known = sign_in.models
+    rows = [_ANTIGRAVITY_DEFAULT, *(model for model in known if model.id != _ANTIGRAVITY_DEFAULT.id)]
+    return SignedOutModels(rows) if isinstance(known, SignedOutModels) else rows
+
+
+async def _rows(
+    provider: ProviderFactory, label: str | None = None, account: str | None = None, user_asked: bool = False
+) -> tuple[list[dict[str, Any]], bool]:
     """List one provider's models as menu rows, or none when its CLI is missing or fails.
 
     Args:
         provider: The provider.
         label: The user's name for the provider, or ``None`` for its own name.
+        account: The provider's account to list for, or ``None`` for the default.
+        user_asked: Whether a user action needs this provider.
 
     Returns:
-        ``{value, label, provider, provider_label, reasoning_efforts, capabilities}`` rows;
-        ``capabilities`` is the provider's sorted feature list, so the UI hides the rest.
+        ``{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}`` rows;
+        ``capabilities`` is the model's sorted feature list and ``modes`` its chat modes, so the
+        UI hides the rest. Then whether the CLI said that nobody is signed in to it.
     """
     try:
         if not await asyncio.to_thread(provider.available):
-            return []
-        models = await asyncio.wait_for(provider.list_models(), _LIST_TIMEOUT_SECONDS)
+            return [], False
+        # The Codex list depends on the account's plan. The Claude list is the same for each account, but not
+        # whether someone is signed in to it.
+        by_account = getattr(provider, "list_account_models", None)
+        asked = await asyncio.to_thread(_claude_folder, account) if provider.provider_id == "claude-code" else account
+        if provider.provider_id == _ANTIGRAVITY:
+            models = await _list_antigravity(provider, user_asked)
+        else:
+            listing = by_account(asked) if asked and by_account else provider.list_models()
+            models = await asyncio.wait_for(listing, _LIST_TIMEOUT_SECONDS)
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
-        return []
+        return [], False
     capabilities = sorted(provider.capabilities)
-    return [
+    rows = [
         {
             "value": f"{provider.provider_id}/{model.id}",
             "label": model.label,
             "provider": provider.provider_id,
             "provider_label": label or provider.label,
-            "reasoning_efforts": list(model.efforts),
-            "capabilities": capabilities,
+            # A CLI can name a level that no request accepts, as Codex's `persistent`.
+            "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
+            "capabilities": [name for name in capabilities if model.fast or name != "fast_mode"],
+            "modes": [mode.value for mode in model.modes],
         }
         for model in models
     ]
+    return rows, isinstance(models, SignedOutModels)
 
 
 async def _refresh() -> None:
@@ -153,22 +213,129 @@ async def _refresh() -> None:
         PROVIDERS.setdefault(provider.provider_id, provider)
 
 
-async def host_cli_models() -> list[dict[str, Any]]:
+def _codex_key(account: str | None) -> str:
+    """Name the Codex account whose rows a listing gives.
+
+    Args:
+        account: The account asked for, or ``None`` for the default.
+
+    Returns:
+        The account's id.
+    """
+    if account:
+        return account
+    try:
+        return choose(_CODEX).id
+    except AccountError:
+        return FIRST
+
+
+async def host_cli_listing(
+    codex_account: str | None = None,
+    claude_account: str | None = None,
+    provider_id: str | None = None,
+    *,
+    user_asked: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """List the models of every provider the composer shows, grouped by provider in registry order.
+
+    Args:
+        codex_account: The Codex account of the chat whose menu asks, or ``None`` for the default.
+        claude_account: The chat's Claude Code account, or ``None`` for the default.
+        provider_id: The only provider to list, or ``None`` for all.
+        user_asked: Whether a user action needs the providers. Only then may Antigravity start.
 
     Returns:
         The rows of each provider in turn: installed built-in CLIs the user did not turn off, and
-        the registry agents the user added (or Skynet already installed).
+        the registry agents the user added (or Skynet already installed). Then the
+        ``{provider, provider_label}`` of each of them that is signed out.
     """
-    await _refresh()
+    if provider_id is None:
+        await _refresh()
     choices = await asyncio.to_thread(provider_choices.load, _choices_path())
     shown = []
     for provider in PROVIDERS.values():
+        if provider_id not in (None, provider.provider_id):
+            continue
         choice = choices.get(provider.provider_id)
         if await asyncio.to_thread(_shows, provider, choice):
-            shown.append(_rows(provider, choice.label if choice else None))
-    groups = await asyncio.gather(*shown)
-    return [row for group in groups for row in group]
+            shown.append((provider, choice.label if choice else None))
+    accounts = {_CODEX: codex_account, "claude-code": claude_account}
+    codex_key = await asyncio.to_thread(_codex_key, codex_account)
+    groups = await asyncio.gather(
+        *(_rows(provider, label, accounts.get(provider.provider_id), user_asked) for provider, label in shown)
+    )
+    for (provider, _), (rows, out) in zip(shown, groups, strict=True):
+        # An empty answer can be a failure, which must not lose the models.
+        if provider.provider_id == _CODEX and (rows or out or codex_key not in _codex_rows):
+            _codex_rows[codex_key] = rows
+    signed_out = [
+        {"provider": provider.provider_id, "provider_label": label or provider.label}
+        for (provider, label), (_, out) in zip(shown, groups, strict=True)
+        if out
+    ]
+    return [row for rows, _ in groups for row in rows], signed_out
+
+
+def runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Leave out Antigravity without proof of its sign-in, so no agent opens that sign-in.
+
+    Args:
+        rows: Rows of :func:`host_cli_listing`.
+
+    Returns:
+        The rows that an agent may use.
+    """
+    if antigravity_sign_in.SIGN_IN.proven:
+        return rows
+    return [row for row in rows if row["provider"] != _ANTIGRAVITY]
+
+
+async def known_rows(rows: list[dict[str, Any]], codex_account: str | None) -> list[dict[str, Any]]:
+    """Keep the rows of an earlier listing that a chat can run now, and start no CLI.
+
+    Args:
+        rows: Rows of an earlier listing, which can be of another Codex account.
+        codex_account: The chat's Codex account, or ``None`` for the default.
+
+    Returns:
+        The rows, with only the Codex rows that are known for the chat's account.
+    """
+    if any(row["provider"] == _CODEX for row in rows):
+        own = _codex_rows.get(await asyncio.to_thread(_codex_key, codex_account), [])
+        rows = [*own, *(row for row in rows if row["provider"] != _CODEX)]
+    return runnable(rows)
+
+
+async def tagged_rows(provider_id: str, codex_account: str | None = None) -> list[dict[str, Any]]:
+    """Return one provider's rows for a tagged model that the last full listing missed.
+
+    Args:
+        provider_id: The provider.
+        codex_account: The chat's Codex account, or ``None`` for the default.
+
+    Returns:
+        The rows that this process has; Codex lists itself once for an account with none.
+    """
+    if provider_id == _CODEX:
+        rows = _codex_rows.get(await asyncio.to_thread(_codex_key, codex_account))
+        if rows is not None:
+            return rows
+    rows, _ = await host_cli_listing(codex_account, provider_id=provider_id)
+    return runnable(rows)
+
+
+async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    """List the model rows of :func:`host_cli_listing` that a subagent can run.
+
+    Args:
+        codex_account: The chat's Codex account, or ``None`` for the default.
+
+    Returns:
+        The rows.
+    """
+    rows, _ = await host_cli_listing(codex_account)
+    return runnable(rows)
 
 
 def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> dict[str, Any]:

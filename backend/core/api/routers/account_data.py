@@ -18,15 +18,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
-from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
-from ...service_gateway.agents.cli_turn import end_chat_cli
-from ...storage.models import AgentConversationModel
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
 from ..account_data_service import AccountRunsActiveError, delete_account, export_account
 from ..account_export_formats import ExportFormat, render_export
@@ -145,9 +142,6 @@ def create_account_data_router(*, job_store) -> APIRouter:
         if getattr(request.state, "auth_channel", None) == "api_token":
             raise DomainError("accounts.session_required", status=403)
         with Session(job_store.engine) as session:
-            chats = session.scalars(
-                select(AgentConversationModel.id).where(AgentConversationModel.username == user.username)
-            ).all()
             try:
                 summary = delete_account(session, user.username)
             except AccountRunsActiveError as exc:
@@ -162,14 +156,11 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 logger.exception("Account deletion stopped: the image builds of the account were not stopped")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
             session.commit()
-        # A deleted account's chats must not keep a paid sandbox, a Mac workspace with its files,
+        # A deleted account's chats must not keep a running turn, a paid sandbox, a Mac workspace with its files,
         # a CLI with its background work, or a Mac terminal shell.
         # They stop before the pack delete, so a failed pack delete cannot leave them running.
-        for conversation_id in chats:
-            # The runner's stop deletes the folder with the session file that names the CLI.
-            end_chat_cli(conversation_id)
-            stop_chat_runner(conversation_id)
-            app_terminal.close(conversation_id)
+        for conversation_id in summary.conversation_ids:
+            stop_deleted_chat(conversation_id)
         # A new chat's shell has no saved chat until its first message.
         app_terminal.close_drafts(user.username)
         try:

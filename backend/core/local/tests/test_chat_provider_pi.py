@@ -33,9 +33,11 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -146,6 +148,10 @@ _FAKE = textwrap.dedent(
             ask("m1", "Allow mcp__skynet__start_run?", "{}")
             end()
         elif scenario == "dialog":
+            send({"type": "extension_ui_request", "id": "t1", "method": "setStatus", "statusKey": "skynet-tools",
+                  "statusText": '["read", "mcp__docs__search"]'})
+            send({"type": "extension_ui_request", "id": "t2", "method": "setStatus", "statusKey": "other",
+                  "statusText": "busy"})
             send({"type": "extension_ui_request", "id": "n1", "method": "notify", "message": "hello",
                   "notifyType": "warning"})
             send({"type": "extension_ui_request", "id": "s1", "method": "select", "title": "Pick",
@@ -318,6 +324,9 @@ _FAKE = textwrap.dedent(
                 tool("end", call_id, "skynet_subagent", result={"content": [{"type": "text", "text": result["report"]}]},
                      isError=result["isError"])
             end()
+        elif scenario == "opentool":
+            tool("start", "o1", "bash", args={"command": "npm run dev"})
+            end()
         elif scenario == "error":
             end("error", "rate limited")
         elif scenario == "crash":
@@ -371,6 +380,8 @@ _FAKE = textwrap.dedent(
             names = ["skynet-service-tier", "skynet-subagents"]
             default = [{"name": name, "source": "extension"} for name in names]
             ok(message, {"commands": json.loads(os.environ.get("FAKE_PI_COMMANDS", json.dumps(default)))})
+        elif kind == "get_available_models" and os.environ.get("FAKE_PI_NO_MODELS"):
+            ok(message, {"models": []})
         elif kind == "get_available_models":
             ok(message, {"models": [
                 {"provider": "anthropic", "id": "claude-x", "name": "Claude X", "reasoning": True,
@@ -669,13 +680,14 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
         async for event in session.run_turn(_config(tmp_path, "dialog"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested) and event.request_id == "s1":
-                await session.respond_input("s1", {"s1": ["Empty value"]})
+                assert await session.respond_input("s1", {"s1": ["Empty value"]})
             elif isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
+                assert not await session.respond_input("unknown", {})
                 await session.respond_input(event.request_id, {})
     finally:
         await session.close()
     assert events == [
+        ToolsListed(("read", "mcp__docs__search")),
         Notice("warning", "hello"),
         UserInputRequested(
             "s1",
@@ -1213,8 +1225,29 @@ async def test_list_models(fake_pi: Path, tmp_path: Path, monkeypatch: pytest.Mo
         ("anthropic/claude-x", "Claude X"),
         ("openai/gpt-y", "openai/gpt-y"),
     ]
+    assert [model.efforts for model in models[1:]] == [("low", "medium", "high", "xhigh"), ()]
+    assert all(ChatMode.AUTO not in model.modes for model in models)
     assert _log(tmp_path)[0]["argv"] == ["--mode", "rpc", "--no-session", "--offline"]
     assert pi.PROVIDER.provider_id == "pi"
+
+
+@pytest.mark.parametrize(("empty", "signed_out"), [(True, True), (False, False)])
+async def test_list_models_says_when_nobody_is_signed_in(
+    empty: bool, signed_out: bool, fake_pi: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pi lists only models it can use, so no model means no sign-in. A Pi that fails says nothing.
+
+    Args:
+        empty: Whether the fake lists no model.
+        signed_out: Whether the models say that nobody is signed in.
+        fake_pi: The fake ``pi`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``pi._env``.
+    """
+    env = {"FAKE_PI_LOG": str(tmp_path / "log.jsonl")} | ({"FAKE_PI_NO_MODELS": "1"} if empty else {})
+    monkeypatch.setattr(pi, "_env", lambda: env)
+    assert isinstance(await pi.PiChatSession(str(fake_pi)).list_models(), SignedOutModels) is signed_out
+    assert not isinstance(await pi.PiChatSession(str(tmp_path / "none")).list_models(), SignedOutModels)
 
 
 async def test_stream_items_restart_and_end_replace_their_text(tmp_path: Path, fake_pi: Path) -> None:
@@ -1917,8 +1950,8 @@ async def test_a_plain_subagent_on_a_model_with_no_effort_control_runs(tmp_path:
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["medium"]
 
 
-async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, fake_pi: Path) -> None:
-    """``subagent(task)`` on the parent's model keeps thinking off when the parent runs with it off.
+async def test_a_plain_subagent_runs_at_the_default_level(tmp_path: Path, fake_pi: Path) -> None:
+    """``subagent(task)`` on the parent's model copies no level from the parent, also not thinking off.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1934,7 +1967,7 @@ async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, f
         await session.close()
     finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
     assert [is_error for _, is_error in finished] == [False]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off", "off"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off"]
 
 
 class _FakeChild:
@@ -1970,14 +2003,18 @@ class _FakeChild:
         """
         self.approvals.append((request_id, decision))
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Record an input answer.
 
         Args:
             request_id: The request id.
             answers: The answers.
+
+        Returns:
+            ``True``.
         """
         self.inputs.append((request_id, answers))
+        return True
 
     async def close(self) -> None:
         """Record the close."""
@@ -2085,7 +2122,7 @@ async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Pa
     assert len(_starts(tmp_path)) == 2
     tiers = [m["message"] for m in _commands(tmp_path, "prompt") if m["message"].startswith("/skynet-service-tier")]
     assert tiers == [f"/{pi.SERVICE_TIER_COMMAND} fast"]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high", "high"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high"]
 
 
 # Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.
@@ -2343,3 +2380,280 @@ def test_pi_node_skips_a_shims_folder(monkeypatch: pytest.MonkeyPatch, tmp_path:
     monkeypatch.setattr(pi, "_node_version", versions.get)
     monkeypatch.setattr(pi, "_found_node", {})
     assert pi._pi_node() == real
+
+
+# Runs the real bridge in Node against a stand-in for Pi's extension API: `argv[2]` is the case as
+# JSON, and the last line of the output is what the bridge did.
+_BRIDGE_HARNESS = """
+import { pathToFileURL } from "node:url";
+const test = JSON.parse(process.argv[3]);
+const handlers = {};
+let active = test.active ?? ["read", "bash", "edit", "write"];
+const entries = test.entries ?? [];
+const set = [];
+const asked = [];
+const pi = {
+  on: (name, handler) => (handlers[name] ??= []).push(handler),
+  registerCommand() {},
+  registerTool() {},
+  getAllTools: () => test.tools,
+  getActiveTools: () => active,
+  setActiveTools: (names) => { active = names; set.push(names); },
+  appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+  getSettings: () => ({ defaultTools: test.defaultTools }),
+};
+if (test.old) { delete pi.setActiveTools; delete pi.getActiveTools; delete pi.getSettings; }
+const ctx = {
+  cwd: process.cwd(),
+  sessionManager: { getBranch: () => entries },
+  ui: { notify() {}, confirm: async (title) => { asked.push(title); return test.approve === true; } },
+};
+await (await import(pathToFileURL(process.argv[2]).href)).default(pi);
+for (const handler of handlers.session_start) await handler({ type: "session_start" }, ctx);
+const results = [];
+for (const call of test.calls ?? []) {
+  let result = null;
+  for (const handler of handlers.tool_call) result = (await handler(call, ctx)) ?? result;
+  results.push(result);
+}
+console.log(JSON.stringify({ active, set, entries, asked, results }));
+"""
+
+
+def _builtin(*names: str) -> list[dict[str, Any]]:
+    """List tools as Pi lists its own.
+
+    Args:
+        *names: The tool names.
+
+    Returns:
+        The tools.
+    """
+    return [{"name": name, "sourceInfo": {"source": "builtin", "path": f"builtin:{name}"}} for name in names]
+
+
+_PI_TOOLS = _builtin("read", "bash", "edit", "write", "codemode")
+_SKYNET_ON = {"type": "custom", "customType": "skynet-code-mode", "data": {"on": True}}
+_SKYNET_OFF = {"type": "custom", "customType": "skynet-code-mode", "data": {"on": False}}
+_WITH_CODE_MODE = ["read", "bash", "edit", "write", "codemode"]
+
+
+async def _bridge(tmp_path: Path, *, switch: bool, mode: str = "approval-required", **case: Any) -> dict[str, Any]:
+    """Load the real bridge in Node, start a session and send it tool calls.
+
+    Args:
+        tmp_path: The test's temporary folder; it is also the HOME of the process.
+        switch: Skynet's Code mode switch.
+        mode: The runtime mode.
+        **case: The state of the stand-in Pi and the tool calls.
+
+    Returns:
+        What the bridge did.
+    """
+    node = await asyncio.to_thread(pi._pi_node)
+    if node is None:
+        pytest.skip("no Node.js that Pi supports")
+    for package, source in (("typebox", "export const Type = {};"), ("@earendil-works/pi-coding-agent", "")):
+        folder = tmp_path / "node_modules" / package
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "package.json").write_text('{"type": "module", "exports": "./index.js"}')
+        (folder / "index.js").write_text(source)
+    bridge = tmp_path / "bridge.ts"
+    bridge.write_text(pi.EXTENSION_SOURCE)
+    harness = tmp_path / "harness.mjs"
+    harness.write_text(_BRIDGE_HARNESS)
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], pi.MODE_ENV: mode, "NODE_NO_WARNINGS": "1"}
+    if switch:
+        env[pi.CODE_MODE_ENV] = "1"
+    process = await asyncio.create_subprocess_exec(
+        node,
+        str(harness),
+        str(bridge),
+        json.dumps({"tools": _PI_TOOLS, **case}),
+        cwd=tmp_path,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await asyncio.wait_for(process.communicate(), 30)
+    assert process.returncode == 0, err.decode()
+    return json.loads(out)
+
+
+async def test_the_code_mode_switch_adds_only_one_variable(tmp_path: Path) -> None:
+    """The switch adds one variable and no argument, and off gives the start of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
+    off = _config(tmp_path, "text")
+    on = replace(off, code_mode=True)
+    for child in (False, True):
+        assert pi.launch_args(on, tmp_path, None, child=child) == pi.launch_args(off, tmp_path, None, child=child)
+    assert "SKYNET_PI_CODE_MODE" not in pi.launch_env(off, tmp_path)
+    assert pi.launch_env(on, tmp_path) == {**pi.launch_env(off, tmp_path), "SKYNET_PI_CODE_MODE": "1"}
+
+
+async def test_the_switch_adds_code_mode_to_the_active_tools(tmp_path: Path) -> None:
+    """The present tools stay, and the session remembers that Skynet added the tool.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
+    done = await _bridge(tmp_path, switch=True)
+    assert done["set"] == [_WITH_CODE_MODE]
+    assert done["entries"] == [_SKYNET_ON]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"tools": _builtin("read", "bash", "edit", "write")},
+        {"tools": [], "old": True},
+        {"tools": _PI_TOOLS, "old": True},
+        {"tools": [{"name": "codemode", "sourceInfo": {"source": "extension", "path": "/x/codemode.ts"}}]},
+        {"active": _WITH_CODE_MODE},
+    ],
+    ids=["no-tool", "unknown-version", "no-tool-switch", "foreign-tool", "already-on"],
+)
+async def test_the_switch_changes_nothing_in_a_pi_that_cannot_take_it(tmp_path: Path, case: dict[str, Any]) -> None:
+    """Without Pi's own inactive tool, the switch leaves the tools and the session file alone.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        case: The state of the stand-in Pi.
+    """
+    done = await _bridge(tmp_path, switch=True, **case)
+    assert (done["set"], done["entries"]) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("case", "changed"),
+    [
+        ({}, []),
+        ({"active": _WITH_CODE_MODE}, []),
+        ({"active": _WITH_CODE_MODE, "entries": [_SKYNET_ON, _SKYNET_OFF]}, []),
+        ({"active": _WITH_CODE_MODE, "entries": [_SKYNET_ON], "defaultTools": ["+codemode"]}, []),
+        ({"active": _WITH_CODE_MODE, "entries": [_SKYNET_ON]}, [["read", "bash", "edit", "write"]]),
+    ],
+    ids=["never-on", "on-by-the-user", "on-again-by-the-user", "on-in-the-settings", "on-by-skynet"],
+)
+async def test_the_switch_off_takes_back_only_what_skynet_added(
+    tmp_path: Path, case: dict[str, Any], changed: list[list[str]]
+) -> None:
+    """A resumed session restores its tools, so off removes the tool that Skynet turned on and no other.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        case: The state of the stand-in Pi.
+        changed: The expected changes of the active tools.
+    """
+    assert (await _bridge(tmp_path, switch=False, **case))["set"] == changed
+
+
+@pytest.mark.parametrize("approve", [False, True])
+async def test_a_script_is_not_asked_but_each_of_its_calls_is(tmp_path: Path, approve: bool) -> None:
+    """The gate of a supervised turn asks for a script's writes and commands, and a refusal blocks them.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        approve: The user's answer.
+    """
+    calls = [
+        {"toolName": "codemode", "toolCallId": "c", "input": {"code": "x"}},
+        {"toolName": "write", "toolCallId": "c/1", "parentToolCallId": "c", "input": {"path": "a", "content": "b"}},
+        {"toolName": "bash", "toolCallId": "c/2", "parentToolCallId": "c", "input": {"command": "rm a"}},
+        {"toolName": "read", "toolCallId": "c/3", "parentToolCallId": "c", "input": {"path": "a"}},
+    ]
+    done = await _bridge(tmp_path, switch=True, calls=calls, approve=approve)
+    assert done["asked"] == ["Allow write?", "Allow bash?"]
+    blocked = [bool(result and result["block"]) for result in done["results"]]
+    assert blocked == [False, not approve, not approve, False]
+
+
+async def test_a_foreign_tool_with_the_code_mode_name_is_asked(tmp_path: Path) -> None:
+    """Only Pi's own tool skips the question.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
+    foreign = [{"name": "codemode", "sourceInfo": {"source": "extension", "path": "/x/codemode.ts"}}]
+    done = await _bridge(tmp_path, switch=True, tools=foreign, calls=[{"toolName": "codemode", "input": {}}])
+    assert done["asked"] == ["Allow codemode?"]
+    assert done["results"][0]["block"] is True
+
+
+@pytest.mark.parametrize(
+    ("mode", "asked"),
+    [
+        ("approval-required", ["Allow codemode?", "Allow bash?"]),
+        ("auto-accept-edits", ["Allow codemode?", "Allow bash?"]),
+        ("full-access", []),
+    ],
+)
+@pytest.mark.parametrize("approve", [False, True])
+@pytest.mark.parametrize("own", [False, True])
+async def test_with_the_switch_off_a_pi_chat_is_the_same_as_before_the_switch(
+    tmp_path: Path, mode: str, asked: list[str], approve: bool, own: bool
+) -> None:
+    """The expected values are those of the bridge before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        mode: The runtime mode.
+        asked: The expected approvals.
+        approve: The user's answer.
+        own: Whether the user turned code mode on in Pi's own settings.
+    """
+    calls = [
+        {"toolName": "codemode", "toolCallId": "c", "input": {"code": "x"}},
+        {"toolName": "bash", "toolCallId": "b", "input": {"command": "rm x"}},
+        {"toolName": "read", "toolCallId": "r", "input": {"path": "a"}},
+    ]
+    active = _WITH_CODE_MODE if own else ["read", "bash", "edit", "write"]
+    settings = {"defaultTools": ["+codemode"]} if own else {}
+    done = await _bridge(tmp_path, switch=False, mode=mode, active=active, approve=approve, calls=calls, **settings)
+    assert (done["active"], done["set"], done["entries"]) == (active, [], [])
+    assert done["asked"] == asked
+    blocked = [bool(result and result.get("block")) for result in done["results"]]
+    assert blocked == ([True, True, False] if asked and not approve else [False] * 3)
+
+
+async def test_with_the_switch_off_pi_starts_and_shows_rows_as_before_the_switch(tmp_path: Path, fake_pi: Path) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _config(tmp_path, "text")
+    extension = str(tmp_path / "skynet-pi-mcp-extension.ts")
+    assert pi.launch_args(config, tmp_path, None) == ["--mode", "rpc", "--extension", extension]
+    assert pi.launch_env(config, tmp_path) == {
+        **pi._env(),
+        "SKYNET_PI_MCP_EXTENSION_PATH": extension,
+        "SKYNET_PI_RUNTIME_MODE": "approval-required",
+        "SKYNET_MCP_URL": "http://127.0.0.1:9/mcp",
+        "SKYNET_MCP_BEARER_TOKEN": "tok-123",
+        "SKYNET_MCP_NAME": "skynet",
+        **config.env,
+    }
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished))] == [
+        ToolStarted("c1", "bash", "bash", {"command": "ls"}, "command"),
+        ToolFinished("c1", "a.txt"),
+        ToolStarted(
+            "t1",
+            "mcp__skynet__list_runs",
+            "mcp__skynet__list_runs",
+            {"limit": 1},
+            "mcp_tool",
+            mcp_server="skynet",
+            mcp_tool="list_runs",
+        ),
+        ToolFinished("t1", "denied", is_error=True),
+    ]

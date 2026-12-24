@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from core.local import host_login
-from core.local.chat_providers import registry
+from core.local import host_login, provider_usage
+from core.local.chat_providers import kept_clis, registry
+from core.local.chat_providers.base import BackgroundEnded, Notice
 
 _FAKE_LOGIN = textwrap.dedent(
     """
@@ -137,6 +138,88 @@ async def test_cancel_stops_the_command(fake_cli: str) -> None:
     assert host_login.state(fake_cli) is None
     assert proc is not None
     assert proc.poll() is not None
+
+
+@pytest.fixture
+async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded | Notice]]]:
+    """Keep one CLI with open work for ``muse`` and one for another provider.
+
+    Yields:
+        The ends that each provider's chat hears.
+    """
+    ends: dict[str, list[BackgroundEnded | Notice]] = {"muse": [], "codex-cli": []}
+    for provider_id, heard in ends.items():
+        kept_clis.kept[provider_id] = kept_clis.KeptCli(
+            provider_id=provider_id,
+            proc=await asyncio.create_subprocess_exec("sleep", "60", start_new_session=True),
+            loop=asyncio.get_running_loop(),
+            open_tasks={"task"},
+            task_calls={"task": "call"},
+            on_background_end=heard.extend,
+        )
+    procs = [entry.proc for entry in kept_clis.kept.values()]
+    yield ends
+    kept_clis.kill_all()
+    kept_clis.sign_outs.clear()
+    await asyncio.gather(*(proc.wait() for proc in procs))
+
+
+async def test_a_login_drops_the_cached_limits(fake_cli: str) -> None:
+    """The Usage tab reads new limits right after a login, not the ones from before it."""
+    assert provider_usage._cached("other", lambda: {"status": "none"}) == {"status": "none"}
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    host_login.write(fake_cli, "yes\r")
+    await _wait(fake_cli, lambda s: s["status"] == "done")
+    assert provider_usage._cached("other", lambda: {"status": "ok"}) == {"status": "ok"}
+    provider_usage.clear_cache()
+
+
+async def test_a_new_login_stops_the_kept_clis_of_its_provider(
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded | Notice]]
+) -> None:
+    """After a login that succeeds, no kept CLI holds the old login, and the chat hears why its work is lost."""
+    proc = kept_clis.kept[fake_cli].proc
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    assert set(kept_clis.kept) == {fake_cli, "codex-cli"}
+    host_login.write(fake_cli, "yes\r")
+    await _wait(fake_cli, lambda s: s["status"] == "done")
+    # The wizard closes as soon as it sees the success.
+    task = host_login._SESSIONS[fake_cli].task
+    await asyncio.to_thread(host_login.cancel, fake_cli)
+    assert task is not None
+    await asyncio.wait([task])
+    await asyncio.wait_for(proc.wait(), 5)
+    assert set(kept_clis.kept) == {"codex-cli"}
+    lost = [BackgroundEnded("call", "lost", kept_clis.LOST_SIGNED_OUT)]
+    assert kept_ends == {fake_cli: lost, "codex-cli": []}
+
+
+@pytest.mark.parametrize("how", ["failed", "cancelled", "install"])
+async def test_no_other_end_stops_a_kept_cli(
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded | Notice]], how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed or cancelled login leaves the old login in place, and an install changes no login."""
+    if how == "install":
+        monkeypatch.setitem(host_login.provider_choices.INSTALL_COMMANDS, fake_cli, "true")
+        monkeypatch.setitem(registry.PROVIDERS, fake_cli, _FakeCli())
+        await host_login.start(fake_cli, "install")
+    else:
+        await host_login.start(fake_cli)
+        await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    session = host_login._SESSIONS[fake_cli]
+    if how == "failed":
+        host_login.write(fake_cli, "no\r")
+    elif how == "cancelled":
+        await asyncio.to_thread(host_login.cancel, fake_cli)
+    assert session.task is not None
+    await asyncio.wait([session.task], timeout=10)
+    assert session.task.done()
+    assert session.status == ("done" if how == "install" else "failed")
+    assert set(kept_clis.kept) == {fake_cli, "codex-cli"}
+    assert kept_ends == {fake_cli: [], "codex-cli": []}
+    assert not kept_clis.sign_outs
 
 
 async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,6 +452,10 @@ async def test_install_runs_vendor_command_then_checks_binary(tmp_path: Path, mo
 
         found_binary[0] = None
         await host_login.start("muse", "install")
+        # The shell's own end shows ``done`` first; the binary check that follows sets the final status (SKY-1429).
+        task = host_login._SESSIONS["muse"].task
+        assert task is not None
+        await asyncio.wait_for(task, 10.0)
         found = await _wait("muse", lambda s: s["status"] != "running")
         assert (found["status"], found["error"]) == ("failed", "install_failed")
     finally:
@@ -428,3 +515,17 @@ async def test_install_agent_uses_catalog_and_reports_in_terminal() -> None:
     with pytest.raises(host_login.LoginError, match="install_failed"):
         await host_login._install_agent(failed, provider)
     assert "no archive" in failed.raw
+
+
+@pytest.mark.parametrize("kind", ["login", "install"])
+async def test_an_empty_account_id_is_refused(monkeypatch: pytest.MonkeyPatch, kind: Any) -> None:
+    """A registry agent's id with a bare ``@`` starts no session."""
+    provider = host_login.RegistryProviderFactory.__new__(host_login.RegistryProviderFactory)
+    provider._catalog = cast(Any, _FakeCatalog(host_login.RegistryError("x", "fake")))
+    provider._agent_id, provider.label = "x", "X"
+    monkeypatch.setitem(host_login.registry.PROVIDERS, "acp:x", provider)
+    try:
+        with pytest.raises(host_login.LoginError, match="unknown_provider"):
+            await host_login.start("acp:x@", kind)
+    finally:
+        host_login._SESSIONS.pop("acp:x@", None)

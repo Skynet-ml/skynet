@@ -48,6 +48,7 @@ Object.assign(globalThis, {
   Element: dom.window.Element,
   Node: dom.window.Node,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
   MouseEvent: dom.window.MouseEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
@@ -58,9 +59,11 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
 const parts = await import("./CliTurnParts");
+const { cliAccountSignedIn } = await import("@/features/local-runtime");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
@@ -145,6 +148,144 @@ void test("a retry notice reads as recovered once the turn goes on, and drops it
   assert.match(row?.textContent ?? "", /Provider recovered/);
   assert.doesNotMatch(row?.textContent ?? "", /Retrying/);
   await done.unmount();
+});
+
+void test("a notice that code mode did not start reads in the user's language", async () => {
+  const notice = { level: "warning" as const, kind: "code", message: "backend text", retryInS: null, at: 100 };
+  const message: AgentMessage = { role: "assistant", content: "Done.", notices: [notice] };
+  const { container, unmount } = await mount(<parts.CliTurnParts message={message} />);
+  assert.match(container.textContent ?? "", /Code mode did not start/);
+  assert.doesNotMatch(container.textContent ?? "", /backend text/);
+  await unmount();
+});
+
+const limited: AgentMessage = {
+  role: "assistant",
+  content: "",
+  notices: [
+    {
+      level: "warning",
+      kind: "account_limit",
+      message: "",
+      retryInS: null,
+      limit: {
+        provider: "claude-code",
+        account: { id: "first", name: "" },
+        others: [
+          { id: "a1", name: "Work" },
+          { id: "a2", name: "x".repeat(64) },
+        ],
+        resetsAt: 1_800_000_000_000,
+      },
+    },
+  ],
+};
+
+/** Each account's sign-in state; an account with none answers 500. */
+const signedIn: Record<string, boolean | null> = {};
+let asked: string[] = [];
+globalThis.fetch = async (input) => {
+  const id = String(input).split("/").at(-2)!;
+  asked.push(id);
+  return id in signedIn ? new Response(JSON.stringify({ signed_in: signedIn[id] })) : new Response("{}", { status: 500 });
+};
+const flush = () =>
+  React.act(async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  });
+const rows = ["first", "a1", "a2"].map((id) => ({
+  id,
+  name: id === "a1" ? "Work" : "x".repeat(64),
+  disabled: false,
+}));
+
+void test("an account limit offers the choice and continues only on a click", async () => {
+  Object.assign(signedIn, { a1: true, a2: null });
+  const picks: string[] = [];
+  const m = await mount(
+    <parts.CliTurnParts
+      message={limited}
+      accounts={rows}
+      onContinueWith={(limit, id) => picks.push(`${limit.provider}:${id}`)}
+    />,
+  );
+  await flush();
+  const labels = () => [...m.container.querySelectorAll("button")].map((b) => b.textContent);
+  try {
+    const text = m.container.textContent ?? "";
+    assert.match(text, /This Mac reached its Claude Code usage limit\. Limit resets: /);
+    assert.match(text, /starts a new session with the text of this chat/);
+    assert.deepEqual(labels(), ["Wait", "Continue with Work", `Continue with ${"x".repeat(64)}`]);
+    assert.deepEqual(picks, []);
+    await click(m.container.querySelectorAll("button")[1]);
+    await flush();
+    assert.deepEqual(picks, ["claude-code:a1"]);
+    await click(m.container.querySelectorAll("button")[0]);
+    assert.deepEqual(labels(), []);
+    assert.match(m.container.textContent ?? "", /reached its Claude Code usage limit/);
+    assert.deepEqual(picks, ["claude-code:a1"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an account limit offers only the accounts that can take the chat now", async () => {
+  const picks: string[] = [];
+  const show = (accounts: typeof rows) =>
+    mount(<parts.CliTurnParts message={limited} accounts={accounts} onContinueWith={(_, id) => picks.push(id)} />);
+  const labels = (m: Awaited<ReturnType<typeof show>>) =>
+    [...m.container.querySelectorAll("button")].map((b) => b.textContent);
+  // Signed out, no answer, paused or removed: there is only "Wait", and no word about a switch.
+  for (const [states, accounts] of [
+    [{ a1: false }, rows],
+    [{ a1: true, a2: true }, rows.map((row) => ({ ...row, disabled: true }))],
+    [{ a1: true, a2: true }, rows.slice(0, 1)],
+  ] as const) {
+    for (const id of Object.keys(signedIn)) delete signedIn[id];
+    Object.assign(signedIn, states);
+    const m = await show([...accounts]);
+    await flush();
+    assert.deepEqual(labels(m), ["Wait"]);
+    assert.doesNotMatch(m.container.textContent ?? "", /new session/);
+    await m.unmount();
+  }
+  // Signed out between the offer and the click: the click asks again and does not continue.
+  signedIn.a1 = true;
+  const m = await show(rows.slice(0, 2));
+  await flush();
+  assert.deepEqual(labels(m), ["Wait", "Continue with Work"]);
+  signedIn.a1 = false;
+  asked = [];
+  await click(m.container.querySelectorAll("button")[1]);
+  await flush();
+  // The click finds the change and tells every list, this card too, which asks one more time.
+  assert.deepEqual(asked, ["a1", "a1"]);
+  assert.deepEqual(picks, []);
+  assert.deepEqual(labels(m), ["Wait"]);
+  await m.unmount();
+});
+
+void test("the reset time reads well after its label in every language", async () => {
+  const messages = dom.window as unknown as { __APP_MESSAGES__: unknown };
+  for (const locale of ["en", "he", "de", "es", "fr", "it", "pt", "ru", "tr", "uk"] as const) {
+    messages.__APP_MESSAGES__ = buildActiveCatalog(locale);
+    const m = await mount(<parts.CliTurnParts message={limited} />);
+    const text = m.container.textContent ?? "";
+    // The time can start with a weekday, so a label comes before it and not a preposition.
+    assert.match(text, /: [^:]*\d{1,2}[:.]\d{2}/, `${locale}: ${text}`);
+    await m.unmount();
+  }
+  messages.__APP_MESSAGES__ = buildActiveCatalog("en");
+});
+
+void test("an earlier account limit keeps its text and offers nothing", async () => {
+  const m = await mount(<parts.CliTurnParts message={limited} />);
+  try {
+    assert.match(m.container.textContent ?? "", /usage limit/);
+    assert.equal(m.container.querySelectorAll("button").length, 0);
+  } finally {
+    await m.unmount();
+  }
 });
 
 void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
@@ -711,4 +852,104 @@ void test("a CLI question with no header or text is worded in the viewer's langu
   assert.match(text, /The CLI asks/);
   assert.match(text, /Choose an answer/);
   await view.unmount();
+});
+
+void test("the limit card asks again after a change to the accounts", async () => {
+  signedIn.a1 = false;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  await React.act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});
+
+void test("the limit card offers an account when another screen reads that it is signed in now", async () => {
+  signedIn.a1 = false;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  // The account row in Settings reads the state with the same call.
+  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});
+
+void test("the limit card offers an account when another screen reads it after the card's own read failed", async () => {
+  window.sessionStorage.clear();
+  delete signedIn.a1;
+  const view = await mount(
+    <parts.CliTurnParts message={limited} accounts={rows.slice(0, 2)} onContinueWith={() => {}} />,
+  );
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 1);
+  signedIn.a1 = true;
+  await React.act(async () => void (await cliAccountSignedIn("claude-code", "a1")));
+  await flush();
+  assert.equal(view.container.querySelectorAll("button").length, 2);
+  await view.unmount();
+});
+
+void test("a late CLI question says that its answer goes as the next message", async () => {
+  const view = await mount(
+    <UserInputCard
+      request={request}
+      late
+      answers={[{ picks: [], other: "" }]}
+      step={0}
+      onChange={() => {}}
+      onSubmit={() => {}}
+    />,
+  );
+  assert.match(view.container.textContent ?? "", /The agent no longer waits for your answer/);
+  await view.unmount();
+});
+
+void test("a late multi-select question still says to press Enter", async () => {
+  const view = await mount(
+    <UserInputCard request={request} late answers={[]} step={1} onChange={() => {}} onSubmit={() => {}} />,
+  );
+  const text = view.container.textContent ?? "";
+  assert.match(text, /The agent no longer waits for your answer/);
+  assert.match(text, /Select all that apply, then press Enter/);
+  await view.unmount();
+});
+
+void test("a pick that shows as chosen is sent once, also when the card goes or the tab closes within its wait", async () => {
+  const one: UserInputRequestPayload = { requestId: "q3", questions: [request.questions[0]!] };
+  for (const way of ["leaves the chat", "closes the tab", "waits"]) {
+    const sent: AskAnswer[][] = [];
+    function Harness() {
+      const [answers, setAnswers] = React.useState<AskAnswer[]>([]);
+      return (
+        <UserInputCard
+          request={one}
+          answers={answers}
+          step={0}
+          onChange={(all) => setAnswers(all)}
+          onSubmit={(all) => sent.push(all)}
+        />
+      );
+    }
+    const view = await mount(<Harness />);
+    await click(button(view.container, "Go"));
+    assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(sent, []);
+    if (way === "closes the tab") {
+      await React.act(async () => void dom.window.dispatchEvent(new dom.window.Event("pagehide")));
+      assert.equal(sent.length, 1, way);
+    }
+    if (way !== "leaves the chat") await pause(250);
+    await view.unmount();
+    await pause(250);
+    assert.deepEqual(sent, [[{ picks: ["Go"], other: "" }]], way);
+  }
 });

@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { motion, useReducedMotion } from "motion/react";
 
 import type { CliProvider } from "@/features/billing";
-import { cliLabel } from "@/features/local-runtime";
+import { cliAccountName, cliLabel, ProviderSignIn, tellAccountsChanged } from "@/features/local-runtime";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -61,6 +62,7 @@ import {
   signInFrom,
   signInPollActive,
   SIGN_IN_POLL_MS,
+  type CliAccountUsage,
   type CliCredits,
   type CliModelLimit,
   type CliQuotaWindow,
@@ -79,7 +81,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
-import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
+import { readUpdates, refreshUpdates, subscribeUpdates } from "../lib/update-store";
 import {
   MAX_SPAN_DAYS,
   USAGE_PERIODS,
@@ -195,11 +197,12 @@ function QuotaRow({
 }
 
 /** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
-function QuotaSkeleton() {
+function QuotaSkeleton({ cli }: { cli: string }) {
+  const rows = useSkeletonRows(`usage:quota:${cli}`, 34, 2);
   return (
     <div role="status" className="flex flex-col gap-4">
       <span className="sr-only">{msg("localUsage.loading")}</span>
-      {[0, 1].map((row) => (
+      {Array.from({ length: rows }, (_, row) => (
         <div
           key={row}
           aria-hidden="true"
@@ -473,10 +476,14 @@ function CliQuota({
   const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
   const models = quota.models ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
+  useRememberedCount(
+    `usage:quota:${entry.cli}`,
+    quota.status === "ok" ? windows.length + models.length : null,
+  );
   return (
     <div className="flex flex-col gap-4">
       {access}
-      {quota.status === "loading" && <QuotaSkeleton />}
+      {quota.status === "loading" && <QuotaSkeleton cli={entry.cli} />}
       {quota.status === "unavailable" && (
         <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />
       )}
@@ -517,6 +524,20 @@ function CliQuota({
     </div>
   );
 }
+
+/** The limits of one account that the user added, under its name. Its sign-in is in the Providers settings. */
+function AddedAccountQuota({ entry, account, locale }: { entry: CliUsageEntry; account: CliAccountUsage; locale: string }) {
+  return (
+    <Section title={account.name}>
+      {account.quota.status === "reconnect" ? (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.signedOut", { cli: cliLabel(entry.cli) })}</p>
+      ) : (
+        <CliQuota entry={{ ...entry, quota: account.quota }} locale={locale} access={null} />
+      )}
+    </Section>
+  );
+}
+
 /**
  * The plan use of a provider the user added: its limit bars, a button that allows the read of
  * its stored key, or a note that it has no plan use to show.
@@ -683,12 +704,15 @@ function TokenParts({
   provider,
   name,
   tokens,
+  manyAccounts,
   locale,
 }: {
   provider: string;
   /** The added provider's own name; absent uses the token report's name for `provider`. */
   name?: string;
   tokens: TokenUsageState;
+  /** The CLI has added accounts, and its local logs do not split the use between them. */
+  manyAccounts: boolean;
   locale: string;
 }) {
   const { report } = tokens;
@@ -716,6 +740,9 @@ function TokenParts({
           onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
           onCustom={tokens.onCustom}
         />
+      )}
+      {manyAccounts && report && (
+        <p className="text-xs text-muted-foreground">{msg("localUsage.tokens.allAccounts")}</p>
       )}
       {tokens.failed && <InlineErrorRow message={msg("localUsage.tokens.loadFailed")} />}
       {report?.pricing.status === "unavailable" && (
@@ -756,6 +783,7 @@ export function LocalCliUsageView({
   connect = false,
   autoConnect = false,
   onAllowUsage,
+  onProviderSignedIn,
 }: {
   report: CliUsageReport | null;
   loading: boolean;
@@ -773,6 +801,8 @@ export function LocalCliUsageView({
   autoConnect?: boolean;
   /** Allow the read of an added provider's stored key, then read the usage again; absent hides the button. */
   onAllowUsage?: (id: string) => Promise<boolean>;
+  /** Read the usage again after an added provider signs in. */
+  onProviderSignedIn?: () => void;
 }) {
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
@@ -801,6 +831,7 @@ export function LocalCliUsageView({
   const added = cli ? null : providerEntry;
   const entryOf = (each: CliProvider) => report?.clis.find((item) => item.cli === each);
   const entry = cli ? entryOf(cli) : undefined;
+  const addedAccounts = entry?.accounts ?? [];
   const terminal = cli !== null && connect && report !== null && showsConnect(setups[cli], entry);
   const access = useCliAccess(
     cli,
@@ -811,21 +842,29 @@ export function LocalCliUsageView({
     connect,
     onSignOut,
   );
-  const update = useCliUpdate(shown, cli ? cliLabel(cli) : (added?.name ?? providerName(shown)));
+  // The added provider whose sign-in terminal is open.
+  const [signInFor, setSignInFor] = useState<string | null>(null);
+  const switcherRow = useRef<HTMLDivElement>(null);
+  const shownName = cli ? cliLabel(cli) : (added?.name ?? providerName(shown));
+  const update = useCliUpdate(shown, shownName, switcherRow);
   // With no usage to switch between, the card is only the terminal: its menu picks the CLI.
   const bare =
     terminal &&
     !access.pending &&
     extra.length === 0 &&
     providers.length === 0 &&
+    !report.clis.some((each) => each.accounts?.length) &&
     CLI_ORDER.every((each) => showsConnect(setups[each], entryOf(each)));
   return (
     <div className="flex flex-col gap-4">
       {!bare && (
-        <div className="flex items-center gap-1">
+        <div ref={switcherRow} className="flex flex-col gap-2">
           <Segmented
             value={shown}
-            onChange={setSelected}
+            onChange={(value) => {
+              setSelected(value);
+              setSignInFor(null);
+            }}
             options={[
               ...CLI_ORDER.map((value) => {
                 const state = connect ? cliState(setups[value], entryOf(value)) : null;
@@ -861,24 +900,43 @@ export function LocalCliUsageView({
               })),
             ]}
             label={msg("localUsage.cliToggle")}
-            size="sm"
             iconOnly
             controls={PANEL_ID}
           />
-          {entry && (entry.quota.status === "ok" || entry.quota.account) && !terminal && (
-            <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
-          )}
-          <div className="ms-auto flex items-center gap-1 empty:hidden">
-            {update.button}
-            {!terminal && access.button}
-            {cli && connect && entry?.quota.host && !terminal && (
-              <AccessButton
-                icon={SignIn}
-                label={msg("localUsage.signInForRuns")}
-                onClick={() => void setUpClis([cli])}
-                disabled={access.pending}
-              />
-            )}
+          {/* The height stays when a CLI has no buttons, so the card does not jump between CLIs. */}
+          <div className="flex min-h-8 items-center gap-1">
+            <span className="min-w-0 truncate text-sm font-medium" dir="auto">
+              {shownName}
+            </span>
+            <AccountInfo tab={shown} account={entry?.quota.account ?? null} />
+            <div className="ms-auto flex shrink-0 items-center gap-1 empty:hidden">
+              {update.button}
+              {!terminal && access.button}
+              {cli && terminal && (
+                <AccessButton
+                  icon={SignIn}
+                  label={msg("local_providers.wizard.step.sign_in")}
+                  onClick={() => void setUpClis([cli])}
+                  disabled={access.pending || RUNNING_STEPS.has(setups[cli].step)}
+                />
+              )}
+              {added && connect && added.quota.status !== "ok" && (
+                <AccessButton
+                  icon={SignIn}
+                  label={msg("local_providers.wizard.step.sign_in")}
+                  onClick={() => setSignInFor(added.id)}
+                  disabled={signInFor === added.id}
+                />
+              )}
+              {cli && connect && entry?.quota.host && !terminal && (
+                <AccessButton
+                  icon={SignIn}
+                  label={msg("localUsage.signInForRuns")}
+                  onClick={() => void setUpClis([cli])}
+                  disabled={access.pending}
+                />
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -892,7 +950,13 @@ export function LocalCliUsageView({
             className="overflow-hidden"
           >
             {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
-            {!report && loading && <QuotaSkeleton />}
+            {!report && loading && <QuotaSkeleton cli={cli} />}
+            {/* With one account, the limits need no name. */}
+            {addedAccounts.length > 0 && (
+              <div className="pb-3">
+                <SettingsHeading>{cliAccountName({ name: entry?.account_name ?? "" })}</SettingsHeading>
+              </div>
+            )}
             {/* Each body fades in on its own; an exit animation would hold the next body back. */}
             {terminal ? (
               <div
@@ -928,11 +992,18 @@ export function LocalCliUsageView({
             )}
           </motion.div>
         )}
+        {entry &&
+          addedAccounts.map((account) => (
+            <AddedAccountQuota key={account.id} entry={entry} account={account} locale={locale} />
+          ))}
         {added && (
           <div
             key={`provider-${added.id}`}
-            className="animate-in fade-in duration-150 motion-reduce:animate-none"
+            className="flex flex-col gap-4 animate-in fade-in duration-150 motion-reduce:animate-none"
           >
+            {signInFor === added.id && (
+              <ProviderSignIn id={added.id} onReady={() => onProviderSignedIn?.()} />
+            )}
             <ProviderQuotaView entry={added} locale={locale} onAllow={onAllowUsage} />
           </div>
         )}
@@ -941,6 +1012,7 @@ export function LocalCliUsageView({
             provider={added ? (added.usage_key ?? added.id) : shown}
             name={added?.name}
             tokens={tokens}
+            manyAccounts={addedAccounts.length > 0}
             locale={locale}
           />
         )}
@@ -1006,7 +1078,7 @@ export function LocalCliUsagePanel() {
     if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
   useEffect(() => {
-    if (isLocalMode()) void loadUpdates();
+    if (isLocalMode()) void refreshUpdates();
   }, []);
   // A new CLI version can read or report its limits in another way, so an ended update reads them again.
   const updated = useSyncExternalStore(subscribeUpdates, countUpdated, countUpdated);
@@ -1040,6 +1112,8 @@ export function LocalCliUsagePanel() {
     // Set the note while the logout still runs, so the overlay's signed-out state does not clear it.
     setFailedLogout(cli, status !== "signed_out");
     setRunningLogout(cli, false);
+    // Also after a failure, because a failed logout can still have signed the CLI out.
+    tellAccountsChanged(cli, status === "signed_out" ? false : undefined);
     return status;
   };
   return (
@@ -1061,6 +1135,7 @@ export function LocalCliUsagePanel() {
         onCodexReset={onCodexReset}
         onSignOut={onSignOut}
         onAllowUsage={onAllowUsage}
+        onProviderSignedIn={reload}
         connect
       />
     </div>

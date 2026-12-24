@@ -56,7 +56,7 @@ const ROW =
   "flex w-full min-w-0 items-center gap-2 py-0.5 text-start text-[0.8125rem] leading-5 text-muted-foreground";
 // Codex's row chevron turns on its relaxed 300ms and shows only on hover or
 // once open. Keyboard focus and touch screens have no hover, so they show it too.
-const CHEVRON = "size-3 shrink-0 transition-[transform,opacity] duration-300";
+const CHEVRON = "size-3 shrink-0 transition-[transform,opacity] duration-200";
 const CHEVRON_HIDDEN =
   "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 
@@ -66,6 +66,8 @@ interface StepRowProps {
   label: React.ReactNode;
   /** Muted text after the label: a target, a count, line stats. */
   detail?: React.ReactNode;
+  /** The detail's whole text. A row too narrow for it opens, and the open row shows it whole on its own lines. */
+  wrapDetail?: string;
   status: ActivityStatus;
   /** Trailing marks after the detail, e.g. a retry glyph. */
   marks?: React.ReactNode;
@@ -75,6 +77,8 @@ interface StepRowProps {
   children?: React.ReactNode;
   /** Makes a row with nothing to open a button that runs this, e.g. showing its file again. */
   onSelect?: () => void;
+  /** What stands under the row, open or not. `cut`: the closed line cuts `wrapDetail` (null until measured). `open`: the line shows it whole at any width. */
+  below?: (line: { cut: boolean | null; open: boolean }) => React.ReactNode;
 }
 
 /**
@@ -86,34 +90,90 @@ export function StepRow({
   icon: Icon,
   label,
   detail,
+  wrapDetail,
   status,
   marks,
   errorLabel,
   children,
   onSelect,
+  below,
 }: StepRowProps) {
   const [open, setOpen] = React.useState(false);
-  const canOpen = children !== undefined && children !== null && children !== false;
+  const [cut, setCut] = React.useState<boolean | null>(null);
+  const detailRef = React.useRef<HTMLSpanElement>(null);
+  const hasBody = children !== undefined && children !== null && children !== false;
+  const canOpen = hasBody || (Boolean(wrapDetail) && cut === true);
   const failed = status === "error";
+  // A line that fits looks the same open and closed.
+  const wrapped = Boolean(wrapDetail) && cut === true && open;
+  React.useLayoutEffect(() => {
+    const box = detailRef.current;
+    const row = box?.closest<HTMLElement>(".group");
+    if (!wrapDetail || !box || !row || typeof ResizeObserver !== "function") return;
+    const measure = () => {
+      // A row in a hidden chat has no width to measure.
+      if (!row.clientWidth) return;
+      if (wrapped) {
+        // Only the one-line form tells if the text fits. The kept height stops the chat from scrolling.
+        row.style.minHeight = `${row.offsetHeight}px`;
+        row.removeAttribute("data-wrapped");
+      }
+      setCut(box.scrollWidth > box.clientWidth);
+      if (wrapped) {
+        row.setAttribute("data-wrapped", "true");
+        row.style.minHeight = "";
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    // A label or a mark that changes also changes the room for the text.
+    for (const el of [box, ...row.querySelectorAll("[data-line] > *")]) observer.observe(el);
+    return () => observer.disconnect();
+    // canOpen swaps the line's element, so the new one needs its own observer.
+  }, [wrapDetail, wrapped, canOpen]);
+  // A wrapped line aligns to the label's baseline; the offsets keep both icons where the one-line form has them.
+  const iconClass = cn("size-3.5 shrink-0", wrapped && "relative top-[3.25px] -mt-1");
   const line = (
     <>
       {failed ? (
         <Warning
-          className={cn("size-3.5 shrink-0", ERROR_TONE)}
+          className={cn(iconClass, ERROR_TONE)}
           aria-hidden={!errorLabel}
           role={errorLabel ? "img" : undefined}
           aria-label={errorLabel}
         />
       ) : (
-        <Icon className="size-3.5 shrink-0" aria-hidden />
+        <Icon className={iconClass} aria-hidden />
       )}
-      <span className={cn("shrink-0 truncate", status === "running" && "agent-shimmer-text")}>
-        {label}
+      {/* A wrapped line is a column between the icon and the chevron: the label and the marks, then the text. */}
+      <span
+        data-line
+        className="contents group-data-wrapped:flex group-data-wrapped:min-w-0 group-data-wrapped:flex-1 group-data-wrapped:flex-wrap group-data-wrapped:items-center group-data-wrapped:gap-x-2"
+      >
+        <span
+          className={cn(
+            "shrink-0 truncate group-data-wrapped:max-w-full group-data-wrapped:whitespace-normal",
+            status === "running" && "agent-shimmer-text",
+          )}
+        >
+          {label}
+        </span>
+        {detail && (
+          <span
+            ref={detailRef}
+            // The wrapped text also uses the room below the chevron.
+            className="min-w-0 truncate opacity-70 group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
+          >
+            {detail}
+          </span>
+        )}
+        {marks}
       </span>
-      {detail && <span className="min-w-0 truncate opacity-70">{detail}</span>}
-      {marks}
       {canOpen && (
-        <CaretRight className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN)} aria-hidden />
+        <CaretRight
+          className={cn(CHEVRON, wrapped && "relative top-[2.25px]", open ? "rotate-90" : CHEVRON_HIDDEN)}
+          aria-hidden
+        />
       )}
     </>
   );
@@ -129,23 +189,33 @@ export function StepRow({
       </button>
     );
   }
-  if (!canOpen) return <div className={lineClass}>{line}</div>;
-  return (
+  const row = !canOpen ? (
+    <div className={lineClass}>{line}</div>
+  ) : (
     <div className="min-w-0">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground", open && "text-foreground")}
+        data-wrapped={wrapped || undefined}
+        className={cn(lineClass, "cursor-pointer transition-colors hover:text-foreground data-wrapped:items-baseline", open && "text-foreground")}
       >
         {line}
       </button>
-      <Reveal open={open}>
-        <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground">
-          {children}
-        </div>
-      </Reveal>
+      {hasBody && (
+        <Reveal open={open}>
+          <div className="space-y-2 pb-2 pe-1 ps-5.5 pt-0.5 text-[0.75rem] leading-snug text-muted-foreground">
+            {children}
+          </div>
+        </Reveal>
+      )}
     </div>
+  );
+  return (
+    <>
+      {row}
+      {below?.({ cut, open })}
+    </>
   );
 }
 

@@ -6,9 +6,10 @@ import Link from "next/link";
 import { CaretRight, Coins, Database } from "@/shared/ui/icons";
 import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billing";
 import { datasetHref } from "@/features/artifacts";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { formatBytes } from "@/shared/lib/formatters";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -129,26 +130,33 @@ function SectionSkeleton({ children }: { children: ReactNode }) {
   );
 }
 
+const DATASETS_KEY = "dashboard:strip-datasets";
+const ACTIVITY_KEY = "dashboard:strip-activity";
+const boneWidth = (row: number) => 148 - (row % 3) * 26;
+
 function BalanceSectionSkeleton() {
+  const rows = useSkeletonRows(ACTIVITY_KEY, 18, 3);
   return (
     <SectionSkeleton>
       <div className="text-xl leading-none">
         <Skeleton width={64} height={20} />
       </div>
-      <RowSkeleton nameWidth={148} />
-      <RowSkeleton nameWidth={96} />
-      <RowSkeleton nameWidth={120} />
+      {Array.from({ length: rows }, (_, i) => (
+        <RowSkeleton key={i} nameWidth={boneWidth(i)} />
+      ))}
     </SectionSkeleton>
   );
 }
 
 /** Loading band at the loaded geometry; the dashboard skeleton reuses it so the two never drift. */
 export function WorkspaceStripSkeleton() {
+  const datasets = useSkeletonRows(DATASETS_KEY, 18, 2);
   return (
     <div className="flex flex-col border-t border-border/50 first:border-t-0 lg:flex-row lg:items-stretch">
       <SectionSkeleton>
-        <RowSkeleton nameWidth={112} link />
-        <RowSkeleton nameWidth={144} link />
+        {Array.from({ length: datasets }, (_, i) => (
+          <RowSkeleton key={i} nameWidth={boneWidth(i)} link />
+        ))}
         <div className="mt-1 flex items-center gap-2 text-[0.6875rem]">
           <Skeleton height={4} borderRadius={999} containerClassName="flex-1" />
           <Skeleton width={96} height={11} />
@@ -175,9 +183,12 @@ export function WorkspaceStrip() {
   const { shownWallet, shown } = useBalance();
   const activity = shownWallet?.usage ?? [];
   const walletLoading = shown.loading;
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
   const locale = getActiveIntlLocale();
+
+  useRememberedCount(DATASETS_KEY, !loading && datasets ? datasets.recent.length : null);
+  useRememberedCount(ACTIVITY_KEY, shownWallet ? Math.min(activity.length, 3) : null);
 
   if (loading) return <WorkspaceStripSkeleton />;
   if (!datasets && walletLoading) return null;

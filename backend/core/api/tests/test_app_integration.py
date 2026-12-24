@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import sys
 import time
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,8 @@ from ...exceptions import AppError
 from ...local import app_terminal
 from ...models.constants import HEALTH_STATUS_OK
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents import command_groups
+from ...service_gateway.agents.local_command_runner import LocalCommandRunner, allow_commands
 from ..app import _SCALAR_PUBLIC_PATHS, create_app
 
 
@@ -114,6 +117,25 @@ def test_lifespan_calls_recover_orphaned_jobs(mock_worker, mock_job_store):
             mock_job_store.recover_orphaned_jobs.assert_called_once()
 
 
+def test_the_mac_app_clears_its_crash_records_after_the_sweep(mock_worker, mock_job_store, monkeypatch, tmp_path):
+    """The start first ends the work of a crashed app, and then removes the records that no chat needs."""
+    order = []
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path))
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+        patch("core.api.app.start_tree_compactor"),
+        patch("core.api.app.sweep_stale_copies"),
+        patch("core.api.app.sweep_crashed", side_effect=lambda: order.append("sweep")),
+        patch("core.api.app.clear_crash_records", side_effect=order.append),
+    ):
+        # The app reads the mode when it is built; the store of these tests is a mock, which the local app cannot use.
+        application = create_app(registry=ServiceRegistry())
+        monkeypatch.setattr(app_settings, "local_mode", True)
+        with TestClient(application, raise_server_exceptions=False):
+            assert order == ["sweep", mock_job_store.engine]
+
+
 def test_lifespan_calls_get_worker(mock_worker, mock_job_store):
     """Lifespan startup obtains the worker exactly once via ``get_worker``."""
     registry = ServiceRegistry()
@@ -129,11 +151,11 @@ def test_lifespan_calls_get_worker(mock_worker, mock_job_store):
 def test_lifespan_drains_judge_scores_before_it_stops_the_worker(mock_worker, mock_job_store):
     """Shutdown waits for the background judge scores before it stops the worker."""
     order: list[str] = []
-    mock_worker.stop.side_effect = lambda: order.append("stop")
+    mock_worker.stop.side_effect = lambda **_limit: order.append("stop")
     with (
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),
-        patch("core.api.app.drain_judge_scores", side_effect=lambda: order.append("drain") or 0),
+        patch("core.api.app.drain_judge_scores", side_effect=lambda _waited: order.append("drain") or 0),
         TestClient(create_app(registry=ServiceRegistry()), raise_server_exceptions=False),
     ):
         pass
@@ -169,6 +191,46 @@ def test_lifespan_shutdown_ends_every_terminal_shell(mock_worker, mock_job_store
         app_terminal.close("draft-exit")
         with contextlib.suppress(ProcessLookupError):
             os.kill(job, signal.SIGKILL)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
+def test_lifespan_shutdown_ends_the_agents_commands_and_keeps_the_workspace(
+    mock_worker, mock_job_store, monkeypatch, tmp_path
+):
+    """Quit ends a command and its child, keeps the CLI's session folder, and a new start runs commands again."""
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(app_settings, "local_mode", True)
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    workspace = tmp_path / "chat"
+    workspace.mkdir()
+    (workspace / "session.json").write_text("{}")
+    runner = LocalCommandRunner(workspace)
+    pid_file = workspace / "pid"
+    # The app reads the mode when it is built; these tests build the hosted app, whose store is a mock.
+    with (
+        patch("core.api.app.get_job_store", return_value=mock_job_store),
+        patch("core.api.app.get_worker", return_value=mock_worker),
+        patch.object(app_settings, "local_mode", False),
+        TestClient(create_app(registry=ServiceRegistry()), raise_server_exceptions=False),
+    ):
+        runner.exec_command("sleep 300 > /dev/null 2>&1 & echo $! > pid; wait", yield_time_ms=10)
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    child = int(pid_file.read_text())
+    try:
+        deadline = time.monotonic() + 5.0
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.05)
+        assert (workspace / "session.json").exists()
+    finally:
+        allow_commands()
+        runner.close()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 def test_lifespan_requeues_pending_jobs(mock_worker):
@@ -385,7 +447,10 @@ def test_sigterm_handler_calls_worker_stop() -> None:
             # Handler is registered during lifespan startup
             assert "fn" in captured_handler, "SIGTERM handler was never registered"
             # Invoke it directly as if the OS sent SIGTERM
-            captured_handler["fn"](signal.SIGTERM, None)
+            try:
+                captured_handler["fn"](signal.SIGTERM, None)
+            finally:
+                allow_commands()
             mock_w.stop.assert_called()
 
 

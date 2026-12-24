@@ -161,6 +161,7 @@ class AgentProgram:
         max_iters: int = 20,
         *,
         submit_guard: Callable[[dict[str, Any]], str | None] | None = None,
+        owed: Callable[[bool], str | None] | None = None,
     ) -> None:
         """Build the program definition.
 
@@ -172,12 +173,16 @@ class AgentProgram:
                 turn may not end yet, or ``None`` to let it end. A refusal is
                 the submit's tool result, so the model reads it and goes on.
                 The forced submit at the loop budget is never refused.
+            owed: Returns the work that the turn must still do before any end, also one at the loop
+                budget, one in plain text and one of a host CLI, or ``None``. It gets whether the agent can
+                still work, and it must stop asking after some calls.
         """
         definition = dspy.ReActV2(signature, tools, max_iters=max_iters)
         self.signature = definition.signature
         self.tools = definition.tools
         self.react = definition.react
         self.max_iters = max_iters
+        self.owed = owed
         self._forcing = False
         if submit_guard is not None:
             self._guard_submit(submit_guard)
@@ -224,6 +229,7 @@ def history_from_turns(
     a third element, the trace of the tool calls it made, each a
     ``{tool, status, result}`` dict (``args`` optional); those are replayed
     one call per loop step ahead of the ``submit``, as the loop records them.
+    A turn with a trace and no text gets no ``submit``.
 
     Args:
         turns: Earlier turns, oldest first, with roles ``"user"`` and ``"assistant"``.
@@ -249,6 +255,9 @@ def history_from_turns(
                 call.get("result") or "", call.get("status") == "error",
             )})  # fmt: skip
             pending = {}
+        # A reply that a stop cut off after its tool calls has no text; an empty ``submit`` would teach the model one.
+        if trace and not text:
+            continue
         submit = _replayed_call(f"turn_{index}", SUBMIT_TOOL, {output_field: text}, _DELIVERED, False)
         messages.append({**pending, "tool_calls": submit})
         pending = {}

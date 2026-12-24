@@ -2,9 +2,34 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
-from core.local import git_access
+import fast_test_setup
+from core.local import app_terminal, git_access
+from core.local.tests import real_cli_guard
+from core.service_gateway.agents import local_command_runner
+from core.service_gateway.agents.local_command_runner import allow_commands
+
+fast_test_setup.install()
+
+
+def pytest_configure() -> None:
+    """Hide this Mac's vendor CLIs before the first test module loads."""
+    real_cli_guard.install()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli() -> Iterator[None]:
+    """Fail a test that tried to start a real vendor CLI or a browser, even when the code hid the error.
+
+    Yields:
+        Nothing.
+    """
+    real_cli_guard.blocked.clear()
+    yield
+    assert not real_cli_guard.blocked, f"this test tried to start {real_cli_guard.blocked}"
 
 
 @pytest.fixture(autouse=True)
@@ -29,3 +54,25 @@ def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(git_access, "_DETECTED", [])
     monkeypatch.setattr(git_access, "gh_signed_in", refuse)
     monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _commands_start_after_a_quit() -> Iterator[None]:
+    """Let the next test run commands: a test that ends the app's lifespan stops them for the process.
+
+    Yields:
+        Nothing.
+    """
+    yield
+    allow_commands()
+
+
+@pytest.fixture(autouse=True)
+def _no_deleted_chats(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the chats that another test deleted: tests share chat ids, but a real chat id never comes back.
+
+    Args:
+        monkeypatch: Gives each test its own marks.
+    """
+    monkeypatch.setattr(local_command_runner, "_deleted_chats", set())
+    monkeypatch.setattr(app_terminal, "_DELETED", set())

@@ -101,7 +101,7 @@ export function ProposedPlanCard({
           {body && (
             <div className="text-sm leading-relaxed text-foreground">
               <React.Suspense fallback={<span className="whitespace-pre-wrap">{body}</span>}>
-                <MessageMarkdown content={body} headingLevelOffset={3} />
+                <MessageMarkdown content={body} headingLevelOffset={3} toolNames />
               </React.Suspense>
             </div>
           )}

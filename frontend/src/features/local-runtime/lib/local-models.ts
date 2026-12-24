@@ -6,12 +6,14 @@
  * Managed, the web account's OpenRouter rows that run on Skynet credits.
  */
 import {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor } from "@/shared/lib/model-efforts";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
+import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
@@ -20,6 +22,7 @@ import type {
   ModelCatalogResponse,
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
+import type { ModelMention } from "@/shared/ui/agent/file-mentions";
 
 /**
  * The effort an agent request sends with `sent`, the model it resolved for the
@@ -97,21 +100,9 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
-// The Mac's own agent CLIs that the local backend can chat through
-// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
-// The backend also lists each public ACP registry agent as `acp:<id>`; those
-// are not known ahead, so their label comes from the backend's row.
-export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  "codex-cli": "Codex",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  copilot: "GitHub Copilot",
-  opencode: "OpenCode",
-  pi: "Pi",
-  muse: "Muse",
-  fx: "fx",
-};
+export const ANTIGRAVITY = "antigravity";
+// The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
+export const ANTIGRAVITY_DEFAULT = "antigravity/default";
 
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {
@@ -126,8 +117,21 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
   return hostCliProvider(model) !== null;
 }
 
+/** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
+export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {
+  const ids = Object.keys(HOST_CLI_PROVIDERS);
+  const place = (row: T) => {
+    const index = ids.indexOf(hostCliProvider(row.value) ?? "");
+    return index < 0 ? ids.length : index;
+  };
+  return [...rows].sort((a, b) => place(a) - place(b));
+}
+
 // The rows customEndpointCatalog made.
 const customEndpointRows = new WeakSet<CatalogModel>();
+
+// The rows of a saved Antigravity pick whose model Antigravity did not list yet.
+const unlistedPickRows = new WeakSet<CatalogModel>();
 
 // The name of the saved key behind each row the two key catalogs made.
 const keyNames = new WeakMap<CatalogModel, string>();
@@ -141,6 +145,9 @@ export function ownKeyName(row: CatalogModel): string {
   // modelLabName names model labs, and OpenRouter is no lab.
   return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
 }
+
+// The CLI's own name behind each row hostCliCatalog made; a registry agent has no other source for it.
+const cliNames = new WeakMap<CatalogModel, string>();
 
 // The OpenRouter key's rows that openRouterKeyCatalog made. Like the custom-endpoint
 // rows they load on their own, so they alone never judge a saved pick.
@@ -231,6 +238,9 @@ export function openRouterKeyCatalog(
  * A plain OpenRouter `pick` saved before SKY-1361 that Managed does not list
  * names the key's row under that plain id, so the pick stays. The request
  * sends its keyed id (localRequestModel), so it runs on the key.
+ *
+ * A saved Antigravity `pick` keeps a row until Antigravity lists its models,
+ * so the chat does not move to another CLI.
  */
 export function localMenuModels(
   cli: CatalogModel[] | null | undefined,
@@ -254,7 +264,16 @@ export function localMenuModels(
     keyNames.set(plain, ownKeyName(row));
     return plain;
   });
-  const rows = [...(cli ?? []), ...keyRows, ...managed.models, ...managed.allModels];
+  const cliRows = (cli ?? []).flatMap((row) => {
+    if (row.value !== ANTIGRAVITY_DEFAULT || !pick || hostCliProvider(pick) !== ANTIGRAVITY) return [row];
+    if (antigravityListed(cli ?? [])) return [row];
+    const label = pick.slice(ANTIGRAVITY.length + 1);
+    const saved = { ...row, value: pick, label, display_name: label, is_default: false };
+    unlistedPickRows.add(saved);
+    cliNames.set(saved, cliNames.get(row) ?? HOST_CLI_PROVIDERS[ANTIGRAVITY]!);
+    return [row, saved];
+  });
+  const rows = [...cliRows, ...keyRows, ...managed.models, ...managed.allModels];
   return rows.filter(
     (row, index) =>
       row.available && rows.findIndex((r) => r.value === row.value) === index,
@@ -284,6 +303,8 @@ export interface HostCliModel {
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
+  /** The chat modes the CLI can run, strict to free; absent from an older backend. */
+  modes?: string[];
 }
 
 /**
@@ -293,6 +314,33 @@ export interface HostCliModel {
 export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, ReadonlySet<string>> {
   return new Map(
     rows.flatMap((row) => (Array.isArray(row.capabilities) ? [[row.value, new Set(row.capabilities)]] : [])),
+  );
+}
+
+/** The capabilities or modes of `model`'s CLI. A saved Antigravity model that is not listed yet has those of the default. */
+export function ofHostCliModel<T>(byModel: ReadonlyMap<string, T>, model: string | null | undefined): T | undefined {
+  if (!model) return undefined;
+  const own = byModel.get(model);
+  return own ?? (hostCliProvider(model) === ANTIGRAVITY ? byModel.get(ANTIGRAVITY_DEFAULT) : undefined);
+}
+
+/** Whether `rows` have models that Antigravity itself listed. */
+function antigravityListed(rows: readonly CatalogModel[]): boolean {
+  return rows.some(
+    (row) =>
+      hostCliProvider(row.value) === ANTIGRAVITY &&
+      row.value !== ANTIGRAVITY_DEFAULT &&
+      !unlistedPickRows.has(row),
+  );
+}
+
+/** The chat modes of each host CLI model that lists them, strict to free. */
+export function hostCliModeMap(rows: HostCliModel[]): Map<string, readonly ChatMode[]> {
+  return new Map(
+    rows.flatMap((row) => {
+      const modes = CHAT_MODES.filter((mode) => row.modes?.includes(mode));
+      return modes.length > 0 ? [[row.value, modes] as const] : [];
+    }),
   );
 }
 
@@ -309,7 +357,7 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
     const caps = Array.isArray(row.capabilities) ? row.capabilities : null;
     // A CLI that declares its capabilities but not `effort` takes no effort level.
     const efforts = caps && !caps.includes("effort") ? [] : row.reasoning_efforts;
-    return {
+    const model: CatalogModel = {
       value: row.value,
       label,
       display_name: label,
@@ -322,6 +370,8 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       featured: true,
       is_default: index === 0,
     };
+    if (cli) cliNames.set(model, cli);
+    return model;
   });
 }
 
@@ -513,13 +563,15 @@ export function otherSidePick(pick: string | null, side: MenuSide | undefined): 
  * still loads or failed never clears one. Custom-endpoint and OpenRouter key
  * rows load on their own, so they alone do not judge a pick. A pick from the other side is
  * unlisted but not stale, unless the list holds it (a Local-side custom
- * endpoint's row).
+ * endpoint's row). A host CLI pick on the Local side stays the pick even when
+ * the chat's account does not have it: only the user moves a chat to another CLI.
  */
 export function menuPickState(
   pick: string | null,
   listed: CatalogModel[] | undefined,
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
+  if (side === "local" && isHostCliModelId(pick)) return { unlisted: false, stale: false };
   const held = !!pick && !!listed?.some((model) => model.value === pick);
   const omitted =
     !!pick &&
@@ -527,4 +579,66 @@ export function menuPickState(
     !held;
   const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
+}
+
+/** A host CLI that is installed and shown, but signed out, so none of its models can run. */
+export interface SignedOutCli {
+  provider: string;
+  provider_label: string;
+}
+
+/**
+ * The models the composer's "@" menu lists, from the model picker's rows. A
+ * tagged model runs as a subagent. A turn on this Mac can run every row. A turn on the
+ * server bills all its calls under one source, so there "@" lists only the
+ * rows on Skynet credits, and none when the chat's own model runs on a key.
+ *
+ * Args:
+ *   rows: The picker's rows (`localMenuModels`, `webMenuModels` or the catalog).
+ *   pick: The chat's model.
+ *   server: Whether the turn runs on the server.
+ *   credits: The name of the Skynet credits group.
+ *   signedOut: The signed-out host CLIs. The model picker still lists their fixed rows.
+ *
+ * Returns:
+ *   One entry per row that can run, in the picker's order.
+ *   Antigravity has none until it listed its models: a subagent must not open its sign-in.
+ */
+export function modelMentions(
+  rows: CatalogModel[],
+  pick: string | null,
+  server: boolean,
+  credits: string,
+  signedOut: readonly SignedOutCli[] = [],
+): ModelMention[] {
+  const parent = rows.find((row) => row.value === pick);
+  if (server && parent?.byok_provider) return [];
+  const closed = server ? [] : signedOut;
+  const antigravity = antigravityListed(rows);
+  return rows
+    .filter((row) => row.available !== false && !(server && row.byok_provider))
+    .filter((row) => antigravity || hostCliProvider(row.value) !== ANTIGRAVITY)
+    .filter((row) => !(cliNames.has(row) && closed.some((cli) => row.value.startsWith(`${cli.provider}/`))))
+    .map((row) => {
+      const cli = cliNames.get(row);
+      const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
+      const shown = row.display_name?.trim() || row.label;
+      const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
+      const efforts = supportsEffortSlider(row)
+        ? effortsFor(row.value, [row]).filter(
+            // An older server can list a CLI's level that no request accepts.
+            (level) => level !== "none" && EFFORT_ORDER.includes(level),
+          )
+        : [];
+      // The lowest-level rule of `unpickedEffort` is for credits. A CLI or a key with no known
+      // default gets no level, and then runs at its own.
+      const ownDefault = (cliNames.has(row) || row.byok_provider) && !row.reasoning_default_enabled;
+      return {
+        value: localRequestModel(row.value, rows)!,
+        name,
+        source: own ?? (server ? "" : credits),
+        label: own || !server ? `${name} · ${own ?? credits}` : name,
+        ...(efforts.length ? { efforts, defaultEffort: ownDefault ? null : unpickedEffort(row) } : {}),
+      };
+    });
 }

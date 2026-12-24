@@ -284,3 +284,17 @@ test("providedSuggestion shows the agent's own suggestion only on an empty, idle
   assert.equal(providedSuggestion("Explain it", { ...idle, dismissed: "Run the tests" }), "Explain it");
   assert.equal(providedSuggestion(null, idle), "");
 });
+
+test("a schedule's turn goes out as an action, not as the user's words", () => {
+  const payload = buildSuggestPayload([
+    { role: "user", content: "fix it" },
+    { role: "assistant", content: "fixed" },
+    { role: "user", content: "check the build", scheduled: { title: "Build" } },
+    { role: "assistant", content: "green" },
+  ]);
+  assert.deepEqual(
+    payload?.turns.map((t) => t.content),
+    ["fix it", "fixed", "green"],
+  );
+  assert.deepEqual(payload?.actions, ["A schedule of the user sent: check the build"]);
+});

@@ -10,9 +10,16 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
 CliProvider = Literal["codex", "claude", "antigravity"]
+
+# The chat provider that runs each CLI, so a sign-out of the CLI also ends the processes that its chats keep.
+CLI_PROVIDER_IDS: dict[CliProvider, str] = {
+    "codex": "codex-cli",
+    "claude": "claude-code",
+    "antigravity": "antigravity",
+}
 
 # Model ids come from Codex's own model list (``codex debug models``) and the
 # Claude API model ids that ``claude --model`` accepts. The Antigravity ids are
@@ -31,6 +38,7 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "openai/gpt-5.6-luna": "gpt-5.6-luna",
     },
     "claude": {
+        "anthropic/claude-opus-5.6": "claude-opus-5-6",
         "anthropic/claude-opus-5.5": "claude-opus-5-5",
         "anthropic/claude-fable-5.2": "claude-fable-5-2",
         "anthropic/claude-fable-5.1": "claude-fable-5-1",
@@ -40,6 +48,7 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "anthropic/claude-opus-4.7": "claude-opus-4-7",
         "anthropic/claude-opus-4.6": "claude-opus-4-6",
         "anthropic/claude-opus-4.5": "claude-opus-4-5-20251101",
+        "anthropic/claude-sonnet-5.6": "claude-sonnet-5-6",
         "anthropic/claude-sonnet-5.5": "claude-sonnet-5-5",
         "anthropic/claude-sonnet-5": "claude-sonnet-5",
         "anthropic/claude-sonnet-4.6": "claude-sonnet-4-6",
@@ -54,12 +63,9 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
     },
 }
 
-# The name and order of each model in the CLI's own picker. It is the model list
-# when a CLI cannot list its models: Claude Code has no command that prints its
-# model list, so its list is always this one, in the order of the Claude Code
-# 2.1.346 model picker. The Codex and Antigravity rows are the fallback when
-# ``codex debug models`` or ``agy models`` cannot run in the helper VM. Update
-# this table when a CLI release changes its models.
+# The name and order of each model in the CLI's own picker. It is only the
+# fallback for a CLI that cannot list its models at that moment: each picker
+# reads the list from the CLI itself, so a new model needs no change here.
 CLI_LABELS: dict[CliProvider, dict[str, str]] = {
     "codex": {
         "openai/gpt-6.1-sol": "GPT-6.1 Sol",
@@ -71,10 +77,12 @@ CLI_LABELS: dict[CliProvider, dict[str, str]] = {
         "openai/gpt-5.6-luna": "GPT-5.6 Luna",
     },
     "claude": {
+        "anthropic/claude-opus-5.6": "Opus 5.6",
+        "anthropic/claude-fable-5.2": "Fable 5.2",
+        "anthropic/claude-sonnet-5.6": "Sonnet 5.6",
+        "anthropic/claude-haiku-5.5": "Haiku 5.5",
         "anthropic/claude-opus-5.5": "Opus 5.5",
         "anthropic/claude-sonnet-5.5": "Sonnet 5.5",
-        "anthropic/claude-haiku-5.5": "Haiku 5.5",
-        "anthropic/claude-fable-5.2": "Fable 5.2",
         "anthropic/claude-fable-5.1": "Fable 5.1",
         "anthropic/claude-sonnet-5": "Sonnet 5",
         "anthropic/claude-opus-5": "Opus 5",
@@ -103,6 +111,10 @@ _MODEL_NAME_RE = re.compile(MODEL_NAME_PATTERN)
 _AGY_ROW_RE = re.compile(r"^([a-z0-9][a-z0-9.\-]*?)-(low|medium|high|xhigh|max)\t([^\n]*)$", re.MULTILINE)
 # The effort that agy adds to each label, as in ``Gemini 4 Neon (High)``.
 _AGY_EFFORT_LABEL_RE = re.compile(r"\s*\([^()]*\)\s*$")
+# ``claude-opus-5-6`` or ``claude-haiku-4-5-20251001``: the family, the version and an optional date.
+_CLAUDE_ID_RE = re.compile(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?")
+# The levels ``claude --effort`` takes, in order.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # A label goes to the UI as text; this keeps a strange one out of it.
 MAX_MODEL_NAME_LENGTH = 80
 
@@ -119,14 +131,13 @@ REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
 # still accepts them, so an old stored pick does not fail. The model router runs
 # one at the model's top level; a local CLI gets only a level that it offers.
 RetiredEffort = Literal["ultra", "ultracode"]
-# The slugs that take fast mode, checked with no model call against Claude
-# Code 2.1.316 and codex-cli 0.163.0 (``codex debug models``). Every Codex model
-# lists the ``priority`` ("Fast") service tier. Claude Code offers
-# ``--fast-mode`` only on Opus 4.8 and Opus 5 models, and only to accounts
-# with usage credits; Claude Code checks the account itself. agy has no fast mode.
+# The slugs that take fast mode when the CLI does not say so itself. Every
+# Codex model lists the ``priority`` ("Fast") service tier. The Claude rows are
+# the models with a ``fast_mode`` entry in Claude Code's own model catalog;
+# Claude Code checks the account itself. agy has no fast mode.
 CLI_FAST: dict[CliProvider, frozenset[str]] = {
     "codex": frozenset(CLI_MODELS["codex"]),
-    "claude": frozenset({"anthropic/claude-opus-5.5", "anthropic/claude-opus-5", "anthropic/claude-opus-4.8"}),
+    "claude": frozenset({"anthropic/claude-fable-5.2", "anthropic/claude-opus-5.5", "anthropic/claude-opus-5"}),
     "antigravity": frozenset(),
 }
 
@@ -297,3 +308,148 @@ def parse_agy_models(text: str) -> list[tuple[str, str]]:
         if len(family) <= MAX_MODEL_NAME_LENGTH:
             labels.setdefault(family, _clean_label(_AGY_EFFORT_LABEL_RE.sub("", label)) or family)
     return list(labels.items())
+
+
+class ClaudeModel(NamedTuple):
+    """One model that Claude Code says it offers."""
+
+    id: str
+    label: str
+    efforts: tuple[str, ...]
+    fast: bool
+
+
+# The one message that makes Claude Code name its models: the Agent SDK's ``supportedModels()`` sends it too.
+# It holds no prompt, so it starts no model call.
+CLAUDE_INITIALIZE = json.dumps(
+    {"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}}, separators=(",", ":")
+)
+# No session file, no MCP server and no hook starts for a list read.
+CLAUDE_LIST_ARGS = (
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--settings",
+    '{"disableAllHooks":true}',
+)
+
+
+def _claude_model(name: object, label: object, efforts: object, fast: bool) -> ClaudeModel | None:
+    """Build one Claude model from the values that the CLI gave.
+
+    Args:
+        name: The model id; a ``[1m]`` context suffix is dropped.
+        label: The CLI's own name, used when the id has an unknown form.
+        efforts: The CLI's effort levels.
+        fast: Whether the model takes fast mode.
+
+    Returns:
+        The model; ``None`` for an alias such as ``opus`` and for an unsafe name.
+    """
+    if not isinstance(name, str):
+        return None
+    name = name.removesuffix("[1m]")
+    if name.isalpha() or len(name) > MAX_MODEL_NAME_LENGTH or not _MODEL_NAME_RE.fullmatch(name):
+        return None
+    if known := _CLAUDE_ID_RE.fullmatch(name):
+        family, major, minor = known.groups()
+        shown = f"{family.capitalize()} {major}" + (f".{minor}" if minor else "")
+    else:
+        shown = _clean_label(label) or name
+    levels = efforts if isinstance(efforts, list) else []
+    return ClaudeModel(name, shown, tuple(level for level in CLAUDE_EFFORTS if level in levels), fast)
+
+
+def _first_of_each(models: list[ClaudeModel | None]) -> list[ClaudeModel]:
+    """Keep the first row of each model, because an alias row can repeat one.
+
+    Args:
+        models: The rows, with ``None`` for a row to skip.
+
+    Returns:
+        One row for each model id, in the given order.
+    """
+    rows: dict[str, ClaudeModel] = {}
+    for model in models:
+        if model is not None:
+            rows.setdefault(model.id, model)
+    return list(rows.values())
+
+
+def parse_claude_models(text: str) -> list[ClaudeModel]:
+    """Read the models from Claude Code's answer to ``CLAUDE_INITIALIZE``.
+
+    Args:
+        text: The CLI's ``stream-json`` output.
+
+    Returns:
+        The models in the CLI's picker order, so its default is first; empty
+        when the output has no such answer.
+    """
+    for line in text.splitlines():
+        try:
+            message: Any = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or message.get("type") != "control_response":
+            continue
+        outer = message.get("response")
+        answer = outer.get("response") if isinstance(outer, dict) else None
+        rows = answer.get("models") if isinstance(answer, dict) else None
+        return _first_of_each(
+            [
+                _claude_model(
+                    row.get("resolvedModel") or row.get("value"),
+                    row.get("displayName"),
+                    row.get("supportedEffortLevels"),
+                    row.get("supportsFastMode") is True,
+                )
+                for row in (rows if isinstance(rows, list) else [])
+                if isinstance(row, dict)
+            ]
+        )
+    return []
+
+
+def parse_claude_catalog(text: str) -> tuple[list[ClaudeModel], frozenset[str]]:
+    """Read the model catalog file that Claude Code keeps in its cache folder.
+
+    Args:
+        text: The file's JSON.
+
+    Returns:
+        The models that the account can pick, and the ids that the catalog
+        turns off; both empty for a file with another shape.
+    """
+    try:
+        document: Any = json.loads(text)
+        rows = document["catalog"]["config"]["models"]
+    except (ValueError, KeyError, TypeError):
+        return [], frozenset()
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    listed: list[ClaudeModel | None] = []
+    for row in rows:
+        runtime = row.get("runtime")
+        efforts = runtime.get("effort_levels") if isinstance(runtime, dict) else None
+        if not row.get("disabled"):
+            listed.append(_claude_model(row.get("id"), row.get("name"), efforts, bool(row.get("fast_mode"))))
+    return _first_of_each(listed), frozenset(str(row.get("id")) for row in rows if row.get("disabled"))
+
+
+def claude_list_pairs(text: str) -> list[tuple[str, str]]:
+    """Read Claude Code's answer as a run picker list.
+
+    Args:
+        text: The CLI's ``stream-json`` output.
+
+    Returns:
+        ``(--model argument, label)`` pairs: the CLI's own models, then the
+        older ones that ``--model`` still takes; empty when the CLI listed none.
+    """
+    live = {model.id: model.label for model in parse_claude_models(text)}
+    return list(({**live, **{k: v for k, v in static_cli_models("claude") if k not in live}}).items()) if live else []

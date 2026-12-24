@@ -7,6 +7,7 @@ import {
   ChartBar,
   ChatCenteredDots,
   Check,
+  Clock,
   ClockCounterClockwise,
   Code,
   Copy,
@@ -17,6 +18,7 @@ import {
   FadersHorizontal,
   Feather,
   FileCode,
+  FileJs,
   FileMagnifyingGlass,
   FileText,
   FloppyDisk,
@@ -47,6 +49,7 @@ import {
   PushPin,
   AgentRobot,
   ChartLineUp,
+  Repeat,
   RocketLaunch,
   Scroll,
   ShieldCheck,
@@ -328,6 +331,27 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Play,
   },
+  create_schedule: {
+    title: () => msg("chat_schedule.tool.create"),
+    description: () => msg("chat_schedule.tool.create_description"),
+    confirmLabel: () => msg("chat_schedule.tool.create_confirm"),
+    severity: "warning",
+    icon: Repeat,
+  },
+  update_schedule: {
+    title: () => msg("chat_schedule.tool.update"),
+    description: () => msg("chat_schedule.tool.update_description"),
+    confirmLabel: () => msg("chat_schedule.tool.update_confirm"),
+    severity: "warning",
+    icon: Repeat,
+  },
+  resume_schedule: {
+    title: () => msg("chat_schedule.tool.resume"),
+    description: () => msg("chat_schedule.tool.update_description"),
+    confirmLabel: () => msg("chat_schedule.resume"),
+    severity: "warning",
+    icon: Play,
+  },
   job_start: {
     title: () => msg("agent.tool.job_start.title"),
     description: () => msg("agent.tool.job_start.description"),
@@ -515,6 +539,8 @@ const DEFAULT_META: ToolMetaDef = {
 // they need no icon/severity/description. Keeps tool rows from falling back
 // to an English-looking prettified snake_case (e.g. "list models for agent").
 const TOOL_TITLES: Record<string, LocaleString> = {
+  run_code: () => msg("agent.code_run.done"),
+  stop_command: () => msg("agent.tool.stop_command.title"),
   list_models_for_agent: () =>
     formatMsg("auto.features.agent.panel.lib.tool.meta.template.28", {
       p1: TERMS.modelPlural,
@@ -564,6 +590,11 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   terminal_stop: () => msg("agent.tool.terminal_stop.title"),
   // A start writes only a draft, so it asks nothing and has no approval card (SKY-1164).
   start_optimization: () => msg("agent.tool.start_optimization.title"),
+  list_schedules: () => msg("chat_schedule.tool.list"),
+  pause_schedule: () => msg("chat_schedule.tool.pause"),
+  resume_schedule: () => msg("chat_schedule.tool.resume"),
+  delete_schedule: () => msg("chat_schedule.tool.delete"),
+  set_next_run: () => msg("chat_schedule.tool.next"),
   remember_for_later: () => msg("agent.note.title"),
   continue_to_next_screen: () => msg("agent.screen_nav.continued"),
   check_setup: () => msg("agent.tool.check_setup.title"),
@@ -637,6 +668,12 @@ const TOOL_TITLES: Record<string, LocaleString> = {
 // Icons for the tools that have only a title above, so every tool row and the
 // "What I can do" list show a fitting glyph in place of the wrench fallback.
 export const TOOL_ICONS: Record<string, Icon> = {
+  share_plan: ListChecks,
+  tool_search: MagnifyingGlass,
+  call_tool: Wrench,
+  write_stdin: TerminalWindow,
+  subagent_tasks: AgentRobot,
+  skynet_subagent: AgentRobot,
   list_models_for_agent: Cpu,
   get_registry_snapshot_registry_get: Package,
   get_optimization_counts_optimizations_counts_get: Hash,
@@ -666,6 +703,11 @@ export const TOOL_ICONS: Record<string, Icon> = {
   list_host_repositories_connectors: GitBranch,
   request_user_dataset_datasets_request_upload_post: UploadSimple,
   list_settings: ListBullets,
+  list_schedules: ListBullets,
+  pause_schedule: Pause,
+  resume_schedule: Play,
+  delete_schedule: Trash,
+  set_next_run: Clock,
   get_setting: GearSix,
   open_page: ArrowSquareOut,
   open_tab: ArrowSquareOut,
@@ -704,6 +746,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   form_input: CursorText,
   computer: Crosshair,
   javascript_tool: BracketsCurly,
+  run_code: FileJs,
   read_console_messages: TerminalWindow,
   read_network_requests: Pulse,
   resize_window: ArrowsOut,
@@ -785,7 +828,7 @@ function artifactToolTitle(tool: string): string | undefined {
 // other ACP agents send. Keys are lower case, as the CLIs differ in
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {
-  verb?: keyof typeof VERB_KEYS;
+  verb?: Exclude<keyof typeof VERB_KEYS, "code">;
   title?: MessageKey;
   icon: Icon;
 }
@@ -811,6 +854,7 @@ const NATIVE_TOOLS: Record<string, NativeTool> = {
   local_shell: run(),
   shell_command: run(),
   exec_command: run(),
+  stop_command: { icon: TerminalWindow },
   run_shell_command: run(),
   execute: run(),
   execute_bash: run(),
@@ -938,6 +982,11 @@ export function nativeToolVerb(tool: string): NativeTool["verb"] {
   return nativeTool(tool)?.verb;
 }
 
+/** The title of a tool's approval card. A script did not run yet, so its row's "Ran code" is wrong here. */
+export function approvalTitle(tool: string): string {
+  return tool === "run_code" ? msg("agent.code_run.title") : getToolMeta(tool).title;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
@@ -976,6 +1025,43 @@ function withoutRepeatedServer(tool: string): string {
   return rest.startsWith(`${tool.slice(0, cut)}_`) ? rest : tool;
 }
 
+// In code marks these name a field, a command or a keyword far more often than a tool.
+const CODE_WORDS = new Set(["create", "delete", "find", "key", "list", "move", "replace", "type", "view"]);
+
+// Their row title says that the step is over ("Updated to-do list"), so text uses the plain name.
+const RECEIPT_TOOLS = new Set(["TodoWrite", "remember_for_later"]);
+
+/**
+ * How a tool shows where the agent's text names it.
+ *
+ * Args:
+ *   name: One word of the text.
+ *   marked: The text has it as inline code.
+ *   known: The tools the agents have: each name the text can use, with the tool's full name.
+ *
+ * Returns:
+ *   The tool's icon and title; null when the word is no exact tool name, or
+ *   an ordinary word ("search") that the text does not mark as code.
+ */
+export function toolInText(
+  name: string,
+  marked: boolean,
+  known: ReadonlyMap<string, string>,
+): { title: string; icon: Icon } | null {
+  const tool = known.get(name)?.replace(/^mcp__skynet__/, "");
+  if (!tool) return null;
+  if (marked ? CODE_WORDS.has(name) : !/[_-]|[a-z][A-Z]/.test(name)) return null;
+  const title =
+    tool === "run_code"
+      ? approvalTitle(tool)
+      : RECEIPT_TOOLS.has(tool)
+        ? prettifyToolName(tool)
+        : (TOOL_META[tool]?.title() ?? getToolTitle(tool));
+  const { icon } = getToolMeta(tool);
+  // The default check mark would read as "done" in a sentence.
+  return { title: title.charAt(0).toUpperCase() + title.slice(1), icon: icon === DEFAULT_META.icon ? Wrench : icon };
+}
+
 // Codex names a known step by what it does, in the running form while the
 // step runs and the done form after ("Reading" / "Read src/app.ts"). A tool
 // with no verb here keeps its own title.
@@ -986,6 +1072,7 @@ const VERB_KEYS = {
   web: ["agent.tool.verb.web.running", "agent.tool.verb.web.done"],
   edit: ["agent_run.transcript.verb.editing", "agent_run.transcript.verb.edited"],
   run: ["agent_run.transcript.verb.running", "agent_run.transcript.verb.ran"],
+  code: ["agent.code_run.running", "agent.code_run.done"],
 } as const;
 
 const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
@@ -1006,6 +1093,7 @@ const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
   edit_workspace_file: "edit",
   write_workspace_file: "edit",
   exec_command: "run",
+  run_code: "code",
 };
 
 /** The step's label: its verb for a known tool, in the running or done form, else its title. */

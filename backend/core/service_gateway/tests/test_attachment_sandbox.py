@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from core.api.tests.turn_ends import quiet_background
 from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
@@ -487,6 +488,38 @@ def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     (folder / "a.txt").write_bytes(b"a")
     _stop_and_wait("chat-1")
     assert not module.local_workspace("chat-1").exists()
+
+
+def test_a_turn_after_a_mac_chat_delete_leaves_no_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Check that a turn that runs on after its chat's delete writes no files and starts no command."""
+    monkeypatch.setattr(module.settings, "local_mode", True)
+    monkeypatch.setattr(module.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    files = [module.ChatFile("m1", "a.txt", b"a")]
+    monkeypatch.setattr(module, "chat_file_loader", lambda *_args: lambda _skip: ({"m1"}, iter(files)))
+    module.write_local_chat_files(None, "alice@example.com", "chat-1")
+    assert (module.local_workspace("chat-1") / "attachments" / "m1" / "a.txt").exists()
+    _stop_and_wait("chat-1")
+    module.write_local_chat_files(None, "alice@example.com", "chat-1")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert "this chat was deleted" in result
+    assert not module.local_workspace("chat-1").exists()
+    assert module._RUNNERS == {}
+
+
+def test_a_turn_after_a_web_chat_delete_opens_no_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a turn that runs on after its chat's delete cannot open a new paid box (BG-j-1)."""
+    monkeypatch.setattr(module.settings, "local_mode", False)
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    boxes: list[FakeBox] = []
+    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args: make_runner([], boxes, Clock()))
+    module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert len(boxes) == 1
+    _stop_and_wait("chat-1")
+    result = module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
+    assert "this chat was deleted" in result
+    assert len(boxes) == 1
+    assert module._RUNNERS == {}
 
 
 def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -998,7 +1031,7 @@ def test_web_command_output_streams_between_tool_start_and_tool_end() -> None:
             The result, each event with its time, and the time the call returned.
         """
         events: list[tuple[float, dict[str, Any]]] = []
-        [tool, _] = [
+        [tool, *_] = [
             _wrap_tool_with_approval(
                 tool,
                 trust_mode="full_access",
@@ -1535,3 +1568,16 @@ def test_an_older_python_checks_each_mac_entry_by_hand(
         module._put_local_repo(workspace, out.getvalue())
     assert (workspace / "repo" / "a" / "b.txt").read_bytes() == b"x"
     assert not [p.name for p in tmp_path.iterdir() if p.name.startswith(".skynet-repo")]
+
+
+async def test_a_box_command_that_fails_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    """The bridge waits for the command's task but does not read its error."""
+
+    async def work() -> None:
+        """Fail outside the command's own error handling."""
+        raise RuntimeError("the sink failed")
+
+    env: Any = None
+    async with quiet_background(caplog) as errors:
+        await module._BoxCall(env, module.CommandSession(1)).run(work)
+        errors.append("A task that nobody waits for any more failed")

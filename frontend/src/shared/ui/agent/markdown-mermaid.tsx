@@ -19,6 +19,7 @@ import {
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { svgDataUrl } from "./markdown-source";
 
 const ZOOM_MIN = 0.5;
@@ -225,7 +226,7 @@ export default function MarkdownMermaid({ code, onError }: { code: string; onErr
       live = false;
     };
   }, [code, dark, onError]);
-  if (svg === null) return <div className="h-24" aria-busy="true" />;
+  if (svg === null) return <LoadingState className="h-24 py-0" />;
   // An <img> never runs the diagram's scripts or loads its links, as with SVG fences.
   return (
     <div className="group/diagram relative w-fit max-w-full">

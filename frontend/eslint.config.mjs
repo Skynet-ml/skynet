@@ -40,6 +40,13 @@ export default defineConfig([
       "no-restricted-imports": [
         "error",
         {
+          paths: [
+            {
+              name: "@lobehub/icons",
+              message:
+                "Import one icon by its path (@lobehub/icons/es/<Name>). The index loads 10,000 files in each render test.",
+            },
+          ],
           patterns: [
             {
               group: [

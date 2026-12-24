@@ -385,10 +385,8 @@ def test_history_is_summary_pair_then_kept_turns() -> None:
 
     history = compaction.history_with_summary("## Goal\nShip it.", kept)
 
-    assert history[0] == {
-        "role": "user",
-        "content": compaction.SUMMARY_PREFIX + "## Goal\nShip it." + compaction.SUMMARY_SUFFIX,
-    }
+    summary = compaction.SUMMARY_PREFIX + "## Goal\nShip it." + compaction.SUMMARY_SUFFIX
+    assert history[0] == {"role": "user", "content": summary, "model_parts": [[0, len(summary)]]}
     assert history[1] == {"role": "assistant", "content": compaction.SUMMARY_ACK}
     assert history[2:] == kept
     assert compaction.history_with_summary(None, kept) == kept

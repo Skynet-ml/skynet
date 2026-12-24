@@ -10,14 +10,18 @@ import type {
   TodoList,
   ToolEndPayload,
   ToolStartPayload,
+  UserInputQuestion,
   UserInputRequestPayload,
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
+import type { ModelTag } from "@/shared/ui/agent/types";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -42,6 +46,8 @@ export interface GeneralistAgentRequest {
   edit_user_text?: string;
   /** How many earlier chat user turns have the same text as the edited one. */
   edit_user_occurrence?: number;
+  /** The newest saved message id that the chat showed at the send; the server refuses a view older than a scheduled run. */
+  seen_message_id?: number;
   locale?: string;
   /** LiteLLM id of the catalog model to run the turn on; absent = default. */
   model?: string;
@@ -49,8 +55,14 @@ export interface GeneralistAgentRequest {
   reasoning_effort?: string;
   /** Fast mode for a local CLI model that takes it; the backend drops it elsewhere. */
   fast_mode?: boolean;
+  /** The viewer's IANA zone, so "every day at 9" means the user's 9. */
+  timezone?: string;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
+  /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
+  code_mode?: boolean;
+  /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
+  cli_account?: string;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;
@@ -64,13 +76,33 @@ export interface GeneralistAgentRequest {
   media_ids?: string[];
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
+  /** The models this message tags; the chat's agent gives each one its part as a subagent. */
+  model_tags?: ModelTag[];
+  /** The places in `user_message` that the user did not write, in code points (`partsToWire`). */
+  model_parts?: ModelParts;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
 }
 
-interface ConversationMetaPayload {
+/** Steered messages that the agent read: their ids and joined text, and the places the user did not write. */
+export interface SteerApplied {
+  ids: string[];
+  text: string;
+  modelParts?: ModelParts;
+  message_id?: number;
+}
+
+/** One write of the chat by this turn, so the tab knows which saved state it shows. */
+export interface SavedTimes {
+  /** The chat's saved time that the write replaced; null for a new chat. */
+  updated_from?: string | null;
+  /** The chat's saved time after the write. */
+  updated_at?: string;
+}
+
+interface ConversationMetaPayload extends SavedTimes {
   conversation_id: string;
   title: string;
   /** The saved row of the turn's user message. */
@@ -85,6 +117,12 @@ export interface BackgroundEndPayload {
   id: string;
   backgroundEnd: string;
   backgroundEndedAt?: number;
+  backgroundReason?: string;
+  backgroundExitCode?: number;
+  /** The command's last output, or the subagent's one-line summary. */
+  backgroundOutput?: string;
+  /** The subagent's final text. */
+  backgroundReport?: string;
 }
 
 export interface GeneralistAgentHandlers {
@@ -102,10 +140,14 @@ export interface GeneralistAgentHandlers {
   onToolArgsPatch?: (ev: { index: number; tool: string; chunk: string }) => void;
   /** A new model step started; pending rows with no `tool_start` yet never run. */
   onToolPendingClear?: () => void;
+  /** The tools that the agent can call this turn. */
+  onToolNames?: (names: string[]) => void;
   onToolStart?: (ev: ToolStartPayload) => void;
   onToolEnd?: (ev: ToolEndPayload) => void;
   /** Work that a call of this or an earlier turn left in the background ended. */
   onBackgroundEnd?: (ev: BackgroundEndPayload) => void;
+  /** A subagent waits for free memory on the server, or its wait ended and it starts. */
+  onSubagentWaiting?: (ev: { id: string; waiting: boolean }) => void;
   /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
@@ -122,12 +164,17 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended. */
-  onUserInputResolved?: (requestId: string) => void;
+  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
+  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /** The user answered these questions, but the CLI could no longer take the answers. */
+  onUserInputUndelivered?: (ev: {
+    questions: UserInputQuestion[];
+    answers: Record<string, string[]>;
+  }) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
-  /** A turn's `context_usage` report: token use, context window and rows. */
-  onContextUsage?: (ev: ContextReport) => void;
+  /** A turn's `context_usage` report: token use, context window and rows. A `live` one comes mid-turn, with no cost or rows. */
+  onContextUsage?: (ev: ContextReport, live?: boolean) => void;
   /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
@@ -142,7 +189,7 @@ export interface GeneralistAgentHandlers {
   /** A model title for a new chat; apply it only while its row still shows `cut_title`. */
   onConversationTitle?: (ev: ConversationMetaPayload & { cut_title: string }) => void;
   /** The agent read these steered messages at a step boundary; `text` joins them. */
-  onSteerApplied?: (ev: { ids: string[]; text: string; message_id?: number }) => void;
+  onSteerApplied?: (ev: SteerApplied) => void;
   /** The model cannot view these attached files, so they go to it only as references. */
   onMediaNotice?: (referenceIds: string[]) => void;
   onDone: (result: {
@@ -151,7 +198,7 @@ export interface GeneralistAgentHandlers {
     served_model: string | null;
     /** Raw `stats` block; read it with `parseTurnStats`. */
     stats: unknown;
-  }) => void;
+  } & SavedTimes) => void;
   /** The backend started to condense older turns before the reply. */
   onCompactionStart?: (ev: { reason: string; summarizedTurns: number | null }) => void;
   /** The compaction entry: read it with `parseCompaction`. */
@@ -196,14 +243,22 @@ interface ErrorBody {
   code?: string;
 }
 
-/** Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither. */
+/**
+ * Read the `detail` and `code` of a Skynet JSON error body; an edge page gives neither.
+ * A `detail` that is not text (a validation error) is no message for the user.
+ */
 async function readErrorBody(res: Response): Promise<ErrorBody> {
   const text = await res.text().catch(() => "");
   try {
     const body = JSON.parse(text);
     const raw = body?.detail;
     return {
-      detail: typeof raw === "string" ? raw : raw != null ? JSON.stringify(raw) : undefined,
+      detail:
+        typeof raw === "string"
+          ? raw
+          : raw != null
+            ? formatMsg("auto.features.agent.panel.lib.stream.template.1", { p1: res.status })
+            : undefined,
       code: typeof body?.code === "string" ? body.code : undefined,
     };
   } catch {
@@ -253,6 +308,12 @@ export function streamGeneralistAgent(
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
+  // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
+  // which the user did not choose, so the turn stops here and Retry works after a pick.
+  if (req.cli_account === "") {
+    handlers.onError?.(msg("cli_accounts.unknown"));
+    return Promise.resolve();
+  }
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
 
@@ -320,7 +381,13 @@ async function streamAgentRoute(
     );
     return;
   }
+  // `done` or `error` ends the turn once. Whatever ends the stream after that changes nothing.
+  let finished = false;
   const processEvent = ({ event, data }: { event: string; data: Record<string, unknown> }) => {
+    if (event === "done" || event === "error") {
+      if (finished) return;
+      finished = true;
+    }
     dispatchGeneralistEvent(handlers, event, data, () =>
       msg("auto.features.agent.panel.lib.stream.literal.2"),
     );
@@ -330,10 +397,15 @@ async function streamAgentRoute(
   };
   try {
     await readServerSentEvents(res.body, processEvent);
+    // A clean close without either event says nothing about the turn, so its end is unknown.
+    if (!finished && !handlers.signal?.aborted) {
+      handlers.onError(msg("auto.features.agent.panel.lib.stream.literal.3"), CONNECTION_LOST);
+    }
   } catch (err) {
-    if ((err as Error)?.name !== "AbortError") {
+    if (!finished && (err as Error)?.name !== "AbortError") {
       handlers.onError(
         err instanceof Error ? err.message : msg("auto.features.agent.panel.lib.stream.literal.3"),
+        CONNECTION_LOST,
       );
     }
   } finally {
@@ -371,23 +443,25 @@ export async function confirmGeneralistApproval(
 
 /**
  * Stop one subagent of a chat turn, as T3's `stopSubagent`. `cancelled` is a confirmed stop;
- * `ended` means the subagent ended before the stop reached it; `failed` means the stop did not happen.
+ * `ended` means the subagent ended before the stop reached it; `unknown` means nothing runs under
+ * the id; `failed` means the stop did not happen. With the chat's own id (not its key) it also
+ * stops work that a call left running.
  */
 export async function stopCliSubagent(
   callId: string,
   source: ApiSource = "local",
-): Promise<"cancelled" | "ended" | "failed"> {
+  conversationId?: string,
+): Promise<"cancelled" | "ended" | "unknown" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: callId }),
+        body: JSON.stringify({ call_id: callId, ...(conversationId ? { conversation_id: conversationId } : {}) }),
       },
     );
-    // A 404, or a completed or failed outcome: the subagent ended before the stop reached it.
-    if (res.status === 404) return "ended";
+    if (res.status === 404) return "unknown";
     if (!res.ok) return "failed";
     const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
     return body?.outcome === "cancelled" ? "cancelled" : "ended";
@@ -396,10 +470,26 @@ export async function stopCliSubagent(
   }
 }
 
+/**
+ * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
+ * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ */
+export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
+  try {
+    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steer_key: steerKey }),
+    });
+  } catch {
+    // The caller closes the stream next, which ends the turn too.
+  }
+}
+
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode"
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode" | "cli_account"
 > & { model: string };
 
 /**
@@ -407,6 +497,7 @@ export type CliPrewarmRequest = Pick<
  * Desktop does for a draft. A failure only means the first turn starts cold.
  */
 export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
+  if (body.cli_account === "") return;
   try {
     await fetchWithAuthRetry(`${apiBase()}/local/cli-usage/prewarm`, {
       method: "POST",
@@ -418,24 +509,35 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
   }
 }
 
-/** Send the user's answers to a local CLI's questions; false only when the answer may not have arrived. */
+/**
+ * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
+ * waits for them. `failed`: the answers may not have arrived. A lost response asks
+ * once more: the server takes the same answers for one request id only once.
+ */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<boolean> {
-  try {
-    const res = await fetchWithAuthRetry(
-      agentUrl("/optimizations/generalist-agent/input", source),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: requestId, answers }),
-      },
-    );
-    // 404: the CLI no longer waits for the answer, so the card must not come back.
-    return res.ok || res.status === 404;
-  } catch {
-    return false;
+): Promise<"sent" | "gone" | "failed"> {
+  const body = JSON.stringify({ call_id: requestId, answers });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithAuthRetry(
+        agentUrl("/optimizations/generalist-agent/input", source),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          // Outlives a closed tab. A browser refuses it for a body over 64 KB.
+          keepalive: body.length < 16_000,
+        },
+      );
+      if (res.ok) return "sent";
+      if (res.status === 404) return "gone";
+      if (res.status < 500) return "failed";
+    } catch {
+      // The answers may have arrived all the same.
+    }
   }
+  return "failed";
 }

@@ -9,6 +9,9 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import type { StorageUsageResponse } from "@/shared/lib/api";
 import { cn } from "@/shared/lib/utils";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { categoryLabel, categoryMeta } from "../lib/categories";
 import { StackedUsageBar } from "./StackedUsageBar";
@@ -38,6 +41,8 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
       .map(([key, bytes]) => ({ key, bytes }))
       .sort((a, b) => b.bytes - a.bytes);
   }, [usage]);
+  const boneRows = useSkeletonRows("storage-breakdown", 28, 4);
+  useRememberedCount("storage-breakdown", rows.length > 0 ? rows.length : null);
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -50,10 +55,14 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
         <div>
           <StackedUsageBar rows={rows} quota={quotaBytes} />
           <p className="mt-1.5 text-end text-xs text-muted-foreground tabular-nums">
-            {formatMsg("storage.quota.usage", {
-              used: formatStorageSize(usedBytes),
-              total: formatStorageSize(quotaBytes),
-            })}
+            {usage ? (
+              formatMsg("storage.quota.usage", {
+                used: formatStorageSize(usedBytes),
+                total: formatStorageSize(quotaBytes),
+              })
+            ) : (
+              <Skeleton width={96} />
+            )}
           </p>
         </div>
 
@@ -63,7 +72,17 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
               {msg("storage.quota.breakdown_title")}
             </h3>
             {loading ? (
-              <p className="text-sm text-muted-foreground">{msg("storage.quota.loading")}</p>
+              <SkeletonStatus label={msg("storage.quota.loading")}>
+                <div className="flex flex-col gap-2">
+                  {Array.from({ length: boneRows }, (_, row) => (
+                    <div key={row} className="flex items-center gap-2 text-sm">
+                      <span className="size-2 shrink-0 rounded-full bg-border" />
+                      <Skeleton width="45%" containerClassName="min-w-0 flex-1" />
+                      <Skeleton width={48} containerClassName="shrink-0" />
+                    </div>
+                  ))}
+                </div>
+              </SkeletonStatus>
             ) : (
               <ul className="flex flex-col gap-2">
                 {rows.map(({ key, bytes }) => (

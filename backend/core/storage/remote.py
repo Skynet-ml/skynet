@@ -53,6 +53,7 @@ from .log_quota import LogQuotaGate
 from .migrate import stamp_if_unadopted, upgrade_if_adopted
 from .models import (
     EMBEDDING_DIM,
+    ENDED_WHILE_INTERRUPTED,
     PROGRESS_EVENT_KEY_SQL,
     AgentStagedDatasetModel,
     AgentStepModel,
@@ -94,6 +95,10 @@ from .usage import (
 def _mark_resume_budget_stop(job: JobModel) -> None:
     """Stop a resume that the remaining authorized budget cannot fund.
 
+    The run's work ended when it lost its worker, not at this ``completed_at``.
+    ``ENDED_WHILE_INTERRUPTED`` keeps that apart from a live run that used its
+    whole budget, which has the same stop reason.
+
     Args:
         job: Locked run row to terminate.
     """
@@ -105,6 +110,7 @@ def _mark_resume_budget_stop(job: JobModel) -> None:
         "candidate_origin": None,
         "final_evaluation_completed": False,
         "final_evaluation_reason": "budget_reached",
+        ENDED_WHILE_INTERRUPTED: True,
     }
     job.completed_at = datetime.now(UTC)
     job.message = "The remaining authorized budget cannot cover resuming this run."

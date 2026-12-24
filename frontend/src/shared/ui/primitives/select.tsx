@@ -5,6 +5,7 @@ import { CaretDown, CaretUp, Check } from "@/shared/ui/icons";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
+import { menuSurfaceClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -69,7 +70,8 @@ function SelectContent({
           // A long list scrolls inside about seven rows instead of filling the
           // screen. The menu unrolls from its trigger (`.bui-menu`). Radix
           // unmounts the menu at once on close, so it has no exit.
-          "bui-menu scrollbar-subtle relative z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto border border-border bg-card text-foreground shadow-[var(--shadow-float)]",
+          menuSurfaceClass,
+          "scrollbar-subtle z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto text-foreground",
           position === "popper" &&
             "max-w-(--radix-select-content-available-width) data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className,

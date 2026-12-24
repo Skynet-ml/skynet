@@ -9,6 +9,7 @@ import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { MenuSide } from "@/features/local-runtime";
 import type { CatalogModel } from "@/shared/types/api";
+import type { ModelMenuAccounts, ModelMenuCliModels } from "./composer-model-menu";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -136,13 +137,16 @@ async function mount(
   allModels?: CatalogModel[],
   onAddProvider?: () => void,
   side?: MenuSide,
+  accounts?: ModelMenuAccounts,
+  cliModels?: ModelMenuCliModels,
+  start: string | null = (models ?? WEB)[0]!.value,
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   function ControlledMenu() {
-    const [value, setValue] = React.useState<string | null>((models ?? WEB)[0]!.value);
+    const [value, setValue] = React.useState<string | null>(start);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
     const [ultrafast, setUltrafast] = React.useState(false);
@@ -173,6 +177,8 @@ async function mount(
           allModels={allModels}
           onAddProvider={onAddProvider}
           side={side}
+          accounts={accounts}
+          cliModels={cliModels}
         />
       </TooltipProvider>
     );
@@ -916,3 +922,164 @@ void test("the fast-mode check carries each tier's live price range and drops a 
     ultrafastPrice: null,
   });
 });
+
+void test("the menu shows CLI accounts only when there is a choice", async () => {
+  const plain = await mount();
+  assert.equal(document.querySelector('[role="group"][aria-label="Account"]'), null);
+  await plain.unmount();
+
+  const picks: string[] = [];
+  let managed = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [
+      { id: "first", name: "This Mac", paused: false, disabled: false },
+      { id: "work", name: "Work", paused: false, disabled: false },
+      { id: "old", name: "Old", paused: true, disabled: true },
+    ],
+    current: "first",
+    note: "A new session starts.",
+    onPick: (id) => picks.push(id),
+    onManage: () => managed++,
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    const item = (name: RegExp) =>
+      [...group.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""))!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "A new session starts.");
+    assert.match(item(/Old/).textContent ?? "", /Old · Paused/);
+    await click(item(/Old/));
+    assert.deepEqual(picks, []);
+    await click(item(/Work/));
+    assert.deepEqual(picks, ["work"]);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the note");
+    await click(item(/Manage accounts/));
+    assert.equal(managed, 1);
+    assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a list of CLI accounts that did not load says so and can load again", async () => {
+  let retries = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [],
+    current: null,
+    note: "Accounts did not load.",
+    onRetry: () => retries++,
+    onPick: () => {},
+    onManage: () => {},
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "Accounts did not load.");
+    await click([...group.querySelectorAll('[role="menuitem"]')].find((el) => /again/i.test(el.textContent ?? ""))!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the accounts");
+  } finally {
+    await m.unmount();
+  }
+});
+
+/** The menu's status texts; its search status is empty without a search. */
+const notice = () =>
+  [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).join("") || undefined;
+
+void test("the menu says that the CLI models load or did not load, and names no default meanwhile", async () => {
+  let retries = 0;
+  const open = (cliModels: ModelMenuCliModels, start: string | null) =>
+    mount(null, LISTED, undefined, undefined, "local", undefined, cliModels, start);
+  const item = (name: RegExp) =>
+    [...document.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""));
+
+  const ready = await open({ state: "ready", onRetry: () => {} }, null);
+  const first = ready.trigger.textContent;
+  assert.equal(notice(), undefined);
+  await ready.unmount();
+
+  const loading = await open({ state: "loading", onRetry: () => {} }, null);
+  assert.equal(notice(), "Loading the CLI models…");
+  assert.notEqual(loading.trigger.textContent, first);
+  assert.equal(item(/Try again|Retry/i), undefined);
+  await loading.unmount();
+
+  const failed = await open({ state: "failed", onRetry: () => retries++, pickName: "Own Codex" }, "codex-cli/own");
+  try {
+    assert.equal(notice(), "Could not load the CLI models.");
+    // The chip keeps the user's pick, by the name it had.
+    assert.match(failed.trigger.textContent ?? "", /Own Codex/);
+    await click(item(/again|retry/i)!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the models");
+    assert.deepEqual(failed.calls.model, []);
+  } finally {
+    await failed.unmount();
+  }
+});
+
+void test("the user can cancel the Antigravity sign-in that a pick started", async () => {
+  let cancels = 0;
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, {
+    state: "ready",
+    onRetry: () => {},
+    onCancelAntigravity: () => cancels++,
+  });
+  try {
+    assert.match(notice() ?? "", /Antigravity/);
+    await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
+    assert.equal(cancels, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+const LOADS_CLIS = "Loading the CLI models…";
+const NO_CLIS = "Could not load the CLI models.";
+const NO_ROWS = "No matching modelsTry another name or provider.";
+/** Each state of the lists: its texts, its actions, and whether the button works with no "Add provider". */
+const MENU_STATES: Array<
+  [state: string, models: CatalogModel[], cli: "retry" | "loading" | "cancel" | "retryAntigravity" | null, says: string[], action: string | null, opens: boolean]
+> = [
+  ["models", LISTED, null, [], null, true],
+  ["no models", [], null, [NO_ROWS], null, false],
+  ["models, loading", LISTED, "loading", [LOADS_CLIS], null, true],
+  ["no models, loading", [], "loading", [LOADS_CLIS], null, false],
+  ["models, sign-in runs", LISTED, "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there."], "Cancel", true],
+  ["no models, sign-in runs", [], "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there.", NO_ROWS], "Cancel", true],
+  ["models, error", LISTED, "retry", [NO_CLIS], "Try again", true],
+  ["no models, error", [], "retry", [NO_CLIS], "Try again", true],
+  ["models, Antigravity error", LISTED, "retryAntigravity", ["Could not load the Antigravity models."], "Try again", true],
+  ["no models, Antigravity error", [], "retryAntigravity", ["Could not load the Antigravity models.", NO_ROWS], "Try again", true],
+];
+for (const side of ["local", "web"] as const)
+  for (const add of [true, false])
+    for (const [state, models, cli, says, action, opens] of MENU_STATES) {
+      void test(`the ${side} menu ${add ? "with" : "without"} Add provider: ${state}`, async () => {
+        const used: string[] = [];
+        const use = (name: string) => () => void used.push(name);
+        const cliModels: ModelMenuCliModels = {
+          state: cli === "loading" ? "loading" : cli === "retry" ? "failed" : "ready",
+          onRetry: use("retry"),
+          onCancelAntigravity: cli === "cancel" ? use("cancel") : undefined,
+          onRetryAntigravity: cli === "retryAntigravity" ? use("retryAntigravity") : undefined,
+        };
+        const m = await mount(null, models, undefined, add ? use("add") : undefined, side, undefined, cliModels, models[0]?.value ?? null);
+        try {
+          assert.equal(m.trigger.disabled, !(opens || add));
+          if (m.trigger.disabled) return assert.equal(document.querySelector('[role="menu"]'), null);
+          const texts = () =>
+            [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).filter(Boolean);
+          assert.deepEqual(texts(), says);
+          // With nothing to say the menu opens at the effort slider.
+          if (!says.length) await click(byLabel("Choose a model: GPT-5.5")!);
+          const item = (name: string) => [...document.querySelectorAll('[role="menuitem"]')].filter((el) => el.textContent === name);
+          for (const name of ["Cancel", "Try again"]) assert.equal(item(name).length, name === action ? 1 : 0, name);
+          assert.equal(item("Add provider").length, add ? 1 : 0);
+          if (action) await click(item(action)[0]!);
+          if (add) await click(item("Add provider")[0]!);
+          assert.deepEqual(used, [...(action ? [cli] : []), ...(add ? ["add"] : [])]);
+        } finally {
+          await m.unmount();
+        }
+      });
+    }

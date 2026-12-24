@@ -9,6 +9,7 @@ prove deletion never reaches another user's rows.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -17,7 +18,8 @@ import runpy
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,10 +47,13 @@ from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, loca
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
+from ...service_gateway.agents import chat_stop
 from ...storage import tree_purge
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
+    AgentMessageModel,
     AgentStepModel,
     ApiTokenModel,
     AppThemePreferenceModel,
@@ -56,6 +61,9 @@ from ...storage.models import (
     BillingCustomerModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatScheduleModel,
+    ContinuousCycleModel,
+    ContinuousPlanModel,
     DatasetModel,
     EmailVerificationAttemptModel,
     ExecutionBudgetModel,
@@ -71,6 +79,7 @@ from ...storage.models import (
     PushSubscriptionModel,
     RunCallModel,
     RunCandidateModel,
+    ScheduleRunModel,
     SetupDraftModel,
     SlackConnectionModel,
     StoragePackModel,
@@ -86,6 +95,8 @@ from ...storage.remote import RemoteDBJobStore
 from ...storage.run_call_store import PostgresRunCallStore
 from ...storage.shard_map import ShardMap
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs, mark_run_packs
+from ...worker.chat_schedule_runner import ChatScheduleRunner
+from ...worker.continuous import CYCLE_OPTIMIZING, ContinuousSweeper, _claim_due
 from .. import account_data_service
 from ..account_data_service import _anonymized_username, delete_account
 from ..account_export_formats import EXPORT_FORMATS
@@ -402,6 +413,154 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
         assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
 
 
+def test_delete_removes_the_script_state_of_the_account(harness: SimpleNamespace) -> None:
+    """Deletion removes what the scripts of the account's chats left, and keeps another account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for username, chat in ((_EMAIL, "chat-1"), (_OTHER, "chat-other")):
+            session.add(AgentConversationModel(id=chat, username=username, title="t"))
+            session.add(AgentCodeStateModel(conversation_id=chat, name="", key="k", data=b"x"))
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == ["chat-other"]
+
+
+def _plan(username: str, now: datetime) -> ContinuousPlanModel:
+    """Return a scheduled optimization that is due.
+
+    Args:
+        username: Its owner.
+        now: The current time.
+
+    Returns:
+        The plan, with an id made from the owner's name.
+    """
+    return ContinuousPlanModel(
+        id=f"plan-{username}",
+        username=username,
+        source_optimization_id=f"job-{username}",
+        incumbent_optimization_id=f"job-{username}",
+        status="active",
+        schedule="daily",
+        cycle_budget_cents=100,
+        next_check_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_delete_removes_only_the_account_scheduled_optimizations(harness: SimpleNamespace) -> None:
+    """Without it, the worker checks the plan forever, and a new account with the same email could use it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        for username in (_EMAIL, _OTHER):
+            session.add(_plan(username, now))
+            session.flush()
+            session.add(
+                ContinuousCycleModel(
+                    plan_id=f"plan-{username}", slot=now.isoformat(), month=now.strftime("%Y-%m"), status="checking"
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ContinuousPlanModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ContinuousCycleModel.plan_id)).all() == [f"plan-{_OTHER}"]
+
+
+def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: SimpleNamespace) -> None:
+    """A schedule keeps its owner when its chat changes hands; only the schedule goes, not the new owner's chat.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        session.add(AgentConversationModel(id="chat-given", username=_OTHER, title="Chat"))
+        session.flush()
+        session.add(AgentMessageModel(conversation_id="chat-given", role="user", content="The new owner's words."))
+        for username in (_EMAIL, _OTHER):
+            session.add(
+                ChatScheduleModel(
+                    id=f"schedule-{username}",
+                    username=username,
+                    conversation_id="chat-given",
+                    title="Build",
+                    prompt="Check.",
+                    kind="self_paced",
+                    target="chat",
+                    timezone="UTC",
+                    trust_mode="auto",
+                    status="paused",
+                    anchor_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.add(
+                ScheduleRunModel(
+                    username=username, schedule_id=f"schedule-{username}", trigger="schedule", created_at=now
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatScheduleModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ScheduleRunModel.username)).all() == [_OTHER]
+        assert session.scalars(select(AgentMessageModel.content)).all() == ["The new owner's words."]
+
+
+def test_delete_stops_only_the_chats_that_it_deleted(harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat that changes hands while the deletion begins keeps its new owner's turn.
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Moves the chat and records the stops.
+    """
+    with Session(harness.engine) as session:
+        session.add_all(
+            [AgentConversationModel(id=name, username=_EMAIL, title="Chat") for name in ("chat-given", "chat-kept")]
+        )
+        session.commit()
+
+    def give_then_delete(session: Session, username: str) -> account_data_service.AccountDeletionSummary:
+        """Give one chat away, then delete the account.
+
+        Args:
+            session: The route's session.
+            username: The account.
+
+        Returns:
+            The real result.
+        """
+        session.execute(
+            update(AgentConversationModel).where(AgentConversationModel.id == "chat-given").values(username=_OTHER)
+        )
+        return delete_account(session, username)
+
+    stopped: list[str] = []
+    monkeypatch.setattr(account_data_mod, "delete_account", give_then_delete)
+    monkeypatch.setattr(account_data_mod, "stop_deleted_chat", stopped.append)
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert stopped == ["chat-kept"]
+
+
 def _seed_feedback_report(engine: Engine, username: str) -> None:
     """Store one chat with one agent feedback report for ``username`` (SKY-580).
 
@@ -518,12 +677,12 @@ def test_delete_stops_only_the_account_chat_sandboxes(
         monkeypatch: Pytest's monkeypatch fixture.
     """
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
     ended: list[tuple[str, bool]] = []
     # The stop deletes the session file that names the CLI, so the CLI must end first.
-    monkeypatch.setattr(account_data_mod, "end_chat_cli", lambda chat: ended.append((chat, chat in stopped)))
+    monkeypatch.setattr(chat_stop, "end_chat_cli", lambda chat: ended.append((chat, chat in stopped)))
     closed: list[str] = []
-    monkeypatch.setattr(account_data_mod.app_terminal, "close", closed.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     drafts_of: list[str] = []
     monkeypatch.setattr(account_data_mod.app_terminal, "close_drafts", drafts_of.append)
     with Session(harness.engine) as session:
@@ -2217,7 +2376,7 @@ def test_delete_answers_200_and_stops_the_chats_when_the_pack_rows_fail_after_th
     """
     conversation_id = _seed_chat_and_pack(harness.engine)
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
     deleted: list[str] = []
 
     with (
@@ -2246,7 +2405,7 @@ def test_delete_stops_the_chats_before_the_pack_delete(
     """
     conversation_id = _seed_chat_and_pack(harness.engine)
     stopped: list[str] = []
-    monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
 
     with (
         patch("core.storage.tree_purge.bucket_deleter", return_value=_fail),
@@ -2663,3 +2822,263 @@ def test_a_progress_publish_locks_its_two_jobs_in_key_order(full_schema_engine: 
     assert published == [True]
     with Session(full_schema_engine) as session:
         assert session.get(JobModel, target_id).latest_metrics == {"score": 1}
+
+
+@pytest.mark.parametrize("table", ["continuous_cycles", "schedule_runs"])
+def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: Engine, table: str) -> None:
+    """A worker claims the plan right after the delete emptied a table; nothing of the account stays.
+
+    Args:
+        full_schema_engine: Engine holding the full schema.
+        table: The table whose rows the delete just removed.
+    """
+    if full_schema_engine.dialect.name != "postgresql":
+        pytest.skip("Row locks need PostgreSQL.")
+    now = datetime.now(UTC)
+    with Session(full_schema_engine) as session:
+        session.add(UserModel(email=_EMAIL, name="Owner", password_hash="x"))
+        session.add(_plan(_EMAIL, now))
+        session.commit()
+    claims: list[threading.Thread] = []
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the worker after the delete of the table, and give it time to end if nothing holds it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if claims or f"DELETE FROM {table}" not in statement:
+            return
+        claims.append(threading.Thread(target=_claim_due, args=(full_schema_engine, now + timedelta(seconds=1))))
+        claims[0].start()
+        claims[0].join(1)
+
+    event.listen(full_schema_engine, "after_cursor_execute", after)
+    try:
+        _delete(full_schema_engine)
+    finally:
+        event.remove(full_schema_engine, "after_cursor_execute", after)
+    claims[0].join(30)
+    with Session(full_schema_engine) as session:
+        for model in (ScheduleRunModel, ContinuousPlanModel, ContinuousCycleModel):
+            assert session.scalars(select(model)).all() == []
+
+
+def _seed_due_work(session: Session, work: str, now: datetime) -> None:
+    """Add an account with a wallet and one thing that a sweep does now.
+
+    Args:
+        session: Open session; the caller commits.
+        work: ``review`` for a finished run of a check, ``check`` for a due check, ``chat`` for a due chat run.
+        now: The current time.
+    """
+    # A check writes a wallet with no first grant, so only then it waits for the wallet's lock.
+    grant = None if work == "check" else 0
+    session.add_all(
+        [
+            UserModel(email=_EMAIL, name="Owner", password_hash="x"),
+            BillingCustomerModel(
+                username=_EMAIL, stripe_customer_id="cus-race", balance_cents=500, grant_remaining=grant
+            ),
+            JobModel(optimization_id=f"job-{_EMAIL}", username=_EMAIL, status="success", payload={}),
+        ]
+    )
+    session.flush()
+    # The delete locks the wallet early only for a run with a budget.
+    session.add(
+        ExecutionBudgetModel(
+            id="budget-race",
+            username=_EMAIL,
+            job_id=f"job-{_EMAIL}",
+            creation_key="budget-race",
+            creation_fingerprint="f",
+            total_cents=100,
+            state="attached",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    if work == "chat":
+        session.add(AgentConversationModel(id="chat-race", username=_EMAIL, title="Chat"))
+        session.flush()
+        session.add(
+            ChatScheduleModel(
+                id="schedule-race",
+                username=_EMAIL,
+                conversation_id="chat-race",
+                title="Build",
+                prompt="Check.",
+                kind="interval",
+                interval_seconds=3600,
+                target="chat",
+                timezone="UTC",
+                trust_mode="auto",
+                status="active",
+                anchor_at=now,
+                next_at=now - timedelta(seconds=1),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return
+    plan = _plan(_EMAIL, now - timedelta(seconds=1))
+    session.add(plan)
+    if work == "review":
+        plan.next_check_at = now + timedelta(days=1)
+        session.add(
+            ContinuousCycleModel(
+                id="cycle-race",
+                plan_id=plan.id,
+                slot="slot",
+                month="2026-12",
+                status=CYCLE_OPTIMIZING,
+                optimization_id=f"job-{_EMAIL}",
+                execution_budget_id="budget-race",
+            )
+        )
+
+
+@pytest.mark.parametrize("work", ["review", "check", "chat"])
+def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
+    full_schema_engine: Engine, monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """A sweep that works on an account while the delete holds its wallet ends, and so does the delete.
+
+    The chat's turn goes on until the delete is over, so its result comes after its schedule is gone.
+
+    PostgreSQL does not see a wait that goes through two connections of one thread. Without
+    a time limit such a wait never ends, and it stops the checks of all accounts.
+
+    Args:
+        full_schema_engine: Engine holding the full schema.
+        monkeypatch: Pytest fixture that keeps the delete away from an image registry.
+        work: What the sweep finds.
+    """
+    if full_schema_engine.dialect.name != "postgresql":
+        pytest.skip("Row locks need PostgreSQL.")
+    monkeypatch.setattr(account_data_service, "image_registry", lambda pull: None)
+    with Session(full_schema_engine) as session:
+        _seed_due_work(session, work, datetime.now(UTC))
+        session.commit()
+    store = object.__new__(RemoteDBJobStore)
+    store._engine = full_schema_engine
+    store._session_factory = sessionmaker(bind=full_schema_engine)
+    app = FastAPI()
+    app.include_router(create_account_data_router(job_store=store))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_EMAIL, role="user", groups=()
+    )
+
+    def sweep() -> None:
+        """Do one pass of the real sweep of this kind, with a turn that calls no model."""
+        in_sweep.set(True)
+        if work == "chat":
+            asyncio.run(sweep_chats())
+        else:
+            ContinuousSweeper(store).sweep_once()
+
+    async def sweep_chats() -> None:
+        """Start the due chat runs and wait for their end."""
+        runner = ChatScheduleRunner(store)
+        runner.start_turn = start_turn
+        await asyncio.gather(*await runner.sweep())
+
+    async def start_turn(_run: Any, _on_event: Any) -> Any:
+        """Answer with a turn that goes on until the delete is over.
+
+        Args:
+            _run: Not used.
+            _on_event: Not used.
+
+        Returns:
+            The response of the turn.
+        """
+
+        async def body() -> AsyncIterator[str]:
+            """Give nothing until the delete is over.
+
+            Yields:
+                One last event.
+            """
+            turns.append("begins")
+            await asyncio.to_thread(deleted.wait, 30)
+            turns.append("ends")
+            yield ""
+
+        async def close() -> None:
+            """Free nothing."""
+
+        return SimpleNamespace(body_iterator=body(), conversation_id=None, turn_end=chat_stop.TurnEnd(), close=close)
+
+    # The threads that the sweep's own loop uses get a copy of it.
+    in_sweep: ContextVar[bool] = ContextVar("in_sweep", default=False)
+    deleted = threading.Event()
+    turns: list[str] = []
+    sweeps: list[threading.Thread] = []
+    errors: list[BaseException] = []
+    touched: list[str] = []
+
+    def limit(connection: Any) -> None:
+        """End a wait for a lock after some seconds, so a deadlock fails the test.
+
+        Args:
+            connection: The connection that begins a transaction.
+        """
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '4s'")
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the sweep once the delete holds the wallet, and wait until it waits for a lock or runs its turn.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if in_sweep.get():
+            touched.append(statement)
+        if sweeps or "FROM billing_customers" not in statement or "FOR UPDATE" not in statement:
+            return
+        sweeps.append(threading.Thread(target=sweep))
+        sweeps[0].start()
+        deadline = time.monotonic() + 3
+        while (
+            sweeps[0].is_alive()
+            and not turns
+            and not _waits_for_a_lock(full_schema_engine)
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+
+    def failed(context: Any) -> None:
+        """Keep a database error, also one that the sweep only logs.
+
+        Args:
+            context: SQLAlchemy's description of the error.
+        """
+        errors.append(context.original_exception)
+
+    listeners = (("begin", limit), ("after_cursor_execute", after), ("handle_error", failed))
+    for name, listener in listeners:
+        event.listen(full_schema_engine, name, listener)
+    try:
+        response = TestClient(app).post("/account/delete")
+        deleted.set()
+        sweeps[0].join(30)
+    finally:
+        deleted.set()
+        for name, listener in listeners:
+            event.remove(full_schema_engine, name, listener)
+
+    assert not sweeps[0].is_alive()
+    assert turns == (["begins", "ends"] if work == "chat" else [])
+    assert errors == []
+    assert response.status_code == 200
+    table = "chat_schedules" if work == "chat" else "continuous_cycles"
+    assert any(table in statement for statement in touched)
+    with Session(full_schema_engine) as session:
+        for model in (ScheduleRunModel, ChatScheduleModel, ContinuousPlanModel, ContinuousCycleModel):
+            assert session.scalars(select(model)).all() == []

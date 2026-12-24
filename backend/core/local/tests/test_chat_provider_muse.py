@@ -181,8 +181,9 @@ _FAKE = textwrap.dedent(
             item("item/completed", "h1", "toolCall", "completed", tool="write_todos")
             item("item/completed", "u1", "userMessage", "completed", text="hi")
             done()
-        elif scenario == "open":
-            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}')
+        elif scenario in ("open", "open-code"):
+            code = {"exitCode": 3} if scenario == "open-code" else {}
+            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}', **code)
             note("item/delta", itemId="t1", field="output", delta="partial")
             item("item/started", "s1", "subagent", objective="Look around")
             item("item/started", "s2", "subagent", objective="Other")
@@ -643,8 +644,8 @@ async def test_question_round_trip(
         async for event in session.run_turn(_config(tmp_path, "question"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, answers)
+                assert not await session.respond_input("unknown", {})
+                assert await session.respond_input(event.request_id, answers) == (sent is not None)
     finally:
         await session.close()
     assert events[0] == UserInputRequested(
@@ -997,26 +998,32 @@ async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(muse, "_env", lambda: {"FAKE_MUSE_LOG": str(tmp_path / "log.jsonl")})
     models = await muse.MuseChatSession(str(fake_muse)).list_models()
     assert [(model.id, model.label) for model in models] == [("muse-spark-1", "Muse Spark 1"), ("big", "Big Model")]
+    assert {model.modes for model in models} == {(ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)}
     assert _log(tmp_path)[0]["argv"] == ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
     assert _calls(tmp_path, "initialize")[0]["capabilities"] == {"requestedCapabilities": []}
     assert muse.PROVIDER.provider_id == "muse"
 
 
-async def test_turn_end_closes_open_tools(tmp_path: Path, fake_muse: Path) -> None:
-    """T3 ``finish``: a tool still open at the turn's end ends with the turn; a subagent outlives it.
+@pytest.mark.parametrize(
+    ("scenario", "closed"), [("open", []), ("open-code", [ToolFinished("t1", "partial", False, (), 3)])]
+)
+async def test_turn_end_closes_only_commands_that_ended(
+    tmp_path: Path, fake_muse: Path, scenario: str, closed: list[ToolFinished]
+) -> None:
+    """A normal turn end proves no command's end, but an exit code does; a subagent outlives the turn.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_muse: The fake ``muse`` executable.
+        scenario: The fake Muse scenario.
+        closed: The expected ends of the open command.
     """
     session = muse.MuseChatSession(str(fake_muse))
     try:
-        events = await _run(session, _config(tmp_path, "open"))
+        events = await _run(session, _config(tmp_path, scenario))
     finally:
         await session.close()
-    finished = [event for event in events if isinstance(event, ToolFinished)]
-    assert finished == [ToolFinished("t1", "partial", False, (), None)]
-    assert events.index(finished[0]) == len(events) - 2
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].stop_reason == "end_turn"
 

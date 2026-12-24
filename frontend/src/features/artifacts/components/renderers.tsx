@@ -32,7 +32,8 @@ function useTokens(language: string, code: string): CodeToken[] | null {
     void import("@/shared/ui/agent/markdown-highlight")
       .then((m) => m.highlightTokens(language, code))
       .then((tokens) => {
-        if (live && tokens) setResult({ language, code, tokens });
+        // The plain text is on screen by now, so the colours may wait for a click.
+        if (live && tokens) React.startTransition(() => setResult({ language, code, tokens }));
       })
       .catch(() => {});
     return () => {
@@ -42,8 +43,11 @@ function useTokens(language: string, code: string): CodeToken[] | null {
   return result?.language === language && result.code === code ? result.tokens : null;
 }
 
-/** The artifact's text as code: highlighted, left to right in every locale. */
-export function ArtifactCode({
+/**
+ * The artifact's text as code: highlighted, left to right in every locale. A
+ * long file is thousands of nodes, so it draws again only for new text.
+ */
+export const ArtifactCode = React.memo(function ArtifactCode({
   content,
   kind,
   title,
@@ -58,7 +62,9 @@ export function ArtifactCode({
       dir="ltr"
       className="h-full min-h-0 overflow-auto whitespace-pre p-4 text-start font-mono text-xs leading-5 text-foreground"
     >
-      <code>
+      {/* The key builds the coloured text apart from the page and swaps it in once.
+          Without it React searches for the place of each of thousands of spans. */}
+      <code key={tokens ? "tokens" : "text"}>
         {tokens
           ? tokens.map((t, i) => (
               <span key={i} style={t.style}>
@@ -69,7 +75,7 @@ export function ArtifactCode({
       </code>
     </pre>
   );
-}
+});
 
 // A click on an SVG link loads a page into the frame: a srcdoc document resolves `#id`
 // against the app's URL, and a page that never ends its load would stay on screen. The

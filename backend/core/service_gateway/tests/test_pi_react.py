@@ -16,8 +16,11 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, cast
 
+import anyio
+import anyio.to_thread
 import dspy
 import httpx
 import litellm
@@ -28,6 +31,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Us
 from core.service_gateway.agents import deferred_tools, pi_react
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.approval_choices import approval_comments
 from core.service_gateway.agents.code import AgentStoppedError, _require_answer
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
@@ -412,6 +416,47 @@ async def test_turn_on_other_routes_sends_plain_messages() -> None:
     await _run(lm)
 
     assert all(isinstance(message["content"], str) for message in lm.requests[0]["messages"])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_an_approval_comment_follows_the_result_of_its_own_call(fails: bool) -> None:
+    """The model reads what the user wrote with an approval, once, also when the tool fails.
+
+    Args:
+        fails: Whether the approved tool fails.
+    """
+
+    def save(name: str) -> str:
+        """Act like a tool that the user approved with a comment.
+
+        Args:
+            name: The thing to save.
+
+        Returns:
+            The result.
+
+        Raises:
+            ValueError: When the test wants a failure.
+        """
+        if name == "a":
+            comments = approval_comments.get()
+            assert comments is not None
+            comments.append("The user wrote: keep a copy")
+        if fails:
+            raise ValueError("no such thing")
+        return "saved"
+
+    signature = cast(Any, dspy.Signature)(f"user_message: str -> {_REPLY}: str", "Be helpful.")
+    program = AgentProgram(signature, tools=[save])
+    handlers, _ = _handlers(_ScriptedLM([]), program=program)
+
+    first = await handlers.call_tool("save", {"name": "a"})
+    second = await handlers.call_tool("save", {"name": "b"})
+
+    assert first.is_error is fails
+    assert ("no such thing" if fails else "saved") in first.text
+    assert first.text.endswith("The user wrote: keep a copy")
+    assert "keep a copy" not in second.text
 
 
 async def test_tool_results_errors_and_unknown_tools() -> None:
@@ -1926,3 +1971,28 @@ async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.Mon
 
     assert not unknown
     assert _NOT_TOOLS.isdisjoint(generalist_module._TURN_TOOL_RULES | tools)
+
+
+async def test_model_waits_leave_the_shared_threads_free() -> None:
+    """Many subagents that wait for their models do not block the API routes of other users."""
+    both_wait = threading.Barrier(3, timeout=5)
+
+    def lm(**_: Any) -> list[str]:
+        """Answer after both calls and the route thread run at the same time."""
+        both_wait.wait()
+        return ["ok"]
+
+    async def ask() -> list[Any]:
+        """Make one streamed call."""
+        result: list[Any] = []
+        async for _ in ReactOnPi._streamed_call(cast(Any, SimpleNamespace(_lm=lm)), [], {}, result):
+            pass
+        return result
+
+    shared = anyio.to_thread.current_default_thread_limiter()
+    before, shared.total_tokens = shared.total_tokens, 1
+    try:
+        answers = await asyncio.gather(ask(), ask(), anyio.to_thread.run_sync(both_wait.wait))
+    finally:
+        shared.total_tokens = before
+    assert answers[:2] == [[["ok"]], [["ok"]]]

@@ -59,6 +59,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -72,6 +73,10 @@ _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _CLIENT_INFO = {"name": "skynet", "title": "Skynet", "version": "1"}
 _EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+# T3's FALLBACK_EFFORTS, for a model whose levels Muse does not know.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# T3's Muse modes: Muse has no edits-only policy.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 # T3 draws these tools as their own rows (to-do list, question, workflow), not as tool items.
 _TOOLS_WITH_NATIVE_ROWS = frozenset({"write_todos", "request_user_input", "workflow"})
 # Muse's skill-reminder child runs on every model step; T3 treats it as housekeeping.
@@ -552,6 +557,7 @@ class MuseChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         result = await self._request(
             "initialize",
@@ -635,6 +641,8 @@ class MuseChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(MuseRpcError("muse stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -876,6 +884,10 @@ class MuseChatSession:
                 continue
             # A subagent or workflow outlives a turn that ends well; T3 leaves it running.
             if seen.kind in ("subagent", "workflow") and status == "completed":
+                continue
+            # Unlike T3: without an exit code nothing proves that the command finished, so the turn shows it as lost.
+            unproven = tool_presentation(seen.item)[0] == "command" and not isinstance(seen.item.get("exitCode"), int)
+            if unproven and status == "completed":
                 continue
             self._on_tool(item_id, seen.item, seen, status)
         self._turn_id = None
@@ -1258,7 +1270,7 @@ class MuseChatSession:
             },
         )
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event with ``userInput/answer``.
 
         An empty or invalid answer, which Muse would reject, cancels the question instead.
@@ -1266,18 +1278,25 @@ class MuseChatSession:
         Args:
             request_id: The event's request id, the ``userInputId``.
             answers: The picked labels or typed text per question id.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         questions = self._questions.pop(request_id, None)
         if questions is None:
-            return
+            return False
         entries = [answer(raw, answers.get(str(raw.get("id"))) or []) for raw in questions]
-        with contextlib.suppress(MuseRpcError):
-            if all(entry is not None for entry in entries):
+        valid = all(entry is not None for entry in entries)
+        try:
+            if valid:
                 await self._command("userInput/answer", {"userInputId": request_id, "answers": entries})
             else:
                 await self._command(
                     "userInput/cancel", {"userInputId": request_id, "reason": "The user did not answer."}
                 )
+        except MuseRpcError:
+            return False
+        return valid
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with ``turn/steer`` (T3 ``steerTurn``).
@@ -1351,7 +1370,10 @@ class MuseChatSession:
                     label = str(row.get("displayLabel") or "").strip() or model_id
                     if label == model_id and label.startswith("muse-"):
                         label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
-                    models.append(ProviderModel(model_id, label))
+                    variants = row.get("variants")
+                    reported = variants if isinstance(variants, list) else _FALLBACK_EFFORTS
+                    efforts = tuple(level for level in reported if level in _EFFORTS)
+                    models.append(ProviderModel(model_id, label, efforts, modes=_MODES))
         except (MuseRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:

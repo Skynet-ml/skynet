@@ -69,11 +69,18 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
   cancelAnimationFrame: (id: number) => clearTimeout(id),
-  fetch: (url: string, init?: RequestInit) => backend(new URL(String(url)), init?.method ?? "GET"),
+  fetch: (url: string, init?: RequestInit) => {
+    if (init?.body) bodies.push(JSON.parse(String(init.body)));
+    return backend(new URL(String(url)), init?.method ?? "GET");
+  },
 });
 
 /** The backend's shells by key (`chat#tab`), with an id for each shell that started. */
 const shells = new Map<string, string>();
+/** The body of each request that has one. */
+const bodies: unknown[] = [];
+/** The backend refuses a new shell because the chat's account cannot be used. */
+let refuseStart = false;
 /** Each start, stop and move that reached the backend, in order. */
 const calls: string[] = [];
 /** Requests to hold back: a pattern for `METHOD key`, and the promise that lets them pass. */
@@ -84,6 +91,8 @@ const taken = new Set<string>();
 /** The test's name for each draft key, in the order they reach the backend: draft, draft2, ... */
 const draftNames = new Map<string, string>();
 let started = 0;
+/** How many of the next shells end at once. */
+let endAtOnce = 0;
 
 const nameOf = (owner: string) => {
   if (!owner.startsWith("draft-")) return owner;
@@ -134,15 +143,22 @@ async function backend(url: URL, method: string): Promise<Response> {
     shells.delete(key);
     return json({ closed: true });
   }
+  if (refuseStart) return json({ detail: "removed" }, 409);
   if (taken.has(chat)) return json({}, 503);
   if (!shells.has(key)) shells.set(key, `shell-${++started}`);
-  return json(shell(shells.get(key) as string));
+  const id = shells.get(key) as string;
+  if (endAtOnce > 0) {
+    endAtOnce--;
+    shells.delete(key);
+    return json({ id, status: "exited", exit_code: 0 });
+  }
+  return json(shell(id));
 }
 
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("../components/PaneHost");
 const { openPaneTab } = await import("./registry");
-const { runInTerminal } = await import("./terminal-tab");
+const { runInTerminal, setTerminalAccounts } = await import("./terminal-tab");
 const { msg } = await import("@/shared/lib/messages");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { AgenticIde } = await import("@/features/submit/agentic-ide/AgenticIde");
@@ -162,6 +178,7 @@ afterEach(async () => {
   calls.length = 0;
   hold = null;
   failAdopts = 0;
+  endAtOnce = 0;
   taken.clear();
   draftNames.clear();
   phoneNow = false;
@@ -517,4 +534,55 @@ void it("a closed first shell stays closed when a new chat is saved and shown ag
   await p.show("tasks");
   await p.more();
   assert.equal(calls.at(-1), "POST D#1");
+});
+
+void it("a new shell gets the account picks of its own chat only", async () => {
+  setTerminalAccounts("acc-1", { "claude-code": "work" });
+  bodies.length = 0;
+  const p = await pane("acc-1");
+  await p.show("terminal");
+  assert.deepEqual(bodies, [{ accounts: { "claude-code": "work" } }]);
+  await act(async () => runInTerminal("acc-1", "true"));
+  assert.deepEqual(bodies.at(-1), { command: "true", accounts: { "claude-code": "work" } });
+  await act(async () => runInTerminal("acc-2", "true"));
+  assert.deepEqual(bodies.at(-1), { command: "true" });
+  setTerminalAccounts(null, {});
+});
+
+void it("a shell with an account that is not known or cannot be used says to choose one", async () => {
+  const refused = msg("cli_accounts.terminal_refused");
+  setTerminalAccounts("acc-3", { "claude-code": "" });
+  calls.length = 0;
+  const p = await pane("acc-3");
+  await p.show("terminal");
+  assert.ok(p.host.textContent?.includes(refused), p.host.textContent ?? "");
+  await act(async () => runInTerminal("acc-3", "true"));
+  assert.deepEqual(calls.filter((call) => /^(POST|run) /.test(call)), []);
+  setTerminalAccounts(null, {});
+  refuseStart = true;
+  try {
+    await p.pick("acc-4");
+    await p.show("terminal");
+    assert.ok(p.host.textContent?.includes(refused), p.host.textContent ?? "");
+  } finally {
+    refuseStart = false;
+  }
+});
+
+void it("starts a new shell when one ends, and shows no exit line", async () => {
+  endAtOnce = 1;
+  const view = await pane("chat-end");
+  await view.show("terminal");
+  assert.equal(calls.filter((c) => c === "POST chat-end#0").length, 2);
+  // The backend reads the ended shell to keep its owner, so the tab must not delete it.
+  assert.ok(!calls.includes("DELETE chat-end#0"));
+  assert.ok(!view.host.textContent?.includes(msg("agent.terminal.restart")));
+});
+
+void it("stops after shells that end at once, and offers a restart", async () => {
+  endAtOnce = 100;
+  const view = await pane("chat-loop");
+  await view.show("terminal");
+  assert.equal(calls.filter((c) => c === "POST chat-loop#0").length, 3);
+  assert.ok(view.host.textContent?.includes(msg("agent.terminal.restart")));
 });

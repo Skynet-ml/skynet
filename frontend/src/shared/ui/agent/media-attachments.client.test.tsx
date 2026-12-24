@@ -5,7 +5,7 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -71,19 +71,28 @@ const image = (n: number): Media => ({
   url: `https://example.test/${n}.png`,
 });
 
+// A test that fails leaves its viewer in the page; without this the next tests fail too.
+const open = new Set<() => Promise<void>>();
+afterEach(async () => {
+  for (const unmount of open) await unmount();
+});
+
 /** Mount an element and return its container, a rerender and an unmount. */
 async function mount(element: React.ReactElement) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const unmount = async () => {
+    open.delete(unmount);
+    await React.act(async () => root.unmount());
+    container.remove();
+  };
+  open.add(unmount);
   await React.act(async () => root.render(element));
   return {
     container,
     rerender: (next: React.ReactElement) => React.act(async () => root.render(next)),
-    unmount: async () => {
-      await React.act(async () => root.unmount());
-      container.remove();
-    },
+    unmount,
   };
 }
 
@@ -585,6 +594,25 @@ void test("a draft original that keeps its object does not load again when the d
   } finally {
     delete (dom.window.navigator as { pdfViewerEnabled?: boolean }).pdfViewerEnabled;
   }
+});
+
+void test("a draft in a chat loads a stored original through the chat's resolver", async () => {
+  const { container, unmount } = await mount(
+    <MediaUrlContext.Provider value={async (m) => m.url || `blob:stored-${m.id}`}>
+      <DraftAttachments
+        files={[{ name: "scan.pdf", text: "Page 1" }]}
+        originals={[{ ...scanOriginal("doc"), url: "" }]}
+        onRemove={() => {}}
+      />
+    </MediaUrlContext.Provider>,
+  );
+  await click(container.querySelector('button[aria-label="Open scan.pdf"]'));
+  await settle();
+  const frame = dialog()?.querySelector("iframe[data-original-file='pdf']");
+  assert.equal(frame?.getAttribute("src"), "blob:stored-doc");
+  await press(dialog()!, "Escape");
+  await settle();
+  await unmount();
 });
 
 void test("typing in a draft does not parse its attached files again (SKY-736)", async () => {

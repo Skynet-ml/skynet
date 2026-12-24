@@ -33,6 +33,7 @@ import { Label } from "@/shared/ui/primitives/label";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -90,6 +91,10 @@ export function SecurityTab() {
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[] | null>(null);
   const [disableOpen, setDisableOpen] = React.useState(false);
   const [disableCode, setDisableCode] = React.useState("");
+  // Two fixed rows (the authenticator app and passkeys), then one row for each passkey.
+  const passkeyRows = useSkeletonRows("settings:passkeys", 56, 1);
+  const skeletonRows = 2 + passkeyRows;
+  useRememberedCount("settings:passkeys", status ? status.passkeys.length : null);
   const [passkeyOpen, setPasskeyOpen] = React.useState(false);
   const [passkeyName, setPasskeyName] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -222,7 +227,7 @@ export function SecurityTab() {
       }
     />
   );
-  if (!status) return loadError || <SettingsRowsSkeleton rows={3} />;
+  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} />;
 
   return (
     <div className="space-y-1">
@@ -282,7 +287,7 @@ export function SecurityTab() {
           }}
           aria-label={msg("settings.security.passkeys.add")}
         >
-          <Plus className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
+          <Plus className="size-3.5" aria-hidden="true" />
         </Button>
       </SettingsRow>
 

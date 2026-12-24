@@ -50,6 +50,7 @@ import {
   subscriptionPick,
   subscriptionProposer,
 } from "@/features/local-runtime";
+import { getLoginFolder } from "@/features/local-usage";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -93,28 +94,19 @@ type Editing = {
 
 /**
  * The CLI subscriptions signed in to their Mac login folders (SKY-1215). Only
- * the Mac app has login folders, so the web reads none. A failed read lists
- * none; the server still refuses a run whose CLI is not signed in.
+ * the Mac app has login folders, so the web reads none. A CLI whose read fails
+ * is not listed; the server still refuses a run whose CLI is not signed in.
  */
 function useSignedInSubscriptions(): SubscriptionCli[] {
   const [signedIn, setSignedIn] = React.useState<SubscriptionCli[]>([]);
   React.useEffect(() => {
     if (!isLocalMode()) return;
     let cancelled = false;
-    Promise.all(
-      SUBSCRIPTION_CLIS.map(async (cli) => {
-        const res = await fetchWithAuthRetry(
-          `${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login-folder`,
-          { method: "GET" },
-        );
-        const body = res.ok ? ((await res.json()) as { status?: string }) : null;
-        return body?.status === "signed_in" ? cli : null;
-      }),
-    )
-      .then((clis) => {
-        if (!cancelled) setSignedIn(clis.filter((cli): cli is SubscriptionCli => cli !== null));
-      })
-      .catch(() => {});
+    void Promise.all(
+      SUBSCRIPTION_CLIS.map(async (cli) => ((await getLoginFolder(cli)) === "signed_in" ? cli : null)),
+    ).then((clis) => {
+      if (!cancelled) setSignedIn(clis.filter((cli): cli is SubscriptionCli => cli !== null));
+    });
     return () => {
       cancelled = true;
     };

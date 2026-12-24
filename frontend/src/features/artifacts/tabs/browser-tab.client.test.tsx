@@ -670,14 +670,21 @@ const { openPaneTab, paneTabAction } = await import("./registry");
 /** A page of the desktop browser that only keeps its address. */
 class FakePage {
   static count = 0;
+  /** While set, a load waits for it, as a slow site does. */
+  static slow: Promise<void> | null = null;
   id = `sync_${++FakePage.count}`;
   current = "about:blank";
   url = () => this.current;
-  title = () => "";
+  title = () => (this.current === "about:blank" ? this.current : "");
+  icon = () => null;
   loading = () => false;
+  failed = () => "";
   canGoBack = () => false;
   canGoForward = () => false;
-  load = async (url: string) => void (this.current = url);
+  load = async (url: string) => {
+    await FakePage.slow;
+    this.current = url;
+  };
   close() {}
 }
 
@@ -1055,8 +1062,8 @@ void it("a chat change shows the new chat's page, also when both tabs have the s
   await w.calm();
   assert.equal(w.pages().find((p: BrowserPage) => p.active)?.tabId, second);
   assert.equal(w.selects(), before + 1);
-  assert.ok(w.fake.bounds.at(-1), "the page shows in the pane");
   await w.command({ type: "navigate", url: "https://typed.test/" });
+  assert.ok(w.fake.bounds.at(-1), "the page shows in the pane");
   const url = (id: string) => w.pages().find((p: BrowserPage) => p.tabId === id)?.url;
   assert.equal(url(second!), "https://typed.test/");
   assert.equal(url(first!), "https://mine.test/");
@@ -1096,6 +1103,345 @@ void it("the Overview tab offers no Browser while each page the desktop app keep
   assert.equal(offered(), false);
   await w.menu(0, "close");
   assert.equal(offered(), true);
+});
+
+const blankPage = (tabId: string, more: Record<string, unknown> = {}) =>
+  page(tabId, "about:blank", { url: "about:blank", active: true, ...more });
+
+void it("a tab with no page shows the New tab page, never its internal address", async () => {
+  const fake = installBridge({ ...STATE, tabs: [blankPage("blank_1")] });
+  const { host } = await render();
+  const box = host.querySelector("[data-browser-page]")!;
+  assert.ok(box.textContent?.includes(msg("artifacts.new_tab")));
+  assert.ok(box.textContent?.includes(msg("agent.browser.empty")));
+  assert.doesNotMatch(host.innerHTML, /about:blank/);
+  const input = host.querySelector("input")!;
+  assert.equal(input.value, "");
+  assert.equal(document.activeElement, input);
+  // The browser's own empty page would cover it.
+  assert.deepEqual(
+    fake.bounds.filter((b) => b !== null),
+    [],
+  );
+  const site = page("blank_1", "", { url: "https://docs.test/", active: true, loading: true });
+  await act(async () => fake.emit({ ...STATE, tabs: [site] }));
+  assert.equal(input.value, "https://docs.test/");
+  assert.equal(box.querySelector("[data-empty]"), null);
+  assert.deepEqual(fake.bounds.at(-1), { x: 100, y: 50, width: 640, height: 480 });
+});
+
+void it("a new tab takes the cursor once, and never from the chat box or for the agent", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    installBridge({ ...STATE, tabs: [blankPage("blank_2")] });
+    chat.focus();
+    const first = await render();
+    assert.equal(document.activeElement, chat);
+    chat.blur();
+    await first.rerender(false);
+    await first.rerender(true);
+    assert.equal(document.activeElement, document.body);
+    await first.unmount();
+
+    installBridge({ ...STATE, tabs: [blankPage("blank_3", { agent: true })] });
+    await render();
+    assert.equal(document.activeElement, document.body);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a new tab waits for an open menu, and takes the cursor when the menu closes", async () => {
+  const menu = document.createElement("div");
+  menu.setAttribute("data-radix-popper-content-wrapper", "");
+  menu.innerHTML = '<div role="menu"></div>';
+  document.body.append(menu);
+  try {
+    installBridge({ ...STATE, tabs: [blankPage("blank_menu")] });
+    const { host } = await render();
+    assert.ok(document.activeElement !== host.querySelector("input"));
+    menu.remove();
+    await settle();
+    assert.ok(document.activeElement === host.querySelector("input"));
+  } finally {
+    menu.remove();
+  }
+});
+
+// These compare with `===`: a failed `assert.equal` prints both elements, which takes minutes.
+void it("a tab key in a page moves the cursor from the chat box to the address bar, once for each key", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    // The tab shows before the desktop asks, as with Cmd+T in a page.
+    const tabs = [blankPage("blank_4")];
+    chat.focus();
+    const fake = installBridge({ ...STATE, tabs });
+    const { host } = await render();
+    assert.ok(document.activeElement === chat);
+    const ask = (turn: number) =>
+      act(async () => fake.emit({ ...STATE, tabs, typeIn: { tabId: "blank_4", turn } }));
+    await ask(1);
+    assert.ok(document.activeElement === host.querySelector("input"));
+    // The user goes back to the chat box: later states of the same key leave the cursor there.
+    chat.focus();
+    await ask(1);
+    assert.ok(document.activeElement === chat);
+    await ask(2);
+    assert.ok(document.activeElement === host.querySelector("input"));
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("Cmd+T in a page moves the cursor to the new tab's address bar, and the web app's own new tab does not", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    const w = await renderSynced();
+    chat.focus();
+    await w.command({ type: "new" });
+    assert.ok(document.activeElement === chat);
+    await w.click(0);
+    chat.focus();
+    // The desktop app does this for a key in a page.
+    await w.browser.command({ type: "new" });
+    w.browser.askAddress();
+    await w.calm();
+    assert.deepEqual(w.at(), [2, 2]);
+    assert.equal(document.activeElement?.tagName, "INPUT");
+    chat.focus();
+    await w.click(0);
+    chat.focus();
+    await w.click(2);
+    assert.ok(document.activeElement === chat);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a tab key for another page leaves the cursor in the chat box", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    const tabs = [blankPage("blank_5"), page("other_5", "Other")];
+    chat.focus();
+    const fake = installBridge({ ...STATE, tabs });
+    await render();
+    await act(async () => fake.emit({ ...STATE, tabs, typeIn: { tabId: "other_5", turn: 1 } }));
+    assert.ok(document.activeElement === chat);
+  } finally {
+    chat.remove();
+  }
+});
+
+/** Type in the address bar, as the user does. */
+const typeText = (input: HTMLInputElement, text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      text,
+    );
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+
+/** The address bar of the tab in front. */
+const barOf = (host: Element) => {
+  const bars = [
+    ...host.querySelectorAll<HTMLInputElement>(
+      `input[aria-label="${msg("agent.browser.address")}"]`,
+    ),
+  ].filter((el) => !el.closest('[style*="display: none"]'));
+  assert.equal(bars.length, 1);
+  return bars[0]!;
+};
+
+void it("a new tab's address bar shows the page that loads, and only the user's own new tab takes the cursor", async (t) => {
+  t.after(() => void (FakePage.slow = null));
+  const w = await renderSynced();
+  const cases: Array<[string, boolean, (b: typeof w.browser) => Promise<unknown>]> = [
+    ["https://home.test/", true, (b) => b.command({ type: "new" })],
+    ["https://link.test/", false, (b) => b.command({ type: "new", url: "https://link.test/" })],
+    ["https://pop.test/", false, (b) => b.openPopup(b.activeTab().id, "https://pop.test/")],
+    ["https://pop.test/", false, (b) => b.command({ type: "reopen" })],
+  ];
+  await w.browser.command({ type: "home", url: "https://home.test/" });
+  for (const [url, cursor, start] of cases) {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    let arrive = () => {};
+    FakePage.slow = new Promise((resolve) => (arrive = resolve));
+    const started = start(w.browser);
+    await w.calm();
+    const bar = barOf(w.pane.host);
+    assert.equal(bar.value, "");
+    assert.ok((document.activeElement === bar) === cursor, url);
+    FakePage.slow = null;
+    arrive();
+    await started;
+    await w.calm();
+    assert.ok(barOf(w.pane.host) === bar);
+    assert.equal(bar.value, url);
+    assert.ok((document.activeElement === bar) === cursor, url);
+    // The next key replaces the whole address.
+    if (cursor) assert.deepEqual([bar.selectionStart, bar.selectionEnd], [0, url.length]);
+    if (url === "https://pop.test/" && w.pages().length === 4)
+      await w.command({ type: "close", tabId: w.browser.activeTab().id });
+  }
+});
+
+void it("the address bar follows each change of the page, with and without the cursor, until the user types", async () => {
+  const at = (url: string, more: Record<string, unknown> = {}) => ({
+    ...STATE,
+    tabs: [page("follow_1", "Page", { url, active: true, ...more })],
+  });
+  const fake = installBridge(at("https://a.test/"));
+  const { host } = await render();
+  const bar = barOf(host);
+  const steps: Array<[string, ReturnType<typeof at>, string]> = [
+    ["a link that waits", at("https://a.test/", { loading: true }), "https://a.test/"],
+    ["a link", at("https://b.test/"), "https://b.test/"],
+    ["a redirect", at("https://b.test/end"), "https://b.test/end"],
+    ["back", at("https://a.test/"), "https://a.test/"],
+    ["a reload", at("https://a.test/", { loading: true }), "https://a.test/"],
+    ["the agent", at("https://agent.test/", { agent: true }), "https://agent.test/"],
+    ["a page that does not load", at("https://down.test/", { title: "" }), "https://down.test/"],
+    ["a first page that does not load", at("about:blank", { title: "" }), ""],
+  ];
+  for (const cursor of [false, true]) {
+    await act(async () => (cursor ? bar.focus() : bar.blur()));
+    for (const [name, state, text] of steps) {
+      await act(async () => fake.emit(state));
+      assert.equal(bar.value, text, name);
+    }
+  }
+  await typeText(bar, "my text");
+  await act(async () => fake.emit(at("https://c.test/")));
+  assert.equal(bar.value, "my text");
+  // An emptied bar holds no text of the user.
+  await typeText(bar, "");
+  await act(async () => fake.emit(at("https://c.test/", { loading: true })));
+  assert.equal(bar.value, "");
+  await act(async () => fake.emit(at("https://d.test/")));
+  assert.equal(bar.value, "https://d.test/");
+  await typeText(bar, "my text");
+  await act(async () => bar.blur());
+  assert.equal(bar.value, "https://d.test/");
+});
+
+void it("each tab's address bar shows its own page after a tab change", async () => {
+  const w = await renderSynced();
+  await w.command({ type: "new", url: "https://two.test/" });
+  const second = barOf(w.pane.host);
+  await act(async () => second.focus());
+  await typeText(second, "my text");
+  await w.click(0);
+  assert.equal(barOf(w.pane.host).value, "https://mine.test/");
+  await w.click(1);
+  assert.ok(barOf(w.pane.host) === second);
+  assert.equal(second.value, "https://two.test/");
+});
+
+void it("with the import card open, a tab key moves the cursor at once, and the card's close moves it no more", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  const later = () => byText(document, "button", msg("agent.browser.card_later"));
+  try {
+    const tabs = [blankPage("blank_6")];
+    chat.focus();
+    const fake = installBridge({ ...STATE, tabs }, { prompt: true });
+    const { host } = await render();
+    await settle();
+    assert.ok(later());
+    assert.ok(document.activeElement === chat);
+    await act(async () => fake.emit({ ...STATE, tabs, typeIn: { tabId: "blank_6", turn: 1 } }));
+    assert.ok(document.activeElement === barOf(host));
+    chat.focus();
+    await act(async () => later().click());
+    await settle();
+    assert.equal(host.querySelector('[role="dialog"]'), null);
+    assert.ok(document.activeElement === chat);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a tab key does not wait for a menu, and the menu's close moves the cursor no more", async () => {
+  const menu = document.createElement("div");
+  menu.setAttribute("data-radix-popper-content-wrapper", "");
+  menu.innerHTML = '<div role="menu"></div>';
+  document.body.append(menu);
+  try {
+    const tabs = [blankPage("blank_8")];
+    installBridge({ ...STATE, tabs, typeIn: { tabId: "blank_8", turn: 1 } });
+    const { host } = await render();
+    await settle();
+    const bar = barOf(host);
+    assert.ok(document.activeElement === bar);
+    await act(async () => bar.blur());
+    await act(async () => menu.remove());
+    await settle();
+    assert.ok(document.activeElement === document.body);
+  } finally {
+    menu.remove();
+  }
+});
+
+void it("a new tab under the import card uses its one chance for the cursor before the card closes", async () => {
+  const chat = document.createElement("textarea");
+  document.body.append(chat);
+  try {
+    chat.focus();
+    installBridge({ ...STATE, tabs: [blankPage("blank_7")] }, { prompt: true });
+    const { host } = await render();
+    await settle();
+    chat.blur();
+    await act(async () => byText(host, "button", msg("agent.browser.card_later")).click());
+    await settle();
+    assert.equal(host.querySelector('[role="dialog"]'), null);
+    assert.ok(document.activeElement === document.body);
+  } finally {
+    chat.remove();
+  }
+});
+
+void it("a tab shows its site's icon, and the globe when there is none or it is broken", async () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  const other = "data:image/png;base64,iVBORw0KGgp=";
+  const fake = installBridge({ ...STATE, tabs: [page("tab_1", "Docs", { active: true, icon })] });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const props = { tab: { id: "t", kind: "browser", ref: "tab_1" } } as unknown as TabProps;
+  await act(async () => root.render(<browserTab.Label {...props} />));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const show = (more: Record<string, unknown>) =>
+    act(async () =>
+      fake.emit({ ...STATE, tabs: [page("tab_1", "Docs", { active: true, ...more })] }),
+    );
+  const image = () => host.querySelector("img");
+  assert.equal(image()?.getAttribute("src"), icon);
+  assert.equal(host.querySelector("svg"), null);
+  assert.equal(host.textContent, "Docs");
+
+  await act(async () => void image()!.dispatchEvent(new dom.window.Event("error")));
+  assert.equal(image(), null);
+  assert.ok(host.querySelector("svg"));
+  await show({ icon: other });
+  assert.equal(image()?.getAttribute("src"), other);
+
+  // An older desktop app sends no icon.
+  await show({});
+  assert.equal(image(), null);
+  assert.ok(host.querySelector("svg"));
+
+  await show({ icon, title: "about:blank", url: "about:blank" });
+  assert.equal(image(), null);
+  assert.equal(host.textContent, msg("artifacts.new_tab"));
 });
 
 void it("tells the Mac app the home page that Settings names, also an empty one", async () => {

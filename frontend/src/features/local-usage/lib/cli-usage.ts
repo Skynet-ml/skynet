@@ -140,6 +140,18 @@ export interface CliUsageEntry {
   cli: CliProvider;
   last_used_at: string | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
+  /** The plan use of the CLI's first account, the CLI's own sign-in on this computer. */
+  quota: CliQuota;
+  /** The name the user gave to the first account; empty when it has none. */
+  account_name?: string;
+  /** The plan use of each account the user added. Absent in a report stored before the app read them. */
+  accounts?: CliAccountUsage[];
+}
+
+/** The plan use of one account the user added to a CLI. */
+export interface CliAccountUsage {
+  id: string;
+  name: string;
   quota: CliQuota;
 }
 
@@ -171,19 +183,37 @@ export interface CliUsageReport {
   providers?: ProviderUsageEntry[];
 }
 
-/** Keep the shown quota of a CLI whose first backend read still runs, marked as refreshing. */
+/** The shown quota marked as refreshing while its first backend read still runs, else the new one. */
+function keepShown(next: CliQuota, before: CliQuota | undefined): CliQuota {
+  return next.status === "loading" && before && before.status !== "loading" ? { ...before, refreshing: true } : next;
+}
+
+/** Keep the shown quota of each account whose first backend read still runs, marked as refreshing. */
 export function mergeLoadingQuotas(next: CliUsageReport, previous: CliUsageReport | null): CliUsageReport {
   if (!previous) return next;
   return {
     ...next,
     clis: next.clis.map((entry) => {
-      if (entry.quota.status !== "loading") return entry;
       const before = previous.clis.find((item) => item.cli === entry.cli);
-      return before && before.quota.status !== "loading"
-        ? { ...entry, quota: { ...before.quota, refreshing: true } }
-        : entry;
+      return {
+        ...entry,
+        quota: keepShown(entry.quota, before?.quota),
+        ...(entry.accounts && {
+          accounts: entry.accounts.map((account) => ({
+            ...account,
+            quota: keepShown(account.quota, before?.accounts?.find((item) => item.id === account.id)?.quota),
+          })),
+        }),
+      };
     }),
   };
+}
+
+/** Whether a backend read of any account still runs, so a read again soon gets its answer. */
+export function isRefreshing(report: CliUsageReport | null): boolean {
+  return (
+    report?.clis.some((entry) => [entry, ...(entry.accounts ?? [])].some((item) => item.quota.refreshing)) ?? false
+  );
 }
 
 /** Format a count in the active locale. */

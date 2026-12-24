@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from core.local.claude_code import search_path
-from core.local.cli_probe import cli_env
+from core.local.cli_probe import cli_env, cli_folder_env
 
 Status = Literal["running", "done", "failed"]
 
@@ -79,6 +79,8 @@ def shell_env(extra: dict[str, str] | None = None, path: str | None = None) -> d
     """
     return {
         **cli_env(),
+        # A ``claude`` or ``codex`` that the user types here must use the sign-in that the chats use.
+        **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME"),
         "PATH": path or search_path(),
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
@@ -196,7 +198,9 @@ class TerminalSession:
             # The status first: the shell's last output comes before its end, so none is lost.
             ended = self.status != "running"
             data, offset = self.read(since)
-            if data or ended or time.monotonic() >= deadline:
+            # An offset past the end comes from a reader of the shell before this one: answer now,
+            # so the reader sees the new shell's id at once.
+            if data or ended or since > offset or time.monotonic() >= deadline:
                 return data, offset
             await asyncio.sleep(_STREAM_TICK_SECONDS)
 

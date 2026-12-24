@@ -75,3 +75,20 @@ def test_over_cap_post_is_rejected_without_losing_pending_messages(monkeypatch: 
     response = client.post("/optimizations/agent-steer", json={"steer_key": "turn", "text": "queue me"})
     assert response.status_code == 429
     assert len(store.take("alice", "turn")) == 10
+
+
+def test_a_steer_marks_the_text_that_the_user_did_not_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn gets the same marks for a steer as for a sent message, from the places that the app sends.
+
+    Args:
+        monkeypatch: Replace the shared store with an isolated fallback store.
+    """
+    store = SteerStore()
+    monkeypatch.setattr(agent_mod, "get_steer_store", lambda: store)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    body = {"steer_key": "turn", "text": "😀 $deploy\nmine", "model_parts": [[2, 9]]}
+    assert TestClient(app).post("/optimizations/agent-steer", json=body).status_code == 200
+    [(_, text)] = store.take("alice", "turn")
+    assert text == "😀 \u2063$deploy\u2064\nmine"

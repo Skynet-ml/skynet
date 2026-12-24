@@ -49,28 +49,49 @@ void describe("ChatTranscript after-content", () => {
   });
 });
 
-void describe("ChatTranscript edit button", () => {
-  const html = (editable: boolean) =>
+void describe("ChatTranscript rewind and regenerate buttons", () => {
+  const html = (props: Partial<React.ComponentProps<typeof ChatTranscript>>) =>
     renderToStaticMarkup(
       <ChatTranscript
         messages={MESSAGES}
         streaming={false}
         editAndResend={() => true}
-        editable={editable}
+        {...props}
       />,
     );
-  const label = msg("shared.agent.edit_and_resend");
+  const rewinds = (markup: string) =>
+    markup.split(`aria-label="${msg("shared.agent.rewind")}"`).length - 1;
 
   // T3 shows no rewind for a provider with no rollback (Muse).
-  void it("hides every edit button when the chat cannot take back turns", () => {
-    assert.equal(html(true).split(`aria-label="${label}"`).length - 1, 2);
-    assert.equal(html(false).includes(`aria-label="${label}"`), false);
+  void it("shows a rewind button at each user message only when the chat can rewind", () => {
+    assert.equal(rewinds(html({ onRewind: () => {} })), 2);
+    assert.equal(rewinds(html({})), 0);
+    assert.equal(rewinds(html({ onRewind: () => {}, streaming: true })), 0);
   });
 
   void it("hides every regenerate button when the chat cannot take back turns", () => {
     const regenerate = `aria-label="${msg("shared.agent.regenerate")}"`;
-    assert.ok(html(true).includes(regenerate));
-    assert.equal(html(false).includes(regenerate), false);
+    assert.ok(html({ editable: true }).includes(regenerate));
+    assert.equal(html({ editable: false }).includes(regenerate), false);
+  });
+
+  // A regenerate sends the prompt as the user's own message.
+  void it("shows no regenerate button under a schedule's turn", () => {
+    const shown = (scheduled?: { title: string }) =>
+      renderToStaticMarkup(
+        <ChatTranscript
+          messages={[
+            { role: "user", content: "Check the build", scheduled },
+            { role: "assistant", content: "Green." },
+          ]}
+          streaming={false}
+          editAndResend={() => true}
+          renderToolCall={() => null}
+          isStepCall={() => false}
+        />,
+      ).includes(`aria-label="${msg("shared.agent.regenerate")}"`);
+    assert.equal(shown(), true);
+    assert.equal(shown({ title: "Build" }), false);
   });
 });
 
@@ -107,6 +128,44 @@ void describe("ChatTranscript subagent calls", () => {
     assert.deepEqual(
       [...html.matchAll(/data-call="([^"]*)"/g)].map((m) => m[1]),
       ["sub-1", "own-1"],
+    );
+  });
+});
+
+void describe("ChatTranscript scripts", () => {
+  void it("keeps a failed script after a later one worked, and hides the calls inside it", () => {
+    const code = (id: string, status: AgentToolCall["status"], payload = {}): AgentToolCall => ({
+      id,
+      tool: "run_code",
+      reason: "",
+      startedAt: 0,
+      endedAt: 1,
+      status,
+      payload: { kind: "code", ...payload },
+    });
+    const html = renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Go" },
+          {
+            role: "assistant",
+            content: "Done.",
+            toolCalls: [
+              code("run-1", "error"),
+              code("in-1", "done", { parentId: "run-1" }),
+              code("run-2", "done"),
+            ],
+          },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+      />,
+    );
+    assert.deepEqual(
+      [...html.matchAll(/data-call="([^"]*)"/g)].map((m) => m[1]),
+      ["run-1", "run-2"],
     );
   });
 });
@@ -188,5 +247,33 @@ void describe("ChatTranscript proposed plan", () => {
   void it("hides a reply that only repeats the proposed plan", () => {
     assert.equal(html("Edit the parser.").includes(answer), false);
     assert.ok(html("I will edit the parser.").includes(answer));
+  });
+});
+
+void describe("ChatTranscript tagged models", () => {
+  const html = (extra: Partial<AgentMessage>) =>
+    renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Review it", ...extra },
+          { role: "assistant", content: "Done." },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+      />,
+    );
+
+  // The message text loads later; message-markdown.client.test.tsx checks the tag inside it.
+  void it("shows no chip for a tagged model beside the message", () => {
+    const out = html({
+      content: "Review it with @GPT-6",
+      modelTags: [{ value: "codex-cli/gpt", label: "GPT-6 · Codex" }],
+    });
+    assert.equal(out.includes("data-model-tag"), false);
+    assert.equal(out.includes("GPT-6 · Codex"), false);
+  });
+
+  void it("shows no tag for text that only looks like one", () => {
+    assert.equal(html({ content: "@Opus review it" }).includes("data-model-tag"), false);
   });
 });

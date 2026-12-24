@@ -22,10 +22,12 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
       onToolArgsPatch: record("toolArgsPatch"),
+      onToolNames: record("toolNames"),
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
       onBackgroundEnd: record("backgroundEnd"),
+      onSubagentWaiting: record("subagentWaiting"),
       onPendingApproval: record("pendingApproval"),
       onApprovalResolved: record("approvalResolved"),
       onMessagePatch: record("message"),
@@ -42,6 +44,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onMediaNotice: record("mediaNotice"),
       onUserInputRequest: record("userInputRequest"),
       onUserInputResolved: record("userInputResolved"),
+      onUserInputUndelivered: record("userInputUndelivered"),
       onTodoUpdate: record("todoUpdate"),
       onContextUsage: record("contextUsage"),
       onCliCompaction: record("cliCompaction"),
@@ -121,6 +124,14 @@ test("tool events carry their fields and default the missing ones", () => {
   ]);
 });
 
+test("a script's end carries its outcome for the row", () => {
+  const outcome = { state: "declined" };
+  assert.deepEqual(
+    dispatch([["tool_end", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]]),
+    [["toolEnd", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]],
+  );
+});
+
 test("server-worded status lines never reach the panel", () => {
   assert.deepEqual(dispatch([["status_patch", { chunk: "הסוכן מפעיל כלי…" }]]), []);
 });
@@ -169,6 +180,20 @@ test("a CLI approval passes its kind, title and detail; an unknown kind drops", 
   );
 });
 
+test("an approval says whether a note with a yes reaches the agent", () => {
+  const call = { id: "c5", tool: "run_code", arguments: {} };
+  assert.deepEqual(
+    dispatch([
+      ["pending_approval", { ...call, comment: true }],
+      ["pending_approval", { ...call, comment: "yes" }],
+    ]),
+    [
+      ["pendingApproval", { ...call, comment: true }],
+      ["pendingApproval", call],
+    ],
+  );
+});
+
 test("conversation metadata reaches its handler", () => {
   assert.deepEqual(dispatch([["conversation_meta", { conversation_id: "k", title: "T" }]]), [
     ["conversationMeta", { conversation_id: "k", title: "T" }],
@@ -188,11 +213,30 @@ test("conversation metadata passes that the server ran a turn just before", () =
   ]);
 });
 
+test("the saved times of a turn's writes reach the meta and done handlers", () => {
+  const times = { updated_from: "2026-01-01T00:00:00+00:00", updated_at: "2026-01-01T00:00:01+00:00" };
+  const first = { updated_from: null, updated_at: times.updated_from };
+  const [meta, end] = dispatch([
+    ["conversation_meta", { conversation_id: "k", title: "T", ...first }],
+    ["done", { assistant_message: "hi", ...times }],
+  ]);
+  assert.deepEqual(meta, ["conversationMeta", { conversation_id: "k", title: "T", ...first }]);
+  assert.deepEqual(end, ["done", { assistant_message: "hi", model: null, served_model: null, stats: null, ...times }]);
+});
+
 test("the end of background work reaches its handler, one with no call or outcome never", () => {
   const end = { id: "a1", backgroundEnd: "completed", backgroundEndedAt: 5 };
   assert.deepEqual(dispatch([["background_end", end], ["background_end", { id: "a1" }], ["background_end", {}]]), [
     ["backgroundEnd", end],
   ]);
+  const full = {
+    ...end,
+    backgroundReason: "time_limit",
+    backgroundExitCode: 0,
+    backgroundOutput: "last line",
+    backgroundReport: "The answer.",
+  };
+  assert.deepEqual(dispatch([["background_end", full]]), [["backgroundEnd", full]]);
 });
 
 test("a steer passes its saved row id only when the server sends a number", () => {
@@ -200,10 +244,12 @@ test("a steer passes its saved row id only when the server sends a number", () =
     dispatch([
       ["steer_applied", { ids: ["s1"], text: "less", message_id: 12 }],
       ["steer_applied", { ids: ["s2"], text: "more", message_id: "12" }],
+      ["steer_applied", { ids: ["s3"], text: "> 🙂ich? No", model_parts: [[2, 7]] }],
     ]),
     [
-      ["steerApplied", { ids: ["s1"], text: "less", message_id: 12 }],
-      ["steerApplied", { ids: ["s2"], text: "more" }],
+      ["steerApplied", { ids: ["s1"], text: "less", modelParts: undefined, message_id: 12 }],
+      ["steerApplied", { ids: ["s2"], text: "more", modelParts: undefined }],
+      ["steerApplied", { ids: ["s3"], text: "> 🙂ich? No", modelParts: [[2, 8]] }],
     ],
   );
 });
@@ -349,6 +395,43 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
   ]);
 });
 
+test("tool_end says when work that goes on has no stop of its own", () => {
+  const end = { tool: "bash", status: "ok", background: true };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", stoppable: false }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [false, undefined],
+  );
+});
+
+test("tool_end says why a tagged model got no subagent", () => {
+  const end = { tool: "subagent", status: "error" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", startFailure: "credit" }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { startFailure?: string }).startFailure),
+    ["credit", undefined],
+  );
+});
+
+test("tool_start says whether a stop reaches the subagent", () => {
+  const start = { tool: "Agent", kind: "subagent" };
+  const calls = dispatch([
+    ["tool_start", { ...start, id: "a1", stoppable: true }],
+    ["tool_start", { ...start, id: "a2", stoppable: false }],
+    ["tool_start", { tool: "bash", kind: "command", id: "c1" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { stoppable?: boolean }).stoppable),
+    [true, false, undefined],
+  );
+});
+
 test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
   const calls = dispatch([
     [
@@ -426,6 +509,15 @@ test("pending_approval keeps the CLI's known options and drops an empty list", (
   ]);
 });
 
+test("a subagent's approval and question name the subagent call", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "Bash", parent_id: "sa-1" }],
+    ["user_input_request", { request_id: "r", questions: [{ id: "q", question: "Which?" }], parent_id: "sa-1" }],
+    ["pending_approval", { id: "b", tool: "Bash" }],
+  ]) as Array<[string, { parentId?: string }]>;
+  assert.deepEqual(calls.map(([, data]) => data.parentId), ["sa-1", "sa-1", undefined]);
+});
+
 test("user_input_request keeps a question with no text, so the panel words it", () => {
   const calls = dispatch([
     ["user_input_request", { request_id: "r9", questions: [{ id: "q1", question: "", header: "" }] }],
@@ -464,6 +556,8 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
     ],
     ["user_input_request", { request_id: "r2", questions: [] }],
     ["user_input_resolved", { request_id: "r1" }],
+    ["user_input_resolved", { request_id: "r3", expired: true }],
+    ["user_input_undelivered", { questions: [{ id: "q1", question: "Which?" }], answers: { q1: ["Go", 3], q2: "x" } }],
     ["user_input_resolved", {}],
   ]);
   assert.deepEqual(calls, [
@@ -482,7 +576,15 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         ],
       },
     ],
-    ["userInputResolved", "r1"],
+    ["userInputResolved", "r1", false],
+    ["userInputResolved", "r3", true],
+    [
+      "userInputUndelivered",
+      {
+        questions: [{ id: "q1", question: "Which?", header: "", options: [], multiSelect: false }],
+        answers: { q1: ["Go"], q2: [] },
+      },
+    ],
   ]);
 });
 
@@ -544,6 +646,41 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
   ]);
 });
 
+const LIMIT_EVENT = {
+  level: "warning",
+  kind: "account_limit",
+  message: "",
+  retry_in_s: null,
+  limit: {
+    provider: "claude-code",
+    account: { id: "first", name: "" },
+    others: [{ id: "a1", name: "Work" }, { name: "no id" }],
+    resets_at: 1_800_000_000,
+  },
+};
+const LIMIT = {
+  provider: "claude-code",
+  account: { id: "first", name: "" },
+  others: [{ id: "a1", name: "Work" }],
+  resetsAt: 1_800_000_000_000,
+};
+
+test("an account limit arrives without a message, live and from the stored turn", () => {
+  const [call] = dispatch([["provider_notice", LIMIT_EVENT]]) as [string, { limit?: unknown }][];
+  assert.equal(call?.[0], "providerNotice");
+  assert.deepEqual(call?.[1].limit, LIMIT);
+  assert.deepEqual(storedNotices([{ ...LIMIT_EVENT, at: 5 }], "Compacted")?.[0]?.limit, LIMIT);
+});
+
+test("a limit with no other account, or a bad reset time, offers no guess", () => {
+  const none = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, others: [] } };
+  assert.deepEqual(dispatch([["provider_notice", none]]), []);
+  for (const resets_at of [null, "soon", 1e300]) {
+    const event = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, resets_at }, at: 5 };
+    assert.equal(storedNotices([event], "Compacted")?.[0]?.limit?.resetsAt, null);
+  }
+});
+
 test("a CLI compaction goes to its own handler", () => {
   const calls = dispatch([
     ["compaction", { source: "cli", trigger: "auto", summary: "" }],
@@ -555,6 +692,8 @@ test("a CLI compaction goes to its own handler", () => {
   ]);
 });
 
+const NOTICE_WORDS = { compaction: "Compacted", wakes_paused: "Paused" };
+
 test("a reload reads the stored notices with their arrival time, as the stream gave them", () => {
   const stored = [
     { level: "warning", kind: "retry", message: "Retrying", retry_in_s: 5, at: 100 },
@@ -562,15 +701,22 @@ test("a reload reads the stored notices with their arrival time, as the stream g
     { level: "info", message: "" },
     "junk",
   ];
-  assert.deepEqual(storedNotices(stored, "Compacted"), [
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
     { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
     { level: "info", kind: "", message: "Late", retryInS: null },
   ]);
-  assert.equal(storedNotices(null, "Compacted"), undefined);
+  assert.equal(storedNotices(null, NOTICE_WORDS), undefined);
+});
+
+test("a reload words the notice that the automatic replies are paused", () => {
+  const stored = [{ level: "warning", kind: "wakes_paused", message: "", at: 5 }];
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
+    { level: "warning", kind: "wakes_paused", message: "Paused", retryInS: null, at: 5 },
+  ]);
 });
 
 test("a reload words a stored CLI compaction in the viewer's language and keeps the last to-do list", () => {
-  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], "Compacted"), [
+  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], NOTICE_WORDS), [
     { level: "info", kind: "compaction", message: "Compacted", retryInS: null, at: 5 },
   ]);
   assert.deepEqual(storedTodos({ explanation: "Done", steps: [{ step: "a", status: "completed" }, {}] }), {
@@ -580,4 +726,31 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
   // The agent cleared its list, so an older turn's list must not come back.
   assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
+});
+
+test("a report that comes while the turn works says so", () => {
+  const [[name, report, live]] = dispatch([["context_usage", { used_tokens: 5, max_tokens: 10, live: true }]]) as [
+    [string, { usedTokens: number }, boolean],
+  ];
+  assert.deepEqual([name, report.usedTokens, live], ["contextUsage", 5, true]);
+});
+
+test("a subagent's wait for memory reaches its handler, one with no call never", () => {
+  assert.deepEqual(
+    dispatch([
+      ["subagent_waiting", { id: "a1", waiting: true }],
+      ["subagent_waiting", { waiting: true }],
+      ["subagent_waiting", { id: "a1", waiting: false }],
+    ]),
+    [
+      ["subagentWaiting", { id: "a1", waiting: true }],
+      ["subagentWaiting", { id: "a1", waiting: false }],
+    ],
+  );
+});
+
+test("the agent's tool names go to the chat's handlers", () => {
+  assert.deepEqual(dispatch([["tool_names", { names: ["Bash", "mcp__docs__fetch_page"] }]]), [
+    ["toolNames", ["Bash", "mcp__docs__fetch_page"]],
+  ]);
 });

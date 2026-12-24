@@ -1,13 +1,22 @@
 "use client";
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { toast } from "react-toastify";
 import { Tray } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/shared/ui/primitives/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/ui/primitives/table";
 import {
   ColumnHeader,
   ResetColumnsButton,
@@ -126,6 +135,11 @@ export function DatasetRowsView({
   );
   React.useEffect(() => cancelPendingCopy, [cancelPendingCopy]);
 
+  const boneColumns = Math.min(useSkeletonRows("dataset-rows:columns", 1, 4), 8);
+  const boneRows = useSkeletonRows("dataset-rows:rows", 37, 8);
+  useRememberedCount("dataset-rows:columns", columns.length > 0 ? columns.length : null);
+  useRememberedCount("dataset-rows:rows", allRows.length > 0 ? allRows.length : null);
+
   const readerRow = readerIndex === null ? null : (filtered[readerIndex] ?? null);
 
   const stepReader = React.useCallback(
@@ -153,7 +167,38 @@ export function DatasetRowsView({
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6">
           {rows === null ? (
-            <LoadingState srLabel={msg("datasets.detail.loading")} className="min-h-40 flex-1" />
+            <SkeletonStatus
+              label={msg("datasets.detail.loading")}
+              className="min-h-0 flex-1 overflow-hidden"
+            >
+              <div className="mb-2 flex min-h-[44px] items-center justify-end lg:min-h-8">
+                <Skeleton width={24} height={16} containerClassName="leading-none" />
+              </div>
+              <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
+                <Table className="table-fixed">
+                  <TableHeader>
+                    <TableRow>
+                      {Array.from({ length: boneColumns }, (_, col) => (
+                        <TableHead key={col}>
+                          <Skeleton width="55%" height={10} />
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {Array.from({ length: boneRows }, (_, row) => (
+                      <TableRow key={row}>
+                        {Array.from({ length: boneColumns }, (_, col) => (
+                          <TableCell key={col}>
+                            <Skeleton width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`} />
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </SkeletonStatus>
           ) : columns.length === 0 || allRows.length === 0 ? (
             <div className="py-8">
               <EmptyState

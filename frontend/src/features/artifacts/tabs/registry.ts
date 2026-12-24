@@ -9,6 +9,7 @@
 
 import type * as React from "react";
 
+import type { Message } from "@/shared/ui/agent/model-parts";
 import type { ConnectorProvider } from "@/shared/lib/api";
 
 import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
@@ -101,15 +102,13 @@ export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
 export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
 
 // The tools whose results carry a tab or the launch action (SKY-1149). The terminal
-// tools open the Terminal tab, so the user watches each key the agent types.
+// tools that type open the Terminal tab, so the user watches each key. A read or a stop does not.
 const TAB_TOOLS: ReadonlySet<string> = new Set([
   "open_tab",
   "start_optimization",
   "launch_optimization",
   "terminal_run",
   "terminal_write",
-  "terminal_read",
-  "terminal_stop",
 ]);
 
 // The built-in browser's tools that change what the page shows open the Browser tab, so the
@@ -595,7 +594,7 @@ export interface TabContext {
   library: UiLibrary;
   onVersion: (key: string, version: number | null) => void;
   onTitle: (key: string, title: string) => void;
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   onShowChat?: () => void;
   /** The agent's queued launches that the Setup tab has not taken; 0 when none wait. */
   setupLaunch: number;

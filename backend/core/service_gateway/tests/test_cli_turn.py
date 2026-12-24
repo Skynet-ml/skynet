@@ -189,17 +189,18 @@ def _events(*events: ProviderEvent) -> Script:
     return script
 
 
-def _program(*tools: dspy.Tool) -> Any:
+def _program(*tools: dspy.Tool, owed: Callable[[bool], str | None] | None = None) -> Any:
     """Build a program double with the given tools and a ``submit`` tool.
 
     Args:
         *tools: The program's tools.
+        owed: Returns the work that the turn must still do.
 
     Returns:
-        An object with a ``tools`` mapping, which is all the runner reads.
+        An object with the ``tools`` mapping and the ``owed`` check, which is all the runner reads.
     """
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)})
+    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)}, owed=owed)
 
 
 def _tool(name: str) -> dspy.Tool:
@@ -319,6 +320,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     reply = await _turn(_program(_tool("list_jobs")), tmp_path, events, mode=ChatMode.AUTO)
     assert reply == "Done."
     assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "tool_names", "data": {"names": ["list_jobs"]}},
         {"event": "reasoning_patch", "data": {"chunk": "hm"}},
         {"event": "message_patch", "data": {"chunk": "Let me look."}},
         {"event": "message_reset", "data": {}},
@@ -365,6 +367,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     assert stored == {
         "provider": "fake",
+        "account": "default",
         "cwd": str(tmp_path),
         "resume_id": "s-1",
         "session": stored["session"],
@@ -1023,9 +1026,12 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
         {"reply_language": "English", "user_message": "c"},
     )
     assert prompt == (
-        "<conversation>\nuser: a\n\nassistant: b\n</conversation>\n\n"
-        "<reply_language>\nEnglish\n</reply_language>\n\n<user_message>\nc\n</user_message>"
+        "<conversation>\nuser: a\n\nassistant: \u2063b\u2064\n</conversation>\n\n"
+        "<reply_language>\n\u2063English\u2064\n</reply_language>\n\n<user_message>\nc\n</user_message>"
     )
+    # A stopped reply that holds only tool calls adds nothing to a CLI's prompt.
+    stopped = [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""}]
+    assert "assistant:" not in cli_turn.turn_prompt(stopped, {"user_message": "c"})
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
 
 
@@ -1096,6 +1102,7 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "provider_label": "Fake CLI",
             "reasoning_efforts": ["low", "high"],
             "capabilities": [],
+            "modes": ["supervised", "auto_accept_edits", "auto", "full_access"],
         }
     ]
     assert registry.is_host_cli_model("fake/m1")
@@ -1132,7 +1139,7 @@ def test_one_chat_mode_gates_skynet_tools(
 
 
 async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lost answer must not hold the turn forever: the question ends with no answers, and its card goes.
+    """A missing answer must not hold the turn forever: the question ends, and its card learns that it expired.
 
     Args:
         monkeypatch: Shortens the approval timeout.
@@ -1144,7 +1151,8 @@ async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatc
     answers = await asyncio.wait_for(generalist._ask_user_input(inputs, events.append, "alice", questions), 5)
     assert answers == {}
     request_id = events[0]["data"]["request_id"]
-    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
+    # The card stays for a late answer, which then goes as the next message.
+    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id, "expired": True}}
     assert inputs.resolve(request_id, "alice", {"q1": ["late"]}) == "unknown"
 
 

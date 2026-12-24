@@ -90,3 +90,28 @@ void test("a tap moves to the next of the four modes and announces it", async ()
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+void test("a tap skips the modes that the CLI does not have", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const picks: string[] = [];
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <TooltipProvider>
+          <ChatModeControl
+            mode="supervised"
+            modes={["supervised", "full_access"]}
+            onChange={(m) => picks.push(m)}
+          />
+        </TooltipProvider>
+      </LocaleProvider>,
+    ),
+  );
+  await React.act(async () => container.querySelector("button")!.click());
+  assert.deepEqual(picks, ["full_access"]);
+
+  await React.act(async () => root.unmount());
+  container.remove();
+});

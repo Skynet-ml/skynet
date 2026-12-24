@@ -31,10 +31,11 @@ import { VersionFeedback } from "./BlackboxFinalScores";
 import { sideInfoFeedback, sideInfoNamedScores } from "@/shared/lib/blackbox-scores";
 import { RepoCandidateBrowser } from "./RepoCandidateBrowser";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 
 const ScoreChart = dynamic(() => import("@/shared/ui/score-chart").then((m) => m.ScoreChart), {
   ssr: false,
-  loading: () => <div className="h-full" />,
+  loading: () => <ChartSkeleton height="100%" />,
 });
 
 function OverviewTabImpl({

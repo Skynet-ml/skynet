@@ -3,7 +3,8 @@
 import * as React from "react";
 
 import { storedOptimizerChoice, type DataMode } from "@/shared/types/unified-run";
-import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
+import type { FileTarget } from "@/shared/ui/agent/file-actions";
+import { carryLineCommentId, lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
 import { nextReturnScreen, reachedReturnScreen, runPendingScreenNavs } from "../lib/screen-agent";
@@ -16,6 +17,7 @@ type WizardKey = keyof WizardState;
 type WriteSource = "user" | "agent";
 
 const NO_KEYS: readonly string[] = [];
+const NO_LINE_COMMENTS: readonly LineComment[] = [];
 
 interface WizardStateContextValue {
   state: WizardState;
@@ -114,6 +116,9 @@ interface WizardStateContextValue {
    */
   viewChanges: ViewChanges | null;
   setViewChanges: (open: ViewChanges | null) => void;
+  /** Opens the project files that chat messages name; null while no file pane is mounted. */
+  fileLinks: FileLinkHost | null;
+  setFileLinks: (host: FileLinkHost | null) => void;
   /** The chat header's Changes button: whether the pane is open, and its toggle. Null with no pane beside the chat. */
   changesToggle: ChangesToggle | null;
   setChangesToggle: (toggle: ChangesToggle | null) => void;
@@ -135,16 +140,26 @@ interface WizardStateContextValue {
   /** Bumped when the agent's start writes the chat's draft; the wizard reads the draft again. */
   setupStartTick: number;
   noteSetupStart: () => void;
-  /** Comments on diff lines that wait for the next message. */
+  /** Comments on diff lines that wait for the next message of the chat on screen. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
   removeLineComment: (comment: LineComment) => void;
   /** Change a comment's text in place, so it keeps its place and its id. */
   updateLineComment: (comment: LineComment, text: string) => void;
-  /** Move a file's comments to new line numbers after a write moves its lines. */
-  moveLineComments: (path: string, to: (line: number) => number) => void;
-  clearLineComments: () => void;
+  /** The Changes pane finds each comment's line in its file now; null while no pane is mounted. */
+  setCommentLine: (find: CommentLine | null, readAgain?: () => void) => void;
+  /** Read the files again whose read failed, so their comments can find their lines. */
+  readCommentFiles: () => void;
+  /** Drop the comments of one composer draft; of the draft on screen when no id is given. */
+  clearLineComments: (draftId?: string) => void;
+  /** One composer draft has comments, on screen or not. */
+  hasLineComments: (draftId: string) => boolean;
+  /** The chat panel names the composer draft on screen, whose comments show. */
+  setLineCommentsDraft: (draftId: string) => void;
 }
+
+/** The line of a comment in its file now; null when no line matches or the file is not loaded. */
+export type CommentLine = (comment: LineComment) => number | null;
 
 /** A chat setup as its card in the chat shows it (SKY-1164). */
 export interface SetupSummary {
@@ -166,6 +181,19 @@ export interface DraftFiles {
   text: (path: string) => string;
   /** Write each edit's text before or after its turn; false while the agent is on a turn. */
   write: (edits: readonly FileEdit[], side: "before" | "after") => boolean;
+}
+
+/** The page that shows the project's files, for the file links in a chat. */
+export interface FileLinkHost {
+  /** The project folder on this computer, or null for a hosted repository or a draft alone. */
+  folder: string | null;
+  /** The project is known to hold this path. */
+  has: (path: string) => boolean;
+  /** This page can answer for the path, if only with a notice that it is not there. */
+  canOpen: (path: string) => boolean;
+  /** Open the file where Settings > Chat says; `reveal` shows a local file in Finder instead. */
+  open: (path: string, line: number | null, reveal?: boolean) => void;
+  target: (path: string) => FileTarget;
 }
 
 /**
@@ -277,6 +305,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const setViewChanges = React.useCallback((open: ViewChanges | null) => {
     setViewChangesState(() => open);
   }, []);
+  const [fileLinks, setFileLinks] = React.useState<FileLinkHost | null>(null);
   const [changesToggle, setChangesToggle] = React.useState<ChangesToggle | null>(null);
   const [repoBase, setRepoBase] = React.useState<ReadonlyMap<string, string> | null>(null);
   const [repoPaths, setRepoPaths] = React.useState<readonly string[] | null>(null);
@@ -293,30 +322,71 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   }, []);
   const [setupStartTick, setSetupStartTick] = React.useState(0);
   const noteSetupStart = React.useCallback(() => setSetupStartTick((t) => t + 1), []);
-  const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
-  const addLineComment = React.useCallback((comment: LineComment) => {
-    setLineComments((prev) => [...prev, comment]);
-  }, []);
-  const removeLineComment = React.useCallback((comment: LineComment) => {
-    setLineComments((prev) => prev.filter((c) => c !== comment));
-  }, []);
-  const updateLineComment = React.useCallback((comment: LineComment, text: string) => {
-    setLineComments((prev) =>
-      prev.map((c) => (c === comment ? carryLineCommentId(c, { ...c, text }) : c)),
-    );
-  }, []);
-  const moveLineComments = React.useCallback((path: string, to: (line: number) => number) => {
-    setLineComments((prev) =>
-      prev.some((c) => c.path === path && to(c.line) !== c.line)
-        ? prev.map((c) =>
-            c.path === path && to(c.line) !== c.line
-              ? carryLineCommentId(c, { ...c, line: to(c.line) })
-              : c,
-          )
-        : prev,
-    );
-  }, []);
-  const clearLineComments = React.useCallback(() => setLineComments([]), []);
+  // Each chat's composer draft has its own comments, by draft id.
+  const [commentsByDraft, setCommentsByDraft] = React.useState<
+    Readonly<Record<string, readonly LineComment[]>>
+  >({});
+  const [commentsDraft, setLineCommentsDraft] = React.useState("");
+  const queuedComments = commentsByDraft[commentsDraft] ?? NO_LINE_COMMENTS;
+  const [commentLine, setCommentLineState] = React.useState<CommentLine | null>(null);
+  const readAgainRef = React.useRef<(() => void) | undefined>(undefined);
+  const setCommentLine = React.useCallback(
+    (find: CommentLine | null, readAgain?: () => void) => {
+      readAgainRef.current = readAgain;
+      setCommentLineState(() => find);
+    },
+    [],
+  );
+  const readCommentFiles = React.useCallback(() => readAgainRef.current?.(), []);
+  // Always worked out from the text the user commented on, never stored: a file
+  // can change while its chat is off screen, where nothing moves the line.
+  const lineComments = React.useMemo(
+    () =>
+      queuedComments.length === 0
+        ? NO_LINE_COMMENTS
+        : queuedComments.map((c) => {
+            if (c.on === undefined) return c;
+            const line = commentLine?.(c) ?? null;
+            if (line === c.line) return c;
+            return carryLineCommentId(c, line === null ? { ...c, lost: true } : { ...c, line });
+          }),
+    [queuedComments, commentLine],
+  );
+  const setLineComments = React.useCallback(
+    (change: (prev: readonly LineComment[]) => readonly LineComment[]) =>
+      setCommentsByDraft((all) => {
+        const prev = all[commentsDraft] ?? NO_LINE_COMMENTS;
+        const next = change(prev);
+        return next === prev ? all : { ...all, [commentsDraft]: next };
+      }),
+    [commentsDraft],
+  );
+  const addLineComment = React.useCallback(
+    (comment: LineComment) => setLineComments((prev) => [...prev, comment]),
+    [setLineComments],
+  );
+  const removeLineComment = React.useCallback(
+    (comment: LineComment) =>
+      setLineComments((prev) => prev.filter((c) => lineCommentId(c) !== lineCommentId(comment))),
+    [setLineComments],
+  );
+  const updateLineComment = React.useCallback(
+    (comment: LineComment, text: string) =>
+      setLineComments((prev) =>
+        prev.map((c) =>
+          lineCommentId(c) === lineCommentId(comment) ? carryLineCommentId(c, { ...c, text }) : c,
+        ),
+      ),
+    [setLineComments],
+  );
+  const clearLineComments = React.useCallback(
+    (draftId = commentsDraft) => setCommentsByDraft(({ [draftId]: _gone, ...rest }) => rest),
+    [commentsDraft],
+  );
+  const hasLineComments = React.useCallback(
+    (draftId: string) => Boolean(commentsByDraft[draftId]?.length),
+    [commentsByDraft],
+  );
   // A ref, not state: the frame re-registers on every render that changes its
   // handlers, and the agent reads it only when a move arrives.
   const navigatorRef = React.useRef<ScreenNavigator | null>(null);
@@ -466,10 +536,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     });
     setAutoFeedback(null);
     setWriteBefore({});
-    setLineComments([]);
+    clearLineComments();
     setReturnScreen(null);
     pendingNavsRef.current = [];
-  }, []);
+  }, [clearLineComments]);
 
   const overriddenFields = React.useMemo(() => Array.from(overridden).sort(), [overridden]);
 
@@ -514,6 +584,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       restoreWriteBefore,
       viewChanges,
       setViewChanges,
+      fileLinks,
+      setFileLinks,
       changesToggle,
       setChangesToggle,
       repoBase,
@@ -532,8 +604,11 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       addLineComment,
       removeLineComment,
       updateLineComment,
-      moveLineComments,
+      setCommentLine,
+      readCommentFiles,
       clearLineComments,
+      hasLineComments,
+      setLineCommentsDraft,
     }),
     [
       state,
@@ -569,6 +644,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       viewChanges,
       changesToggle,
       setViewChanges,
+      fileLinks,
+      setFileLinks,
       repoBase,
       setRepoBase,
       repoPaths,
@@ -582,8 +659,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       addLineComment,
       removeLineComment,
       updateLineComment,
-      moveLineComments,
+      setCommentLine,
+      readCommentFiles,
       clearLineComments,
+      hasLineComments,
     ],
   );
 

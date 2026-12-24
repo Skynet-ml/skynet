@@ -13,6 +13,7 @@ import { thoughtSeconds } from "@/shared/lib/thinking-segments";
 import type { MessageMarkdown as MessageMarkdownComponent } from "./message-markdown";
 import { DISCLOSURE, Reveal } from "./reveal";
 import { ThinkingDots } from "./thinking-dots";
+import { LiveToolText } from "./tool-names";
 import type { AgentThinking } from "./types";
 
 // The parser stays out of the first-load chunk, as in agent-bubble, but loads
@@ -66,8 +67,11 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   const hasReasoning = Boolean(reasoning);
   // Empty when no line has text yet (only a fence or bare markup): the row
   // then stays shut under its "Thinking" label, never open on a blank line.
-  const line = isThinking ? liveLine(reasoning) : "";
+  const newest = isThinking ? scanLines(reasoning, true) : null;
+  const line = newest ? newest.heading || newest.last : "";
   const live = liveTail(line);
+  // A line of a code block is code: a tool name in it stays as it is.
+  const liveCode = Boolean(newest && !newest.heading && newest.code);
   // The whole line decides, not its cut tail, so a long line does not flip
   // direction when the tail starts inside a word in another script.
   const liveRtl = rtlText(line);
@@ -154,7 +158,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
         {reasoning && (
           <CaretRight
             className={cn(
-              "mt-1 size-3 shrink-0 transition-[transform,opacity] duration-300",
+              "mt-1 size-3 shrink-0 transition-[transform,opacity] duration-200",
               expanded
                 ? "rotate-90"
                 : "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -184,7 +188,10 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
                 dir={liveRtl ? "ltr" : "rtl"}
                 className="block overflow-hidden text-ellipsis whitespace-nowrap"
               >
-                <bdi dir={liveRtl ? "rtl" : "ltr"}>{live}</bdi>
+                <bdi dir={liveRtl ? "rtl" : "ltr"}>
+                  {/* A cut line may start inside code, so its ticks no longer pair. */}
+                  {liveCode ? live : <LiveToolText text={live === line ? live : live.replaceAll("`", "")} />}
+                </bdi>
               </span>
             </p>
           ) : (
@@ -195,7 +202,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
               className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
             >
               {Markdown ? (
-                <Markdown content={reasoning} />
+                <Markdown content={reasoning} toolNames />
               ) : (
                 <span className="whitespace-pre-wrap">{reasoning}</span>
               )}
@@ -298,14 +305,17 @@ export function lastLine(text: string): string {
  *
  * Args:
  *   text: The reasoning so far.
+ *   ticks: Keep the code ticks of a line outside code fences.
  *
  * Returns:
  *   The newest heading outside code fences and the newest line with text,
- *   both as plain text; each empty when there is none.
+ *   both as plain text; each empty when there is none. `code` says that the
+ *   newest line is in a code fence.
  */
-function scanLines(text: string): { heading: string; last: string } {
+function scanLines(text: string, ticks = false): { heading: string; last: string; code: boolean } {
   let heading = "";
   let last = "";
+  let code = false;
   let fenced = false;
   let inParagraph = false;
   for (const raw of text.split(/\r?\n/)) {
@@ -317,20 +327,20 @@ function scanLines(text: string): { heading: string; last: string } {
     }
     if (fenced) {
       // Code is not markdown: "- x" or "**kwargs" there are code, kept as is.
-      last = line || last;
+      if (line) [last, code] = [line, true];
       continue;
     }
     if (!line) {
       inParagraph = false;
       continue;
     }
-    const plain = plainLine(line);
-    last = plain || last;
+    const plain = plainLine(line, ticks);
+    if (plain) [last, code] = [plain, false];
     const atx = /^#{1,6}\s/.test(line);
     if (atx || (!inParagraph && BOLD_LINE.test(line))) heading = plain || heading;
     inParagraph = !atx;
   }
-  return { heading, last };
+  return { heading, last, code };
 }
 
 // A line that is only bold, as a model writes a heading: "**Reading files**".
@@ -341,21 +351,22 @@ const BOLD_LINE = /^\*\*[^*]+\*\*$/;
  *
  * Args:
  *   line: The raw line.
+ *   ticks: Keep the code ticks.
  *
  * Returns:
  *   The line without its markup, trimmed; empty for a rule ("---") or a lone
  *   marker ("-", "**"). A heading keeps a leading number, so "## 1. Setup"
  *   and "**1. Setup**" both read "1. Setup".
  */
-function plainLine(line: string): string {
+function plainLine(line: string, ticks: boolean): string {
   const text = line.trim();
   const heading = /^#{1,6}\s/.test(text) || BOLD_LINE.test(text);
   let plain = text.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "");
   // A marker with no text yet ("2." as it streams) leaves nothing; "2.5" keeps its digits.
   if (!heading) plain = plain.replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, "");
   // Not "__": it is also part of names such as __init__.py.
-  plain = plain.replace(/\*\*|`/g, "").trim();
-  return /^[-*_+=#>\s]*$/.test(plain) ? "" : plain;
+  plain = plain.replace(ticks ? /\*\*/g : /\*\*|`/g, "").trim();
+  return /^[-*_+=#>`\s]*$/.test(plain) ? "" : plain;
 }
 
 /**

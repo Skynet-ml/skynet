@@ -471,3 +471,41 @@ void test("a clipped row title shows the full title as its tip", async () => {
     delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
   }
 });
+
+void test("a quiet dot marks a chat with background work, and a real status takes its place", async () => {
+  const { container, root, show } = await mount();
+  const marks = () => [...container.querySelectorAll('[role="img"]')].map((m) => m.getAttribute("aria-label"));
+  assert.ok(!marks().includes("Background tasks running"));
+  const rows = [{ ...ROWS[0]!, backgroundRunning: 2 }, ROWS[1]!];
+  await show(rows);
+  assert.ok(marks().includes("Background tasks running"));
+  await React.act(async () => root.unmount());
+  container.remove();
+
+  const busy = await mount(new Set(["a"]));
+  await busy.show(rows);
+  const label = [...busy.container.querySelectorAll('[role="img"]')].map((m) => m.getAttribute("aria-label"));
+  assert.ok(!label.includes("Background tasks running"));
+  await React.act(async () => busy.root.unmount());
+  busy.container.remove();
+});
+
+void test("a chat with a schedule has a mark, and one that needs the user says so", async () => {
+  const { container, root, show } = await mount();
+  const catalog = buildActiveCatalog("en");
+  const marks = () =>
+    [...container.querySelectorAll("li")].map((row) =>
+      (["sidebar.automated", "chat_schedule.mark_needs_user"] as const).filter((key) =>
+        row.querySelector(`[aria-label="${catalog[key]}"]`),
+      ),
+    );
+  assert.deepEqual(marks(), [[], []]);
+  const rows = [
+    { ...ROWS[0]!, schedule: "active" },
+    { ...ROWS[1]!, schedule: "needs_user" },
+  ];
+  await show(rows);
+  assert.deepEqual(marks(), [["sidebar.automated"], ["chat_schedule.mark_needs_user"]]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});

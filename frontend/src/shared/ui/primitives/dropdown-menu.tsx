@@ -4,17 +4,13 @@ import * as React from "react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
+import { menuPanelClass, menuRowClass } from "@/shared/ui/primitives/menu-surface";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
-// Shared panel chrome for the root content and submenus: a square card with
-// a hairline border, an unroll entrance (`.bui-menu` in boardui.css) and one
-// sliding hover fill. `isolate` keeps that fill under the rows.
+// The shared menu look, with the size and origin that Radix measured for this primitive.
 const panelClass = cn(
-  "bui-menu origin-(--radix-dropdown-menu-content-transform-origin)",
-  "relative isolate flex flex-col gap-0.5 border border-border bg-card p-1.5 shadow-[var(--shadow-float)] [&>*]:shrink-0",
-  "outline-none",
-  // Long menus scroll inside the space Radix measured instead of running off-screen.
-  "max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain",
+  menuPanelClass,
+  "origin-(--radix-dropdown-menu-content-transform-origin) max-h-(--radix-dropdown-menu-content-available-height)",
 );
 
 // The chat model picker keeps the earlier look: rounded corners, a scale-and-blur
@@ -25,12 +21,6 @@ const classicPanelClass = cn(
   "flex flex-col gap-1 rounded-2xl border border-border bg-card p-2.5 shadow-[var(--shadow-float)] [&>*]:shrink-0",
   "outline-none",
   "max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain",
-);
-
-const rowClass = cn(
-  "flex min-h-[44px] w-full cursor-pointer select-none items-center gap-2 p-2 text-start text-sm text-foreground",
-  "outline-none lg:min-h-0 any-pointer-coarse:min-h-[44px]",
-  "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
 );
 
 function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
@@ -80,7 +70,7 @@ function DropdownMenuItem({
   return (
     <DropdownMenuPrimitive.Item
       data-slot="dropdown-menu-item"
-      className={cn(rowClass, className)}
+      className={cn(menuRowClass, className)}
       {...props}
     />
   );
@@ -126,7 +116,7 @@ function DropdownMenuSubTrigger({
   return (
     <DropdownMenuPrimitive.SubTrigger
       data-slot="dropdown-menu-sub-trigger"
-      className={cn(rowClass, "data-[state=open]:bg-accent", className)}
+      className={cn(menuRowClass, "data-[state=open]:bg-accent", className)}
       {...props}
     />
   );

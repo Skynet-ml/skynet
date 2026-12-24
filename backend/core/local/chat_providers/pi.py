@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.api.model_catalog import CatalogModel
+from core.async_tasks import log_failure
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -56,10 +57,12 @@ from core.local.chat_providers.base import (
     ReasoningDelta,
     RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -67,6 +70,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
@@ -86,6 +90,7 @@ URL_ENV = "SKYNET_MCP_URL"
 TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN"
 NAME_ENV = "SKYNET_MCP_NAME"
 MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
+CODE_MODE_ENV = "SKYNET_PI_CODE_MODE"
 EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
 _EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
 _SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
@@ -102,6 +107,10 @@ _RUNTIME_MODES = {
     ChatMode.AUTO: "approval-required",
     ChatMode.FULL_ACCESS: "full-access",
 }
+# T3's PI_SUPPORTED_RUNTIME_MODES: Pi has no auto reviewer, so no Auto.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.FULL_ACCESS)
+# The same models as ``ANTHROPIC_FAST_MODE_MODELS`` in the extension.
+_ANTHROPIC_FAST_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"})
 _CONFIRM_TITLE = re.compile(r"^Allow (\S+)\?$")
 _QUESTION_DIALOGS = {"select", "input", "editor"}
 _SHELL_TOOLS = {"bash", "powershell"}
@@ -113,6 +122,8 @@ SERVICE_TIER_COMMAND = "skynet-service-tier"
 SUBAGENT_TOOL = "skynet_subagent"
 SUBAGENT_COMMAND = "skynet-subagents"
 _SUBAGENT_DIALOG = "skynet-subagent:"
+# The status key under which the extension sends every tool name of the session.
+_TOOLS_STATUS = "skynet-tools"
 # A subagent starts no other subagent: neither Skynet's nor one from the user's own Pi extension.
 _CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
 # Pi's thinking levels above `off`, lowest first (pi-ai `getSupportedThinkingLevels`).
@@ -120,7 +131,8 @@ _PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _SUBAGENT_DESCRIPTION = (
     "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
     "except the subagent tools and the tools that ask the user or move the chat, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
-    "the task. Pick a model and effort from the lists, or leave them out for your own."
+    "the task. Pick a model from the list, or leave it out for your own. Set an effort only when the user "
+    "asked for one; without it, the model's default runs."
 )
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
@@ -147,6 +159,7 @@ const URL_ENV = "SKYNET_MCP_URL";
 const TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN";
 const NAME_ENV = "SKYNET_MCP_NAME";
 const RUNTIME_MODE_ENV = "SKYNET_PI_RUNTIME_MODE";
+const CODE_MODE_ENV = "SKYNET_PI_CODE_MODE";
 const EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH";
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -155,6 +168,9 @@ const SERVICE_TIER_COMMAND = "skynet-service-tier";
 const SUBAGENT_TOOL = "skynet_subagent";
 const SUBAGENT_COMMAND = "skynet-subagents";
 const SUBAGENT_DIALOG = "skynet-subagent:";
+const TOOLS_STATUS = "skynet-tools";
+const CODE_MODE_TOOL = "codemode";
+const CODE_MODE_ENTRY = "skynet-code-mode";
 const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
@@ -399,6 +415,9 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     if (isBridgeTool(toolName)) return;
     // The subagent's own Pi asks for each of its tool calls with this same mode.
     if (toolName === SUBAGENT_TOOL && isOwnTool(toolName)) return;
+    // Each tool call of a script comes through this handler itself. With Skynet's switch off, a script that the
+    // user turned on in Pi asks as any other tool does, because its model calls do not come through here.
+    if (env(CODE_MODE_ENV) !== undefined && toolName === CODE_MODE_TOOL && isBuiltinTool(toolName)) return;
     if (
       mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
       isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
@@ -463,6 +482,36 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
       replacement.service_tier = serviceTier;
       return replacement;
     }
+  });
+
+  // Pi 0.99.0 and later have a built-in `codemode` tool that is off by default; without it nothing changes
+  // here. Pi restores a session's active tools, so the entry marks a tool that Skynet turned on, and a later
+  // turn with Skynet's switch off takes back only that.
+  pi.on("session_start", (_event, ctx) => {
+    if (typeof pi.setActiveTools !== "function" || !isBuiltinTool(CODE_MODE_TOOL)) return;
+    const wanted = env(CODE_MODE_ENV) !== undefined;
+    const active = pi.getActiveTools();
+    if (wanted) {
+      if (active.includes(CODE_MODE_TOOL)) return;
+      pi.setActiveTools([...active, CODE_MODE_TOOL]);
+      pi.appendEntry(CODE_MODE_ENTRY, { on: true });
+      return;
+    }
+    const mark = ctx.sessionManager.getBranch().findLast(
+      (entry) => entry.type === "custom" && entry.customType === CODE_MODE_ENTRY,
+    ) as { readonly data?: { readonly on?: boolean } } | undefined;
+    if (mark?.data?.on !== true) return;
+    pi.appendEntry(CODE_MODE_ENTRY, { on: false });
+    const defaults: unknown = (pi as { getSettings?: () => { defaultTools?: unknown } }).getSettings?.().defaultTools;
+    // The user turned it on in Pi's own settings since then.
+    if (Array.isArray(defaults) && defaults.some((name) => name === CODE_MODE_TOOL || name === "+" + CODE_MODE_TOOL)) return;
+    pi.setActiveTools(active.filter((name) => name !== CODE_MODE_TOOL));
+  });
+
+  // Every extension has registered its tools by the time a turn starts.
+  pi.on("agent_start", (_event, ctx) => {
+    if (typeof pi.getAllTools !== "function") return;
+    ctx.ui.setStatus(TOOLS_STATUS, JSON.stringify(pi.getAllTools().map((tool) => tool.name)));
   });
 
   const endpoint = env(URL_ENV);
@@ -690,6 +739,7 @@ def launch_env(config: SessionConfig, folder: Path) -> dict[str, str]:
         URL_ENV: config.mcp.url,
         TOKEN_ENV: config.mcp.token,
         NAME_ENV: config.mcp.name,
+        **({CODE_MODE_ENV: "1"} if config.code_mode else {}),
         **config.env,
     }
 
@@ -766,6 +816,21 @@ def pi_efforts(row: dict[str, Any]) -> tuple[str, ...]:
         for level in _PI_EFFORTS
         if not (level in mapped and mapped[level] is None) and (level not in ("xhigh", "max") or level in mapped)
     )
+
+
+def pi_fast(row: dict[str, Any]) -> bool:
+    """Return whether a Pi model takes fast mode, by the rule of the extension's request hook.
+
+    Args:
+        row: One model of ``get_available_models``.
+
+    Returns:
+        Whether the model lists a ``fast`` tier, or is an Anthropic model that is known to take it.
+    """
+    tiers = row.get("serviceTiers")
+    if tiers is None:
+        return row.get("api") == "anthropic-messages" and row.get("id") in _ANTHROPIC_FAST_MODELS
+    return isinstance(tiers, list) and any(isinstance(tier, dict) and tier.get("id") == "fast" for tier in tiers)
 
 
 def catalog_models(rows: Iterable[Any]) -> list[CatalogModel]:
@@ -1309,6 +1374,7 @@ class PiChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
 
     async def _send(self, message: dict[str, Any]) -> None:
@@ -1384,6 +1450,7 @@ class PiChatSession:
         task = asyncio.create_task(self._probe_settle())
         self._probes.add(task)
         task.add_done_callback(self._probes.discard)
+        task.add_done_callback(log_failure)
 
     async def _probe_settle(self) -> None:
         """End the turn when Pi is idle after it settled (T3 ``t3.settle_probe``)."""
@@ -1429,6 +1496,8 @@ class PiChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(PiRpcError("pi stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1750,6 +1819,9 @@ class PiChatSession:
                 level = event.get("notifyType")
                 self._events.put_nowait(Notice(level if level in ("warning", "error") else "info", message))
             return
+        if method == "setStatus" and event.get("statusKey") == _TOOLS_STATUS:
+            self._events.put_nowait(ToolsListed(tuple(json.loads(event["statusText"]))))
+            return
         if method not in _QUESTION_DIALOGS and method != "confirm":
             return
         title = str(event.get("title") or "")
@@ -1852,6 +1924,7 @@ class PiChatSession:
         run = asyncio.create_task(self._run_subagent(dialog_id, call_id, child, config, task))
         self._subagent_runs.add(run)
         run.add_done_callback(self._subagent_runs.discard)
+        run.add_done_callback(log_failure)
 
     async def _run_subagent(
         self, dialog_id: str, call_id: str, child: PiChatSession, config: SessionConfig, task: str
@@ -1943,7 +2016,7 @@ class PiChatSession:
         """Register the ``skynet_subagent`` tool with the models and efforts this Pi has.
 
         Args:
-            config: The turn's config; its model and effort are the subagents' default.
+            config: The turn's config; its model is the subagents' default.
         """
         self._catalog = None
         # Without Pi's model list the turn runs without subagents; the tool then refuses.
@@ -2025,15 +2098,21 @@ class PiChatSession:
             return False
         return True
 
-    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> None:
+    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> bool:
         """Answer an extension dialog.
 
         Args:
             dialog_id: The dialog id.
             answer: ``confirmed``, ``cancelled`` or ``value``.
+
+        Returns:
+            Whether Pi still ran to read it.
         """
-        with contextlib.suppress(PiRpcError):
+        try:
             await self._send({"type": "extension_ui_response", "id": dialog_id, **answer})
+        except PiRpcError:
+            return False
+        return True
 
     async def _ensure_process(self, config: SessionConfig) -> None:
         """Start Pi on the chat's session file; the runtime mode lives in Pi's environment.
@@ -2272,32 +2351,34 @@ class PiChatSession:
         accepted = decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION)
         await self._reply(pending.dialog_id, {"confirmed": accepted})
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event (T3 ``piUiResponse``); no answer cancels the dialog.
 
         Args:
             request_id: The event's request id, also its question id.
             answers: The answers per question id; an option label maps back to its value.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         routed = self._child_requests.pop(request_id, None)
         if routed is not None:
             child, child_request = routed
-            await child.respond_input(child_request, {child_request: answers.get(request_id) or []})
-            return
+            return await child.respond_input(child_request, {child_request: answers.get(request_id) or []})
         if request_id not in self._questions or not await self._answerable(request_id):
-            return
+            return False
         values = self._questions.pop(request_id)
         route = self._routes.pop(request_id, None)
         answer = next(iter(answers.get(request_id) or []), None)
         if answer is None:
             await self._reply(request_id, {"cancelled": True})
-            return
+            return False
         value = values.get(answer, answer)
         # A typed rpiv answer picks the "Type something." line, then fills the extension's follow-up input.
         if route is not None and value.strip() and value not in route.option_lines:
             self._follow_ups.setdefault(route.follow_up_prefix, []).append(value)
             value = route.sentinel
-        await self._reply(request_id, {"value": value})
+        return await self._reply(request_id, {"value": value})
 
     async def steer(self, text: str) -> bool:
         """Send a message into the running turn (T3 ``streamingBehavior: "steer"``).
@@ -2387,7 +2468,7 @@ class PiChatSession:
         Returns:
             ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
         """
-        models = [ProviderModel(DEFAULT_MODEL, "Pi default")]
+        models = [ProviderModel(DEFAULT_MODEL, "Pi default", _PI_EFFORTS, modes=_MODES)]
         seen: set[str] = set()
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
@@ -2397,12 +2478,14 @@ class PiChatSession:
                     slug = f"{row['provider']}/{row['id']}"
                     if slug not in seen:
                         seen.add(slug)
-                        models.append(ProviderModel(slug, str(row.get("name") or slug)))
+                        name = str(row.get("name") or slug)
+                        models.append(ProviderModel(slug, name, pi_efforts(row), pi_fast(row), _MODES))
         except (PiRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
-        return models
+        # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
+        return models if seen else SignedOutModels(models)
 
 
 class _PiFactory:

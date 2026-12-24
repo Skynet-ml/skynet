@@ -6,7 +6,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { useBalance } from "../providers/balance-provider";
 import { formatCentsUsd } from "../lib/wallet";
@@ -19,7 +19,7 @@ export function BalanceChip({ className }: { className?: string }) {
   const { shown, syncing } = useBalance();
   const { status, totalCents, loading, available, linkNeeded } = shown;
   const { locale } = useLocale();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
 
   // An unlinked Mac app has no wallet, so the header shows no chip.

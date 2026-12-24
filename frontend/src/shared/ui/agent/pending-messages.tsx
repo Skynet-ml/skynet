@@ -108,15 +108,15 @@ function PendingRow({
           </span>
         </TooltipButton>
       )}
-      <p className="min-w-0 flex-1 truncate text-sm" title={previewText(item.text)}>
-        {previewText(item.text)}
+      <p className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
+        {previewText(item)}
       </p>
       {!steering && canPromote && !item.uncertain && (
         <IconAction label={msg("agent.pending.steer")} onClick={() => onPromote(item.id)}>
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}
-      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling}>
+      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling || !!item.extra}>
         <PencilSimple className="size-4" />
       </IconAction>
       <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
@@ -215,10 +215,11 @@ export function PendingMessages({
 }
 
 /** A queued message's one-line preview, with files, pastes and line comments named instead of dumped. */
-function previewText(text: string): string {
+function previewText({ text, extra }: PendingMessage): string {
   const { rest, comments } = splitLineComments(text);
   const { text: typed, pastes, files } = splitPastes(rest);
   const label = [
+    ...(extra?.media ?? []).map((file) => `[${file.name}]`),
     ...files.map((file) => `[${file.name}]`),
     ...pastes.map(() => `[${msg("shared.agent.pasted_text")}]`),
     ...(comments.length

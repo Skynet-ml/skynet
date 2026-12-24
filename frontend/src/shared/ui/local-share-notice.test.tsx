@@ -97,9 +97,7 @@ void describe("LocalVisibilityStatus", () => {
     const html = renderToStaticMarkup(<LocalVisibilityStatus failed={false} onRetry={() => {}} />);
     assert.match(html, /role="status"/);
     assert.match(html, /Loading…/);
-    const spinner = html.match(/<svg[^>]*>/)?.[0] ?? "";
-    assert.match(spinner, /aria-hidden="true"/);
-    assert.match(spinner, /motion-reduce:animate-none/);
+    assert.match(html, /<div aria-hidden="true">.*react-loading-skeleton/);
     assert.doesNotMatch(html, /<button/);
   });
 

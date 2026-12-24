@@ -8,9 +8,13 @@ import { toast } from "react-toastify";
 import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
+  type ChatListShape,
   forkConversation,
+  groupConversationsByRecency,
+  isHostedConversation,
   listSharedChats,
   newChatHref,
+  SchedulesDialog,
   type SharedChatItem,
   useConversationStore,
   useGeneralistPanelStateOptional,
@@ -47,6 +51,7 @@ import {
   ListBullets,
   Plus,
   Pulse,
+  Repeat,
   Rows,
   SortAscending,
   SortDescending,
@@ -69,6 +74,8 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
+import { webPicked } from "@/shared/lib/api";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
@@ -115,9 +122,11 @@ import {
 } from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 
+const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
 const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
@@ -134,10 +143,13 @@ type ChatRow = ReturnType<typeof useConversationStore>["conversations"][number];
 interface ChatGroup {
   key: string;
   items: ChatRow[];
-  folder?: ChatRow["workspace"] | null;
+  folder?: ChatRow["workspace"];
   status?: ChatStatus;
   environment?: ChatEnvironment;
 }
+/** Where a chat runs. The id tells it, also for a row that the client just made. */
+const chatPlace = (row: ChatRow): ChatEnvironment =>
+  isLocalMode() && !isHostedConversation(row.id) ? "local" : "cloud";
 // The order the user gave the groups with Move up, Move down and Sort A to Z.
 const CHAT_GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
 
@@ -404,12 +416,18 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           rows,
           (row) => (row.workspace ? workspaceKey(row.workspace) : null),
           (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
-        ).map((group) => ({
-          // The key without a prefix keeps the project groups that a user closed before "Group by".
-          key: group.key ?? "none",
-          items: group.items,
-          folder: group.items[0]?.workspace ?? null,
-        }));
+        ).flatMap((group): ChatGroup[] =>
+          group.key !== null
+            ? // The key without a prefix keeps the project groups that a user closed before "Group by".
+              [{ key: group.key, items: group.items, folder: group.items[0]?.workspace }]
+            : // As in the Claude app, the chats with no folder go under the place where they run.
+              // The stored key "none" stays with this computer, and with the one place of the web app.
+              bucketChats(group.items, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+                key: isLocalMode() && bucket.key === "cloud" ? "none:cloud" : "none",
+                items: bucket.items,
+                environment: bucket.key,
+              })),
+        );
         break;
       case "status":
         natural = bucketChats(rows, CHAT_STATUS_ORDER, (row) =>
@@ -417,10 +435,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         ).map((bucket) => ({ key: `status:${bucket.key}`, items: bucket.items, status: bucket.key }));
         break;
       case "environment":
-        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, (row) =>
-          row.source === "hosted" ? "cloud" : "local",
-        ).map((bucket) => ({
-          key: `environment:${bucket.key}`,
+        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+          // The web app stored its one group as "local"; the key stays, so a closed group stays closed.
+          key: `environment:${isLocalMode() ? bucket.key : "local"}`,
           items: bucket.items,
           environment: bucket.key,
         }));
@@ -504,6 +521,8 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     },
     [store],
   );
+
+  const [listing, setListing] = React.useState(false);
 
   // The chats of the group whose "Delete all chats" waits for the user's confirm.
   // The ids stay after the dialog closes, so its count does not change while it fades out.
@@ -598,9 +617,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       ? statusLabels[group.status]
       : group.environment
         ? environmentLabels[group.environment]
-        : group.folder
-          ? workspaceShortName(group.folder)
-          : msg("sidebar.chats.no_folder");
+        : workspaceShortName(group.folder!);
   const isDefaultView = isDefaultChatView(view, unreadGroups) && groupOrder.length === 0;
 
   /**
@@ -693,6 +710,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         ),
       )}
       <P.Separator />
+      {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
       {menuAction(
         P,
         "mark-all-read",
@@ -719,19 +737,59 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     </>
   );
 
+  // Only "Group by date" with a date sort shows the date labels.
+  const showsDates = view.groupBy === "date" && view.sort !== "name";
+  const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
+  const shapeHint = useLayoutHint<ChatListShape>(CHATS_LAYOUT_KEY);
+  // The store is idle before its first read, so an empty list counts only after a read.
+  const sawLoading = React.useRef(false);
+  React.useEffect(() => {
+    if (store.loading) sawLoading.current = true;
+    if (store.loading || store.swapping || (rows.length === 0 && !sawLoading.current)) return;
+    const dates = showsDates && view.sort !== "manual";
+    const shape: ChatListShape = groups
+      ? {
+          heading: "group",
+          groups: groups.map((group) => {
+            if (collapsed.has(group.key)) return 0;
+            return unreadGroups.has(group.key)
+              ? group.items.filter((row) => unreadIds.has(row.id)).length
+              : group.items.length;
+          }),
+        }
+      : dates
+        ? {
+            heading: "date",
+            groups: groupConversationsByRecency(rows, listSort, false).map((g) => g.rows.length),
+          }
+        : { heading: "none", groups: rows.length > 0 ? [rows.length] : [] };
+    rememberLayout(CHATS_LAYOUT_KEY, shape);
+  }, [
+    store.loading,
+    store.swapping,
+    rows,
+    groups,
+    collapsed,
+    unreadGroups,
+    unreadIds,
+    showsDates,
+    listSort,
+    view.sort,
+  ]);
+
   const list = (items: ChatRow[], flat: boolean) => (
     <ConversationList
       conversations={items}
       loading={flat ? false : store.loading}
       swapping={flat ? undefined : store.swapping}
+      skeletonShape={shapeHint}
       activeId={activeId}
       unreadIds={unreadIds}
       busyIds={chatActivity.busy}
       waitingIds={chatActivity.waiting}
-      sortBy={view.sort === "createdAt" ? "createdAt" : "updatedAt"}
+      sortBy={listSort}
       onReorder={view.sort === "manual" ? reorder : undefined}
-      // Only "Group by date" with a date sort shows the date labels.
-      flat={flat || view.groupBy !== "date" || view.sort === "name"}
+      flat={flat || !showsDates}
       // The sidebar row shows only the title and the menu.
       hideWorkspace
       onPick={pick}
@@ -847,7 +905,6 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           onNew={() => startChat(group.folder ?? null)}
           filter={filter}
           onFilterChange={onFilterChange}
-          noneLabel={msg("sidebar.chats.no_folder")}
           menu={menu}
         />
       );
@@ -900,6 +957,12 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           {viewMenuItems(CONTEXT_MENU_PARTS)}
         </ContextMenuContent>
       </ContextMenu>
+      <SchedulesDialog
+        open={listing}
+        onOpenChange={setListing}
+        source={webPicked() ? "hosted" : "local"}
+        onOpenChat={pick}
+      />
       <ConfirmDialog
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}

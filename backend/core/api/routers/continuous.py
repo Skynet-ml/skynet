@@ -4,6 +4,7 @@
   checks, this month's usage and the next scheduled check.
 * ``POST /optimizations/{id}/continuous`` — enable a plan from a successful run.
 * ``POST /continuous/{plan_id}/pause`` and ``/resume`` — the customer's pause.
+* ``POST /continuous/{plan_id}/run`` — queue one check now, also on a paused plan.
 * ``DELETE /continuous/{plan_id}`` — remove a plan and its check history; the
   runs it started stay.
 * ``PUT  /continuous/{plan_id}/schedule`` — change when the plan checks.
@@ -12,8 +13,8 @@
   review a validated candidate. Approval makes it the incumbent later checks
   start from; it deploys nothing.
 
-A check starts a run only when a better model came out. There is
-deliberately no endpoint that reruns the same models.
+A check, also one started by hand, starts a run only when a better model
+came out. There is deliberately no endpoint that reruns the same models.
 """
 
 from __future__ import annotations
@@ -30,10 +31,12 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import BudgetError, BudgetService
 from ...config import settings
 from ...models.common import OptimizationStatus
+from ...service_gateway.agents.background_calls import as_utc
 from ...storage.models import ContinuousCycleModel, ContinuousPlanModel
 from ...worker import continuous as engine_mod
-from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs
+from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs, runs_too_close
 from ...worker.repo_staging import is_repo_payload
+from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next, resume_counts, single_resume
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import job_owner
 from ..errors import DomainError
@@ -231,7 +234,8 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
     """Serialize a plan with its recent checks and this month's usage.
 
     Args:
-        session: Open session.
+        session: Open session. A caller that changed the plan commits after this, because the owner may
+            delete the plan right after the commit.
         plan: The plan.
 
     Returns:
@@ -243,7 +247,15 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
         session.scalars(
             select(ContinuousCycleModel)
             # Most checks find no better model; listing them would push real runs out of the window.
-            .where(ContinuousCycleModel.plan_id == plan.id, ContinuousCycleModel.status != engine_mod.CYCLE_SKIPPED)
+            # A check that the customer started, or that was missed for too long, shows its outcome.
+            .where(
+                ContinuousCycleModel.plan_id == plan.id,
+                or_(
+                    ContinuousCycleModel.status != engine_mod.CYCLE_SKIPPED,
+                    ContinuousCycleModel.detail_code == "continuous.skip_missed",
+                    ContinuousCycleModel.detail_params["by_hand"].as_boolean(),
+                ),
+            )
             .order_by(ContinuousCycleModel.created_at.desc())
             .limit(_HISTORY_LIMIT)
         )
@@ -266,7 +278,7 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
         status=plan.status,
         pause_reason=plan.pause_reason,
         schedule=engine_mod.plan_rule(plan),
-        next_check_at=engine_mod.aware(plan.next_check_at),
+        next_check_at=as_utc(plan.next_check_at) if plan.next_check_at else None,
         upcoming_checks=_upcoming(plan),
         permitted=ContinuousPermitted.model_validate(engine_mod.upgrade_switches(plan.permitted or {})),
         cycle_budget_cents=plan.cycle_budget_cents,
@@ -290,7 +302,7 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
                 incumbent_score=cycle.incumbent_score,
                 candidate_score=cycle.candidate_score,
                 spent_cents=cycle.spent_cents,
-                created_at=engine_mod.aware(cycle.created_at),
+                created_at=as_utc(cycle.created_at),
             )
             for cycle in cycles
         ],
@@ -306,35 +318,59 @@ def _upcoming(plan: ContinuousPlanModel) -> list[datetime]:
     Returns:
         Up to three check times, earliest first.
     """
-    first = engine_mod.aware(plan.next_check_at)
-    if first is None:
+    if plan.next_check_at is None:
         return []
+    first = as_utc(plan.next_check_at)
     later = next_runs(
         engine_mod.plan_rule(plan), first, anchor=engine_mod.plan_anchor(plan), count=_UPCOMING_CHECKS - 1
     )
     return [first, *later]
 
 
-def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime) -> None:
-    """Store a rule and, for a plan that still checks, its first check after now.
+def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime, earliest: datetime) -> None:
+    """Store a new rule and, for a plan that still checks, its first check after now.
 
     The rule's intervals count from now, so "every 2 weeks" starts this week.
     A plan paused for its allowance or funds still checks, so it takes the
     new rule too; a customer's or a failure pause has no next check to move.
+    A completed one-time plan starts again with its new time.
 
     Args:
         plan: The plan.
         rule: The new rule.
         now: Current time.
+        earliest: The moment after which the plan may check again.
+
+    Raises:
+        DomainError: 422 when the rule has no later check or two checks less than an hour apart.
     """
     rule = drop_past_slots(rule, now)
+    if not next_runs(rule, now, anchor=now) or runs_too_close(rule, now, MIN_GAP):
+        raise DomainError("continuous.invalid_schedule", status=422)
     plan.schedule = rule.frequency
     plan.schedule_rule = {**rule.model_dump(), "anchor": now.isoformat()}
     if plan.status == engine_mod.PLAN_ACTIVE or (
         plan.status == engine_mod.PLAN_PAUSED and plan.pause_reason in engine_mod.SYSTEM_PAUSES
     ):
-        plan.next_check_at = engine_mod.next_check_after(plan, now)
+        plan.next_check_at = engine_mod.next_check_after(plan, earliest)
+        if plan.next_check_at is None:
+            raise DomainError("continuous.invalid_schedule", status=422)
     plan.updated_at = now
+
+
+def _count_rerun(session: Session, plan: ContinuousPlanModel, now: datetime) -> None:
+    """Count a one-time plan that the customer starts again, or refuse it.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The plan.
+        now: Current time.
+
+    Raises:
+        DomainError: 429 at the hourly limit of the plan or of the account.
+    """
+    if not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
+        raise DomainError("continuous.hour_limit", status=429)
 
 
 def _plan_for_run(session: Session, optimization_id: str) -> ContinuousPlanModel | None:
@@ -406,16 +442,20 @@ def create_continuous_router(*, job_store) -> APIRouter:
         job = _owned_job(job_store, optimization_id, current_user, payload=True)
         with _session() as session:
             plan = _plan_for_run(session, optimization_id)
-            if plan is not None:
-                engine_mod.settle_waiting(plan, job["status"], datetime.now(UTC), held_out=engine_mod.has_held_out(job))
-            session.commit()
             held_out = engine_mod.has_held_out(job)
+            if plan is not None and plan.status == engine_mod.PLAN_WAITING:
+                # Locked and read again: another window may delete the plan or change its times meanwhile.
+                plan = session.get(ContinuousPlanModel, plan.id, with_for_update=True, populate_existing=True)
+                if plan is not None:
+                    engine_mod.settle_waiting(plan, job["status"], datetime.now(UTC), held_out=held_out)
             eligible = (
                 plan is None and job["status"] == OptimizationStatus.success.value and _is_rerunnable(job) and held_out
             )
-            return ContinuousStateResponse(
+            state = ContinuousStateResponse(
                 plan=_plan_item(session, plan) if plan else None, eligible=eligible, held_out=held_out
             )
+            session.commit()
+            return state
 
     @router.post(
         "/optimizations/{optimization_id}/continuous",
@@ -467,16 +507,18 @@ def create_continuous_router(*, job_store) -> APIRouter:
             cycle_budget_cents=cycle_budget,
             created_at=now,
         )
-        _set_schedule(plan, body.schedule, now)
+        _set_schedule(plan, body.schedule, now, now)
         with _session() as session:
             if _plan_for_run(session, optimization_id) is not None:
                 raise DomainError("continuous.already_enabled", status=409)
             session.add(plan)
             try:
-                session.commit()
+                session.flush()
             except IntegrityError as error:
                 raise DomainError("continuous.already_enabled", status=409) from error
-            return _plan_item(session, plan)
+            item = _plan_item(session, plan)
+            session.commit()
+            return item
 
     @router.post(
         "/continuous/{plan_id}/pause",
@@ -484,25 +526,28 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Pause a continuous plan",
     )
     def pause_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Stop scheduled checks until the customer resumes them.
+        """Stop scheduled checks until the customer resumes them; an ended plan stays as it is.
 
         Args:
             plan_id: The plan.
             current_user: The caller.
 
         Returns:
-            The paused plan.
+            The paused or ended plan.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
-            if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
+            if plan.status == engine_mod.PLAN_WAITING:
                 raise DomainError("continuous.not_eligible", status=409)
-            plan.status = engine_mod.PLAN_PAUSED
-            plan.pause_reason = engine_mod.PAUSE_USER
-            plan.next_check_at = None
+            if plan.status != engine_mod.PLAN_ENDED:
+                plan.status = engine_mod.PLAN_PAUSED
+                plan.pause_reason = engine_mod.PAUSE_USER
+                plan.next_check_at = None
             plan.updated_at = datetime.now(UTC)
+            engine_mod.drop_run_now(session, plan)
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/{plan_id}/resume",
@@ -510,7 +555,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Resume a paused continuous plan",
     )
     def resume_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Resume checks; the next one is the schedule's first time after now.
+        """Resume checks; the next one is the schedule's first time after now, or in a minute when its one time passed.
+
+        A one-time plan that ended without a result starts again too, and that counts as a start by hand.
 
         An allowance or funds limit still applies at that check.
 
@@ -520,18 +567,57 @@ def create_continuous_router(*, job_store) -> APIRouter:
 
         Returns:
             The resumed plan.
+
+        Raises:
+            DomainError: 409 for a plan that waits or is done; 422 when its rule has no later time; 429 at the hourly limit.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
-            if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
+            over = plan.status == engine_mod.PLAN_ENDED and plan.pause_reason not in engine_mod.RESUMABLE_ENDS
+            if plan.status == engine_mod.PLAN_WAITING or over:
                 raise DomainError("continuous.not_eligible", status=409)
+            if plan.status == engine_mod.PLAN_ACTIVE:
+                return _plan_item(session, plan)
             now = datetime.now(UTC)
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
-            plan.next_check_at = engine_mod.next_check_after(plan, now)
+            single = engine_mod.plan_rule(plan).frequency == "once"
+            works = single and engine_mod.works_on(session, plan)
+            if single and not works and resume_counts(session, plan.id, engine_mod.plan_anchor(plan) or now):
+                _count_rerun(session, plan, now)
+            earliest = single_resume(session, plan.id, now) if single else earliest_next(session, plan.id, now)
+            plan.next_check_at = engine_mod.next_check_after(plan, earliest) or (earliest if single else None)
+            if works:
+                # The outcome of the check that goes on decides what comes next.
+                plan.next_check_at = None
+            elif plan.next_check_at is None:
+                raise DomainError("continuous.invalid_schedule", status=422)
             plan.updated_at = now
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
+
+    @router.post(
+        "/continuous/{plan_id}/run",
+        response_model=ContinuousPlanItem,
+        summary="Check a continuous plan now",
+    )
+    def run_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
+        """Queue one check now; the schedule keeps its state and times.
+
+        Args:
+            plan_id: The plan.
+            current_user: The caller.
+
+        Returns:
+            The plan with the queued check.
+        """
+        with _session() as session:
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
+            engine_mod.run_check_now(session, plan, datetime.now(UTC))
+            item = _plan_item(session, plan)
+            session.commit()
+            return item
 
     @router.delete(
         "/continuous/{plan_id}",
@@ -549,7 +635,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             current_user: The caller.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
             for cycle in session.scalars(select(ContinuousCycleModel).where(ContinuousCycleModel.plan_id == plan.id)):
                 session.delete(cycle)
             session.delete(plan)
@@ -561,7 +647,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Change when a continuous plan checks",
     )
     def update_schedule(plan_id: str, body: ScheduleRule, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Replace the plan's repeat rule; a paused plan stays paused.
+        """Replace the plan's repeat rule; a paused plan stays paused, a completed one starts again.
 
         Args:
             plan_id: The plan.
@@ -570,12 +656,29 @@ def create_continuous_router(*, job_store) -> APIRouter:
 
         Returns:
             The updated plan.
+
+        Raises:
+            DomainError: 409 when the plan never started; 422 for a rule that cannot run; 429 when too many
+                plans were started again in this hour.
         """
         with _session() as session:
-            plan = _owned_plan(session, plan_id, current_user)
-            _set_schedule(plan, body, datetime.now(UTC))
+            plan = _owned_plan(session, plan_id, current_user, lock=True)
+            now = datetime.now(UTC)
+            ended = plan.status == engine_mod.PLAN_ENDED
+            if ended and plan.pause_reason not in engine_mod.ONE_TIME_ENDS:
+                raise DomainError("continuous.not_eligible", status=409)
+            # While its one check goes on, an active plan has no time left either.
+            again = ended or (plan.status == engine_mod.PLAN_ACTIVE and plan.next_check_at is None)
+            if again:
+                plan.status, plan.pause_reason = engine_mod.PLAN_ACTIVE, None
+                if resume_counts(session, plan.id, engine_mod.plan_anchor(plan) or now):
+                    _count_rerun(session, plan, now)
+            single = body.frequency == "once"
+            earliest = earliest_next(session, plan.id, now, plan.next_check_at, single=single)
+            _set_schedule(plan, body, now, earliest)
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/schedule-preview",
@@ -630,8 +733,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
                 cycle.detail_code = "continuous.review_rejected"
             cycle.updated_at = now
             plan.updated_at = now
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/{plan_id}/cycles/{cycle_id}/approve",

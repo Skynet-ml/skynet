@@ -6,7 +6,8 @@ import type { ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { hostedSignInUrl } from "@/shared/lib/share-link";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Desktop, SignIn } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 
 /**
@@ -70,9 +71,8 @@ export function LocalVisibilityStatus({
     );
   }
   return (
-    <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-      <Spinner className="size-4" />
-      {msg("share.loading")}
-    </div>
+    <SkeletonStatus className="text-sm">
+      <Skeleton width="50%" />
+    </SkeletonStatus>
   );
 }

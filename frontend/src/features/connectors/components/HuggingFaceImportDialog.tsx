@@ -1,10 +1,11 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
-import { HuggingFace } from "@lobehub/icons";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,
@@ -46,7 +47,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { useConnectors } from "../hooks/use-connectors";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
@@ -95,7 +96,7 @@ export function HuggingFaceImportDialog({
   onPick,
 }: HuggingFaceImportDialogProps) {
   const { huggingFace, loading: connectorsLoading } = useConnectors(open);
-  const settingsModal = useSettingsModal();
+  const settingsModal = useSettingsActions();
 
   const [query, setQuery] = React.useState("");
   const [results, setResults] = React.useState<HubDataset[]>([]);
@@ -418,7 +419,31 @@ export function HuggingFaceImportDialog({
               </div>
 
               {splitsLoading ? (
-                <LoadingState />
+                <SkeletonStatus>
+                  <div className="grid gap-3">
+                    {(onPick
+                      ? ["hf_import.split_label" as const]
+                      : ["hf_import.split_label" as const, "hf_import.name_label" as const]
+                    ).map((label) => (
+                      <div key={label} className="flex flex-col gap-1.5">
+                        <Label className="text-xs">{msg(label)}</Label>
+                        <div className="h-9 any-pointer-coarse:h-[44px]">
+                          <Skeleton
+                            height="100%"
+                            borderRadius={10}
+                            containerClassName="block h-full leading-none"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 text-xs">
+                    <Skeleton width="45%" />
+                  </div>
+                  <div className="mt-1.5">
+                    <ChartSkeleton height={320} />
+                  </div>
+                </SkeletonStatus>
               ) : (
                 <>
                   <div className="grid gap-3">

@@ -121,7 +121,7 @@ function ContextBar({ segments }: { segments: BarSegments }) {
   );
 }
 
-/** One bar line: the label and total on the start side, the bar beside them. */
+/** One bar line: the label and its total at the two ends, the bar full width below them. */
 function ContextLine({
   id,
   label,
@@ -134,15 +134,18 @@ function ContextLine({
   segments: BarSegments;
 }) {
   return (
-    <>
-      <span data-testid={`context-${id}`} className="flex flex-col leading-tight">
+    <div className="flex flex-col gap-1">
+      <span
+        data-testid={`context-${id}`}
+        className="flex items-baseline justify-between gap-3 leading-tight"
+      >
         <span className="text-xs text-muted-foreground">{label}</span>
         <span className="font-semibold tabular-nums">
           <bdi>{total}</bdi>
         </span>
       </span>
       <ContextBar segments={segments} />
-    </>
+    </div>
   );
 }
 
@@ -196,7 +199,7 @@ export function ChatContextPopover({
         )}
       </div>
 
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
+      <div className="flex flex-col gap-3">
         <ContextLine
           id="input"
           label={msg("agent.context.input")}
@@ -268,11 +271,9 @@ export function ChatContextPopover({
 
       {panel.autoCompact && (
         <p data-testid="context-autocompact" className="text-center text-muted-foreground">
-          {panel.autoCompact.soon
-            ? msg("agent.context.compacts_soon")
-            : withIsolatedValues("agent.context.until_compact", {
-                tokens: f.sig2.format(panel.autoCompact.tokens),
-              })}
+          {withIsolatedValues("agent.context.until_compact", {
+            tokens: f.sig2.format(panel.autoCompact.tokens),
+          })}
         </p>
       )}
 

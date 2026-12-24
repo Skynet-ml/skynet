@@ -23,41 +23,51 @@ type CardView = Exclude<NativeToolView, { type: "mcp" | "subagent" | "agents" | 
 /**
  * The card a local CLI's own tool call opens to: a file read, an edit, a
  * search, a web lookup, a to-do list or a question, each drawn from its
- * parsed arguments and result.
+ * parsed arguments and result. It leaves out what the line above shows in
+ * full (`inRow`). A function and not a component, because the row must know
+ * when nothing is left: it is null then.
  */
-export function NativeToolBody({
+export function nativeToolCard({
   view,
   status,
+  inRow = () => false,
 }: {
   view: CardView;
   status: "running" | "done" | "error";
-}) {
+  inRow?: (text: string) => boolean;
+}): React.ReactElement | null {
   // A failed call's result is its error, which the row shows on its own.
   const failed = status === "error";
   switch (view.type) {
     case "read":
+    case "write": {
+      const shown = inRow(view.path);
+      const content = view.type === "write" ? view.content : failed ? "" : view.excerpt;
+      if (shown && !content.trim()) return null;
       return (
-        <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-read">
-          <PathChip path={view.path} />
-          {!failed && view.excerpt.trim() && <FoldedText text={view.excerpt} />}
+        <div className="flex min-w-0 flex-col gap-1.5" data-testid={`tool-native-${view.type}`}>
+          {!shown && <PathChip path={view.path} />}
+          {content.trim() && <FoldedText text={content} />}
         </div>
       );
-    case "edit":
-      return <FileChangesList changes={[{ path: view.path, change: "modify", diff: view.diff }]} />;
-    case "write":
+    }
+    case "edit": {
+      const shown = inRow(view.path);
+      if (shown && !view.diff.trim()) return null;
       return (
-        <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-write">
-          <PathChip path={view.path} />
-          {view.content.trim() && <FoldedText text={view.content} />}
-        </div>
+        <FileChangesList changes={[{ path: view.path, change: "modify", diff: view.diff }]} pathShown={shown} />
       );
-    case "search":
+    }
+    case "search": {
+      const query = inRow(view.query) ? "" : view.query;
+      const results = !failed && status === "done" ? view.results : null;
+      if (!query && !view.scope && !results) return null;
       return (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-search">
-          <QueryLine icon={MagnifyingGlass} query={view.query} scope={view.scope} />
-          {!failed && status === "done" && view.results && (
+          {(query || view.scope) && <QueryLine icon={MagnifyingGlass} query={query} scope={view.scope} />}
+          {results && (
             <FoldedList
-              items={view.results}
+              items={results}
               render={(line) => (
                 <bdi dir="ltr" className="block truncate font-mono" title={line}>
                   {line}
@@ -67,24 +77,35 @@ export function NativeToolBody({
           )}
         </div>
       );
-    case "web":
+    }
+    case "web": {
+      const shown = inRow(view.target);
+      if (shown && (failed || (!view.hits.length && !view.text))) return null;
       return (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-web">
-          <QueryLine icon={Globe} query={view.target} />
+          {!shown && <QueryLine icon={Globe} query={view.target} />}
           {!failed && view.hits.length > 0 && <FoldedList items={view.hits} render={(hit) => <WebHitRow hit={hit} />} />}
           {!failed && view.text && <ToolProse text={view.text} />}
         </div>
       );
+    }
     case "todo":
       return <Checklist items={view.items} />;
-    case "questions":
+    case "questions": {
+      // The line names the first question only, so the others keep theirs.
+      const [first] = view.items;
+      const shown = first !== undefined && inRow(first.question);
+      const only = view.items.length === 1;
+      const waiting = status === "running";
+      if (shown && only && waiting && !first.options.length && !first.answer && !view.declined && !view.note) return null;
       return (
         <div className="flex min-w-0 flex-col gap-2" data-testid="tool-native-questions">
           {view.declined && <p>{msg("agent.choices.declined")}</p>}
-          <AnsweredList answers={view.items} pending={status === "running"} />
+          <AnsweredList answers={view.items} pending={waiting} questionShown={shown} />
           {view.note && <ToolProse text={view.note} />}
         </div>
       );
+    }
   }
 }
 
@@ -116,9 +137,11 @@ function QueryLine({ icon: Icon, query, scope }: { icon: typeof Globe; query: st
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-[0.75rem]">
       <Icon className="size-3.5 shrink-0 self-center text-muted-foreground" aria-hidden="true" />
-      <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={query}>
-        {query}
-      </bdi>
+      {query && (
+        <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={query}>
+          {query}
+        </bdi>
+      )}
       {scope && (
         <bdi dir="ltr" className="min-w-0 shrink truncate font-mono text-[0.6875rem] text-muted-foreground" title={scope}>
           {scope}

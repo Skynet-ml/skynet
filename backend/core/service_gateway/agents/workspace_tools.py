@@ -22,11 +22,12 @@ in the copy become draft files, and the deleted ones go into
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import posixpath
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
 
 import dspy
@@ -53,6 +54,7 @@ from .apply_patch import APPLY_PATCH_TOOL, PatchError
 from .attachment_sandbox import EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL
 from .folder_workspace import CLOSED as FOLDER_COPY_CLOSED
 from .folder_workspace import NOT_PICKED, AttachmentLoader, FolderWorkspace, open_workspace
+from .local_command_runner import run_command_call
 from .local_egress_proxy import SetupSecret
 from .repo_browser import (
     FILE_BYTES,
@@ -69,6 +71,7 @@ from .repo_browser import (
     folder_root,
     source_noun,
 )
+from .speculative_calls import fails_only_early, guessing
 
 if TYPE_CHECKING:
     from .generalist import WizardState, _TurnAuthoringFlag
@@ -786,7 +789,7 @@ def workspace_tools(
     opened_for: list[tuple[Any, ...]] = []
     # Reads spent in this turn by browsers that a source change closed.
     reads_spent = [0]
-    # Pi may run tool calls at the same time; one lock keeps one repository open and the read count exact.
+    # Pi may run tool calls at the same time; one lock keeps one repository open.
     lock = asyncio.Lock()
     noun = source_noun(state.get("repo_provider"))
     # The repository's ascent.toml, read once a turn for the rules-file guard.
@@ -828,6 +831,11 @@ def workspace_tools(
                 current.get("repo_branch"),
             )
             if opened_for != [source]:
+                if guessing():
+                    # Opening fixes the file list and the commit for the turn. An unused early read must
+                    # not fix them before the turn's own commands run, so the real call opens it.
+                    fails_only_early()
+                    return {"error": "The repository is not open yet."}
                 if opened and opened[0][0] is not None:
                     reads_spent[0] = opened[0][0]._reads
                 opened[:] = [await asyncio.to_thread(open_repo, current, github_token)]
@@ -842,7 +850,8 @@ def workspace_tools(
             # A command may delete files during the turn, so each read hides the deletes so far.
             deleted = current.get(DRAFT_DELETED_FIELD)
             browser.hide([str(path) for path in deleted] if isinstance(deleted, list) else [])
-            return await asyncio.to_thread(read, browser)
+        # Outside the lock, so the reads of one reply overlap.
+        return await asyncio.to_thread(read, browser)
 
     async def list_repo_folder(path: str = "") -> RepoRead:
         """Show one folder of the repository; the root also shows the README and manifest.
@@ -981,6 +990,36 @@ def workspace_tools(
                 result["ascent_toml_diagnostics_omitted"] = capped["diagnostics_omitted"]
         return result
 
+    # Calls of a code-mode script overlap: a write must not land between the read and the write of another.
+    draft_lock = asyncio.Lock()
+
+    def one_at_a_time(tool: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[..., Awaitable[dict[str, Any]]]:
+        """Make a tool hold the draft lock while it runs.
+
+        Args:
+            tool: The tool function.
+
+        Returns:
+            The same tool, which waits until no other change of the draft runs.
+        """
+
+        @functools.wraps(tool)
+        async def alone(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            """Run the tool with the lock.
+
+            Args:
+                *args: The tool's arguments.
+                **kwargs: The tool's named arguments.
+
+            Returns:
+                The tool's result.
+            """
+            async with draft_lock:
+                return await tool(*args, **kwargs)
+
+        return alone
+
+    @one_at_a_time
     async def write_workspace_file(path: str, text: str) -> dict[str, Any]:
         """Write one file whole: ``metric.py`` or any file of the repository.
 
@@ -1088,6 +1127,7 @@ def workspace_tools(
                 return gone
         return await browse(lambda browser: browser.file_text(path, DRAFT_FILE_BYTES))
 
+    @one_at_a_time
     async def edit_workspace_file(path: str, old_text: str, new_text: str) -> dict[str, Any]:
         """Replace one exact part of one file: ``metric.py`` or any file of the repository.
 
@@ -1294,7 +1334,7 @@ def workspace_tools(
             files of the patch stay changed.
 
         Raises:
-            asyncio.CancelledError: When the turn stops; the copy's commands end first.
+            asyncio.CancelledError: When the turn stops; the copy's commands end too.
         """
         workspace = await folder_shell()
         if isinstance(workspace, str):
@@ -1303,9 +1343,9 @@ def workspace_tools(
             return {"error": FOLDER_COPY_CLOSED}
         result: dict[str, Any]
         try:
-            result = {"output": await asyncio.to_thread(call, workspace)}
+            result = {"output": await run_command_call(lambda: call(workspace))}
         except asyncio.CancelledError:
-            # The worker thread cannot be cancelled; ending the commands lets it return.
+            # run_command_call ends only this call's command; the turn's other commands end here.
             workspace.stop_commands()
             raise
         except PatchError as error:
@@ -1315,8 +1355,8 @@ def workspace_tools(
         # The chat closed during the call, so the copy is gone and holds no changes.
         if workspace.closed:
             return {"error": FOLDER_COPY_CLOSED}
-        # PiReactHandlers.call_tool runs one tool call at a time, so two syncs never mix in the turn's patch.
-        return {**result, **await asyncio.to_thread(sync, workspace)}
+        async with draft_lock:
+            return {**result, **await asyncio.to_thread(sync, workspace)}
 
     async def exec_command(
         cmd: str, workdir: str | None = None, yield_time_ms: int | None = None, max_output_tokens: int | None = None

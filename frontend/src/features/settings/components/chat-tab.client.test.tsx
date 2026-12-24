@@ -93,6 +93,7 @@ const { DEFAULT_DEVICE_PREFS, readDevicePrefs, setDevicePrefs } = await import(
   "@/shared/lib/device-prefs"
 );
 const { HotkeysCard } = await import("@/features/agent-panel/components/HotkeysCard");
+const { UserPrefsProvider } = await import("../hooks/use-user-prefs");
 const { ChatTab } = await import("./ChatTab");
 
 const roots: Array<() => Promise<void>> = [];
@@ -115,7 +116,9 @@ async function mount(node: React.ReactElement) {
         session={{ user: { email: "fixture@example.test" }, expires: "2099-01-01" }}
         refetchOnWindowFocus={false}
       >
-        <TooltipProvider>{node}</TooltipProvider>
+        <UserPrefsProvider>
+          <TooltipProvider>{node}</TooltipProvider>
+        </UserPrefsProvider>
       </SessionProvider>,
     ),
   );
@@ -200,6 +203,28 @@ void test("the switches save at once and follow a change from another window", a
   assert.equal(rowSwitch(tab, "settings.chat.thinking").getAttribute("aria-checked"), "true");
 });
 
+void test("the code mode switch is in the Chat tab, off by default, on the web and in the Mac app", async () => {
+  for (const localMode of [false, true]) {
+    env.localMode = localMode;
+    const tab = await mount(<ChatTab />);
+    const codeMode = rowSwitch(tab, "settings.agent.code_mode.label");
+    assert.equal(codeMode?.getAttribute("aria-checked"), "false");
+  }
+});
+
+void test("file links open in the panel and a double-click selects a word until the user changes them", async () => {
+  const tab = await mount(<ChatTab />);
+  const links = labelled(tab, "settings.chat.file_links")!;
+  assert.match(links.textContent!, new RegExp(msg("settings.chat.file_links.panel")));
+  await React.act(async () => setDevicePrefs({ fileLinkTarget: "dialog" }));
+  assert.match(links.textContent!, new RegExp(msg("settings.chat.file_links.dialog")));
+
+  const inline = rowSwitch(tab, "settings.chat.inline_code");
+  assert.equal(inline.getAttribute("aria-checked"), "false");
+  await React.act(async () => inline.click());
+  assert.equal(readDevicePrefs().selectInlineCode, true);
+});
+
 void test("the browser rows show only in the Mac app, and a bad home page is not saved", async () => {
   const web = await mount(<ChatTab />);
   assert.equal(labelled(web, "settings.chat.browser_home"), null);
@@ -209,6 +234,15 @@ void test("the browser rows show only in the Mac app, and a bad home page is not
   (dom.window as unknown as { skynetDesktop: unknown }).skynetDesktop = { browser: {} };
   const mac = await mount(<ChatTab />);
   assert.ok(labelled(mac, "settings.chat.links"));
+  const section = labelled(mac, "settings.chat.links")!.closest("section")!;
+  const rows = [...section.querySelectorAll("[aria-label]")].map((e) =>
+    e.getAttribute("aria-label"),
+  );
+  assert.deepEqual(
+    rows.slice(0, 2),
+    [msg("settings.chat.file_links"), msg("settings.chat.links")],
+    "the two link rows are neighbours",
+  );
   const home = labelled<HTMLInputElement>(mac, "settings.chat.browser_home")!;
   const enter = () =>
     React.act(async () => {

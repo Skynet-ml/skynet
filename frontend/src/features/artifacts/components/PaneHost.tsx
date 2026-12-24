@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import type { Message } from "@/shared/ui/agent/model-parts";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { webPicked } from "@/shared/lib/api";
 import { registerLinkOpener } from "@/shared/lib/in-app-links";
@@ -259,7 +260,7 @@ export function PaneHost({
   openChanges?: number;
   /** A tab opened or the agent started an artifact, so the host shows the pane. */
   onOpen?: () => void;
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
   /** The last tab closed, so the host hides the pane. */
@@ -957,7 +958,7 @@ export function PaneHost({
                         <button
                           type="button"
                           aria-label={formatMsg("artifacts.close_tab", { title: name })}
-                          className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-5 shrink-0 items-center justify-center rounded transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
+                          className="flex size-5 shrink-0 items-center justify-center rounded transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
                           onClick={(e) => {
                             // The last tab closes the pane, and the row then shows an Overview
                             // tab: a chip that already left would stay invisible there.
@@ -965,7 +966,7 @@ export function PaneHost({
                             else leave(e.currentTarget.parentElement, () => close(tab));
                           }}
                         >
-                          <X className="size-3 group-hover/btn:rotate-90" aria-hidden />
+                          <X className="size-3" aria-hidden />
                         </button>
                       </TooltipButton>
                     </div>
@@ -1004,10 +1005,10 @@ export function PaneHost({
             <button
               type="button"
               aria-label={msg("artifacts.new_tab")}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
+              className="ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
               onClick={addTab}
             >
-              <Plus className="size-3.5 group-hover/btn:rotate-90" aria-hidden />
+              <Plus className="size-3.5" aria-hidden />
             </button>
           </TooltipButton>
         </div>

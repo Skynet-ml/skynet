@@ -13,5 +13,5 @@ export const WORKSPACE_ICONS: Record<WorkspaceProvider, WorkspaceIcon> = {
   local: Folder,
 };
 
-/** The icon of a chat with no project. */
+/** The icon of the optimizations with no project; a chat with none shows its place. */
 export const NO_WORKSPACE_ICON: WorkspaceIcon = FolderDashed;

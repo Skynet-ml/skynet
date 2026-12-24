@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { Warning } from "@/shared/ui/icons";
 
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
@@ -32,7 +32,7 @@ const BUDGET_FIELDS = ["max_cost_cents"] as const;
  */
 export function OptimizerStep({ page }: { page: number }) {
   const { state, guided } = useWizardV2();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const t = (key: string) => v2Msg(key, guided);
   const mode = state.inputs.mode;
   const choice = state.optimizer.choice;

@@ -28,10 +28,11 @@ const {
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
+  modelMentions,
   otherSidePick,
-  HOST_CLI_PROVIDERS,
   hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliModeMap,
   hostCliProvider,
   isHostCliModelId,
   isOpenRouterModelId,
@@ -48,6 +49,7 @@ const {
   webMenuModels,
 } = await import("./local-models.ts");
 const {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,
@@ -463,6 +465,11 @@ test("the host CLI's models fill the Local menu, and its pick stays only on the 
   assert.equal(otherSidePick(haiku, "local"), false);
   assert.equal(otherSidePick(haiku, "web"), true);
   assert.deepEqual(menuPickState(haiku, rows, "local"), { unlisted: false, stale: false });
+  // The chat's account does not have the model: the pick stays, and Send refuses it.
+  assert.deepEqual(menuPickState("codex-cli/other-account-only", rows, "local"), {
+    unlisted: false,
+    stale: false,
+  });
   assert.deepEqual(menuPickState(haiku, [keyRow("openrouter/openai/gpt-5")], "web"), {
     unlisted: true,
     stale: false,
@@ -560,6 +567,16 @@ test("host CLI capabilities gate effort and fast mode, and an older backend keep
   const caps = hostCliCapabilityMap(rows);
   assert.deepEqual([...(caps.get("codex-cli/gpt-6") ?? [])], ["effort", "fast_mode", "plan_mode"]);
   assert.equal(caps.has("kiro/model"), false);
+});
+
+test("a host CLI model keeps only the known chat modes that its CLI lists", () => {
+  const row = { label: "Kiro", provider: "kiro", reasoning_efforts: [] };
+  const modes = hostCliModeMap([
+    { ...row, value: "kiro/a", modes: ["full_access", "supervised", "other"] },
+    { ...row, value: "kiro/old" },
+  ]);
+  assert.deepEqual(modes.get("kiro/a"), ["supervised", "full_access"]);
+  assert.equal(modes.has("kiro/old"), false);
 });
 
 test("the picker lists a registry agent and names a CLI by the backend's label", () => {
@@ -711,4 +728,102 @@ test("the Local menu lists CLIs, then keys, then Managed, with one model under t
   assert.equal(localRequestModel(null, []), null);
   // Managed lists it, so the plain pick runs managed and the key row keeps its keyed id.
   assert.deepEqual(values(localMenuModels(cli, keys, hosted, SONNET)), values(rows));
+});
+
+test("the @ menu lists every local row with its source, under the id a request sends", () => {
+  const cli = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+    { value: "copilot/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+  ]);
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "openrouter::vendor/one", label: "One", provider: "vendor", byok_provider: "openrouter", available: true };
+  const off = { value: "vendor/off", label: "Off", provider: "vendor", available: false };
+  const rows = [...cli, key, managed, off] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(modelMentions(rows, null, false, "Credits"), [
+    { value: "claude-code/claude-opus-5-5", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
+    { value: "copilot/claude-opus-5-5", name: "Opus 5.5", source: "GitHub Copilot", label: "Opus 5.5 · GitHub Copilot" },
+    { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
+    { value: "vendor/one", name: "One", source: "Credits", label: "One · Credits" },
+  ]);
+});
+
+test("the @ menu has no Antigravity model until Antigravity listed its own", () => {
+  const row = (value: string) => ({ value, label: value, provider: "antigravity", reasoning_efforts: [] });
+  const offered = (values: string[], pick: string | null = null) =>
+    modelMentions(localMenuModels(hostCliCatalog(values.map(row)), [], [], pick), pick, false, "Credits").map(
+      (m) => m.value,
+    );
+  assert.deepEqual(offered(["antigravity/default"]), []);
+  // The saved pick's row is not an answer of Antigravity.
+  assert.deepEqual(offered(["antigravity/default"], "antigravity/pro"), []);
+  assert.deepEqual(offered(["antigravity/default", "antigravity/pro"]), ["antigravity/default", "antigravity/pro"]);
+});
+
+test("the @ menu leaves out a signed-out CLI and its models", () => {
+  const rows = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: [] },
+  ]);
+  const out = [
+    { provider: "claude-code", provider_label: "Work Claude" },
+    { provider: "opencode", provider_label: "OpenCode" },
+  ];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits", out).map((m) => m.value),
+    ["codex-cli/gpt-6"],
+  );
+  assert.deepEqual(modelMentions([], null, true, "Credits", out), []);
+});
+
+test("the @ menu of a chat on the server lists credit rows only, and none for a chat on a key", () => {
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "vendor/two", label: "Two", provider: "vendor", byok_provider: "vendor", available: true };
+  const rows = [managed, key] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, "vendor/one", true, "Credits").map((m) => [m.value, m.source]),
+    [["vendor/one", ""]],
+  );
+  assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
+});
+
+test("the @ menu gives a CLI or a key no guessed default, and only levels that a request accepts", () => {
+  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const cli = hostCliCatalog([
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: levels },
+  ]);
+  const key = { value: "openrouter::v/one", label: "One", provider: "v", byok_provider: "openrouter", available: true, supports_thinking: true, reasoning_efforts: ["low", "high"] };
+  const known = { ...key, value: "openrouter::v/two", reasoning_default_enabled: true, default_reasoning_effort: "high" };
+  const rows = [...cli, key, known] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits").map((m) => [m.efforts, m.defaultEffort]),
+    [
+      [["low", "medium", "high", "xhigh", "max"], null],
+      [["low", "high"], null],
+      [["low", "high"], "high"],
+    ],
+  );
+});
+
+test("the @ menu gives a model the effort levels and default of the model picker, and none without levels", () => {
+  const row = (value: string, extra: object) => ({ value, label: value, provider: "v", available: true, ...extra });
+  const rows = [
+    row("v/on", {
+      supports_thinking: true,
+      reasoning_efforts: ["none", "low", "medium", "high"],
+      reasoning_default_enabled: true,
+      default_reasoning_effort: "medium",
+    }),
+    row("v/opt", { supports_thinking: true, reasoning_efforts: ["low", "high"] }),
+    row("v/plain", { supports_thinking: false, reasoning_efforts: ["low", "high"] }),
+    row("v/off", { supports_thinking: true, reasoning_efforts: ["none"] }),
+  ] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, true, "Credits").map((m) => [m.value, m.efforts, m.defaultEffort]),
+    [
+      ["v/on", ["low", "medium", "high"], "medium"],
+      ["v/opt", ["low", "high"], "low"],
+      ["v/plain", undefined, undefined],
+      ["v/off", undefined, undefined],
+    ],
+  );
 });

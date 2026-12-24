@@ -16,6 +16,7 @@ import {
   PencilSimple,
   PushPin,
   PushPinSlash,
+  Repeat,
   Trash,
 } from "@/shared/ui/icons";
 
@@ -40,11 +41,12 @@ import {
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
+import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
+import { ConversationDrawerSkeleton, type ChatListShape } from "./ConversationDrawerSkeleton";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
@@ -61,6 +63,8 @@ export interface ConversationListProps {
   loading: boolean;
   /** A Local/Web switch is in progress: show the skeleton, not the other side's chats. */
   swapping?: boolean;
+  /** What the list last showed, so its skeleton draws the same headings and rows. */
+  skeletonShape?: ChatListShape;
   activeId: string | null;
   unreadIds: ReadonlySet<string>;
   /** Conversations with a turn still streaming or waiting in the queue. */
@@ -103,7 +107,7 @@ function dayStart(date: Date): number {
 
 // Pinned, then Today, Yesterday and one group for each older calendar date,
 // as the Codex chat list does.
-function groupConversationsByRecency(
+export function groupConversationsByRecency(
   rows: ConversationSummary[],
   sortBy: ConversationSortField,
   manual: boolean,
@@ -165,6 +169,7 @@ export function ConversationList({
   conversations,
   loading,
   swapping = false,
+  skeletonShape,
   activeId,
   unreadIds,
   busyIds,
@@ -185,6 +190,37 @@ export function ConversationList({
   const [renaming, setRenaming] = React.useState<ConversationSummary | null>(null);
   const [deleting, setDeleting] = React.useState<ConversationSummary | null>(null);
 
+  const groups = React.useMemo(
+    () => groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat),
+    [conversations, sortBy, onReorder, flat],
+  );
+  const actions = useStableHandlers<RowActions>({
+    move: (id, delta) => {
+      const ids =
+        groups.find((g) => g.rows.some((row) => row.id === id))?.rows.map((row) => row.id) ?? [];
+      const from = ids.indexOf(id);
+      const to = from + delta;
+      if (!onReorder || to < 0 || to >= ids.length) return;
+      const next = [...ids];
+      next[from] = ids[to]!;
+      next[to] = id;
+      onReorder(next);
+      setMoveStatus(
+        formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
+      );
+    },
+    pick: (id) => onPick(id),
+    togglePin: (id, pinned) => onTogglePin(id, pinned),
+    renameStart: (row) => setRenaming(row),
+    renameEnd: (row, title) => {
+      if (title && title !== row.title) onRename(row.id, title);
+      setRenaming(null);
+    },
+    toggleRead: (id, read) => onToggleRead(id, read),
+    fork: (id) => onFork(id),
+    remove: (row) => setDeleting(row),
+  });
+
   const skeleton = swapping || (loading && conversations.length === 0);
   // A chat that leaves the list (deleted, filtered out, or behind the skeleton)
   // drops its open dialog, so the dialog does not come back with the row.
@@ -193,7 +229,7 @@ export function ConversationList({
   if (!listed(renaming)) setRenaming(null);
   if (!listed(deleting)) setDeleting(null);
 
-  if (skeleton) return <ConversationDrawerSkeleton />;
+  if (skeleton) return <ConversationDrawerSkeleton shape={skeletonShape} />;
   if (conversations.length === 0) {
     return (
       <EmptyState
@@ -204,20 +240,8 @@ export function ConversationList({
   }
   return (
     <div className="swap-in">
-      {groupConversationsByRecency(conversations, sortBy, Boolean(onReorder) || flat).map((group) => {
+      {groups.map((group) => {
         const ids = group.rows.map((row) => row.id);
-        const move = (id: string, delta: number) => {
-          const from = ids.indexOf(id);
-          const to = from + delta;
-          if (!onReorder || to < 0 || to >= ids.length) return;
-          const next = [...ids];
-          next[from] = ids[to]!;
-          next[to] = id;
-          onReorder(next);
-          setMoveStatus(
-            formatMsg("sidebar.chats.moved_position", { position: to + 1, count: ids.length }),
-          );
-        };
         const rows = group.rows.map((row) => (
           <ConversationRow
             key={row.id}
@@ -227,18 +251,9 @@ export function ConversationList({
             busy={busyIds.has(row.id)}
             waiting={waitingIds?.has(row.id) ?? false}
             hideWorkspace={hideWorkspace}
-            onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
-            onPick={onPick}
-            onTogglePin={onTogglePin}
+            movable={Boolean(onReorder)}
             renaming={renaming?.id === row.id}
-            onRenameStart={() => setRenaming(row)}
-            onRenameEnd={(title) => {
-              if (title && title !== row.title) onRename(row.id, title);
-              setRenaming(null);
-            }}
-            onToggleRead={(read) => onToggleRead(row.id, read)}
-            onFork={() => onFork(row.id)}
-            onDelete={() => setDeleting(row)}
+            actions={actions}
           />
         ));
         return (
@@ -302,18 +317,25 @@ interface RowProps {
   waiting: boolean;
   /** Hide the repository or folder name. */
   hideWorkspace: boolean;
-  /** Set when the user can move the row: called with -1 (up) or 1 (down). */
-  onMove?: (delta: number) => void;
-  onPick: (id: string) => void;
-  onTogglePin: (id: string, pinned: boolean) => void;
+  /** The user can move the row. */
+  movable: boolean;
   /** The row shows its title in a text field. */
   renaming: boolean;
-  onRenameStart: () => void;
+  /** One stable object for all rows, so a row draws again only when it changes. */
+  actions: RowActions;
+}
+
+interface RowActions extends Record<string, (...args: never[]) => void> {
+  /** Called with -1 (up) or 1 (down). */
+  move: (id: string, delta: number) => void;
+  pick: (id: string) => void;
+  togglePin: (id: string, pinned: boolean) => void;
+  renameStart: (row: ConversationSummary) => void;
   /** Called with the trimmed new title, or null when the user cancels. */
-  onRenameEnd: (title: string | null) => void;
-  onToggleRead: (read: boolean) => void;
-  onFork: () => void;
-  onDelete: () => void;
+  renameEnd: (row: ConversationSummary, title: string | null) => void;
+  toggleRead: (id: string, read: boolean) => void;
+  fork: (id: string) => void;
+  remove: (row: ConversationSummary) => void;
 }
 
 /** Where "Open in" shows a chat's workspace, or null when it has none to show. */
@@ -393,23 +415,24 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
   );
 }
 
-function ConversationRow({
+const ConversationRow = React.memo(function ConversationRow({
   row,
   active,
   unread,
   busy,
   waiting,
   hideWorkspace,
-  onMove,
-  onPick,
-  onTogglePin,
+  movable,
   renaming,
-  onRenameStart,
-  onRenameEnd,
-  onToggleRead,
-  onFork,
-  onDelete,
+  actions,
 }: RowProps) {
+  const { pick: onPick, togglePin: onTogglePin } = actions;
+  const onMove = movable ? (delta: number) => actions.move(row.id, delta) : undefined;
+  const onRenameStart = () => actions.renameStart(row);
+  const onRenameEnd = (title: string | null) => actions.renameEnd(row, title);
+  const onToggleRead = (read: boolean) => actions.toggleRead(row.id, read);
+  const onFork = () => actions.fork(row.id);
+  const onDelete = () => actions.remove(row);
   const [menuOpen, setMenuOpen] = React.useState(false);
   // A right-click opens the same menu at the pointer; the dots button opens it under itself.
   const [menuAtPointer, setMenuAtPointer] = React.useState(false);
@@ -424,6 +447,24 @@ function ConversationRow({
   const dragged = React.useRef(false);
   const showUnread = unread && !active;
   const status = chatRowStatus({ question: waiting, busy, unread, active });
+  // A quiet dot, and only when nothing else about the chat needs the row's end.
+  const mark = status ? (
+    <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+  ) : row.schedule === "needs_user" ? (
+    <SidebarRowStatusMark status="question" label={msg("chat_schedule.mark_needs_user")} />
+  ) : row.schedule ? (
+    <Repeat
+      role="img"
+      aria-label={msg("sidebar.automated")}
+      className="size-3.5 text-muted-foreground"
+    />
+  ) : row.backgroundRunning ? (
+    <SidebarRowStatusMark
+      status={null}
+      label={msg("sidebar.chats.background_indicator")}
+      color="var(--muted-foreground)"
+    />
+  ) : null;
   const target = openTarget(row.workspace);
   const title =
     row.title || msg("auto.features.agent.panel.components.conversationdrawer.untitled");
@@ -478,10 +519,10 @@ function ConversationRow({
         aria-current={active ? "page" : undefined}
         className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer pe-9 focus-visible:outline-none")}
       >
-        {status && (
+        {mark && (
           // Touch keeps the menu button at the row's end, so the status mark leads the title there.
           <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
-            <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+            {mark}
           </span>
         )}
         {/* The sidebar row title has the normal weight and a 20px line, as the Claude app's. */}
@@ -501,7 +542,7 @@ function ConversationRow({
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
-      {status && (
+      {mark && (
         // As in the Claude app, the live mark holds the row's end and gives way to the menu button.
         <span
           className={cn(
@@ -510,7 +551,7 @@ function ConversationRow({
             (active || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
           )}
         >
-          <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
+          {mark}
         </span>
       )}
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
@@ -656,4 +697,4 @@ function ConversationRow({
       {body}
     </Reorder.Item>
   );
-}
+});

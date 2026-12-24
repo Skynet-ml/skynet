@@ -106,6 +106,8 @@ function useReducedMotion(): boolean {
   );
 }
 
+const preventDefault = (e: Event) => e.preventDefault();
+
 /** The screen-reader hint for a slider level; `null` is the model default. */
 export function effortHint(level: string | null): string {
   switch (level) {
@@ -145,6 +147,11 @@ interface EffortSliderProps {
   efforts: readonly string[];
   value: string | null;
   onChange: (effort: string | null) => void;
+  /**
+   * Called with the level under the pointer when a press on the track ends, also when the level is
+   * the same. A cancelled press calls nothing. Given, the track takes no focus.
+   */
+  onCommit?: (effort: string | null) => void;
   /** The model the levels belong to; absent shows no model line. */
   modelName?: string;
   /** Opens or closes the model list; the model name becomes its button. */
@@ -176,6 +183,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       efforts,
       value,
       onChange,
+      onCommit,
       modelName,
       onPickModel,
       modelsOpen = false,
@@ -249,6 +257,13 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       if (next !== level) onChange(next);
     };
 
+    // A touch also sends mouse events after its release. The commit can close the slider, and then
+    // they would press what is under it. The listener has no cleanup: the release comes after the close.
+    const commits = Boolean(onCommit);
+    React.useEffect(() => {
+      if (commits) trackRef.current?.addEventListener("touchend", preventDefault);
+    }, [commits]);
+
     // The thumb's center travels inside the track, half a track height from
     // each end, so the end stops sit inside the pill.
     const inset = TRACK_PX / 2;
@@ -268,13 +283,13 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     return (
       // Radix menus block Tab; letting it through reaches the fast button.
       <div
-        className="effort-charge flex w-full flex-col gap-0 px-3.5 pb-3.5 pt-3"
+        className="effort-charge flex w-full flex-col gap-0 rounded-[inherit] px-3.5 pb-3.5 pt-3"
         style={{ "--effort-heat": charge.heat } as React.CSSProperties}
         onKeyDown={(e) => {
           if (e.key === "Tab") e.stopPropagation();
         }}
       >
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2 rounded-[inherit]">
           {fast || ultrafast ? (
             <TooltipButton
               side="top"
@@ -320,7 +335,10 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 // The padding keeps the name centered under the panel.
                 !(fast || ultrafast) && cn("-ms-3.5 rounded-s-none", showReset ? "ps-[3.625rem]" : "ps-[1.375rem]"),
                 !showReset && cn("-me-3.5 rounded-e-none", fast || ultrafast ? "pe-[3.375rem]" : "pe-[1.375rem]"),
+                // With no slider below, the button is the whole panel, so the hover fills its height too.
+                !hasLevels && "-mb-3.5 -mt-3 pb-3.5 pt-3",
                 "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-lg"),
               )}
             >
               {hasLevels && levelLabel}
@@ -385,7 +403,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
             else if (ref) ref.current = el;
           }}
           role="slider"
-          tabIndex={0}
+          tabIndex={onCommit ? -1 : 0}
           aria-label={msg("agent.model_menu.effort_label")}
           aria-valuemin={0}
           aria-valuemax={stops.length - 1}
@@ -414,8 +432,12 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
             else if (e.pointerType === "mouse") setHovered(stopAt(e.clientX));
           }}
           onPointerLeave={() => setHovered(null)}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            const pressed = dragging.current;
             dragging.current = false;
+            if (!pressed || !onCommit) return;
+            const at = stopAt(e.clientX);
+            onCommit(at === null ? level : (stops[at] ?? null));
           }}
           onPointerCancel={() => {
             dragging.current = false;

@@ -69,6 +69,21 @@ def test_transcript_replays_as_native_history() -> None:
     assert messages[5]["content"].endswith("do it")
 
 
+def test_a_stopped_turn_replays_its_calls_with_no_empty_submit() -> None:
+    """A turn with calls and no reply text keeps the calls and adds no ``submit``."""
+    trace = [{"tool": "read_file", "args": {"path": "a"}, "result": "text", "status": "done"}]
+    history = history_from_turns(
+        [("user", "hi"), ("assistant", "", trace), ("user", "go on")],
+        input_field="user_message",
+        output_field="reply",
+    )
+    signature = _program().react.signature.delete("tools").delete("tool_calls").delete("next_thought")
+    messages = AppendOnlyChatAdapter().format(signature, [], {"history": history, "user_message": "do it"})
+    names = [call["function"]["name"] for m in messages for call in m.get("tool_calls") or []]
+    assert names == ["read_file"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "user", "user"]
+
+
 def test_submit_guard_refusal_is_a_tool_result() -> None:
     """A refused submit returns the refusal text; an accepted one returns the outputs."""
     seen: list[str] = []

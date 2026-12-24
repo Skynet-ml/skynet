@@ -13,17 +13,47 @@ T3's does.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from core.local.chat_providers.acp import (
     AcpChatProvider,
+    AcpError,
     AcpProviderFactory,
     Disposition,
     acp_disposition,
     select_option,
 )
-from core.local.chat_providers.base import ApprovalDecision, ChatMode
+from core.local.chat_providers.base import ApprovalDecision, ChatMode, ProviderModel
+
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CLAUDE_4_6_EFFORTS = ("low", "medium", "high", "max")
+_GPT_5_6_EFFORTS = ("none", *_CLAUDE_EFFORTS)
+# T3's KIRO_MODEL_EFFORT, from Kiro 2.32.0: a session names the levels of its current model only.
+_MODEL_EFFORTS = {
+    "claude-fable-5.1": _CLAUDE_EFFORTS,
+    "claude-opus-5.5": _CLAUDE_EFFORTS,
+    "claude-opus-5": _CLAUDE_EFFORTS,
+    "claude-opus-4.8": _CLAUDE_EFFORTS,
+    "claude-opus-4.7": _CLAUDE_EFFORTS,
+    "claude-opus-4.6": _CLAUDE_4_6_EFFORTS,
+    "claude-sonnet-5.5": _CLAUDE_EFFORTS,
+    "claude-sonnet-5": _CLAUDE_EFFORTS,
+    "claude-sonnet-4.6": _CLAUDE_4_6_EFFORTS,
+    "gpt-5.6-sol": _GPT_5_6_EFFORTS,
+    "gpt-5.6-terra": _GPT_5_6_EFFORTS,
+    "gpt-5.6-luna": _GPT_5_6_EFFORTS,
+    "kimi-k3": ("low", "high", "max"),
+}
+# A model that is newer than the table: its family and version.
+_NEW_MODEL = re.compile(r"(claude-[a-z]+|gpt)-(\d+)(?:\.(\d+))?(?:-[a-z]+)?")
+_EFFORT_OPTION = "effortLevel"
+# T3's KIRO_MODEL_ADVERT_BOUND.
+_MODEL_ADVERT_SECONDS = 2.0
 
 
 def kiro_mode(mode: ChatMode) -> ChatMode:
@@ -38,12 +68,84 @@ def kiro_mode(mode: ChatMode) -> ChatMode:
     return ChatMode.FULL_ACCESS if mode is ChatMode.FULL_ACCESS else ChatMode.SUPERVISED
 
 
+def model_efforts(model: str) -> tuple[str, ...]:
+    """Return a model's thinking levels, also for a model that Kiro added after the table.
+
+    Args:
+        model: The model id from the session.
+
+    Returns:
+        The table's levels; a newer Claude or GPT model has the levels of its
+        family, and any other model has none. Kiro refuses a wrong level and
+        keeps its own, so the turn still runs.
+    """
+    if model in _MODEL_EFFORTS:
+        return _MODEL_EFFORTS[model]
+    if not (new := _NEW_MODEL.fullmatch(model)):
+        return ()
+    version = (int(new[2]), int(new[3] or 0))
+    if new[1] == "gpt":
+        return _GPT_5_6_EFFORTS if version > (5, 6) else ()
+    return _CLAUDE_EFFORTS if version >= (5, 0) else ()
+
+
 class KiroChatProvider(AcpChatProvider):
     """One chat session on ``kiro-cli acp``."""
 
     provider_id = "kiro"
     binary = "kiro-cli"
     model_option_arrives_late = True
+    _wanted_model = ""
+
+    def supported_modes(self) -> tuple[ChatMode, ...]:
+        """Return T3's ``KIRO_SUPPORTED_RUNTIME_MODES``.
+
+        Returns:
+            Supervised and Full access.
+        """
+        return (ChatMode.SUPERVISED, ChatMode.FULL_ACCESS)
+
+    async def _with_efforts(self, models: list[ProviderModel]) -> list[ProviderModel]:
+        """Add the thinking levels from the table instead of the session.
+
+        Args:
+            models: The session's models.
+
+        Returns:
+            The models, each with the levels of :func:`model_efforts`.
+        """
+        modes = self.supported_modes()
+        return [replace(model, efforts=model_efforts(model.id), modes=modes) for model in models]
+
+    async def _apply_model(self, model: str) -> None:
+        """Select the model and remember it for the effort write.
+
+        Args:
+            model: The model id; empty keeps the CLI default.
+        """
+        self._wanted_model = model
+        await super()._apply_model(model)
+
+    async def _apply_effort(self, effort: str | None) -> None:
+        """Set ``effortLevel`` once Kiro reports the written model (T3 ``applyKiroEffort``).
+
+        Kiro ignores the option before that and resets it on a model change.
+
+        Args:
+            effort: The effort, or ``None`` to keep Kiro's.
+        """
+        if not effort:
+            return
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_MODEL_ADVERT_SECONDS):
+                while self._wanted_model and self._current_model() != self._wanted_model:
+                    self._options_changed.clear()
+                    await self._options_changed.wait()
+        if self._wanted_model and self._current_model() != self._wanted_model:
+            return
+        # A refused level keeps Kiro's own and does not fail the turn.
+        with contextlib.suppress(AcpError):
+            await self._set_option_value(_EFFORT_OPTION, effort)
 
     def launch_args(self) -> list[str]:
         """Return the ``kiro-cli acp`` arguments.

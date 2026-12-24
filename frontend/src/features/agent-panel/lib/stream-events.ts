@@ -1,12 +1,16 @@
-import type { GeneralistAgentHandlers } from "./stream";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStoredModelParts } from "./stored-model-tags.ts";
+import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
   ApprovalKind,
   ApprovalOffer,
   FileChange,
   ProviderNotice,
+  ScheduleApproval,
+  SchedulePlan,
   UserInputQuestion,
 } from "./types";
-import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
 import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
@@ -36,9 +40,53 @@ function offers(value: unknown): ApprovalOffer[] | undefined {
   return known.length ? known : undefined;
 }
 
+/** What a schedule will run and when, or undefined when a part is missing: the card never guesses a rule. */
+function schedulePlan(fields: Record<string, unknown>): SchedulePlan | undefined {
+  const { kind, rule } = fields;
+  const prompt = text(fields.prompt);
+  const seconds = num(fields.interval_seconds);
+  const known =
+    kind === "once" ||
+    kind === "self_paced" ||
+    (kind === "interval" && seconds !== null) ||
+    (kind === "calendar" && typeof rule === "object" && rule !== null);
+  if (!known || !prompt) return undefined;
+  return {
+    kind,
+    interval_seconds: seconds,
+    rule: (rule as SchedulePlan["rule"]) ?? null,
+    timezone: text(fields.timezone) ?? "UTC",
+    next_at: text(fields.next_at) ?? null,
+    target: fields.target === "new_chat" ? "new_chat" : "chat",
+    prompt,
+  };
+}
+
+/** The schedule an approval is about, or undefined when the server names none. */
+function scheduleApproval(value: unknown): ScheduleApproval | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Record<string, unknown>;
+  const mode = text(fields.trust_mode);
+  return mode
+    ? {
+        title: text(fields.title) ?? null,
+        chat_title: text(fields.chat_title) ?? null,
+        this_chat: fields.this_chat === true,
+        trust_mode: mode,
+        plan: schedulePlan(fields),
+      }
+    : undefined;
+}
+
 /** A non-empty string, else undefined. */
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+/** The saved times of the turn's write, when the server names them. */
+function savedTimes(data: Record<string, unknown>): SavedTimes {
+  const at = text(data.updated_at);
+  return at ? { updated_from: text(data.updated_from) ?? null, updated_at: at } : {};
 }
 
 /** A finite number, else null. */
@@ -149,11 +197,27 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
+/** A limit's accounts; undefined when the notice offers no other account. */
+function accountLimit(raw: unknown): AccountLimit | undefined {
+  const data = record(raw);
+  const named = (value: unknown) => {
+    const row = record(value);
+    return typeof row.id === "string" && row.id ? [{ id: row.id, name: String(row.name ?? "") }] : [];
+  };
+  const [account] = named(data.account);
+  const others = list(data.others).flatMap(named);
+  if (typeof data.provider !== "string" || !account || !others.length) return undefined;
+  const resets = new Date((num(data.resets_at) ?? NaN) * 1000).getTime();
+  return { provider: data.provider, account, others, resetsAt: Number.isNaN(resets) ? null : resets };
+}
+
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
+  const limit = accountLimit(data.limit);
   return {
     level,
+    ...(limit ? { limit } : {}),
     kind: String(data.kind ?? ""),
     message: String(data.message ?? ""),
     retryInS: num(data.retry_in_s),
@@ -162,15 +226,15 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
 
 /**
  * A stored turn's notices, with the arrival time `at` that places each among the turn's calls.
- * A CLI compaction is stored with no text: `compacted` words it in the viewer's language.
+ * Skynet's own notices are stored with no text: `words` gives it in the viewer's language, by kind.
  */
-export function storedNotices(raw: unknown, compacted: string): ProviderNotice[] | undefined {
+export function storedNotices(raw: unknown, words: Record<string, string>): ProviderNotice[] | undefined {
   const notices = list(raw).flatMap((item) => {
     const data = record(item);
     const notice = providerNotice(data);
     const at = num(data.at);
-    const message = notice.message || (notice.kind === "compaction" ? compacted : "");
-    return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
+    const message = notice.message || words[notice.kind] || "";
+    return message || notice.limit ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
 }
@@ -242,6 +306,10 @@ export function dispatchGeneralistEvent(
     case "tool_pending_clear":
       handlers.onToolPendingClear?.();
       break;
+    // What the agent can call, so its text can show each name as a tool.
+    case "tool_names":
+      handlers.onToolNames?.(list(data.names).map(String));
+      break;
     case "tool_start": {
       const kind = text(data.kind);
       const parentId = text(data.parent_id);
@@ -252,7 +320,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
-        ...(data.stoppable === true ? { stoppable: true } : {}),
+        ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
       });
       break;
     }
@@ -267,6 +335,9 @@ export function dispatchGeneralistEvent(
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(data.background === true ? { background: true } : {}),
+        ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
+        ...(data.stoppable === false ? { stoppable: false } : {}),
+        ...(text(data.startFailure) ? { startFailure: text(data.startFailure) } : {}),
       });
       break;
     }
@@ -286,6 +357,7 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
+        ...(data.comment === true ? { comment: true } : {}),
         ...(isDenial(data.auto_review)
           ? { auto_review: { denied: true as const } }
           : {}),
@@ -296,6 +368,8 @@ export function dispatchGeneralistEvent(
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
         ...(offers(data.options) ? { options: offers(data.options) } : {}),
+        ...(text(data.parent_id) ? { parentId: text(data.parent_id) } : {}),
+        ...(scheduleApproval(data.schedule) ? { schedule: scheduleApproval(data.schedule) } : {}),
       });
       break;
     case "approval_resolved":
@@ -331,12 +405,25 @@ export function dispatchGeneralistEvent(
     case "user_input_request": {
       const requestId = text(data.request_id);
       const questions = inputQuestions(data.questions);
-      if (requestId && questions.length) handlers.onUserInputRequest?.({ requestId, questions });
+      const parentId = text(data.parent_id);
+      if (requestId && questions.length)
+        handlers.onUserInputRequest?.({ requestId, questions, ...(parentId ? { parentId } : {}) });
       break;
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId);
+      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      break;
+    }
+    case "user_input_undelivered": {
+      const questions = inputQuestions(data.questions);
+      const answers = Object.fromEntries(
+        Object.entries(record(data.answers)).map(([id, values]) => [
+          id,
+          list(values).filter((v): v is string => typeof v === "string"),
+        ]),
+      );
+      if (questions.length) handlers.onUserInputUndelivered?.({ questions, answers });
       break;
     }
     case "todo_update":
@@ -346,11 +433,12 @@ export function dispatchGeneralistEvent(
       });
       break;
     case "context_usage":
-      handlers.onContextUsage?.(contextUsage(data));
+      if (data.live === true) handlers.onContextUsage?.(contextUsage(data), true);
+      else handlers.onContextUsage?.(contextUsage(data));
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message) handlers.onProviderNotice?.(notice);
+      if (notice.message || notice.limit) handlers.onProviderNotice?.(notice);
       break;
     }
     case "prompt_suggestions": {
@@ -367,12 +455,19 @@ export function dispatchGeneralistEvent(
       if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
+    case "subagent_waiting":
+      if (data.id) handlers.onSubagentWaiting?.({ id: String(data.id), waiting: data.waiting === true });
+      break;
     case "background_end":
       if (data.id && data.backgroundEnd) {
         handlers.onBackgroundEnd?.({
           id: String(data.id),
           backgroundEnd: String(data.backgroundEnd),
           ...(typeof data.backgroundEndedAt === "number" ? { backgroundEndedAt: data.backgroundEndedAt } : {}),
+          ...(text(data.backgroundReason) ? { backgroundReason: text(data.backgroundReason) } : {}),
+          ...(typeof data.backgroundExitCode === "number" ? { backgroundExitCode: data.backgroundExitCode } : {}),
+          ...(text(data.backgroundOutput) ? { backgroundOutput: text(data.backgroundOutput) } : {}),
+          ...(text(data.backgroundReport) ? { backgroundReport: text(data.backgroundReport) } : {}),
         });
       }
       break;
@@ -388,6 +483,7 @@ export function dispatchGeneralistEvent(
       handlers.onSteerApplied?.({
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
+        modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;
@@ -397,6 +493,7 @@ export function dispatchGeneralistEvent(
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...savedTimes(data),
       });
       break;
     case "conversation_title":
@@ -414,6 +511,7 @@ export function dispatchGeneralistEvent(
         model: typeof rawModel === "string" && rawModel.length > 0 ? rawModel : null,
         served_model: typeof rawServed === "string" && rawServed.length > 0 ? rawServed : null,
         stats: data.stats ?? null,
+        ...savedTimes(data),
       });
       break;
     }

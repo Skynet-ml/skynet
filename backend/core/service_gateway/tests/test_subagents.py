@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
@@ -35,12 +36,14 @@ from core.api.tests.test_generalist_persistence import wrapper_engine as wrapper
 from core.billing.metering import estimate_run_cents
 from core.config import settings
 from core.constants import TOKEN_SOURCE_BYOK
+from core.local import cli_accounts
 from core.local.chat_providers import pi
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagents
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
+from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT, SubagentRuns
 from core.service_gateway.agents.subagents import (
     BALANCE_RAN_OUT,
     STOPPED_REPORT,
@@ -55,13 +58,29 @@ from core.service_gateway.agents.subagents import (
     get_subagent_stops,
     model_efforts,
     resolve_pick,
-    subagent_tool,
     tag_parent,
     tool_parameters,
 )
 from core.service_gateway.agents.todo_tools import todo_tool
+from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
+
+
+def _report(text: str) -> str:
+    """Take the helper id and the warning about a shared folder off the end of the text that a finished subagent gives its parent.
+
+    Args:
+        text: The tool's result.
+
+    Returns:
+        The subagent's report.
+    """
+    report, found = re.subn(
+        r"(\n\n\(This subagent can change files [^)]*\))?\n\n\(helper id: [0-9a-f]{12}\)$", "", text
+    )
+    assert found == 1, text
+    return report
 
 
 def _entry(
@@ -118,9 +137,10 @@ def test_build_catalog_keeps_a_parent_the_catalogue_does_not_list() -> None:
 
 
 def test_resolve_pick_defaults_to_the_parent() -> None:
-    """No pick runs the parent's model and effort; another model with no effort gets its default."""
+    """No pick runs the parent's model; a pick with no effort gets the model's default, never the parent's level."""
     catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
-    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", "medium")
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
+    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", None)
     assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
     assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
     assert resolve_pick(catalog, "openrouter/b/wide", "max") == ("openrouter/b/wide", "max")
@@ -148,54 +168,18 @@ def test_resolve_pick_refuses_and_never_replaces(model: str | None, effort: str 
         resolve_pick(catalog, model, effort)
 
 
-@pytest.mark.parametrize(
-    ("entries", "parent", "parent_effort"),
-    [
-        # The composer still sends an effort for a model with no effort control.
-        (_ENTRIES, "openrouter/c/flat", "medium"),
-        # In the Mac app the parent's effort is on the hosted ladder, the subagent's on the BYOK one.
-        ([_entry("byok/m", ["low", "xhigh"])], "byok/m", "high"),
-    ],
-)
-def test_no_picked_effort_inherits_only_an_allowed_parent_effort(
-    entries: list[CatalogModel], parent: str, parent_effort: str
-) -> None:
-    """With no effort picked, the parent's effort carries over only when the model allows it.
+@pytest.mark.parametrize("build", [build_catalog, pi.build_catalog])
+@pytest.mark.parametrize("parent_effort", ["none", "off", "high", None])
+def test_a_subagent_never_copies_the_parents_level(build: Any, parent_effort: str | None) -> None:
+    """The parent's level, also thinking off, stays the parent's.
 
     Args:
-        entries: The catalogue rows.
-        parent: The parent's model.
-        parent_effort: The parent's effort, which the model does not allow.
+        build: Builds the chat's catalogue.
+        parent_effort: The parent's effort.
     """
-    catalog = build_catalog(entries, parent, parent_effort)
-    assert resolve_pick(catalog, None, None) == (parent, None)
-    assert resolve_pick(catalog, parent, None) == (parent, None)
-
-
-@pytest.mark.parametrize(
-    ("catalog", "off"),
-    [
-        # A remote chat sends ``none`` for thinking off.
-        (build_catalog(_ENTRIES, "openrouter/a/parent", "none"), "none"),
-        # A Mac app Pi chat sends ``off``.
-        (pi.build_catalog(_ENTRIES, "openrouter/a/parent", "off"), "off"),
-    ],
-)
-def test_thinking_off_carries_to_a_subagent_on_the_parents_model(catalog: Any, off: str) -> None:
-    """A parent with thinking off gives a subagent on its own model thinking off, in both chats.
-
-    Args:
-        catalog: The chat's catalogue, with the parent's thinking off.
-        off: The chat's value for thinking off.
-    """
-    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", off)
-    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", off)
-    # The route checks the resolved pick again.
-    assert resolve_pick(catalog, "openrouter/a/parent", off) == ("openrouter/a/parent", off)
-    assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
-    assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
-    with pytest.raises(SubagentPickError):
-        resolve_pick(catalog, "openrouter/b/wide", off)
+    catalog = build(_ENTRIES, "openrouter/a/parent", parent_effort)
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
+    assert resolve_pick(catalog, None, "low") == ("openrouter/a/parent", "low")
 
 
 def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
@@ -203,7 +187,7 @@ def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
     catalog = build_catalog(_ENTRIES, "custom/own-model", "none")
     assert catalog.efforts["custom/own-model"] == ()
     assert "none" not in tool_parameters(catalog)["effort"]["anyOf"][0]["enum"]
-    assert resolve_pick(catalog, None, None) == ("custom/own-model", "none")
+    assert resolve_pick(catalog, None, None) == ("custom/own-model", None)
 
 
 @pytest.mark.parametrize(
@@ -213,7 +197,7 @@ def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
 async def test_a_plain_subagent_call_runs_on_the_parent_route(
     monkeypatch: pytest.MonkeyPatch, parent: str, parent_effort: str
 ) -> None:
-    """``subagent(task)`` runs also when the parent's effort is not on the model's ladder.
+    """``subagent(task)`` runs at the model's default, whatever the parent's effort is.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -238,7 +222,7 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
         return routed[-1]
 
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=catalog, route=route),
         tools=[],
         build_lm=turn.build_lm,
@@ -247,12 +231,8 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
         binary="pi",
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
-    expected = {
-        ("openrouter/a/parent", "medium"): {"reasoning_effort": "medium"},
-        ("openrouter/a/parent", "none"): {"reasoning_effort": "none"},
-    }.get((parent, parent_effort), {})
-    assert [(config.name, config.extra) for config in routed] == [(parent, expected)]
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
+    assert [(config.name, config.extra) for config in routed] == [(parent, {})]
 
 
 def test_tool_parameters_list_the_catalogue() -> None:
@@ -343,8 +323,11 @@ def _mac_menu(
         cli: The signed-in host CLIs' model rows; ``None`` for none.
     """
 
-    async def host_cli_models() -> list[dict[str, Any]]:
+    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
         """List the faked host CLI models.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
@@ -485,7 +468,7 @@ def test_a_cli_turns_subagent_catalogue_lists_the_menus_models_in_order_its_own_
     assert catalog.cli_models == {"claude-code/sonnet", "codex-cli/gpt-5"}
     # A CLI that lists capabilities without "effort" takes no effort level, as in the picker.
     assert catalog.efforts["codex-cli/gpt-5"] == ()
-    assert resolve_pick(catalog, None, None) == ("claude-code/sonnet", "high")
+    assert resolve_pick(catalog, None, None) == ("claude-code/sonnet", None)
     assert "your own model, claude-code/sonnet" in tool_parameters(catalog)["model"]["description"]
 
 
@@ -504,6 +487,42 @@ def test_a_cli_turn_with_no_key_and_no_link_offers_its_own_cli(monkeypatch: pyte
 
     assert catalog is not None
     assert (set(catalog.efforts), catalog.cli_models) == ({"claude-code/sonnet"}, {"claude-code/sonnet"})
+
+
+def test_the_subagent_catalogue_asks_for_the_chats_codex_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A chat on another plan gets that plan's Codex models; an unreadable choice names no account.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        tmp_path: The chat's folder.
+    """
+    asked: list[str | None] = []
+
+    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+        """Record the account.
+
+        Args:
+            *_args: Unused.
+            codex_account: The account asked for.
+            **_kwargs: Unused.
+
+        Returns:
+            No models.
+        """
+        asked.append(codex_account)
+        return []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False, cli=[])
+    monkeypatch.setattr(router_module, "local_menu_models", menu)
+    cli_accounts.remember("codex-cli", "a" * 32, tmp_path)
+    config = ModelConfig(name="codex-cli/gpt-5")
+    asyncio.run(router_module._subagent_catalog(config, cast(Any, object()), "u", chat_folder=tmp_path))
+    (tmp_path / cli_accounts.CHOICE_FILE).write_text("{")
+    asyncio.run(router_module._subagent_catalog(config, cast(Any, object()), "u", chat_folder=tmp_path))
+    assert asked == ["a" * 32, None]
 
 
 async def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -573,14 +592,28 @@ async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_
     return {"report": "ok"}
 
 
+class _Events(list[dict[str, Any]]):
+    """The turn's streamed events, without the internal marks that the router keeps off the stream."""
+
+    def append(self, event: dict[str, Any], /) -> None:
+        """Record one event that the client can get.
+
+        Args:
+            event: The event.
+        """
+        if event["event"] not in {SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT}:
+            super().append(event)
+
+
 class _Turn:
     """A fake turn: records events, routed configs and built LMs."""
 
     def __init__(self) -> None:
         """Start with nothing recorded."""
-        self.events: list[dict[str, Any]] = []
+        self.events = _Events()
         self.routed: list[tuple[str, str | None]] = []
         self.usage_sink: list[Any] = []
+        self.runs = SubagentRuns(self.events.append)
 
     async def route(self, model: str, effort: str | None) -> ModelConfig:
         """Route a pick to a fake config.
@@ -684,7 +717,7 @@ async def _build(monkeypatch: pytest.MonkeyPatch, turn: _Turn) -> tuple[dspy.Too
     emit = tag_parent(turn.events.append)
     tools = _parent_tools(emit)
     catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=catalog, route=turn.route),
         tools=tools,
         build_lm=turn.build_lm,
@@ -708,7 +741,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
 
     report = await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="high")
 
-    assert report == "report: found x"
+    assert _report(report) == "report: found x"
     assert turn.routed == [("openrouter/b/wide", "high")]
     assert turn.usage_sink == lms == [("lm", "openrouter/b/wide")]
     assert set(programs[0].tools) == {"lookup", "submit"}
@@ -720,13 +753,71 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
         "kind": "subagent",
         "stoppable": False,
+        "uncollected": True,
+        "not_started": True,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
-    assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": report}
+    assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}
 
 
-async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no pick, the subagent runs on the parent's model and effort.
+async def test_a_subagents_scripts_nest_under_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With code mode on, a subagent has its own scripts, and their calls stay under the script.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    built: list[Any] = []
+
+    def build(emit: Any) -> Any:
+        """Build a script tool that only keeps its emitter.
+
+        Args:
+            emit: The emitter of its rows.
+
+        Returns:
+            The tool.
+        """
+        built.append(emit)
+        return cast(Any, object())
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **options: Any) -> dict[str, Any]:
+        """Send the rows of one script.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **options: The run options.
+
+        Returns:
+            The subagent's report.
+        """
+        assert options["code_mode"] is not None
+        built[-1]({"event": "tool_start", "data": {"id": "code-1"}})
+        tag_parent(turn.events.append)({"event": "tool_start", "data": {"id": "call", "parent_id": "code-1"}})
+        return {"report": "done"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    tool = waiting_subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        code_mode=build,
+    )
+    for _ in range(2):
+        await asyncio.to_thread(tool, task="x")
+    assert len(built) == 2
+    start, script, call = turn.events[:3]
+    assert script["data"] == {"id": "code-1", "parent_id": start["data"]["id"]}
+    assert call["data"]["parent_id"] == "code-1"
+
+
+async def test_subagent_defaults_to_the_parent_model_at_its_default_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no pick, the subagent runs on the parent's model at the model's default effort.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -734,7 +825,7 @@ async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pyt
     turn = _Turn()
     tool, _, _ = await _build(monkeypatch, turn)
     await asyncio.to_thread(tool, task="x")
-    assert turn.routed == [("openrouter/a/parent", "medium")]
+    assert turn.routed == [("openrouter/a/parent", None)]
 
 
 async def test_refused_pick_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -820,9 +911,9 @@ async def test_an_empty_report_reads_as_no_answer(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", silent)
     report = await asyncio.to_thread(tool, task="x")
-    assert report == "The subagent gave no answer."
+    assert _report(report) == "The subagent gave no answer."
     assert turn.events[-1]["data"]["status"] == "ok"
-    assert turn.events[-1]["data"]["result"] == report
+    assert turn.events[-1]["data"]["result"] == _report(report)
 
 
 async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -852,7 +943,7 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     emit = tag_parent(turn.events.append)
     tools = _parent_tools(emit)
     tools.append(
-        subagent_tool(
+        waiting_subagent_tool(
             routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
             tools=tools,
             build_lm=build_lm,
@@ -953,7 +1044,7 @@ async def _build_streaming(
         return found
 
     tools[0] = dspy.Tool(lookup_with_end, name="lookup")
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=tools,
         build_lm=turn.build_lm,
@@ -962,6 +1053,7 @@ async def _build_streaming(
         binary="pi",
         exclude=frozenset({"share_plan"}),
         owner=owner,
+        runs=turn.runs,
     )
     return tool, streamed
 
@@ -977,7 +1069,7 @@ async def test_subagent_text_thinking_and_tool_end_carry_the_parent_id(monkeypat
 
     report = await asyncio.to_thread(tool, task="x")
 
-    assert report == "done x"
+    assert _report(report) == "done x"
     call_id = turn.events[0]["data"]["id"]
     shown = [
         (e["event"], e["data"].get("chunk") or e["data"].get("id"), e["data"].get("parent_id")) for e in turn.events
@@ -1009,7 +1101,7 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
     assert get_subagent_stops().stop(call_id, "someone-else") == "forbidden"
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"] == {
         "id": call_id,
         "tool": SUBAGENT_TOOL,
@@ -1017,7 +1109,7 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
         "result": STOPPED_REPORT,
     }
     assert get_subagent_stops().stop(call_id, "u") == "unknown"
-    assert await asyncio.to_thread(tool, task="next") == "done next"
+    assert _report(await asyncio.to_thread(tool, task="next")) == "done next"
 
 
 async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1047,7 +1139,7 @@ async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypat
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", stop_then_report)
 
-    assert await asyncio.to_thread(tool, task="x") == STOPPED_REPORT
+    assert _report(await asyncio.to_thread(tool, task="x")) == STOPPED_REPORT
     assert outcomes == ["stopped"]
     assert turn.events[0]["data"]["stoppable"] is True
     assert turn.events[-1]["data"]["status"] == "stopped"
@@ -1080,7 +1172,7 @@ async def test_the_hosted_route_stops_a_remote_pi_subagent(monkeypatch: pytest.M
     ]
 
     assert [(r.status_code, r.json()) for r in responses] == [(200, {"outcome": "cancelled"})]
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     unknown = await asyncio.to_thread(
         client.post, "/optimizations/generalist-agent/subagent-stop", json={"call_id": running_ids[0]}
     )
@@ -1179,7 +1271,8 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
     Base.metadata.create_all(engine)
     monkeypatch.setattr(get_subagent_stops(), "_engine", engine)
     monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+    # The subagent looks for a stop this often, so it must be well under the wait.
+    monkeypatch.setattr(subagents, "_STOP_POLL_SECONDS", 0.05)
     other_task = SubagentStops()
     other_task.bind_engine(engine)
     turn = _Turn()
@@ -1189,13 +1282,72 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
     await asyncio.wait_for(streamed.wait(), 5)
     call_id = turn.events[0]["data"]["id"]
 
-    assert await other_task.stop_elsewhere(call_id, "someone-else") is False
+    # Only a stop that no subagent takes waits the full time. The one that is taken keeps the product's wait.
+    with monkeypatch.context() as short:
+        short.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+        assert await other_task.stop_elsewhere(call_id, "someone-else") is False
     assert await other_task.stop_elsewhere(call_id, "u") is True
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
-    assert await other_task.stop_elsewhere(call_id, "u") is False
+    # The subagent did stop, so a second click just after it hears the same.
+    assert await other_task.stop_elsewhere(call_id, "u") is True
     with Session(engine) as session:
-        assert session.query(AgentApprovalModel).count() == 0
+        assert [row.approved for row in session.query(AgentApprovalModel)] == [False]
+
+
+async def test_two_stops_of_one_subagent_both_hear_that_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two requesters that wait for the same stop both answer stopped when the subagent takes it.
+
+    Args:
+        monkeypatch: Shortens the polls.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.4)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+
+    first = asyncio.create_task(stops.stop_elsewhere("sub", "u"))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(stops.stop_elsewhere("sub", "u"))
+    await asyncio.sleep(0.3)
+
+    assert stops.take_stored_stop("sub", "u")
+    assert await asyncio.gather(first, second) == [True, True]
+
+
+async def test_a_new_stop_deletes_only_old_stop_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A stop removes the stop rows that no requester can still read, and keeps new ones and tool approvals.
+
+    Args:
+        monkeypatch: Shortens the waits.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.1)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+    old, new = datetime.now(UTC) - timedelta(seconds=90), datetime.now(UTC) - timedelta(seconds=20)
+    with Session(engine) as session:
+        for call_id, created_at in (
+            (subagents._durable_stop_key("old", "u"), old),
+            (subagents._seen_stop_key("old", "u"), old),
+            (subagents._durable_stop_key("new", "u"), new),
+            ("tool-approval", old),
+        ):
+            session.add(AgentApprovalModel(call_id=call_id, approved=False, created_at=created_at))
+        session.commit()
+
+    assert await stops.stop_elsewhere("other", "u") is False
+
+    with Session(engine) as session:
+        left = {row.call_id for row in session.query(AgentApprovalModel)}
+    assert left == {subagents._durable_stop_key("new", "u"), "tool-approval"}
 
 
 async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
@@ -1277,7 +1429,7 @@ async def test_a_subagent_stop_reaches_its_own_tool_threads(monkeypatch: pytest.
 
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert await asyncio.to_thread(saw_stop.wait, 5)
     assert not pi_bridge.turn_stopped()
 
@@ -1301,8 +1453,12 @@ async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.Monkey
 
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
     turn_stop.set()
+    turn.runs.closing.set()
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    with contextlib.suppress(RuntimeError):
+        await asyncio.wait_for(running, 5)
+    await asyncio.to_thread(turn.runs.wait, turn.runs.all(), 5)
+    assert [run.report for run in turn.runs.all()] == [STOPPED_REPORT]
     assert turn.events[-1]["data"]["status"] == "stopped"
 
 
@@ -1358,7 +1514,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         todo_tool(emit),
     ]
     tools.append(
-        subagent_tool(
+        waiting_subagent_tool(
             routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
             tools=tools,
             build_lm=turn.build_lm,
@@ -1369,7 +1525,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         )
     )
 
-    assert await asyncio.to_thread(tools[-1], task="x") == "ok"
+    assert _report(await asyncio.to_thread(tools[-1], task="x")) == "ok"
 
     assert set(programs[0].tools) == {"lookup", "submit"}
     question = {
@@ -1386,7 +1542,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
 async def test_subagent_tool_description_names_each_tool_the_subagent_lacks() -> None:
     """The parent reads which of its tools a subagent does not get, so it never hands over a task that needs one."""
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -1437,7 +1593,7 @@ async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: p
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[dspy.Tool(exec_command)],
         build_lm=turn.build_lm,
@@ -1447,7 +1603,7 @@ async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: p
         exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
 
     named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", results[0]))
     assert named == []
@@ -1598,7 +1754,7 @@ async def test_a_stop_during_a_slow_route_returns_promptly(monkeypatch: pytest.M
         return ModelConfig(name=model)
 
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=slow_route),
         tools=[],
         build_lm=turn.build_lm,
@@ -1642,7 +1798,7 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
     turn = _Turn()
     notes: list[str] = []
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -1654,7 +1810,7 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     # The parent fills its notes after the tool is built.
     notes.extend(["HOST SHELL: run commands in /work.", "SKILLS: deploy, review."])
 
-    assert await asyncio.to_thread(tool, task="x") == "ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
 
     instructions = programs[0].signature.instructions
     # A Mac app Pi subagent gets the same instructions as its system prompt.
@@ -2066,10 +2222,10 @@ async def test_subagent_config_routes_another_model_at_the_standard_tier() -> No
 
 @pytest.mark.parametrize(
     ("parent_effort", "effort", "expected"),
-    [("high", "high", "high"), ("high", None, "high"), ("none", "none", "none")],
+    [("high", "high", "high"), ("high", None, None), ("none", None, None)],
 )
 async def test_subagent_config_reuses_the_parents_config_for_its_model(
-    parent_effort: str, effort: str | None, expected: str
+    parent_effort: str, effort: str | None, expected: str | None
 ) -> None:
     """The parent's model is not routed again: an off-catalogue or custom-endpoint name may not route.
 
@@ -2079,7 +2235,7 @@ async def test_subagent_config_reuses_the_parents_config_for_its_model(
     Args:
         parent_effort: The parent's effort.
         effort: The pick's effort, or ``None``.
-        expected: The effort the subagent gets.
+        expected: The effort the subagent gets, or ``None`` for the model's default.
     """
     route = _TurnConfig(DomainError("models.unknown_model", status=422))
     body = {"provider": {"order": ["fast"]}}
@@ -2097,7 +2253,7 @@ async def test_subagent_config_reuses_the_parents_config_for_its_model(
     assert route.calls == []
     assert config.base_url == standard.base_url
     assert config.token_source == TOKEN_SOURCE_BYOK
-    assert config.extra == {"temperature": 0.2, "reasoning_effort": expected}
+    assert config.extra == {"temperature": 0.2} | ({"reasoning_effort": expected} if expected else {})
 
 
 class _Fanout:
@@ -2130,7 +2286,7 @@ class _Fanout:
         emit = tag_parent(self.turn.events.append)
         tools = _parent_tools(emit)
         tools.append(
-            subagent_tool(
+            waiting_subagent_tool(
                 routing=routing,
                 tools=tools,
                 build_lm=build_lm or self.turn.build_lm,
@@ -2138,6 +2294,7 @@ class _Fanout:
                 outer_loop=asyncio.get_running_loop(),
                 binary="pi",
                 owner="u",
+                runs=self.turn.runs,
             )
         )
         program = AgentProgram("user_message: str -> assistant_message: str", tools=tools)
@@ -2281,9 +2438,9 @@ async def test_subagents_of_one_reply_run_at_the_same_time_and_answer_in_call_or
         took = time.monotonic() - begin
     finally:
         await fanout.close()
-    assert [reply["text"] for reply in replies] == ["done 1.5", "done 1.0", "done 0.5"]
-    # The sum is 3 s; the margin is for a loaded CI box.
-    assert 1.5 <= took < 2.5, took
+    assert [_report(reply["text"]) for reply in replies] == ["done 1.5", "done 1.0", "done 0.5"]
+    # One after the other takes at least the sum, 3 s, on any machine.
+    assert 1.5 <= took < 3.0, took
     assert len(fanout.turn.usage_sink) == 3
 
 
@@ -2320,7 +2477,7 @@ async def test_more_subagents_than_the_shared_thread_pool_run_at_the_same_time(
         replies = await asyncio.wait_for(fanout.call(*(str(index) for index in range(6))), 10)
     finally:
         await fanout.close()
-    assert [reply["text"] for reply in replies] == [f"found {index}" for index in range(6)]
+    assert [_report(reply["text"]) for reply in replies] == [f"found {index}" for index in range(6)]
 
 
 async def test_one_failing_subagent_does_not_cancel_its_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2334,10 +2491,10 @@ async def test_one_failing_subagent_does_not_cancel_its_siblings(monkeypatch: py
         replies = await fanout.call("0.3", "fail", "0.2")
     finally:
         await fanout.close()
-    assert replies[0] == {"ok": True, "text": "done 0.3", "terminate": False}
+    assert {**replies[0], "text": _report(replies[0]["text"])} == {"ok": True, "text": "done 0.3", "terminate": False}
     assert replies[1]["ok"] is False
     assert "the subagent broke" in replies[1]["error"]
-    assert replies[2] == {"ok": True, "text": "done 0.2", "terminate": False}
+    assert _report(replies[2]["text"]) == "done 0.2"
     assert fanout.cancelled == []
     ends = {
         event["data"]["id"]: event["data"]["status"] for event in fanout.turn.events if event["event"] == "tool_end"
@@ -2384,9 +2541,9 @@ async def test_a_subagent_with_no_headroom_returns_no_credit_and_its_siblings_go
         await fanout.close()
     assert refused["ok"] is False
     assert "balance is too low" in refused["error"]
-    assert [reply["text"] for reply in reports] == ["done 0.6", "done 0.6"]
+    assert [_report(reply["text"]) for reply in reports] == ["done 0.6", "done 0.6"]
     # The refused subagent shows no row and starts no nested turn; the ended ones gave their headroom back.
-    assert after["text"] == "done 0.1"
+    assert _report(after["text"]) == "done 0.1"
     assert fanout.started == 3
     assert list(fanout.call_ids()) == ["0.6", "0.1"]
 
@@ -2405,8 +2562,8 @@ async def test_stopping_one_subagent_leaves_its_siblings_running(monkeypatch: py
         stopped, finished = await asyncio.wait_for(replies, 10)
     finally:
         await fanout.close()
-    assert stopped["text"] == STOPPED_REPORT
-    assert finished["text"] == "done 1.0"
+    assert _report(stopped["text"]) == STOPPED_REPORT
+    assert _report(finished["text"]) == "done 1.0"
     assert fanout.cancelled == ["wait"]
 
 
@@ -2420,7 +2577,9 @@ async def test_stopping_the_parent_stops_every_subagent(monkeypatch: pytest.Monk
     replies = asyncio.ensure_future(fanout.call("wait", "wait", "wait"))
     await fanout.wait_started(3)
     begin = time.monotonic()
+    fanout.turn.runs.closing.set()
     await fanout.app.close()
+    await asyncio.to_thread(fanout.turn.runs.wait, fanout.turn.runs.all(), 5)
     took = time.monotonic() - begin
     replies.cancel()
     await asyncio.gather(replies, return_exceptions=True)
@@ -2521,7 +2680,7 @@ def test_chat_prompt_lets_one_reply_hold_several_subagent_calls() -> None:
     assert "The one exception is a tool whose description says that several of its calls go in the same reply" in prompt
     loop = asyncio.new_event_loop()
     try:
-        tool = subagent_tool(
+        tool = waiting_subagent_tool(
             routing=SubagentRouting(
                 catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=_Turn().route
             ),
@@ -2565,7 +2724,9 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
         """
         return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route)
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2574,6 +2735,7 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
             model: The host CLI model.
             effort: The effort.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2582,7 +2744,7 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
         return "cli ok"
 
     start = await refresh()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start.catalog, route=start.route, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2598,8 +2760,8 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
 
     keyed.append(_KEYED[1])
     cli.append(_CLI_ROWS[0])
-    assert await asyncio.to_thread(tool, task="x", model="openrouter/b/wide") == "ok"
-    assert await asyncio.to_thread(tool, task="y", model="claude-code/sonnet", effort="high") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x", model="openrouter/b/wide")) == "ok"
+    assert _report(await asyncio.to_thread(tool, task="y", model="claude-code/sonnet", effort="high")) == "cli ok"
     assert (turn.routed, cli_runs) == ([("openrouter/b/wide", None)], [("claude-code/sonnet", "high")])
 
     keyed.remove(_KEYED[1])
@@ -2629,8 +2791,11 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     listings: list[int] = []
     listing = local_model_menu.registry.host_cli_models
 
-    async def counted_listing() -> list[dict[str, Any]]:
+    async def counted_listing(codex_account: str | None = None) -> list[dict[str, Any]]:
         """Count a host CLI listing, then list the faked rows.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
@@ -2644,7 +2809,9 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     turn = _Turn()
     cli_runs: list[str] = []
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2653,6 +2820,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
             model: The host CLI model.
             effort: Ignored.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2672,7 +2840,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     assert start is not None
     assert (set(start.efforts), listings) == ({"openrouter/a/parent"}, [])
 
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start, route=turn.route, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2681,7 +2849,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
         binary="pi",
         run_cli=run_cli,
     )
-    assert await asyncio.to_thread(tool, task="x", model="claude-code/sonnet") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x", model="claude-code/sonnet")) == "cli ok"
     assert (cli_runs, listings) == (["claude-code/sonnet"], [1])
 
     # The next turn's hint shows the rows of that last listing, still with no listing of its own.
@@ -2729,7 +2897,9 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         """
         return SubagentRouting(await router_module._subagent_catalog(parent, engine, "u"), route=turn.route, hold=hold)
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stand in for the child host CLI turn.
 
         Args:
@@ -2738,6 +2908,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
             model: The host CLI model.
             effort: The effort.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2746,7 +2917,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         return "cli ok"
 
     start = await refresh()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start.catalog, route=start.route, hold=hold, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2756,7 +2927,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         run_cli=run_cli,
     )
 
-    assert await asyncio.to_thread(tool, task="x") == "cli ok"
+    assert _report(await asyncio.to_thread(tool, task="x")) == "cli ok"
     assert (cli_runs, turn.routed, turn.usage_sink) == ([("claude-code/sonnet", None)], [], [])
 
 
@@ -2780,6 +2951,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         monkeypatch: Pytest's monkeypatch fixture.
     """
     turn = _Turn()
+    undelivered = {"event": "user_input_undelivered", "data": {"questions": [], "answers": {"q1": ["a"]}}}
     seen: dict[str, Any] = {}
 
     def hold(config: Any) -> Any:
@@ -2793,7 +2965,9 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         """
         raise AssertionError("held the wallet")
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Stream like a child CLI turn: a session event, its own tool row, and the reply.
 
         Args:
@@ -2802,6 +2976,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
             model: The host CLI model.
             effort: The effort.
             child_emit: The subagent's transcript emitter.
+            thread: Ignored.
 
         Returns:
             The CLI's reply.
@@ -2809,12 +2984,14 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         seen.update(tools=set(program.tools), task=task, model=model, effort=effort)
         child_emit({"event": "session", "data": {"id": "s"}})
         child_emit({"event": "tool_start", "data": {"id": "own", "tool": "Bash", "arguments": {}}})
+        child_emit({"event": "background_end", "data": {"id": "own", "outcome": "lost"}})
         child_emit({"event": "message_patch", "data": {"chunk": "done"}})
+        child_emit(undelivered)
         return "cli report"
 
     entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low", "high"])]
     catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route, hold=hold),
         tools=_parent_tools(turn.events.append),
         build_lm=turn.build_lm,
@@ -2825,7 +3002,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
         run_cli=run_cli,
     )
 
-    assert await asyncio.to_thread(tool, task="look", model="codex-cli/gpt-5", effort="low") == "cli report"
+    assert _report(await asyncio.to_thread(tool, task="look", model="codex-cli/gpt-5", effort="low")) == "cli report"
 
     assert (seen["task"], seen["model"], seen["effort"]) == ("look", "codex-cli/gpt-5", "low")
     assert "lookup" in seen["tools"]
@@ -2836,8 +3013,12 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
     )
     own = next(e for e in turn.events if e["event"] == "tool_start" and e["data"]["tool"] == "Bash")
     assert own["data"]["parent_id"] == row
+    # The end names its row by id, so it needs no parent id (BG-a-1).
+    assert {"event": "background_end", "data": {"id": "own", "outcome": "lost"}} in turn.events
     assert {"event": "message_patch", "data": {"parent_id": row, "chunk": "done"}} in turn.events
     assert all(e["event"] != "session" for e in turn.events)
+    # The user's answer that the child CLI did not take goes to the chat, so it is not lost.
+    assert undelivered in turn.events
 
 
 def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Event]:
@@ -2851,7 +3032,9 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
     """
     started, cancelled = asyncio.Event(), asyncio.Event()
 
-    async def run_cli(program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any) -> str:
+    async def run_cli(
+        program: AgentProgram, task: str, model: str, effort: str | None, child_emit: Any, thread: Any
+    ) -> str:
         """Run until cancelled, as a long child CLI turn does.
 
         Args:
@@ -2860,6 +3043,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
             model: Ignored.
             effort: Ignored.
             child_emit: Ignored.
+            thread: Ignored.
 
         Returns:
             Never.
@@ -2878,7 +3062,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
     catalog = build_catalog(
         [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])], "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"]
     )
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -2887,6 +3071,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
         binary="pi",
         owner="u",
         run_cli=run_cli,
+        runs=turn.runs,
     )
     return tool, started, cancelled
 
@@ -2900,7 +3085,7 @@ async def test_a_row_stop_cancels_a_cli_subagent_and_reports_stopped() -> None:
     await asyncio.wait_for(started.wait(), 5)
     assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
 
-    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     await asyncio.wait_for(cancelled.wait(), 5)
     assert turn.events[-1]["data"]["status"] == "stopped"
     assert turn.events[-1]["data"]["result"] == STOPPED_REPORT
@@ -2921,6 +3106,7 @@ async def test_a_turn_stop_cancels_a_cli_subagent() -> None:
         pi_bridge._TURN_STOP.reset(token)
     await asyncio.wait_for(started.wait(), 5)
     turn_stop.set()
+    turn.runs.closing.set()
 
     with pytest.raises(RuntimeError, match="The agent turn stopped before the subagent finished"):
         await asyncio.wait_for(running, 5)
@@ -2936,7 +3122,7 @@ async def test_a_server_chat_keeps_its_fixed_catalogue_and_refuses_a_cli_pick() 
     turn = _Turn()
     entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])]
     catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route),
         tools=[],
         build_lm=turn.build_lm,

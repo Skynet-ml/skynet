@@ -14,31 +14,47 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
+import logging
+import re
 import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from starlette.requests import ClientDisconnect
 
+from core.api.routers import late_subagents
+
+from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
+from ...service_gateway.agents.chat_stop import TurnCause, TurnEnd, stoppable_turn
+from ...service_gateway.agents.code_mode_text import OLD_VARIABLES
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
+from ...service_gateway.agents.subagents import HelperTask, SubagentCatalog
+from ...service_gateway.tests.test_code_mode import _Driver, _Log, _script, _tools
+from ...storage.code_state import CodeState
 from ...storage.models import (
+    AgentCodeCallModel,
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
@@ -50,14 +66,21 @@ from ...storage.models import (
 from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_storage
 from .. import auth as auth_mod
 from .. import model_catalog
+from ..routers import _helpers as helpers_mod
+from ..routers import agent_history as history_mod
 from ..routers import generalist_agent as agent_mod
-from ..routers.agent_history import conversation_detail
+from ..routers._helpers import sse_from_events
+from ..routers.account_data import create_account_data_router
+from ..routers.agent_history import conversation_detail, create_agent_history_router
 from ..routers.generalist_agent import (
     ChatToolCall,
     ChatTurn,
     create_generalist_agent_router,
     history_for_agent,
 )
+from .conftest import TEST_USER, bypass_auth
+from .message_reads import message_reads
+from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
 
@@ -319,6 +342,472 @@ def test_turn_forwards_chosen_model(
     assert seen["model_config"].extra == {"reasoning_effort": "high"}
 
 
+def test_the_first_message_fixes_the_code_mode_of_a_chat(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later change of the setting reaches new chats only, so the tools of a chat never change."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: list[bool] = []
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded mode and finish in one turn."""
+        seen.append(kwargs["code_mode"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+
+    def send(code_mode: bool, conversation_id: str | None) -> str:
+        """Send one message and return the chat's id."""
+        response = client.post(
+            "/optimizations/generalist-agent",
+            json={"user_message": "hi", "code_mode": code_mode, "conversation_id": conversation_id},
+            headers={"Authorization": f"Bearer {_session_token()}"},
+        )
+        assert response.status_code == 200
+        with Session(engine) as session:
+            newest = session.scalars(
+                select(AgentConversationModel).order_by(AgentConversationModel.created_at.desc())
+            ).first()
+            assert newest is not None
+            return conversation_id or newest.id
+
+    for first in (True, False):
+        chat = send(first, None)
+        send(not first, chat)
+
+    assert seen == [True, True, False, False]
+
+
+def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpers(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tags are data of the message, and a later message can continue a helper that finished before."""
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    conversation_id = _start_conversation(client, engine, token, ["first"])
+    call = {
+        "id": "a" * 12,
+        "tool": "subagent",
+        "status": "done",
+        "payload": {
+            "kind": "subagent",
+            "result": "looked",
+            "arguments": {"task": "look", "model": "openai/gpt-test"},
+        },
+    }
+    with Session(engine) as session:
+        session.query(AgentMessageModel).filter_by(role="assistant").one().tool_calls = [call]
+        session.commit()
+    seen: dict[str, Any] = {}
+
+    async def capture_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the forwarded kwargs and finish in one turn."""
+        seen.update(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    async def catalogue(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
+        """List one model a subagent may use."""
+        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test")
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
+    monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
+    tags = [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high", "at": [[4, 13], [20, 29]]},
+    ]
+    body = {
+        "user_message": "ask it again",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "conversation_id": conversation_id,
+        "model_tags": tags,
+    }
+
+    resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.status_code == 200
+    assert seen["model_tags"] == [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+    ]
+    assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.router_metadata or {}).get("model_tags") for row in users] == [None, tags]
+
+
+def _helper_call(call_id: str, status: str, **payload: Any) -> dict[str, Any]:
+    """Build a stored subagent call.
+
+    Args:
+        call_id: The call's id.
+        status: Its row state.
+        **payload: More payload keys.
+
+    Returns:
+        The call.
+    """
+    arguments = {"task": "look", "model": "openai/gpt-test"}
+    return {
+        "id": call_id,
+        "tool": "subagent",
+        "status": status,
+        "payload": {"kind": "subagent", "arguments": arguments, **payload},
+    }
+
+
+def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) -> None:
+    """A stopped turn and a crashed turn both leave an end for the next message; a told one does not come again."""
+    stopped = _helper_call("a" * 12, "error", uncollected=True)
+    crashed = _helper_call("b" * 12, "running", uncollected=True)
+    known = _helper_call("c" * 12, "done", result="looked")
+    told = _helper_call("d" * 12, "done", result="told", uncollected=True)
+    rows = [
+        ("user", None, None),
+        ("assistant", [stopped, known, told], None),
+        ("user", None, {"helpers": [crashed], "helper_notices": ["d" * 12]}),
+        ("user", None, None),
+    ]
+    with Session(wrapper_engine) as session:
+        for role, calls, meta in rows:
+            session.add(
+                AgentMessageModel(
+                    conversation_id=_CONV_ID, role=role, content="x", tool_calls=calls, router_metadata=meta
+                )
+            )
+        session.commit()
+    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
+    assert [(task.helper, task.end) for task in earlier] == [
+        ("a" * 12, "failed"),
+        ("c" * 12, "done"),
+        ("d" * 12, "done"),
+        ("b" * 12, "failed"),
+    ]
+    assert [notice.call_id for notice in notices] == ["a" * 12, "b" * 12]
+    assert "done" not in [notice.state for notice in notices]
+
+
+async def _helper_turn(
+    engine: Engine, source: AsyncIterator[dict[str, Any]], turn_end: TurnEnd | None = None
+) -> tuple[Any, int]:
+    """Wrap a turn that has a stored user row.
+
+    Args:
+        engine: The database.
+        source: The turn's events.
+        turn_end: Why the turn ended.
+
+    Returns:
+        The wrapped stream and the user row's id.
+    """
+    with Session(engine) as session:
+        row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="ask GPT")
+        session.add(row)
+        session.commit()
+        user_id = row.id
+    wrapped = agent_mod._wrap_with_persistence(
+        source,
+        job_store=_StubStore(engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        user_message_id=user_id,
+        turn_end=turn_end,
+    )
+    return wrapped, user_id
+
+
+def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
+    """Read the metadata of a user row.
+
+    Args:
+        engine: The database.
+        message_id: The row's id.
+
+    Returns:
+        The metadata.
+    """
+    with Session(engine) as session:
+        return session.get_one(AgentMessageModel, message_id).router_metadata or {}
+
+
+def _helper_start(call_id: str) -> dict[str, Any]:
+    """Build the start event of a subagent.
+
+    Args:
+        call_id: The call's id.
+
+    Returns:
+        The event.
+    """
+    data = {"id": call_id, "tool": "subagent", "kind": "subagent", "arguments": {"task": "x"}, "uncollected": True}
+    return {"event": "tool_start", "data": data}
+
+
+async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Engine) -> None:
+    """A crash loses no subagent: the user row has it until the reply's row does."""
+    first, second = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start two subagents, collect one, and reply."""
+        yield _helper_start(first)
+        yield _helper_start(second)
+        yield {"event": "tool_end", "data": {"id": first, "tool": "subagent", "status": "ok", "result": "looked"}}
+        yield {"event": "tool_end", "data": {"id": second, "tool": "subagent", "status": "ok", "result": "late"}}
+        yield {"event": "subagent_collected", "data": {"id": first}}
+        yield {"event": "subagent_notices", "data": {"ids": ["d" * 12]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names, during = [], []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "tool_start":
+            during.append([call["status"] for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert during == [["running"], ["running", "running"]]
+    assert not {"subagent_collected", "subagent_notices"} & set(names)
+    meta = _user_meta(wrapper_engine, user_id)
+    assert (meta["helpers"], meta["helper_notices"]) == (None, ["d" * 12])
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [call["payload"].get("uncollected") for call in calls] == [None, True]
+
+
+async def test_the_chat_gets_the_tool_names_and_keeps_the_clis_own(wrapper_engine: Engine) -> None:
+    """The stream carries names only, and the CLI's names are stored apart from the training data."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Send both tool lists, then a reply."""
+        yield {
+            "event": "turn_metadata",
+            "data": {"allowed_tools": ["read_file"], "tool_schema_hashes": {"read_file": "h"}},
+        }
+        yield {"event": "tool_names", "data": {"names": ["Read", "mcp__docs__search"]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), TurnEnd(owner="u"))
+    events = [event async for event in wrapped]
+    assert [event["data"] for event in events if event["event"] == "tool_names"] == [
+        {"names": ["read_file"]},
+        {"names": ["Read", "mcp__docs__search"]},
+    ]
+    assert "turn_metadata" not in [event["event"] for event in events]
+    with Session(wrapper_engine) as session:
+        reply = session.query(AgentMessageModel).filter_by(conversation_id=_CONV_ID, role="assistant").one()
+        assert reply.allowed_tools == ["read_file"]
+        assert reply.router_metadata is not None
+        assert reply.router_metadata["cli_tools"] == ["Read", "mcp__docs__search"]
+        assert reply.router_metadata["tools_user"] == "u"
+
+
+def test_late_saves_lock_the_message_that_they_rewrite(wrapper_engine: Engine) -> None:
+    """Each saver replaces the whole metadata value, so it must read the row again under a lock."""
+    store = _StubStore(wrapper_engine)
+    with Session(wrapper_engine) as session:
+        owner = session.get_one(AgentConversationModel, _CONV_ID).username
+        row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="q")
+        session.add(row)
+        session.commit()
+        row_id = row.id
+    saves = (
+        lambda: agent_mod._save_late_metadata(store, row_id, {"thinking": []}),
+        lambda: agent_mod._save_compaction(store, _CONV_ID, owner, row_id, {"summary": "s"}, None),
+        lambda: agent_mod._add_side_cents(store, _CONV_ID, owner, 1.0, row_id),
+    )
+    for save in saves:
+        with message_reads() as reads:
+            save()
+        # A compaction then reads the chat for its author; that read replaces nothing.
+        assert reads[0] == (True, True)
+        assert (False, True) not in reads
+    assert set(_user_meta(wrapper_engine, row_id)) == {"thinking", "compaction", "side_cents"}
+
+
+async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine: Engine) -> None:
+    """The next message must know that a queued task did nothing, so the row keeps its mark until the task begins."""
+    began, queued = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start one subagent, queue another, then work on."""
+        for call_id in (began, queued):
+            start = _helper_start(call_id)
+            start["data"]["not_started"] = True
+            start["data"]["arguments"] = {"task": "x", "model": "codex-cli/gpt"}
+            yield start
+        yield {"event": "subagent_began", "data": {"id": began}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    names = []
+    async for event in wrapped:
+        names.append(event["event"])
+        if event["event"] == "message_patch":
+            break
+    assert "subagent_began" not in names
+    during = _user_meta(wrapper_engine, user_id)["helpers"]
+    assert [call["payload"].get("not_started") for call in during] == [None, True]
+    await wrapped.aclose()
+    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
+    assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
+
+
+@pytest.mark.parametrize(
+    ("cause", "status"),
+    [("stopped", "done"), ("failed", "error"), ("app_closed", "error"), ("connection_lost", "error")],
+)
+async def test_a_cut_off_turn_keeps_the_subagent_that_still_worked(
+    wrapper_engine: Engine, cause: TurnCause, status: str
+) -> None:
+    """Each cut-off turn stores the subagent's row with an end, although the turn wrote no text."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn(), TurnEnd(cause=cause))
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    await wrapped.aclose()
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [(call["status"], call["payload"]["uncollected"]) for call in calls] == [(status, True)]
+    lost = cause if cause in ("app_closed", "connection_lost") else None
+    assert calls[0]["payload"].get("backgroundReason") == lost
+    assert _user_meta(wrapper_engine, user_id)["helpers"] is None
+
+
+@pytest.mark.parametrize(("owner", "status"), [(TEST_USER.username, "done"), ("someone-else", "error")])
+@pytest.mark.parametrize("here", [True, False])
+async def test_the_stop_route_stops_only_the_callers_turn(
+    wrapper_engine: Engine, monkeypatch: pytest.MonkeyPatch, owner: str, status: str, here: bool
+) -> None:
+    """The user's Stop marks the open subagent as stopped, also when another API task streams the turn.
+
+    Args:
+        wrapper_engine: The database.
+        monkeypatch: Sets the mode and binds the shared table.
+        owner: The turn's owner.
+        status: The state of the subagent.
+        here: Whether the task that gets the stop streams the turn.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(agent_mod.get_pi_subagent_stops(), "_engine", wrapper_engine)
+    app = FastAPI()
+    app.include_router(create_generalist_agent_router(job_store=_StubStore(wrapper_engine)))
+    bypass_auth(app)
+    end = TurnEnd(owner=owner, steer_key="k")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then work on."""
+        yield _helper_start("a" * 12)
+        await asyncio.sleep(3600)
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
+    async for event in wrapped:
+        if event["event"] == "tool_start":
+            break
+    client, path = TestClient(app), "/optimizations/generalist-agent/stop"
+    with stoppable_turn(_CONV_ID, end) if here else contextlib.nullcontext() as scope:
+        posting = asyncio.create_task(asyncio.to_thread(client.post, path, json={"steer_key": "k"}))
+        # Neither wait cancels the request when the stop cancels this block.
+        await asyncio.wait([posting])
+        await asyncio.sleep(0.2)
+    response = await posting
+    assert response.status_code == 204
+    assert scope is None or scope.cancelled_caught is (owner == TEST_USER.username)
+    await wrapped.aclose()
+    (helper,) = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert (helper["status"], helper["payload"].get("stopped")) == (status, True if status == "done" else None)
+
+
+def _rows(engine: Engine) -> list[str]:
+    """Read the chat's texts in the order that the user sees.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The texts.
+    """
+    with Session(engine) as session:
+        return list(
+            session.scalars(
+                select(AgentMessageModel.content)
+                .where(AgentMessageModel.conversation_id == _CONV_ID)
+                .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("steer", "cut", "left"),
+    [
+        (False, None, ["one", "late reply", "two", "reply two"]),
+        (True, None, ["one", "two", "late reply", "reply two"]),
+        (False, "edit", ["one", "late reply"]),
+        (False, "regenerate", ["one", "late reply"]),
+        (False, "edit first", []),
+    ],
+)
+def test_a_late_reply_stands_before_the_next_message(
+    wrapper_engine: Engine, steer: bool, cut: str | None, left: list[str]
+) -> None:
+    """A reply stored after the next message takes its true place, and a later edit cuts by that order.
+
+    Args:
+        wrapper_engine: The database.
+        steer: Whether the second message is a steer, which belongs to the running turn.
+        cut: What the user does then.
+        left: The texts that stay.
+    """
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    two = agent_mod._persist_user_turn(store, _CONV_ID, "two", steer=steer)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late reply", [], None, user_message_id=one)
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "reply two", [], None, user_message_id=two)
+    if cut == "regenerate":
+        agent_mod._discard_latest_turn(store, _CONV_ID)
+    elif cut:
+        agent_mod._discard_from_user_turn(store, _CONV_ID, "one" if cut == "edit first" else "two", 0)
+    assert _rows(wrapper_engine) == left
+
+
+def test_a_reply_to_a_deleted_message_is_not_stored(wrapper_engine: Engine) -> None:
+    """An edit deleted the message, so its old reply does not come back under the new one."""
+    store = _StubStore(wrapper_engine)
+    one = agent_mod._persist_user_turn(store, _CONV_ID, "one")
+    with Session(wrapper_engine) as session:
+        # SQLite gives the id of a deleted last row to the next row. PostgreSQL does not.
+        session.add(AgentMessageModel(conversation_id="other", role="user", content="x", created_at=datetime.now(UTC)))
+        session.commit()
+    agent_mod._discard_from_user_turn(store, _CONV_ID, "one", 0)
+    agent_mod._persist_user_turn(store, _CONV_ID, "edited")
+    assert agent_mod._persist_assistant_turn(store, _CONV_ID, "late", [], None, user_message_id=one) is None
+    assert _rows(wrapper_engine) == ["edited"]
+
+
+def test_a_message_takes_any_number_of_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
+    """The user can tag every model they have. The wallet, not the list, limits the paid helpers."""
+    client, engine = persistence_client
+    _fund(engine)
+    body = {
+        "user_message": "hi",
+        "chat_history": [],
+        "wizard_state": {},
+        "trust_mode": "ask",
+        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(40)],
+    }
+    headers = {"Authorization": f"Bearer {_session_token()}"}
+    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 200
+
+
 def test_turn_rejects_unknown_model(
     persistence_client: tuple[TestClient, Engine],
     monkeypatch: pytest.MonkeyPatch,
@@ -343,6 +832,24 @@ def test_turn_rejects_unknown_model(
         headers={"Authorization": f"Bearer {_session_token()}"},
     )
     assert resp.status_code == 422
+
+
+def test_a_model_tag_with_a_place_before_the_message_is_refused(persistence_client: tuple[TestClient, Any]) -> None:
+    """The place of a tag counts from the start of the message."""
+    client, _ = persistence_client
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "ask @GPT",
+            "chat_history": [],
+            "wizard_state": {},
+            "trust_mode": "ask",
+            "model_tags": [{"value": "openai/gpt-test", "label": "GPT", "at": [[-1, 4]]}],
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+    assert resp.status_code == 422
+    assert "model_tags" in resp.text
 
 
 def test_unauthenticated_turn_is_rejected(
@@ -433,6 +940,60 @@ def test_edit_and_resend_replaces_the_edited_turn_and_later_rows(
 
     assert edited.status_code == 200
     assert _stored_contents(engine) == ["first", "שלום", "second, edited", "שלום"]
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["script", "no script first"])
+@pytest.mark.parametrize(
+    ("message", "fields", "noted"),
+    [
+        pytest.param("second", {"regenerate": True}, True, id="regenerate"),
+        pytest.param("new", {"edit_user_text": "first"}, True, id="edit"),
+        pytest.param("second", {"edit_user_text": "gone", "regenerate": True}, True, id="retry of a saved edit"),
+        pytest.param("new", {"edit_user_text": "never stored"}, True, id="edit of a turn that was never stored"),
+        pytest.param("third", {}, False, id="next message"),
+    ],
+)
+async def test_a_turn_that_cuts_the_history_leaves_one_note_about_old_variables(
+    persistence_client: tuple[TestClient, Engine], message: str, fields: dict[str, Any], noted: bool, silent: bool
+) -> None:
+    """The deleted reply can be the one that read the last note, so the next script gives it again, once.
+
+    Args:
+        persistence_client: The client and its database.
+        message: The text of the turn that follows.
+        fields: What makes the turn take back stored turns.
+        noted: Whether the next script says that variables can be old.
+        silent: Whether the turn that cuts ends without a script.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first", "second"])
+    found = []
+    for turn in ("before", *(["silent"] if silent else []), "after", "last"):
+        if (turn == "after" and not silent) or turn == "silent":
+            assert _post_turn(client, message, token, conversation_id=chat, **fields).status_code == 200
+        driver = _Driver(_tools(_Log()), store=CodeState(engine, chat, "alice@example.com"), ran_before=True)
+        await driver.ready(restored=turn != "before")
+        if turn != "silent":
+            found.append(OLD_VARIABLES in await _script(driver, turn.encode()))
+        await driver.code_mode.close()
+    assert found == [False, noted, False]
+
+
+def test_a_cut_marks_no_chat_without_scripts(persistence_client: tuple[TestClient, Engine]) -> None:
+    """A chat that never had code mode gets no row for its scripts.
+
+    Args:
+        persistence_client: The client and its database.
+    """
+    client, engine = persistence_client
+    _fund(engine)
+    token = _session_token()
+    chat = _start_conversation(client, engine, token, ["first"])
+    assert _post_turn(client, "first", token, conversation_id=chat, regenerate=True).status_code == 200
+    with Session(engine) as session:
+        assert session.scalars(select(AgentCodeStateModel)).all() == []
 
 
 def _store_compaction(engine: Engine, content: str, entry: dict[str, Any]) -> None:
@@ -841,17 +1402,20 @@ _CONV_ID = "conv-1"
 
 
 @pytest.fixture
-def wrapper_engine(monkeypatch: pytest.MonkeyPatch) -> Engine:
+def wrapper_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Engine:
     """Create a SQLite engine with agent tables and a seeded conversation row.
 
     Args:
         monkeypatch: Pytest fixture used to no-op the embedding hook so the
             persistence path can run without a live engine background thread.
+        tmp_path: The test's own folder for the database file.
 
     Returns:
         The bound ``Engine`` holding one ``agent_conversations`` row.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A stopped turn writes from two threads at the same time. A file gives each session its own
+    # connection; on one shared in-memory connection, one session's rollback drops the other's write.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
     Base.metadata.create_all(engine)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     with Session(engine) as session:
@@ -878,6 +1442,57 @@ async def _drain(source: AsyncIterator[dict[str, Any]], engine: Engine) -> list[
         wizard_state_before={},
     )
     return [event async for event in wrapped]
+
+
+async def _turn_with(text: str, parent: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
+    """Stream a turn whose call, result and reply hold one text.
+
+    Args:
+        text: The text.
+        parent: The script that made the call, or nothing.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "tool_start", "data": {"id": "c", "tool": "w", "reason": "", "arguments": {"p": text}, **parent}}
+    yield {"event": "tool_end", "data": {"id": "c", "tool": "w", "status": "ok", "result": text, **parent}}
+    yield {"event": "done", "data": {"assistant_message": text, "model": "m"}}
+
+
+@pytest.mark.parametrize("parent", [{}, {"parent_id": "r"}])
+@pytest.mark.parametrize(
+    ("text", "clean"), [("a\ud83d", "a?"), ("a\x00b", "ab"), ("שלום 😀 é\n", "שלום 😀 é\n"), ("日本\t", "日本\t")]
+)
+async def test_a_turn_reaches_the_browser_and_the_store_with_any_text(
+    wrapper_engine: Engine, text: str, clean: str, parent: dict[str, str]
+) -> None:
+    """Text that UTF-8 or PostgreSQL refuses is cleaned once, and normal text stays the same (SKY-1390).
+
+    Args:
+        wrapper_engine: The database, with one chat.
+        text: What the tool and the model gave.
+        clean: What the browser and the store get.
+        parent: The script that made the call, or nothing.
+    """
+    events = await _drain(_turn_with(text, parent), wrapper_engine)
+
+    async def again() -> AsyncIterator[dict[str, Any]]:
+        """Replay the events.
+
+        Yields:
+            Each event.
+        """
+        for event in events:
+            yield event
+
+    stream = b"".join([chunk.encode() async for chunk in sse_from_events(again())])
+    sent = [json.loads(line[6:]) for line in stream.decode().split("\n") if line.startswith("data: ")]
+    assert [data["arguments"]["p"] for data in sent if "arguments" in data] == [clean]
+    assert [data["result"] for data in sent if "result" in data] == [clean]
+    [row] = _assistant_rows(wrapper_engine)
+    assert row.content == clean
+    [call] = row.tool_calls or []
+    assert (call["payload"]["arguments"], call["payload"]["result"]) == ({"p": clean}, clean)
 
 
 async def _drive_then_close(source: AsyncIterator[dict[str, Any]], engine: Engine, *, until: str) -> None:
@@ -1356,7 +1971,8 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         Yields:
             The turn's stream events.
         """
-        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        start = {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent", "stoppable": True}
+        yield {"event": "tool_start", "data": start}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
         change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
         yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
@@ -1376,7 +1992,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
 
     row = _assistant_rows(wrapper_engine)[0]
     payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
-    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "stoppable": True, "result": "", "exitCode": 2}
     assert payloads["c1"] == {
         "arguments": {},
         "kind": "command",
@@ -1388,6 +2004,148 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
         assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+
+
+async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine: Engine) -> None:
+    """A reload shows the script, its code, its own calls and that the user stopped it.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    arguments = {"title": "Read two files", "code": "return 1"}
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a script with one call, which ends as stopped.
+
+        Yields:
+            The turn's stream events.
+        """
+        start = {"id": "r1", "tool": "run_code", "reason": "Read two files", "arguments": arguments, "kind": "code"}
+        yield {"event": "tool_start", "data": start}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "text"}}
+        yield {"event": "tool_end", "data": {"id": "r1", "status": "stopped", "result": "Stopped."}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    assert calls["r1"]["payload"] == {"arguments": arguments, "kind": "code", "result": "Stopped.", "stopped": True}
+    assert (calls["r1"]["status"], calls["r1"]["reason"]) == ("done", "Read two files")
+    assert calls["c1"]["payload"]["parentId"] == "r1"
+
+
+async def test_the_stored_turn_takes_the_record_of_its_own_script(wrapper_engine: Engine) -> None:
+    """A cut-off script keeps its changes in the turn, and another turn's script keeps its journal.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    with Session(wrapper_engine) as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id=_CONV_ID,
+                run_id=run,
+                seq=0,
+                title="Write",
+                tool="write_workspace_file",
+                arguments={"path": "a.txt"},
+                status="started",
+                created_at=datetime.now(UTC),
+            )
+            for run in ("r1", "other")
+        )
+        session.commit()
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a script that never ends.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "reason": "Write", "kind": "code"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+    )
+    _ = [event async for event in wrapped]
+
+    [script] = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert script["payload"]["outcome"]["record"] == [["write_workspace_file", {"path": "a.txt"}, "unsure"]]
+    with Session(wrapper_engine) as session:
+        assert session.scalars(select(AgentCodeCallModel.run_id)).all() == ["other"]
+
+
+@pytest.mark.parametrize("cause", ["stopped", "failed", "app_closed", "connection_lost"])
+async def test_a_stop_during_a_script_reloads_as_stopped(wrapper_engine: Engine, cause: TurnCause) -> None:
+    """The script and its open call are stopped, another open call failed, and the outcome is stored.
+
+    A subagent and a command that the script started tell their own true end, under the script.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+        cause: Why the turn ended.
+    """
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """End one script, then hang inside a second one.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "r0", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_end", "data": {"id": "r0", "status": "ok", "result": "x", "outcome": {"state": "ok"}}}
+        yield {"event": "tool_start", "data": {"id": "c0", "tool": "list_jobs"}}
+        yield {"event": "tool_start", "data": {"id": "r1", "tool": "run_code", "kind": "code"}}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "read_repo_file", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "subagent", "kind": "subagent", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "x1", "tool": "exec_command", "parent_id": "r1"}}
+        yield {"event": "tool_start", "data": {"id": "last", "tool": "list_jobs"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        turn_end=TurnEnd(cause=cause),
+    )
+    async for event in wrapped:
+        if event["data"].get("id") == "last":
+            break
+    await cast(Any, wrapped).aclose()
+
+    calls = {c["id"]: c for c in _assistant_rows(wrapper_engine)[0].tool_calls or []}
+    # The same table as for work outside a script, and as the web app's live rows.
+    saved = json.loads(Path(__file__).with_name("turn_end_rows.json").read_text())[cause]
+    assert calls["r0"]["payload"]["outcome"] == {"state": "ok"}
+    states = {key: (call["status"], call["payload"].get("stopped")) for key, call in calls.items()}
+    assert states == {
+        "r0": ("done", None),
+        "c0": ("error", None),
+        "r1": ("done", True),
+        "c1": ("done", True),
+        "s1": (saved["subagent"][0], saved["subagent"][1]),
+        "x1": (saved["shell"][0], saved["shell"][1]),
+        "last": ("error", None),
+    }
+    ends = {
+        key: [calls[key]["payload"].get(name) for name in ("backgroundEnd", "backgroundReason")] for key in ("s1", "x1")
+    }
+    assert ends == {"s1": saved["subagent"][2:], "x1": saved["shell"][2:]}
+    assert {calls[key]["payload"]["parentId"] for key in ("c1", "s1", "x1")} == {"r1"}
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
@@ -1868,9 +2626,63 @@ def test_steer_is_stored_before_the_agent_reads_it_and_feedback_keys_on_it(
     assert resp.status_code == 200
     assert _stored_contents(engine) == ["hi", "also the score is wrong", "ok"]
     with Session(engine) as session:
-        ids = {m.content: m.id for m in session.query(AgentMessageModel).all()}
+        rows = session.query(AgentMessageModel).all()
+        ids = {m.content: m.id for m in rows}
+        authors = [(m.router_metadata or {}).get(late_subagents.AUTHOR_KEY) for m in rows if m.role == "user"]
+    # Both name their sender, so a turn that Skynet starts knows whose results it may read.
+    assert authors == [late_subagents.author_mark("alice@example.com")] * 2
     assert seen["first_id"] == ids["hi"]
     assert seen["feedback_target"].user_message_id == ids["also the score is wrong"]
+
+
+def test_the_places_that_the_user_did_not_write_are_stored_and_reach_the_agent(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The message, the history and a steer keep clean text, with the places of the model's text beside it."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: dict[str, Any] = {}
+
+    async def steer_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Take one steer with marks, then finish the turn.
+
+        Args:
+            **kwargs: The router's arguments for the turn.
+
+        Yields:
+            The terminal ``done`` event.
+        """
+        seen.update(kwargs)
+        await asyncio.to_thread(kwargs["on_steer"], "\u2063/deploy\u2064 now")
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steer_stream)
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "> $deploy?\nYes",
+            "model_parts": [[2, 10]],
+            "chat_history": [
+                {"role": "user", "content": "Go", "model_parts": [[0, 2]]},
+                {"role": "assistant", "content": "ok"},
+            ],
+            "wizard_state": {},
+            "trust_mode": "ask",
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+
+    assert resp.status_code == 200
+    assert seen["user_message"] == "> $deploy?\nYes"
+    assert [list(part) for part in seen["model_parts"]] == [[2, 10]]
+    assert [list(part) for part in seen["chat_history"][0]["model_parts"]] == [[0, 2]]
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.content, (row.router_metadata or {}).get("model_parts")) for row in users] == [
+            ("> $deploy?\nYes", [[2, 10]]),
+            ("/deploy now", [[0, 7]]),
+        ]
 
 
 def test_failed_steer_store_gives_feedback_not_sent(
@@ -2273,6 +3085,92 @@ def test_edit_deletes_the_files_that_only_the_old_turn_named(
     with Session(engine) as session:
         owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
     assert owners == {"img-2": cid}
+
+
+def _edit_with_kept_file(client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Store a chat whose first turn holds two files and whose second turn holds one.
+
+    Args:
+        client: Bound test client.
+        engine: The SQLite engine.
+        monkeypatch: Pytest fixture used to stub the agent.
+
+    Returns:
+        The chat's id.
+    """
+    _fund(engine)
+    for media_id in ("img-1", "img-2", "img-3", "img-4"):
+        _add_media(engine, media_id, "image")
+    _media_turn(client, monkeypatch, ["img-1", "img-2"], vision=True, persist=True)
+    with Session(engine) as session:
+        cid = session.query(AgentConversationModel).one().id
+    later, _ = _media_turn(
+        client, monkeypatch, ["img-3"], vision=True, persist=True, conversation_id=cid, user_message="later"
+    )
+    assert later.status_code == 200
+    return cid
+
+
+def test_edit_that_sends_a_kept_file_by_its_id_does_not_delete_it(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit names a file of the old turn again: it stays, with no copy, and the dropped files go."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", "img-4"],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 200
+    with Session(engine) as session:
+        turn = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").one()
+        assert turn.router_metadata is not None
+        assert [item["id"] for item in turn.router_metadata["media"]] == ["img-1", "img-4"]
+        assert {row.id: row.conversation_id for row in session.query(ChatMediaModel)} == {"img-1": cid, "img-4": cid}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_failed_edit_with_a_kept_file_keeps_the_old_turns_and_files(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+    foreign: bool,
+) -> None:
+    """A file that goes away, or that another user owns, fails the edit; the old turns and files stay."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+    added = "img-4"
+    if foreign:
+        added = "bob-1"
+        _add_media(engine, added, "image", owner="bob@example.com")
+    else:
+        _delete_before_attach(monkeypatch, added)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", added],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 404
+    with Session(engine) as session:
+        turns = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").order_by(AgentMessageModel.id)
+        assert [turn.content for turn in turns] == ["look", "later"]
+        owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
+    assert owners == {"img-1": cid, "img-2": cid, "img-3": cid, "img-4": None} | ({"bob-1": None} if foreign else {})
 
 
 def test_send_refuses_a_file_copy_over_the_storage_quota(
@@ -2750,3 +3648,781 @@ def test_sending_a_message_marks_the_chat_read(wrapper_engine: Engine) -> None:
             assert row is not None
             assert row.last_seen_at is not None
             assert row.last_seen_at >= row.updated_at
+
+
+class _RunningChat:
+    """A server with every chat route, and one stored chat whose next turn waits after its first paid output."""
+
+    def __init__(self, app: FastAPI, engine: Engine) -> None:
+        """Start with a closed gate.
+
+        Args:
+            app: The app that serves the routes.
+            engine: The app's database.
+        """
+        self.app = app
+        self.engine = engine
+        self.conversation_id = ""
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.ran: list[str] = []
+        self.charged: list[str] = []
+
+    async def paid(self, name: str, usage_sink: list) -> AsyncIterator[dict[str, Any]]:
+        """Use a paid model, then wait for the gate.
+
+        Args:
+            name: The work, as the test reads it.
+            usage_sink: Receives the used model.
+
+        Yields:
+            One output event.
+        """
+        self.ran.append(name)
+        usage_sink.append(SimpleNamespace(token_source=TOKEN_SOURCE_MANAGED))
+        yield {"event": "message_patch", "data": {"chunk": "partial"}}
+        self.started.set()
+        await self.gate.wait()
+
+    async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer a turn: at once for "hi", and after the gate for every other message.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        text = kwargs["user_message"]
+        if text != "hi":
+            async for event in self.paid(text, kwargs["usage_sink"]):
+                yield event
+        yield {"event": "done", "data": {"assistant_message": f"re: {text}", "model": "test-model"}}
+
+    async def request(
+        self, method: str, path: str, *, name: str = "alice@example.com", **kwargs: Any
+    ) -> httpx.Response:
+        """Send one request.
+
+        Args:
+            method: The HTTP method.
+            path: The route.
+            name: The signed-in user.
+            **kwargs: The request options.
+
+        Returns:
+            The response.
+        """
+        transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            return await http.request(
+                method, path, headers={"Authorization": f"Bearer {_session_token(name)}"}, **kwargs
+            )
+
+    async def send(self, text: str) -> httpx.Response:
+        """Send one user message to the chat.
+
+        Args:
+            text: The message.
+
+        Returns:
+            The whole response.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": self.conversation_id}
+        return await self.request("POST", "/optimizations/generalist-agent", json=body)
+
+    async def compact(self) -> httpx.Response:
+        """Condense the chat with ``/compact``.
+
+        Returns:
+            The whole response.
+        """
+        turns = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "re: hi"}]
+        body = {"chat_history": turns, "conversation_id": self.conversation_id}
+        return await self.request("POST", "/optimizations/generalist-agent/compact", json=body)
+
+    async def send_until_client_leaves(
+        self, text: str, conversation_id: str | None, *, broken_send: bool = False
+    ) -> None:
+        """Send one user message, and close the connection when the turn is at work, as the Stop button does.
+
+        ``httpx.ASGITransport`` never reports a closed connection, so this calls the app itself.
+
+        Args:
+            text: The message.
+            conversation_id: The chat, or None for a new one.
+            broken_send: Whether the server learns of the closed connection from a failed send, as Uvicorn
+                reports it to an app of ASGI 2.4, and not from a message.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "conversation_id": conversation_id}
+        messages = [{"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}]
+
+        async def receive() -> dict[str, Any]:
+            """Give the request, and then the end of the connection.
+
+            Returns:
+                The ASGI message.
+            """
+            if messages:
+                return messages.pop()
+            await (asyncio.Event() if broken_send else self.started).wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message: Any) -> None:
+            """Take a part of the response.
+
+            Args:
+                _message: The ASGI message.
+
+            Raises:
+                OSError: When the connection is closed.
+            """
+            if broken_send and self.started.is_set():
+                raise OSError("the connection is closed")
+
+        path = "/optimizations/generalist-agent"
+        token = f"Bearer {_session_token('alice@example.com')}"
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4" if broken_send else "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "scheme": "http",
+            "server": ("test", 80),
+            "client": ("client", 1),
+            "headers": [(b"content-type", b"application/json"), (b"authorization", token.encode())],
+        }
+        await self.app(scope, receive, send)
+
+    async def delete(self, how: str, *, name: str = "alice@example.com") -> httpx.Response:
+        """Delete the chat on one of the delete paths.
+
+        Args:
+            how: "single", "bulk" or "account".
+            name: The signed-in user.
+
+        Returns:
+            The response.
+        """
+        if how == "single":
+            return await self.request("DELETE", f"/agent/conversations/{self.conversation_id}", name=name)
+        if how == "bulk":
+            ids = {"ids": [self.conversation_id]}
+            return await self.request("POST", "/agent/conversations/bulk-delete", name=name, json=ids)
+        return await self.request("POST", "/account/delete", name=name)
+
+    def delete_now(self) -> None:
+        """Delete the chat from another thread, also while this one is the server's event loop."""
+        done: list[httpx.Response] = []
+        thread = threading.Thread(target=lambda: done.append(asyncio.run(self.delete("single"))))
+        thread.start()
+        thread.join(10)
+        assert done[0].is_success
+
+    def delete_in_another_process(self) -> None:
+        """Delete the chat's rows only, so this process does not hear of it."""
+        with Session(self.engine) as session:
+            session.execute(delete(AgentMessageModel))
+            session.execute(delete(AgentConversationModel))
+            session.commit()
+
+    def stored(self) -> tuple[int, list[str]]:
+        """Read what the database keeps.
+
+        Returns:
+            The number of chats, and the text of every message, oldest first.
+        """
+        with Session(self.engine) as session:
+            rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+            return session.query(AgentConversationModel).count(), [str(row.content) for row in rows]
+
+
+@pytest.fixture
+async def running_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[_RunningChat]:
+    """Serve the chat, history and account routes, with one stored chat of a funded user.
+
+    Args:
+        monkeypatch: Fakes the agent and records the charges.
+        tmp_path: Holds the database.
+
+    Yields:
+        The chat.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
+    # As PostgreSQL does, a chat's delete removes its messages.
+    sa_event.listen(engine, "connect", lambda connection, _record: connection.execute("PRAGMA foreign_keys=ON"))
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        for email in ("alice@example.com", "mallory@example.com"):
+            session.add(UserModel(email=email, name=email, password_hash="x"))
+        session.commit()
+    _fund(engine)
+    store = _StubStore(engine)
+    app = FastAPI()
+    app.state.job_store = store
+    for create in (create_generalist_agent_router, create_agent_history_router, create_account_data_router):
+        app.include_router(create(job_store=store))
+    chat = _RunningChat(app, engine)
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr(_SECRET))
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", chat.turn)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+    monkeypatch.setattr(helpers_mod, "_turn_stats", lambda *a: {"cents": 1, "input_tokens": 1, "output_tokens": 1})
+    monkeypatch.setattr(
+        helpers_mod, "meter_llm_run", lambda _engine, username, _lms, **_kwargs: chat.charged.append(username)
+    )
+    first = await chat.send("hi")
+    chat.conversation_id = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    yield chat
+    chat.gate.set()
+    engine.dispose()
+
+
+async def _finished(work: asyncio.Task[httpx.Response]) -> httpx.Response:
+    """Wait a short time for a response that must end without the gate.
+
+    Args:
+        work: The request.
+
+    Returns:
+        The response.
+    """
+    return await asyncio.wait_for(work, 5)
+
+
+def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Read the logged errors, which raise the production log alarm.
+
+    Args:
+        caplog: The log records.
+
+    Returns:
+        The message of every ERROR record.
+    """
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+@pytest.fixture
+def fake_summary(running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the summary call of ``/compact`` wait for the gate.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Fakes the call.
+    """
+    monkeypatch.setattr(agent_mod.compaction, "manual_cut", lambda *_args: 1)
+    monkeypatch.setattr(
+        agent_mod, "_compaction_events", lambda **kwargs: running_chat.paid("compact", kwargs["usage_sink"])
+    )
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("end", ["stop", "delete", "normal"])
+async def test_every_end_of_a_turn_charges_once_and_logs_no_error(
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture, end: str, new_chat: bool
+) -> None:
+    """The turn's stages end before the response does, so nothing closes one that still runs (BG-k-1).
+
+    Args:
+        running_chat: The chat.
+        caplog: Records the logs.
+        end: What ends the turn.
+        new_chat: Whether it is a chat's first turn, whose stream also carries the title.
+    """
+    chat = running_chat
+    caplog.clear()
+    known = chat.conversation_id
+    if new_chat:
+        chat.conversation_id = ""
+    if end == "stop":
+        await asyncio.wait_for(chat.send_until_client_leaves("slow", chat.conversation_id or None), 5)
+    else:
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        if end == "delete":
+            with Session(chat.engine) as session:
+                ids = [row.id for row in session.query(AgentConversationModel).all()]
+            chat.conversation_id = next(i for i in ids if i != known) if new_chat else known
+            assert (await chat.delete("single")).is_success
+        else:
+            chat.gate.set()
+        await _finished(turn)
+    # Read at once: a charge that comes after the response can be lost in a server shutdown.
+    assert chat.charged == ["alice@example.com"]
+    await asyncio.sleep(0.1)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.parametrize("kind", TURN_KINDS)
+@pytest.mark.parametrize("end", ["normal", "error", "stop", "delete", "disconnect"])
+async def test_no_end_of_a_real_turn_leaves_a_lost_task(
+    running_chat: _RunningChat,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    end: str,
+) -> None:
+    """Every task of a first turn is awaited, cancelled or read, whatever ends the turn (BG-l).
+
+    Args:
+        running_chat: The chat's server.
+        monkeypatch: Fakes the model side of the turn.
+        tmp_path: Holds the fake's files.
+        caplog: Records the logs.
+        kind: Whose model runs the turn.
+        end: What ends the turn.
+    """
+    chat = running_chat
+    known = chat.conversation_id
+    chat.conversation_id = ""
+    run, finish = install_waiting_turn(monkeypatch, tmp_path, kind, chat.started.set, talks=end == "disconnect")
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", run)
+    async with quiet_background(caplog) as expected:
+        if end in ("stop", "disconnect"):
+            with contextlib.suppress(ClientDisconnect):
+                await asyncio.wait_for(chat.send_until_client_leaves("slow", None, broken_send=end == "disconnect"), 10)
+        else:
+            sent = asyncio.create_task(chat.send("slow"))
+            await asyncio.wait_for(chat.started.wait(), 10)
+            if end == "delete":
+                with Session(chat.engine) as session:
+                    ids = [row.id for row in session.query(AgentConversationModel).all()]
+                chat.conversation_id = next(i for i in ids if i != known)
+                assert (await chat.delete("single")).is_success
+            else:
+                finish(end)
+            text = (await asyncio.wait_for(sent, 10)).text
+            assert ("event: done" in text) == (end == "normal")
+            assert (TURN_ERROR in text) == (end == "error")
+        assert chat.started.is_set()
+        if end == "error" and kind != "cli":
+            # The one real failure gives one ERROR. A CLI's own error is for the user only.
+            expected.append("generalist agent failed")
+
+
+# What a page gets when another page deletes the chat that it shows. The web app's test of that page reads the same file.
+_DELETED_CHAT_STREAM = Path(__file__).with_name("deleted_chat_stream.sse").read_text(encoding="utf-8")
+
+
+async def test_a_page_whose_chat_is_deleted_gets_an_end_that_says_so(running_chat: _RunningChat) -> None:
+    """The stream ends with one error event, and the page can start no paid work in the chat after it (BG-w-1).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+
+    async def with_subagent(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then wait for the gate.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        call = {"id": "s1", "tool": "Task", "reason": "", "arguments": {}, "kind": "subagent"}
+        yield {"event": "tool_start", "data": call}
+        async for event in chat.paid("slow", kwargs["usage_sink"]):
+            yield event
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent_mod, "run_generalist_agent", with_subagent)
+        turn = asyncio.create_task(chat.send("slow"))
+        await asyncio.wait_for(chat.started.wait(), 5)
+        assert (await chat.delete("single")).is_success
+        text = (await _finished(turn)).text
+    text = text.replace(chat.conversation_id, "c1")
+    text = re.sub(r'"(updated_from|updated_at)": "[^"]+"', r'"\1": "2026-12-23T10:00:00+00:00"', text)
+    assert text == _DELETED_CHAT_STREAM
+
+    charged = list(chat.charged)
+    for refused in (await chat.send("again"), await chat.compact()):
+        assert (refused.status_code, refused.json()["detail"]) == (404, "agent.conversation.not_found")
+    assert chat.charged == charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "account"])
+async def test_every_delete_path_stops_the_running_turn_and_charges_it(running_chat: _RunningChat, how: str) -> None:
+    """The turn ends without the client's help, its cost is charged once, and the chat does not come back (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        how: The delete path.
+    """
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    assert (await chat.delete(how)).is_success
+    response = await _finished(turn)
+    assert response.status_code == 200
+    assert "partial" in response.text
+    assert "re: slow" not in response.text
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+@pytest.mark.parametrize("route", ["turn", "compact"])
+async def test_a_stream_that_breaks_on_the_server_ends_with_an_error(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The page shows a failed turn and not a lost connection, also when the agent never started.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Breaks the step before the model runs.
+        route: The route whose stream breaks.
+    """
+    chat = running_chat
+
+    def broken(*_args: Any, **_kwargs: Any) -> None:
+        """Fail as a bug in the history code does.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("an internal detail")
+
+    monkeypatch.setattr(agent_mod, "history_for_agent", broken)
+    text = (await (chat.send("slow") if route == "turn" else chat.compact())).text
+    assert text.endswith("event: error\ndata: {}\n\n")
+    assert text.count("event: error") == 1
+    assert "event: done" not in text
+    assert "an internal detail" not in text
+    assert chat.ran == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_delete_stops_a_running_compaction_and_charges_it(
+    running_chat: _RunningChat, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary call of ``/compact`` is paid work of the chat too (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    assert (await chat.delete("single")).is_success
+    text = (await _finished(compact)).text
+    assert '"done"' not in text
+    assert text.endswith(_DELETED_CHAT_STREAM[_DELETED_CHAT_STREAM.index("event: error") :])
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``/compact`` writes no activity, so it looks for its chat itself (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_goes_on_when_one_look_for_its_chat_fails(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A short database failure neither stops the summary nor the later looks (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and its first look fail.
+    """
+    chat = running_chat
+    looks: list[str] = []
+    look = agent_mod._stop_if_deleted
+
+    def fail_once(job_store: Any, conversation_id: str) -> bool:
+        """Fail the first look.
+
+        Args:
+            job_store: The store.
+            conversation_id: The chat.
+
+        Returns:
+            Whether the chat is gone.
+
+        Raises:
+            RuntimeError: On the first look.
+        """
+        looks.append(conversation_id)
+        if len(looks) == 1:
+            raise RuntimeError("the database is down")
+        return look(job_store, conversation_id)
+
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", fail_once)
+    compact = asyncio.create_task(chat.compact())
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await asyncio.sleep(0.2)
+    assert not compact.done()
+    chat.delete_in_another_process()
+    await _finished(compact)
+    assert len(looks) > 1
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_that_ends_looks_for_its_chat_no_more(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The looks end with the summary, which is charged once (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast and counts the looks.
+        caplog: Records the logs.
+    """
+    chat = running_chat
+    chat.gate.set()
+    looks: list[str] = []
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    monkeypatch.setattr(agent_mod, "_stop_if_deleted", lambda _store, chat_id: looks.append(chat_id))
+    assert "event: done" in (await _finished(asyncio.create_task(chat.compact()))).text
+    # A look that already runs in its thread can still end.
+    await asyncio.sleep(0.05)
+    seen = len(looks)
+    await asyncio.sleep(0.2)
+    assert len(looks) == seen
+    assert chat.charged == ["alice@example.com"]
+    assert _errors(caplog) == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_compaction_of_a_deleted_chat_is_a_404_and_free(running_chat: _RunningChat) -> None:
+    """A turn refuses a chat that is not stored, and so does ``/compact`` (BG-k-2).
+
+    Args:
+        running_chat: The chat.
+    """
+    chat = running_chat
+    chat.delete_in_another_process()
+    response = await _finished(asyncio.create_task(chat.compact()))
+    assert response.status_code == 404
+    assert chat.ran == []
+    assert chat.charged == []
+
+
+@pytest.mark.usefixtures("fake_summary")
+async def test_a_chat_deleted_during_the_setup_of_its_compaction_makes_no_paid_call(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete finds no running work yet, so the work itself reads the delete's mark (BG-k-3).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat between the route's checks and its stream.
+    """
+    chat = running_chat
+    turn_limits = agent_mod._turn_limits
+
+    def delete_then_limits(*args: Any) -> Any:
+        """Delete the chat, then read the limits.
+
+        Args:
+            *args: The limits' arguments.
+
+        Returns:
+            The limits.
+        """
+        chat.delete_now()
+        return turn_limits(*args)
+
+    monkeypatch.setattr(agent_mod, "_turn_limits", delete_then_limits)
+    await _finished(asyncio.create_task(chat.compact()))
+    assert chat.ran == []
+    assert chat.charged == []
+
+
+async def test_a_chat_deleted_during_the_turns_setup_runs_no_agent(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete finds no running turn yet, so the turn itself must not start (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat right after the turn stores its message.
+    """
+    chat = running_chat
+    command_tools = agent_mod.chat_command_tools
+
+    def delete_then_tools(*args: Any) -> Any:
+        """Delete the chat, then make the turn's command tools.
+
+        Args:
+            *args: The tools' arguments.
+
+        Returns:
+            The runner and its tools.
+        """
+        chat.delete_now()
+        return command_tools(*args)
+
+    monkeypatch.setattr(agent_mod, "chat_command_tools", delete_then_tools)
+    await _finished(asyncio.create_task(chat.send("slow")))
+    assert chat.ran == []
+    assert chat.stored() == (0, [])
+
+
+async def test_a_chat_deleted_while_its_reply_is_saved_does_not_come_back(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The save starts before the delete and reaches the database after it (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Deletes the chat between the two.
+    """
+    chat = running_chat
+    chat.gate.set()
+    persist = agent_mod._persist_assistant_turn
+
+    def delete_then_persist(*args: Any, **kwargs: Any) -> Any:
+        """Delete the chat, then store the reply.
+
+        Args:
+            *args: The reply's arguments.
+            **kwargs: The reply's options.
+
+        Returns:
+            The reply's id.
+        """
+        chat.delete_now()
+        return persist(*args, **kwargs)
+
+    monkeypatch.setattr(agent_mod, "_persist_assistant_turn", delete_then_persist)
+    await _finished(asyncio.create_task(chat.send("slow")))
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+async def test_a_chat_that_another_server_deleted_stops_at_the_next_heartbeat(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete ran in a process that does not know this turn, so the turn's own heartbeat finds it (BG-j-1).
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Makes the heartbeat fast.
+    """
+    chat = running_chat
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    chat.delete_in_another_process()
+    await _finished(turn)
+    assert chat.charged == ["alice@example.com"]
+    assert chat.stored() == (0, [])
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "account"])
+async def test_a_delete_by_another_user_does_not_stop_the_turn(running_chat: _RunningChat, how: str) -> None:
+    """A user can name another user's chat, or delete their own account, and that chat works on.
+
+    Args:
+        running_chat: The chat.
+        how: The delete path.
+    """
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    await chat.delete(how, name="mallory@example.com")
+    await asyncio.sleep(0.1)
+    assert not turn.done()
+    chat.gate.set()
+    assert "re: slow" in (await _finished(turn)).text
+    assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow"])
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+async def test_a_delete_that_fails_leaves_the_turn_and_the_chat_working(
+    running_chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The database refuses the commit, so nothing stops and the next message runs too.
+
+    Args:
+        running_chat: The chat.
+        monkeypatch: Breaks the delete's commit.
+        how: The delete path.
+    """
+
+    class Broken(Session):
+        """A session whose commit fails."""
+
+        def commit(self) -> None:
+            """Fail.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("the database is down")
+
+    chat = running_chat
+    turn = asyncio.create_task(chat.send("slow"))
+    await asyncio.wait_for(chat.started.wait(), 5)
+    with monkeypatch.context() as patched:
+        patched.setattr(history_mod, "Session", Broken)
+        assert (await chat.delete(how)).status_code == 500
+    await asyncio.sleep(0.1)
+    assert not turn.done()
+    chat.gate.set()
+    assert "re: slow" in (await _finished(turn)).text
+    assert "re: next" in (await chat.send("next")).text
+    assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow", "next", "re: next"])
+
+
+async def test_a_wait_for_memory_is_stored_and_sent_while_the_turn_runs(wrapper_engine: Engine) -> None:
+    """A reload in the middle of the turn shows the wait, and the start or the end of the subagent clears it."""
+    starts, ends = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Two subagents wait; one starts and one ends in the line."""
+        for call_id in (starts, ends):
+            yield _helper_start(call_id)
+            yield {"event": "subagent_waiting", "data": {"id": call_id, "waiting": True}}
+        yield {"event": "message_patch", "data": {"chunk": "1"}}
+        yield {"event": "subagent_waiting", "data": {"id": starts, "waiting": False}}
+        yield {"event": "tool_end", "data": {"id": ends, "tool": "subagent", "status": "stopped", "result": "x"}}
+        yield {"event": "message_patch", "data": {"chunk": "2"}}
+        yield {"event": "done", "data": {"assistant_message": "12", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    sent, during = [], []
+    async for event in wrapped:
+        if event["event"] == "subagent_waiting":
+            sent.append((event["data"]["id"], event["data"]["waiting"]))
+        if event["event"] == "message_patch":
+            during.append([call["payload"].get("waiting") for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert sent == [(starts, True), (ends, True), (starts, False)]
+    assert during[0] == [True, True]
+    assert during[1][0] is None
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert ["waiting" in call["payload"] for call in calls] == [False, False]

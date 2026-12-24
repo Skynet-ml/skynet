@@ -7,6 +7,8 @@ import type {
 } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asMessage, byModel, joinWritten, type Message } from "../../../shared/ui/agent/model-parts.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -93,22 +95,22 @@ export function askedQuestions(messages: readonly AgentMessage[]): AskedSet | nu
  * The message the agent gets, in Claude Code's format. Unanswered questions
  * are left out; with no answer at all the user declined.
  */
-export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): string {
+export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): Message {
   const pairs = questions.flatMap((q, i) => {
-    const values = answerValues(q, answers[i]);
-    return values.length ? [`"${q.question}"="${values.join(", ")}"`] : [];
+    const values = answerValues(q, answers[i]).map((v) => (q.options.some((o) => o.label === v) ? byModel(v) : v));
+    return values.length ? [joinWritten(['"', byModel(q.question), '"="', joinWritten(values, ", "), '"'])] : [];
   });
-  return pairs.length ? `${ANSWERS_HEAD}${pairs.join(", ")}${ANSWERS_TAIL}` : DECLINED_ANSWER;
+  return pairs.length ? asMessage(joinWritten([ANSWERS_HEAD, joinWritten(pairs, ", "), ANSWERS_TAIL])) : DECLINED_ANSWER;
 }
 
 /** A message typed in the composer while questions show: the answers so far, then the text. */
 export function withAnswersSoFar(
   questions: readonly AskedQuestion[],
   answers: readonly AskAnswer[],
-  typed: string,
-): string {
+  typed: Message,
+): Message {
   if (unansweredCount(questions, answers) === questions.length) return typed;
-  return `${answersMessage(questions, answers)}\n\n${typed}`;
+  return asMessage(joinWritten([answersMessage(questions, answers), typed], "\n\n"));
 }
 
 /**
@@ -230,6 +232,16 @@ function recordedAnswer(answers: unknown, keys: readonly unknown[]): string {
   return "";
 }
 
+/**
+ * Claude Code's result for a questions call that got no answers (read in 2.1.332 to 2.1.353). The
+ * CLI gives no other sign of it. A typed answer always stands after its question, so the same words
+ * from the user stay an answer.
+ */
+const NO_ANSWERS = "The user did not answer the questions.";
+
+/** Claude Code's text after a question that got notes and no picked option. The notes come after it. */
+const NOTHING_PICKED = "=(no option selected)";
+
 /** The answer to one question out of a CLI's `"question"="answer"` text. */
 function writtenAnswer(body: string, question: string, others: readonly string[]): string {
   const start = body.indexOf(`"${question}"="`);
@@ -237,10 +249,11 @@ function writtenAnswer(body: string, question: string, others: readonly string[]
   const rest = body.slice(start + question.length + 4);
   // An answer ends at the next question, at the notes Claude Code adds, or at the closing sentence.
   const ends = [
-    ...others.map((q) => rest.indexOf(`", "${q}"="`)),
+    ...others.flatMap((q) => [`", "${q}"="`, `", "${q}"${NOTHING_PICKED}`].map((next) => rest.indexOf(next))),
     rest.indexOf('" selected preview:'),
     rest.indexOf('" user notes:'),
     rest.indexOf('". You can now continue'),
+    rest.indexOf('". Read the answers carefully'),
   ].filter((at) => at >= 0);
   return rest.slice(0, ends.length ? Math.min(...ends) : Math.max(rest.lastIndexOf('"'), 0)).trim();
 }
@@ -287,8 +300,9 @@ export function endedQuestions(
   });
   const declined = body.startsWith(DECLINED_ANSWER);
   const answered = items.some((item) => item.answer);
-  // A single question's plain result is its answer.
-  if (!answered && !declined && body && items.length === 1 && !body.includes('"="')) {
+  // The plain result of a call that takes one question is its answer. A call that takes a list pairs
+  // each answer with its question, so its plain result is a message.
+  if (!answered && !declined && body && !Array.isArray(args.questions)) {
     const only = asked[0]!;
     return {
       items: [answeredItem({ question: only.raw.trim(), header: "", options: only.options, multiSelect: false }, body)],
@@ -296,5 +310,6 @@ export function endedQuestions(
       note: "",
     };
   }
-  return { items, declined, note: answered || declined ? "" : body };
+  // The row's "No answer" already says `NO_ANSWERS`.
+  return { items, declined, note: answered || declined || body === NO_ANSWERS ? "" : body };
 }

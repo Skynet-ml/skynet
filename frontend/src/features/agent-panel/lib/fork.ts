@@ -1,15 +1,21 @@
 // /fork and the "Fork from here" button: start a new chat from a point in
-// this one. The tests map its two `@/` imports, so `node --test` loads it.
+// this one. The tests map its `@/` imports, so `node --test` loads it.
 
 import { splitLineComments } from "@/shared/ui/agent/line-comments";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
+import { NO_PARTS, movedParts, type ModelParts } from "@/shared/ui/agent/model-parts";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import { moveTags } from "@/shared/ui/agent/model-tags";
+import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
 /** What a fork opens: the new chat's messages, and the composer's text and media. */
 export interface ForkSlice {
   history: AgentMessage[];
   draft: string;
+  /** The models that the draft tags, with their places in it. */
+  modelTags: readonly ModelTag[];
+  /** The places in the draft that the user did not write. */
+  modelParts: ModelParts;
   media: readonly MediaAttachment[];
 }
 
@@ -23,13 +29,23 @@ export interface ForkSlice {
 export function forkSlice(messages: readonly AgentMessage[], index: number): ForkSlice | null {
   const target = messages[index];
   if (!target) return null;
-  if (target.role === "user")
+  if (target.role === "user") {
+    const withoutComments = (text: string) => splitLineComments(text).rest;
     return {
       history: messages.slice(0, index).map(withoutCost),
-      draft: splitLineComments(target.content).rest,
+      draft: withoutComments(target.content),
+      modelTags: moveTags(target.content, target.modelTags, withoutComments),
+      modelParts: movedParts(target.content, target.modelParts, withoutComments),
       media: target.media ?? [],
     };
-  return { history: messages.slice(0, index + 1).map(withoutCost), draft: "", media: [] };
+  }
+  return {
+    history: messages.slice(0, index + 1).map(withoutCost),
+    draft: "",
+    modelTags: [],
+    modelParts: NO_PARTS,
+    media: [],
+  };
 }
 
 /**
@@ -62,14 +78,15 @@ export interface ForkPoint {
 }
 
 /**
- * The user messages /fork offers, newest first, with their index. The text is
+ * The user messages /fork offers, newest first, with their index; a schedule's
+ * turn is not one. The text is
  * what the user typed, without the markup of pastes, files and line comments;
  * a message with only a file shows the file's name.
  */
 export function forkPoints(messages: readonly AgentMessage[]): ForkPoint[] {
   const points: ForkPoint[] = [];
   messages.forEach((m, index) => {
-    if (m.role !== "user" || m.hidden) return;
+    if (m.role !== "user" || m.hidden || m.scheduled) return;
     const split = splitPastes(splitLineComments(m.content).rest);
     // The row shows a multi-line message on one line, and typed text collapses
     // its whitespace, so a file name collapses too.

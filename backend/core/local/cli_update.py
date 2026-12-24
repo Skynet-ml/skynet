@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import functools
 import json
+import logging
 import os
 import platform
 import pty
@@ -40,9 +42,9 @@ from typing import Any
 
 import httpx
 
+from ..async_tasks import log_failure
 from . import cli_busy
-from .chat_providers import acp_registry, registry
-from .chat_providers.claude import open_background_calls, stop_kept_clis
+from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
 from .cli_probe import cli_env
 
@@ -483,6 +485,19 @@ def _acp_agents() -> dict[str, acp_registry.RegistryProviderFactory]:
     }
 
 
+def _newest_installed(versions: set[str]) -> str | None:
+    """Return the newest of an agent's installed versions.
+
+    Args:
+        versions: The versions.
+
+    Returns:
+        The newest one, or ``None`` when no version can be read.
+    """
+    readable = {version: parsed for version in versions if (parsed := _parse(version))}
+    return max(readable, key=lambda version: _order(readable[version]), default=None)
+
+
 def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
     """Compare one installed ACP agent with the registry index.
 
@@ -490,7 +505,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
         factory: The agent.
 
     Returns:
-        One entry of :func:`read_updates`. ``current`` is known only when it is the newest version.
+        One entry of :func:`read_updates`. ``current`` is known also when the index is old.
     """
     agent = factory.agent()
     latest = agent["version"] if agent and factory.index_is_fresh() else None
@@ -498,7 +513,7 @@ def _check_acp(factory: acp_registry.RegistryProviderFactory) -> dict[str, Any]:
     status = "unknown" if latest is None else "current" if installed else "available"
     return {
         "id": factory.provider_id,
-        "current": latest if installed else None,
+        "current": agent["version"] if agent and installed else _newest_installed(factory.installed_versions()),
         "latest": latest,
         "status": status,
         "automatic": True,
@@ -794,6 +809,8 @@ async def _run_command(
         done = threading.Event()
         threading.Thread(target=_count_bytes, args=(job, process.pid, done), daemon=True).start()
         total = asyncio.create_task(read_total())
+        # The update goes on without the size.
+        total.add_done_callback(functools.partial(log_failure, level=logging.WARNING))
         code: int | None = None
         try:
             with contextlib.suppress(TimeoutError):
@@ -829,9 +846,9 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     code, output = await _run_command(provider_id, plan, plan.argv, job)
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
-    if provider_id == "claude-code" and after != before:
-        # A kept or spare process still runs the old binary.
-        await stop_kept_clis()
+    if after != before:
+        # A kept or spare process still runs the old binary, on every account.
+        await kept_clis.retire_provider(provider_id)
     if code is None:
         return {"status": "timeout", "version": after}
     if code != 0 or after is None:
@@ -908,13 +925,13 @@ async def start_update(provider_id: str) -> dict[str, Any]:
     Returns:
         The progress, as :func:`read_update` gives it. A call while the update runs starts
         nothing and returns that update. ``busy`` when a chat turn or a background task of
-        the CLI runs.
+        the CLI runs, or a turn that it began by itself waits for its chat.
     """
     job = _jobs.get(provider_id)
     if job is not None and job["status"] == "running":
         return dict(job)
     idle = {"bytes": None, "total": None, "version": None, "reason": None}
-    if provider_id == "claude-code" and open_background_calls():
+    if kept_clis.works(provider_id):
         return {"status": "busy", **idle}
     if not cli_busy.begin_update(provider_id):
         return {"status": "busy", **idle}
@@ -924,6 +941,7 @@ async def start_update(provider_id: str) -> dict[str, Any]:
     task = asyncio.create_task(_run_update(provider_id, job))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
+    task.add_done_callback(log_failure)
     return dict(job)
 
 

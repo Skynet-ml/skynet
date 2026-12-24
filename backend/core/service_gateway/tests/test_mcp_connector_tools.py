@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from core.api.errors import DomainError
+from core.api.tests.turn_ends import quiet_background
 from core.billing import mcp_oauth_client, model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
 from core.billing.mcp_oauth_client import (
@@ -306,6 +308,34 @@ async def _gated_call(tool: Any, events: list[dict], registry: ApprovalRegistry,
     pending = next(event["data"] for event in events if event["event"] == "pending_approval")
     registry.resolve(pending["id"], approve)
     return await call
+
+
+async def test_a_stop_during_the_listing_leaves_no_lost_listing(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A turn that stops while it lists the connectors reads no listing, so a failed one must not be lost."""
+    listing = asyncio.Event()
+    fail = asyncio.Event()
+
+    async def slow_listing(*_args: Any) -> None:
+        """Fail during the stop."""
+        listing.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await fail.wait()
+        raise RuntimeError("the server is gone")
+
+    monkeypatch.setattr(module, "_in_pool", slow_listing)
+    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear")])
+    async with quiet_background(caplog):
+        turn = asyncio.create_task(module.account_connector_tools(None, "bob"))
+        await listing.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        # Without a cancel, the listing would go on until its server answers.
+        await asyncio.sleep(0.05)
+        assert "the server is gone" in caplog.text
+        fail.set()
 
 
 @pytest.mark.parametrize("mode", ["prompt", "approve"])
