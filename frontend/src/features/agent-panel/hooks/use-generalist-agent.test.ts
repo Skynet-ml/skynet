@@ -12,8 +12,13 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
-    "export const localAgentModel = async () => globalThis.cliModel ?? null;" +
+    "export class ModelNotSentError extends Error {}" +
+    "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
+    " args[3]?.listed?.(globalThis.turnLists ?? null);" +
+    " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = (...args) => { (globalThis.turnRefusals ??= []).push(args); };" +
+    "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
@@ -22,9 +27,11 @@ const stubs: Record<string, string> = {
     "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
+    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out' };",
   "@/shared/lib/user-error":
-    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
+    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
+    " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
@@ -130,6 +137,64 @@ async function mount() {
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
 
+test("a turn whose model is not known starts nothing, and keeps its message with a retry", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string>; modelAsks?: unknown[][] };
+  try {
+    await act(() => agent().setCliAccount("codex-cli", "work"));
+    await act(() => agent().setModel("codex-cli/a"));
+    let refuse: (error: Error) => void = () => {};
+    globals.modelAnswer = () => new Promise((_resolve, reject) => (refuse = reject));
+    globals.modelAsks = [];
+    await act(() => agent().send("go"));
+    // The turn asks for the models of its own chat and account.
+    const [model, hosted, web, { listed: _, ...of }] = globals.modelAsks.at(-1) as [string, boolean, boolean, object & { listed: unknown }];
+    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    await act(() => refuse(new Error("this account does not have it")));
+    assert.equal(calls.length, 0);
+    assert.equal(agent().error, "this account does not have it");
+    assert.equal(agent().status, "error");
+    assert.equal(agent().messages[0]!.content, "go");
+
+    // A pick that changes while the list loads belongs to the next message.
+    let resolve: (model: string) => void = () => {};
+    globals.modelAnswer = () => new Promise((done) => (resolve = done));
+    await act(() => agent().retry());
+    await act(() => agent().setCliAccount("codex-cli", "first"));
+    await act(() => resolve("codex-cli/a"));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.req.model, "codex-cli/a");
+    assert.equal(calls[0]!.req.cli_account, "work");
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("a turn that the user stops while its model is not known shows no refusal and starts nothing", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string> };
+  try {
+    for (const end of ["refused", "known"]) {
+      let settle = () => {};
+      globals.modelAnswer = () =>
+        new Promise((resolve, reject) => {
+          settle = () => (end === "known" ? resolve("codex-cli/a") : reject(new Error("no models")));
+        });
+      await act(() => agent().send("go"));
+      await act(() => agent().stop());
+      await act(() => settle());
+      assert.equal(agent().error, null);
+      assert.notEqual(agent().status, "error");
+      // The request of a stopped turn has an aborted signal, so it does not go out.
+      assert.ok(calls.every((call) => call.handlers.signal!.aborted));
+    }
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
 test("a refusal shows the translation of its code, or the server's text", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -139,12 +204,36 @@ test("a refusal shows the translation of its code, or the server's text", async 
       [["Codex is updating now.", "agent.cli.updating"], "Codex is updating now."],
       [["Something else.", "agent.cli.unknown", {}], "Something else."],
       [["No credit.", "funds", {}], "agent.error.insufficient_funds"],
+      [["Signed out.", "agent.cli.account_signed_out", { name: "Work" }], "agent.cli.account_signed_out:Work"],
+      // The first account has no name, so the CLI's own text stays.
+      [["No login.", "agent.cli.account_signed_out", { provider: "codex-cli", account: "first" }], "No login."],
     ] as const) {
       await act(() => agent().send("go"));
       await act(() => calls.at(-1)!.handlers.onError!(...args));
       assert.equal(agent().error, shown);
     }
   } finally {
+    await unmount();
+  }
+});
+
+test("a failed turn hands its code and its own lists to the model list once, and a stopped turn never", async () => {
+  const globals = globalThis as { turnLists?: object; turnRefusals?: unknown[][] };
+  const { agent, calls, act, unmount } = await mount();
+  const params = { provider: "codex-cli", account: "first" };
+  try {
+    const lists = (globals.turnLists = { accounts: "codex_account=first", at: 7 });
+    globals.turnRefusals = [];
+    await act(() => agent().send("go"));
+    globals.turnLists = { accounts: "", at: 9 };
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.deepEqual(globals.turnRefusals, [[lists, "agent.cli.account_signed_out", params]]);
+    await act(() => agent().send("again"));
+    await act(() => agent().stop());
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.equal(globals.turnRefusals.length, 1);
+  } finally {
+    delete globals.turnLists;
     await unmount();
   }
 });
@@ -1397,6 +1486,35 @@ test("a live turn's plan is no proposal and the turn sends no plan mode", async 
     await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
     assert.equal(agent().messages.at(-1)?.plan, "1. Fix it");
     assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+test("a picked CLI account goes with a send in the same tick, and only for its own CLI", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(), cliModel: "claude-code/opus" });
+  const sent = (n: number) =>
+    React.act(async () => {
+      while (calls.length < n) await new Promise((r) => setTimeout(r, 0));
+    });
+  try {
+    await act(() => agent().send("one"));
+    await sent(1);
+    assert.equal(calls[0]!.req.cli_account, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => {
+      agent().setCliAccount("claude-code", "work");
+      agent().send("two");
+    });
+    await sent(2);
+    assert.equal(calls[1]!.req.cli_account, "work");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    Object.assign(globalThis, { cliModel: "codex-cli/gpt" });
+    await act(() => agent().send("three"));
+    await sent(3);
+    assert.equal(calls[2]!.req.cli_account, undefined);
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();

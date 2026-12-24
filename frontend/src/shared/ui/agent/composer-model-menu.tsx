@@ -9,9 +9,11 @@ import {
   menuPickState,
   ownKeyName,
   RETIRED_AUTO_MODEL,
+  type CliListState,
   type MenuSide,
 } from "@/features/local-runtime";
 import {
+  ArrowClockwise,
   Check,
   CaretUp,
   Coins,
@@ -23,6 +25,7 @@ import {
   SignIn,
   SquaresFour,
   TerminalWindow,
+  UserCircle,
   X,
 } from "@/shared/ui/icons";
 import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
@@ -92,6 +95,36 @@ interface ComposerModelMenuProps {
   openRef?: React.Ref<ModelMenuHandle>;
   /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
   onAddProvider?: () => void;
+  /** The accounts of the running model's CLI; absent when there is nothing to choose. */
+  accounts?: ModelMenuAccounts;
+  /** The state of the CLI models of the chat's accounts; absent where no CLI runs. */
+  cliModels?: ModelMenuCliModels;
+}
+
+/** Whether the list has the CLI models of the chat's accounts yet. */
+export interface ModelMenuCliModels {
+  state: CliListState;
+  onRetry: () => void;
+  /** The name of a CLI pick that the list does not have. */
+  pickName?: string;
+  /** Stops the Antigravity sign-in that a pick started; present only while it runs. */
+  onCancelAntigravity?: () => void;
+  /** Lists Antigravity's models again; present only after that failed. */
+  onRetryAntigravity?: () => void;
+}
+
+/** The accounts a chat can use for the CLI that runs its model. */
+export interface ModelMenuAccounts {
+  rows: Array<{ id: string; name: string; paused: boolean; disabled: boolean }>;
+  /** The account of the next message; null when the user removed it. */
+  current: string | null;
+  /** What a switch does, or why the user must choose. */
+  note: string | null;
+  onPick: (id: string) => void;
+  /** Loads the accounts again; present only when they did not load. */
+  onRetry?: () => void;
+  /** Opens the place that adds and changes accounts. */
+  onManage: () => void;
 }
 
 /** Opens the model menu from outside, as the slash commands do. */
@@ -174,6 +207,8 @@ export function ComposerModelMenu({
   side,
   openRef,
   onAddProvider,
+  accounts,
+  cliModels,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -243,12 +278,14 @@ export function ComposerModelMenu({
 
   // No pick runs the catalog's flagged default, so the chip names it and its
   // efforts apply.
-  const catalogDefault = menuDefaultModel(models, available, defaultFlag);
+  // Until the CLI models are known, the first row is not what a turn with no pick runs.
+  const cliKnown = !cliModels || cliModels.state === "ready";
+  const catalogDefault = cliKnown ? menuDefaultModel(models, available, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
-  const displayName = effective
-    ? modelDisplayName(effective, available)
-    : msg("agent.model_menu.effort_default");
   const current = available.find((m) => m.value === effective);
+  const displayName = effective
+    ? ((!current && cliModels?.pickName) || modelDisplayName(effective, available))
+    : msg("agent.model_menu.effort_default");
   const ownKey = !!current && modelSource(current) === "byok";
   // A model with no effort control gets no slider track, only its name line.
   const efforts =
@@ -306,9 +343,14 @@ export function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
-  // With no models, the list still opens when it can offer "Add provider".
+  // With no models, the list still opens when it can offer "Add provider", Retry or Cancel.
   const noModels = available.length === 0;
-  const blocked = disabled || (noModels && !onAddProvider);
+  const offersAction =
+    !!onAddProvider ||
+    cliModels?.state === "failed" ||
+    !!cliModels?.onCancelAntigravity ||
+    !!cliModels?.onRetryAntigravity;
+  const blocked = disabled || (noModels && !offersAction);
 
   React.useImperativeHandle(
     openRef,
@@ -457,6 +499,39 @@ export function ComposerModelMenu({
       tip: msg("agent.model_menu.source_managed_tip"),
     },
   };
+  const retryIcon = <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />;
+  // Antigravity lists its models apart from the other CLIs, so its notice shows next to theirs.
+  const cliNotices: Array<{
+    text: string;
+    busy: boolean;
+    action?: { label: string; icon: React.ReactNode; run: () => void };
+  }> = [];
+  if (cliModels?.state === "failed") {
+    cliNotices.push({
+      text: msg("cli_models.load_failed"),
+      busy: false,
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetry },
+    });
+  } else if (cliModels?.state === "loading") {
+    cliNotices.push({ text: msg("cli_models.loading"), busy: true });
+  }
+  if (cliModels?.onCancelAntigravity) {
+    cliNotices.push({
+      text: msg("cli_models.antigravity"),
+      busy: true,
+      action: {
+        label: msg("shared.agent.cancel"),
+        icon: <X aria-hidden className="size-3.5 shrink-0" />,
+        run: cliModels.onCancelAntigravity,
+      },
+    });
+  } else if (cliModels?.onRetryAntigravity) {
+    cliNotices.push({
+      text: msg("cli_models.antigravity_failed"),
+      busy: false,
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
+    });
+  }
   const modelRows = (
     <div
       ref={listRef}
@@ -552,6 +627,27 @@ export function ComposerModelMenu({
           </div>
         )}
       </div>
+      {cliNotices.map((cliNotice) => (
+        <div key={cliNotice.text} className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+          {cliNotice.busy && <Spinner className="size-3.5 shrink-0" />}
+          <p role="status" className="min-w-0 flex-1">
+            {cliNotice.text}
+          </p>
+          {cliNotice.action && (
+            <DropdownMenuItem
+              className="shrink-0 gap-1.5 text-xs text-foreground"
+              onSelect={(event) => {
+                // The menu stays open to show the models.
+                event.preventDefault();
+                cliNotice.action!.run();
+              }}
+            >
+              {cliNotice.action.icon}
+              {cliNotice.action.label}
+            </DropdownMenuItem>
+          )}
+        </div>
+      ))}
       <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
@@ -612,7 +708,7 @@ export function ComposerModelMenu({
               </div>
             );
           })}
-          {!visibleExtra && visibleModels.length === 0 && (
+          {!visibleExtra && visibleModels.length === 0 && (cliKnown || query) && (
             <div role="status" className="px-3 py-6 text-center text-sm">
               <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
               <p className="mt-1 text-xs text-muted-foreground">{msg("agent.model_menu.no_results_hint")}</p>
@@ -694,7 +790,7 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(noModels);
+          setModelsOpen(noModels || cliNotices.length > 0);
           setSearch("");
           setSection(null);
           setSlide(null);
@@ -772,6 +868,55 @@ export function ComposerModelMenu({
           </Collapsible.Content>
         </Collapsible.Root>
         {slider}
+        {accounts && (
+          <div role="group" aria-label={msg("localUsage.account")} className="border-t border-border/60 py-1">
+            <p aria-hidden className="px-3 pt-1 text-xs text-muted-foreground">
+              {msg("localUsage.account")}
+            </p>
+            <div className="max-h-40 overflow-y-auto">
+              {accounts.rows.map((row) => (
+                <MenuItem
+                  key={row.id}
+                  selected={row.id === accounts.current}
+                  label={row.paused ? `${row.name} · ${msg("cli_accounts.paused")}` : row.name}
+                  // The switch note shows under the rows, so the menu stays open to say it.
+                  keepOpen
+                  dir="auto"
+                  disabled={row.disabled}
+                  onSelect={() => accounts.onPick(row.id)}
+                />
+              ))}
+            </div>
+            {accounts.note && (
+              <p role="status" className="px-3 py-1 text-xs text-muted-foreground">
+                {accounts.note}
+              </p>
+            )}
+            {accounts.onRetry && (
+              <DropdownMenuItem
+                className="rounded-none px-3 text-sm"
+                onSelect={(event) => {
+                  // The menu stays open to show the accounts.
+                  event.preventDefault();
+                  accounts.onRetry?.();
+                }}
+              >
+                <ArrowClockwise aria-hidden className="size-4 shrink-0" />
+                {msg("local_providers.retry")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              className="rounded-none px-3 text-sm"
+              onSelect={() => {
+                setOpen(false);
+                accounts.onManage();
+              }}
+            >
+              <UserCircle aria-hidden className="size-4 shrink-0" />
+              {msg("cli_accounts.menu.manage")}
+            </DropdownMenuItem>
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -817,6 +962,7 @@ function MenuItem({
   icon,
   details,
   onSelect,
+  disabled = false,
   keepOpen = false,
   dir = "ltr",
 }: {
@@ -826,6 +972,7 @@ function MenuItem({
   /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
   details?: CatalogModel;
   onSelect: () => void;
+  disabled?: boolean;
   /** Keeps the menu open after the pick. */
   keepOpen?: boolean;
   /** Model ids are latin so rows default LTR; localized rows pass ``auto``. */
@@ -833,6 +980,7 @@ function MenuItem({
 }) {
   return (
     <DropdownMenuItem
+      disabled={disabled}
       onSelect={(e) => {
         if (keepOpen) e.preventDefault();
         onSelect();

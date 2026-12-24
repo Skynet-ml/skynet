@@ -63,9 +63,11 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
+from core.local.cli_accounts import AccountError, listing_env
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -809,7 +811,8 @@ class CodexChatSession:
         # The calls that ``run_turn`` handed over as background work, and whether a Stop reaches each. ``close``
         # keeps the process for those that it reaches.
         self._handed: dict[str, bool] = {}
-        self._on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
+        self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
+        self._account = ""
         self._sign_outs = 0
         self._parked = False
         self._reset()
@@ -831,6 +834,7 @@ class CodexChatSession:
         self._interrupting = False
         self._compacting = False
         self._error: str | None = None
+        self._code: str | None = None
         # Child thread id to the subagent call that started it.
         self._children: dict[str, str] = {}
         # What a thread did before a call named it as a child.
@@ -1126,6 +1130,7 @@ class CodexChatSession:
             else:
                 details = str(error.get("additionalDetails") or "").strip()
                 self._error = details or str(error.get("message") or "the turn failed")
+                self._code = _error_code(error.get("codexErrorInfo"))
         elif method == "hook/completed" and params.get("turnId") is not None:
             self._on_hook(params.get("run") or {})
         elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
@@ -1429,7 +1434,12 @@ class CodexChatSession:
         if status == "interrupted" or (status == "completed" and self._interrupting):
             event = TurnCompleted(self._thread_id, "interrupted")
         elif status == "failed":
-            event = TurnCompleted(self._thread_id, "error", str(message or "the turn failed"))
+            codes = (self._code, _error_code((turn.get("error") or {}).get("codexErrorInfo")))
+            if "usageLimitExceeded" in codes:
+                self._emit(UsageLimitReached())
+            event = TurnCompleted(
+                self._thread_id, "error", str(message or "the turn failed"), signed_out="unauthorized" in codes
+            )
         else:
             event = TurnCompleted(self._thread_id)
         self._turn_id = None
@@ -1569,7 +1579,8 @@ class CodexChatSession:
             rewound = config.rollback_turns > 0
             reason = kept_clis.LOST_CHAT_REWOUND if rewound else kept_clis.LOST_NEXT_MESSAGE
             await kept_clis.end_before_turn(config.resume_id, reason)
-        self._sign_outs = kept_clis.sign_outs[PROVIDER_ID]
+        self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
+        self._sign_outs = kept_clis.login_count(PROVIDER_ID, self._account)
         await self._start(config.cwd, env)
         params: dict[str, Any] = {
             "cwd": str(config.cwd),
@@ -1979,7 +1990,7 @@ class CodexChatSession:
             Whether it stays up.
         """
         proc, thread = self._proc, self._thread_id
-        signed_out = self._sign_outs != kept_clis.sign_outs[PROVIDER_ID]
+        signed_out = self._sign_outs != kept_clis.login_count(PROVIDER_ID, self._account)
         if proc is None or proc.returncode is not None or thread is None or self._interrupting or signed_out:
             reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
             if self._on_background_end is not None:
@@ -1989,6 +2000,7 @@ class CodexChatSession:
             return False
         entry = _KeptCodex(
             provider_id=PROVIDER_ID,
+            account=self._account,
             takes_turns=False,
             proc=proc,
             loop=asyncio.get_running_loop(),
@@ -2089,17 +2101,21 @@ class CodexChatSession:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
 
+        Args:
+            account: The account of the chat whose menu asks, or ``None`` for the default.
+
         Returns:
-            The models, or ``[]`` when the CLI is missing or fails.
+            The models, or ``[]`` when the CLI is missing or fails, or its account cannot be used.
         """
         models: list[ProviderModel] = []
         signed_out = False
         try:
+            env = {**codex_env(), **listing_env(PROVIDER_ID, account)}
             with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), codex_env())
+                await self._start(Path(folder), env)
                 cursor: str | None = None
                 while True:
                     result = await self._request("model/list", {"cursor": cursor} if cursor else {})
@@ -2118,7 +2134,7 @@ class CodexChatSession:
                 with contextlib.suppress(CodexRpcError):
                     read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
                     signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
-        except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
+        except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:
             await self.close()
@@ -2185,6 +2201,17 @@ class _CodexFactory:
             The models, or ``[]``.
         """
         return await CodexChatSession().list_models()
+
+    async def list_account_models(self, account: str) -> list[ProviderModel]:
+        """Return the models that one account can use.
+
+        Args:
+            account: The account's id.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        return await CodexChatSession().list_models(account)
 
     def create(self) -> CodexChatSession:
         """Return a new session.

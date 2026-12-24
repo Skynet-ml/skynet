@@ -834,7 +834,7 @@ async def _update_cli(provider_id: str, job: dict[str, Any]) -> dict[str, Any]:
     path = await asyncio.to_thread(find_cli, binary)
     after = await asyncio.to_thread(_installed_version, provider_id, path) if path else None
     if after != before:
-        # A kept or spare process still runs the old binary.
+        # A kept or spare process still runs the old binary, on every account.
         await kept_clis.retire_provider(provider_id)
     if code is None:
         return {"status": "timeout", "version": after}

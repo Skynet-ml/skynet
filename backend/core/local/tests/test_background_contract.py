@@ -213,7 +213,7 @@ class _Chat:
         self.holds = False
         self.rows: dict[str, dict[str, Any]] = {}
         self.has_row = asyncio.Event()
-        self.ends: list[BackgroundEnded] = []
+        self.ends: list[Any] = []
         self.started: list[int] = []
         self.state_file = tmp_path / cli_turn.CLI_SESSION_FILE
         if provider_id == _REGISTRY_AGENT:
@@ -768,10 +768,10 @@ async def test_only_a_sign_in_that_works_ends_the_kept_cli_of_that_provider(
     api_loop = asyncio.get_running_loop()
     stop_provider = kept_clis.stop_provider
 
-    async def record_stop(stopped: str) -> None:
+    async def record_stop(stopped: str, account: str = "") -> None:
         """Record the provider and whether the stop runs on the API loop, then stop it."""
         stops.append((stopped, asyncio.get_running_loop() is api_loop))
-        await stop_provider(stopped)
+        await stop_provider(stopped, account)
 
     monkeypatch.setattr(kept_clis, "stop_provider", record_stop)
     app = FastAPI()

@@ -19,11 +19,13 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
+from core.local.cli_accounts import chat_env
 from core.local.cli_login_folders import _ANSI
 from core.local.shell_integration import MarkReader, launch, remove_folder
 from core.local.terminal import TerminalSession, default_shell, shell_env
@@ -208,13 +210,22 @@ def get(chat_id: str) -> AppTerminal | None:
     return _TERMINALS.get(chat_id)
 
 
-def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_owner: str | None = None) -> AppTerminal:
+def ensure(
+    chat_id: str,
+    opened_by: Literal["agent", "user"] = "user",
+    draft_owner: str | None = None,
+    chat_folder: Path | None = None,
+    accounts: Mapping[str, str] | None = None,
+) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
     Args:
         chat_id: The chat.
         opened_by: Who starts the shell, when a new one starts.
         draft_owner: The caller, when the chat is a draft; it owns the draft from its first shell on.
+        chat_folder: The folder that keeps the chat's CLI accounts, or ``None`` for a draft. A shell
+            that already runs keeps the accounts it started with.
+        accounts: The CLI accounts that the user picked and did not send yet, by provider id.
 
     Returns:
         The running shell.
@@ -222,6 +233,7 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
     Raises:
         OSError: When the shell cannot start, the backend stops, the chat is deleted, a chat took
             the draft, or another user owns it.
+        AccountError: When a CLI account of the chat cannot be used. The shell never starts on another one.
     """
     with _LOCK:
         if _closed:
@@ -237,7 +249,7 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
         if found is not None and found.status == "running":
             return found
         terminal = AppTerminal(opened_by)
-        argv, env, nonce = launch(default_shell(), shell_env())
+        argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
         if nonce is not None:
             terminal.marks = MarkReader(nonce)
         terminal.start(env, argv=argv)

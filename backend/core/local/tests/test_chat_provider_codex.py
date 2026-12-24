@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from core.config import settings
+from core.local import cli_accounts
 from core.local.chat_providers import codex, kept_clis
 from core.local.chat_providers.base import (
     PROVIDER_CAPABILITIES,
@@ -42,6 +44,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -159,6 +162,18 @@ _FAKE = textwrap.dedent(
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
             done("failed")
+        elif scenario == "limit_error":
+            note("error", willRetry=False, error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
+            done("failed")
+        elif scenario == "limit_turn":
+            done("failed", error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
+        elif scenario == "auth_error":
+            note("error", willRetry=False, error={"message": "no login", "codexErrorInfo": "unauthorized"})
+            done("failed")
+        elif scenario == "auth_turn":
+            done("failed", error={"message": "no login", "codexErrorInfo": "unauthorized"})
+        elif scenario == "other_turn":
+            done("failed", error={"message": "no login", "codexErrorInfo": "badRequest"})
         elif scenario == "subagent":
             spawn = {"id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "prompt": "check tests",
                      "model": "gpt-a", "status": "inProgress", "receiverThreadIds": []}
@@ -870,6 +885,42 @@ async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: 
     assert codex.PROVIDER.provider_id == "codex-cli"
 
 
+async def test_the_model_list_follows_the_chats_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list starts on the account; an unusable one gives the default's list, and no usable default gives none.
+
+    Args:
+        tmp_path: Holds the state folder.
+        monkeypatch: Records the environment of each start and starts nothing.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    cli_accounts.update("codex-cli", team, default=True)
+    homes: list[str] = []
+
+    async def start(_session: codex.CodexChatSession, _cwd: Path, env: dict[str, str]) -> None:
+        """Record the account's folder and fail.
+
+        Args:
+            _session: Unused.
+            _cwd: Unused.
+            env: The CLI's environment.
+
+        Raises:
+            OSError: Always, so that no process starts.
+        """
+        homes.append(Path(env["CODEX_HOME"]).name)
+        raise OSError
+
+    monkeypatch.setattr(codex.CodexChatSession, "_start", start)
+    assert await codex.PROVIDER.list_account_models(work) == []
+    await codex.PROVIDER.list_account_models("0" * 32)
+    await codex.PROVIDER.list_models()
+    assert homes == [work, team, team]
+    cli_accounts.folder("codex-cli", team).rmdir()
+    assert await codex.PROVIDER.list_models() == []
+    assert len(homes) == 3
+
+
 @pytest.mark.parametrize(
     ("account", "signed_out"),
     [
@@ -963,6 +1014,43 @@ async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) 
     finally:
         await session.close()
     assert events == [TurnCompleted("thr_1", "error", "quota")]
+
+
+@pytest.mark.parametrize("scenario", ["limit_error", "limit_turn"])
+async def test_a_turn_that_ends_at_the_plan_limit_says_so(tmp_path: Path, fake_codex: Path, scenario: str) -> None:
+    """The limit code of the error or of the turn becomes one limit event before the failed end.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Where Codex puts the code.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert events == [UsageLimitReached(), TurnCompleted("thr_1", "error", "limit")]
+
+
+@pytest.mark.parametrize(("scenario", "signed_out"), [("auth_error", True), ("auth_turn", True), ("other_turn", False)])
+async def test_only_the_unauthorized_code_says_signed_out(
+    tmp_path: Path, fake_codex: Path, scenario: str, signed_out: bool
+) -> None:
+    """The code decides, in the error or in the turn; the same text with another code does not.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Where Codex puts the code.
+        signed_out: Whether the turn's end says so.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("thr_1", "error", "no login", signed_out=signed_out)]
 
 
 async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:
@@ -2115,3 +2203,44 @@ async def test_sign_out_during_the_turn_keeps_no_codex(
     await session.close()
     assert not kept_clis.kept
     assert ends == [BackgroundEnded("c1", "lost", "signed_out", title="npm run dev")]
+
+
+async def test_the_model_list_of_a_paused_account_stays_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat keeps a paused account, so its model list does not become the default's."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work, team = (cli_accounts.add("codex-cli", name).id for name in ("Work", "Team"))
+    cli_accounts.update("codex-cli", team, default=True)
+    cli_accounts.update("codex-cli", work, paused=True)
+    assert Path(cli_accounts.listing_env("codex-cli", work)["CODEX_HOME"]).name == work
+
+
+@pytest.mark.parametrize("added", [True, False])
+async def test_a_sign_out_ends_only_the_codex_of_its_account(
+    tmp_path: Path, fake_codex: Path, ends: list[BackgroundEnded | Notice], added: bool
+) -> None:
+    """The Codex of another account goes on with its background work.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_codex: The fake ``codex`` executable.
+        ends: The ends after the turn.
+        added: Whether the chat's own account signs out, or the first one.
+    """
+    home = tmp_path / "added"
+    home.mkdir()
+    config = _config(tmp_path, "background", keep_alive=True, on_background_end=ends.extend)
+    config.env["CODEX_HOME"] = str(home)
+    session = codex.CodexChatSession(str(fake_codex))
+    async for _ in session.run_turn(config, "hi"):
+        pass
+    await session.close()
+    [entry] = kept_clis.kept.values()
+    assert entry.account == str(home)
+    await kept_clis.stop_provider("codex-cli", str(home) if added else "")
+    assert list(kept_clis.kept.values()) == ([] if added else [entry])
+    lost = [BackgroundEnded("c1", "lost", "signed_out", title="npm run dev")]
+    if added:
+        await _until(lambda: bool(ends))
+    assert ends == (lost if added else [])

@@ -79,14 +79,12 @@ Disposition = Literal["allow", "ask", "deny"]
 _PROTOCOL_VERSION = 2
 _CLIENT_INFO = {"name": "skynet", "title": "Skynet", "version": "1"}
 _REQUEST_TIMEOUT_SECONDS = 60.0
-# A first launch can update or sign in before it answers.
-_INITIALIZE_TIMEOUT_SECONDS = 60.0
 # T3's cancelBehavior "wait-for-prompt" bound: some agents never answer the cancelled prompt.
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
-_AUTH_REQUIRED = -32000
+AUTH_REQUIRED = -32000
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _METHOD_NOT_FOUND = -32601
@@ -166,6 +164,8 @@ class AcpError(RuntimeError):
         self.method = method
         self.code = code
         self.data = data
+        # Only a flavor whose agent has a code of its own for "nobody is signed in" sets this.
+        self.signed_out = False
 
 
 class AcpResumeError(AcpError):
@@ -1174,6 +1174,10 @@ class AcpChatProvider:
     always_set_model = False
     auth_method: str | None = None
     model_option_arrives_late = False
+    # The limit of each request that opens a session: a first launch can update or sign in before it answers.
+    opening_seconds = _REQUEST_TIMEOUT_SECONDS
+    # A session that cannot resume opens the new one in the same process, for a CLI whose start can ask to sign in.
+    reopens = False
     # T3 sends plan instructions to every ACP agent and switches its plan mode where it has one.
     # T3's ACP capabilities: canRollbackThread with no provider truncation, so a rollback replays the kept turns.
     capabilities: frozenset[str] = frozenset({"attachments", "interrupt", "plan_mode", "replay_rollback", "user_input"})
@@ -1515,11 +1519,11 @@ class AcpChatProvider:
                     "clientCapabilities": self.client_capabilities(),
                     "clientInfo": _CLIENT_INFO,
                 },
-                _INITIALIZE_TIMEOUT_SECONDS,
+                self.opening_seconds,
             )
         )
         if self.auth_method is not None:
-            await self._request("authenticate", {"methodId": self.auth_method})
+            await self._request("authenticate", {"methodId": self.auth_method}, self.opening_seconds)
 
     async def _send(self, message: dict[str, Any]) -> None:
         """Write one JSON-RPC message.
@@ -1942,7 +1946,8 @@ class AcpChatProvider:
             config: The session config.
         """
         self._mode, self._cwd = config.mode, config.cwd
-        await self._start(config.cwd, config.env)
+        if not self.reopens or self._proc is None:
+            await self._start(config.cwd, config.env)
         base = {"cwd": str(config.cwd), "mcpServers": self._mcp_servers(config.mcp)}
         capabilities = _record(self._init.get("agentCapabilities"))
         resume_id = config.resume_id
@@ -1960,15 +1965,20 @@ class AcpChatProvider:
             self._replaying = method == "session/load"
             self._session_id = resume_id
             try:
-                self._take_session_state(await self._request(method, {"sessionId": resume_id, **base}), True)
+                opened = await self._request(method, {"sessionId": resume_id, **base}, self.opening_seconds)
+                self._take_session_state(opened, True)
             except AcpError as exc:
                 self._session_id = None
+                # Only a session that the running, signed-in CLI refuses can give way to a new one in it.
+                if self.reopens and exc.code in (None, AUTH_REQUIRED):
+                    raise
                 raise AcpResumeError(str(exc), exc.method, exc.code, exc.data) from exc
             finally:
                 self._replaying = False
             return
         meta = self.session_meta(config)
-        result = _record(await self._request("session/new", {**base, **({"_meta": meta} if meta else {})}))
+        params = {**base, **({"_meta": meta} if meta else {})}
+        result = _record(await self._request("session/new", params, self.opening_seconds))
         self._session_id = str(result["sessionId"])
         self._take_session_state(result, True)
 
@@ -2134,7 +2144,10 @@ class AcpChatProvider:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
-            yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            signed_out = isinstance(exc, AcpError) and exc.signed_out
+            yield TurnCompleted(
+                resume_id, "error", self._failure(str(exc)), resume_failed=failed, signed_out=signed_out
+            )
             return
         if self._interrupting:
             # A Stop during the setup sends no prompt, so no tool runs after it.
@@ -2187,7 +2200,8 @@ class AcpChatProvider:
                 self._queue_end(TurnCompleted(self._session_id, "interrupted"))
             elif self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
-                self._queue_end(TurnCompleted(self._session_id, "error", self._failure(self.prompt_failure(exc))))
+                failure = self._failure(self.prompt_failure(exc))
+                self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
             return
         usage = self.turn_usage(result)
         if usage is not None:
@@ -2404,7 +2418,8 @@ class AcpChatProvider:
         try:
             with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-") as folder:
                 await self._start(Path(folder), {})
-                result = _record(await self._request("session/new", {"cwd": folder, "mcpServers": []}))
+                params = {"cwd": folder, "mcpServers": []}
+                result = _record(await self._request("session/new", params, self.opening_seconds))
                 self._session_id = str(result["sessionId"])
                 self._take_session_state(result, True)
                 if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
@@ -2412,7 +2427,7 @@ class AcpChatProvider:
                         await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
                 return session_models(self._config_options, self._models)
         except AcpError as exc:
-            return SignedOutModels() if exc.code == _AUTH_REQUIRED else []
+            return SignedOutModels() if exc.code == AUTH_REQUIRED else []
         except (OSError, KeyError, TypeError):
             return []
         finally:

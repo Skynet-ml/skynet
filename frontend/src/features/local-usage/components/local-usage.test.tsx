@@ -37,6 +37,7 @@ import {
 // dialog could never open in the DOM tests below. Show it a document for the import only.
 (globalThis as { document?: unknown }).document = new JSDOM("").window.document;
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
+const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliUpdateButton, CliUpdateNote } = await import("./CliUpdate");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 delete (globalThis as { document?: unknown }).document;
@@ -134,6 +135,48 @@ const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
   onDays: () => {},
   onCustom: () => {},
   ...over,
+});
+
+void describe("LocalCliUsageView with several accounts", () => {
+  const withAccounts = (status: "ok" | "reconnect", accountName = ""): CliUsageReport => ({
+    ...report,
+    clis: report.clis.map((entry) =>
+      entry.cli === "claude"
+        ? {
+            ...entry,
+            account_name: accountName,
+            accounts: [
+              { id: "a", name: "Work", quota: { status, windows: status === "ok" ? [{ window: "5h", used_percent: 37, resets_at: null }] : [] } },
+            ],
+          }
+        : entry,
+    ),
+  });
+
+  /** The used percent of each bar, before and after the added account's title. */
+  const bars = (html: string) =>
+    html.split(">Work<").map((part) => [...part.matchAll(/aria-valuenow="([\d.]+)"/g)].map((match) => Math.round(Number(match[1]))));
+
+  void it("shows the limits of each account under its own name", () => {
+    const html = render({ report: withAccounts("ok"), tokens: tokens() });
+    assert.deepEqual(bars(html), [[100, 22], [37]]);
+    assert.match(html, /cli_accounts\.this_mac/);
+    assert.match(html, /localUsage\.tokens\.allAccounts/);
+    const named = render({ report: withAccounts("ok", "Home") });
+    assert.match(named, />Home</);
+    assert.doesNotMatch(named, /cli_accounts\.this_mac/);
+  });
+
+  void it("says that an added account is signed out and keeps the others", () => {
+    const html = render({ report: withAccounts("reconnect") });
+    assert.deepEqual(bars(html), [[100, 22], []]);
+    assert.match(html.split(">Work<")[1] ?? "", /localUsage\.signedOut/);
+  });
+
+  void it("shows no account name with one account", () => {
+    const html = render({ report, tokens: tokens() });
+    assert.doesNotMatch(html, /cli_accounts\.this_mac|localUsage\.tokens\.allAccounts/);
+  });
 });
 
 void describe("LocalCliUsageView", () => {
@@ -1001,6 +1044,8 @@ void describe("LocalCliUsagePanel sign-out", () => {
     container: HTMLElement;
     /** Start a usage read now, as a window focus does. */
     readNow: () => Promise<void>;
+    /** Add a signed-in account to the panel's CLI, as the Providers settings do. */
+    addAccount: (name: string) => Promise<void>;
     /** Keep the next usage reads open until `releaseReads`. */
     holdReads: () => void;
     releaseReads: () => Promise<void>;
@@ -1080,6 +1125,12 @@ void describe("LocalCliUsagePanel sign-out", () => {
             act(async () => {
               window.dispatchEvent(new window.Event("focus"));
             }),
+          addAccount: (name) =>
+            act(async () => {
+              const accounts = [{ id: name, name, quota: { status: "ok" as const, windows: [] } }];
+              usage = { ...usage, clis: usage.clis.map((item) => (item.cli === cli ? { ...item, accounts } : item)) };
+              window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT));
+            }),
           holdReads: () => {
             held = [];
           },
@@ -1155,6 +1206,17 @@ void describe("LocalCliUsagePanel sign-out", () => {
         return path.endsWith("/updates") ? { updates: [offered] } : update;
       },
     );
+  });
+
+  void it("shows a new account at once and keeps it when the first account signs out", async () => {
+    await withPanel("claude", async ({ click, container, addAccount }) => {
+      assert.doesNotMatch(container.innerHTML, />Work</);
+      await addAccount("Work");
+      assert.match(container.innerHTML, />Work</);
+      await click("localUsage.signOut");
+      assert.match(container.innerHTML, /localUsage\.signedOut/);
+      assert.match(container.innerHTML, />Work</);
+    });
   });
 
   for (const cli of ["claude", "codex", "antigravity"] as const) {

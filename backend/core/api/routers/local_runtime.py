@@ -10,6 +10,7 @@ contract is the same with or without local mode.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,7 +20,8 @@ from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
 from ...local import git_access, host_login
-from ...local.chat_providers import registry
+from ...local.chat_providers import antigravity_sign_in, registry
+from ...local.cli_accounts import FIRST, AccountError, find, folder_env
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -95,39 +97,79 @@ def create_local_runtime_router() -> APIRouter:
         }
 
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def local_skills(user: AuthenticatedUserDep, folder: str | None = None) -> dict[str, Any]:
+    async def local_skills(
+        user: AuthenticatedUserDep, folder: str | None = None, claude_account: str = FIRST
+    ) -> dict[str, Any]:
         """List the installed skills for the composer's @ menu.
 
         Args:
             user: The signed-in local user.
             folder: The chat's folder, whose project skills join the list.
+            claude_account: The Claude Code account whose skills the next message loads. Only a message on
+                Claude Code can load the skills of an added account.
 
         Returns:
-            ``{skills: [{name, description}, ...]}`` in Claude Code's order.
+            ``{skills: [{name, description}, ...]}`` in Claude Code's order; empty when the account cannot be
+            used, as the turn then loads none.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
         if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
             raise DomainError("local.folder_not_picked", status=403)
-        skills = await asyncio.to_thread(discover_skills, folder or None)
+        try:
+            if claude_account != FIRST:
+                # The id comes from the request, so only a listed account becomes a folder.
+                await asyncio.to_thread(find, "claude-code", claude_account)
+            env = folder_env("claude-code", claude_account)
+        except AccountError:
+            return {"skills": []}
+        skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def host_cli_models(user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def host_cli_models(
+        user: AuthenticatedUserDep,
+        codex_account: str | None = None,
+        claude_account: str | None = None,
+        provider: str | None = None,
+    ) -> dict[str, Any]:
         """List the models of every host CLI chat provider installed on this Mac.
 
         Args:
             user: The signed-in local user.
+            codex_account: The Codex account of the open chat, or ``None`` for the default.
+            claude_account: The Claude Code account of the open chat, or ``None`` for the default.
+            provider: The one provider that a user action needs, or ``None`` to list all. Only
+                ``antigravity`` here starts that CLI; the list of all has what it answered last.
 
         Returns:
             ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
+            ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
+            what it answered before.
         """
-        models, signed_out = await registry.host_cli_listing()
-        return {"models": models, "signed_out": signed_out}
+        models, signed_out = await registry.host_cli_listing(
+            codex_account, claude_account, provider, user_asked=provider is not None
+        )
+        failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
+        return {"models": models, "signed_out": signed_out, "failed": failed}
+
+    @router.delete(
+        "/local/host-cli/antigravity/listing",
+        status_code=204,
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def cancel_antigravity_listing(user: AuthenticatedUserDep) -> None:
+        """Stop the sign-in that the user's pick of Antigravity started, with its CLI.
+
+        Args:
+            user: The signed-in local user.
+        """
+        await antigravity_sign_in.SIGN_IN.cancel()
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:

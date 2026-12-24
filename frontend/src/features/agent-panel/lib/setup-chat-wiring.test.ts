@@ -107,6 +107,46 @@ test("pruning keeps an idle chat with messages and no server id, which the serve
   assert.deepEqual([...sessions.keys()], ["setup"]);
 });
 
+test("an account pick that no turn sent keeps its idle chat, and the next empty chat takes it", () => {
+  const blankSession = expression(hook, "blankSession", {});
+  const picked = { ...blankSession("draft"), cliAccounts: { "claude-code": "work" } };
+  const saved = { ...blankSession("saved"), conversationId: "c1", cliAccounts: { "claude-code": "work" } };
+  const sessions = new Map<string, any>([["draft", picked], ["saved", saved], ["idle", blankSession("idle")]]);
+  const pruneInactive = expression(hook, "pruneInactive", {
+    isBusy: () => false, steerQueues: new Map(), runtimesRef: { current: new Map() }, dropSteerQueue: () => {},
+  });
+  pruneInactive(sessions, "other");
+  assert.deepEqual([...sessions.keys()], ["draft", "saved"]);
+
+  const shown: string[] = [];
+  const newSession = expression(hook, "newSession", {
+    sessionsRef: { current: sessions }, activeKeyRef: { current: "saved" }, nextKey: () => "fresh", blankSession,
+    commit: (mutate: (d: Map<string, any>) => void) => mutate(sessions), pruneInactive,
+    setActive: (key: string) => shown.push(key),
+  });
+  newSession();
+  assert.deepEqual(shown, ["draft"]);
+  assert.deepEqual(sessions.get("draft")?.cliAccounts, { "claude-code": "work" });
+});
+
+test("openConversation starts the chat with the accounts it gets", () => {
+  const draft = new Map<string, any>();
+  const open = expression(hook, "openConversation", {
+    nextKey: () => "k", commit: (mutate: (d: Map<string, any>) => void) => mutate(draft),
+    blankSession: expression(hook, "blankSession", {}), pruneInactive: () => {}, setActive: () => {},
+  });
+  open("c1", [], { cliAccounts: { "codex-cli": "work" } });
+  assert.deepEqual(draft.get("k")?.cliAccounts, { "codex-cli": "work" });
+});
+
+test("a setup chat that loads its saved messages keeps the account pick and their saved time", () => {
+  const picks = { "claude-code": "work" };
+  const opened = { id: "c1", messages: [] };
+  const chat = setupChat({ live: { ...opened, picks } });
+  chat.settleSetupLoad(opened, { detail: { messages: tab, updatedAt: "t1" }, missing: false });
+  assert.deepEqual(chat.moves, [{ cliAccounts: picks, savedAt: "t1" }]);
+});
+
 test("openConversation with no id shows the messages with no server id", () => {
   const draft = new Map<string, any>();
   let key = 0;
@@ -157,7 +197,7 @@ test("only a setup chat with a server id counts as saved", () => {
 // The panel's setup chat callbacks, wired to each other, with the hook and the API stubbed.
 function setupChat(options: {
   setupId?: string | null;
-  live?: { id: string | null; messages: unknown[]; busy?: boolean };
+  live?: { id: string | null; messages: unknown[]; busy?: boolean; picks?: object; accounts?: object };
   load?: (id: string) => Promise<unknown>;
   active?: boolean;
   screen?: string | null;
@@ -182,7 +222,7 @@ function setupChat(options: {
     moves.push(open);
   };
   const restartSetupChat = expression(panel, "restartSetupChat", {
-    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation,
+    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, liveChatRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
     unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef,
@@ -298,9 +338,11 @@ test("a screen whose kickoff ran during the load gets no second kickoff when the
 });
 
 test("a restarted setup chat takes the old chat's queued follow-ups", () => {
-  const chat = setupChat({ live: { id: "c1", messages: tab } });
+  // The old chat's accounts go along: one is known and one is not.
+  const accounts = { "claude-code": "work", "codex-cli": "" };
+  const chat = setupChat({ live: { id: "c1", messages: tab, accounts } });
   chat.restartSetupChat(tab);
-  assert.deepEqual(chat.moves, [{ moveQueue: true }]);
+  assert.deepEqual(chat.moves, [{ moveQueue: true, cliAccounts: { "claude-code": "work", "codex-cli": "" } }]);
 });
 
 test("openConversation moves the shown chat's queued follow-ups when asked, and holds them", async () => {
@@ -1059,9 +1101,15 @@ function datasetSubmit(options: {
   modelTags?: { value: string; label: string }[];
   noCard?: boolean;
   sendFails?: boolean;
+  refused?: "ready" | "failed";
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
+    localMenu: {
+      refusal: options.refused ? new Error("no such model") : null,
+      cliList: options.refused ?? "ready",
+      reload: () => calls.push(["reload"]),
+    },
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
     setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
@@ -1074,7 +1122,10 @@ function datasetSubmit(options: {
       clear: () => calls.push(["clear media"]),
     },
     withFilePaths: (text: string) => text,
-    toast: { info: (text: string) => calls.push(["toast", text]) },
+    toast: {
+      info: (text: string) => calls.push(["toast", text]),
+      error: (text: string) => calls.push(["error", text]),
+    },
     msg: (key: string) => key,
     joinLineComments: (text: string) => text,
     compacting: options.compacting ?? false,
@@ -1121,6 +1172,12 @@ test("a refused Send with media and no dataset card keeps the draft (SKY-780)", 
     ["send", "use it <card>", undefined, { media: [{ kind: "image" }] }],
     ["toast", "agent.media.wait_compact"],
   ]);
+});
+
+test("Send with a CLI model that the chat's account does not have keeps the draft", () => {
+  assert.deepEqual(datasetSubmit({ refused: "ready" }), [["error", "no such model"]]);
+  // The list did not load, so Send also loads it again.
+  assert.deepEqual(datasetSubmit({ refused: "failed" }), [["error", "no such model"], ["reload"]]);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {
@@ -1673,6 +1730,12 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 
+void test("the panel gives the limit card its accounts and shows a list that failed", () => {
+  const text = source(panel);
+  assert.match(text, /<CliTurnParts\n(?:(?!\/>)[\s\S])*?\baccounts=\{cliAccountRows\}/);
+  assert.match(text, /cliProvider && \(cliAccount \|\| cliAccountsFailed\)/);
+});
+
 test("a tagged model holds a message during a reply, but not the answer to a CLI's question", () => {
   const waits = (over: Record<string, unknown>) =>
     jsxProp(panel, "mediaWaiting", {
@@ -1709,6 +1772,19 @@ test("a message takes eight tagged models, each one time, and says why it takes 
   tag("m9");
   assert.equal(modelTags.length, 8);
   assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+});
+
+test("a pick in the model menu is the user action that lists the picked CLI", () => {
+  const calls: string[] = [];
+  const pick = expression(panel, "pickModel", {
+    setAgentModel: (model: string) => calls.push(`set ${model}`),
+    listPickedCli: (model: string) => calls.push(`list ${model}`),
+  });
+  pick("antigravity/default");
+  assert.deepEqual(calls, ["set antigravity/default", "list antigravity/default"]);
+  const text = source(panel);
+  assert.match(text, /onChange=\{pickModel\}/);
+  assert.match(text, /agent\.setModel\(value\);\s+listPickedCli\(value\);/);
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

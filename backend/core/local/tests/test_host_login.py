@@ -13,7 +13,7 @@ import pytest
 
 from core.local import host_login
 from core.local.chat_providers import kept_clis, registry
-from core.local.chat_providers.base import BackgroundEnded
+from core.local.chat_providers.base import BackgroundEnded, Notice
 
 _FAKE_LOGIN = textwrap.dedent(
     """
@@ -141,13 +141,13 @@ async def test_cancel_stops_the_command(fake_cli: str) -> None:
 
 
 @pytest.fixture
-async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded]]]:
+async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded | Notice]]]:
     """Keep one CLI with open work for ``muse`` and one for another provider.
 
     Yields:
         The ends that each provider's chat hears.
     """
-    ends: dict[str, list[BackgroundEnded]] = {"muse": [], "codex-cli": []}
+    ends: dict[str, list[BackgroundEnded | Notice]] = {"muse": [], "codex-cli": []}
     for provider_id, heard in ends.items():
         kept_clis.kept[provider_id] = kept_clis.KeptCli(
             provider_id=provider_id,
@@ -165,7 +165,7 @@ async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded]]]:
 
 
 async def test_a_new_login_stops_the_kept_clis_of_its_provider(
-    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded]]
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded | Notice]]
 ) -> None:
     """After a login that succeeds, no kept CLI holds the old login, and the chat hears why its work is lost."""
     proc = kept_clis.kept[fake_cli].proc
@@ -187,7 +187,7 @@ async def test_a_new_login_stops_the_kept_clis_of_its_provider(
 
 @pytest.mark.parametrize("how", ["failed", "cancelled", "install"])
 async def test_no_other_end_stops_a_kept_cli(
-    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded]], how: str, monkeypatch: pytest.MonkeyPatch
+    fake_cli: str, kept_ends: dict[str, list[BackgroundEnded | Notice]], how: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failed or cancelled login leaves the old login in place, and an install changes no login."""
     if how == "install":
@@ -500,3 +500,17 @@ async def test_install_agent_uses_catalog_and_reports_in_terminal() -> None:
     with pytest.raises(host_login.LoginError, match="install_failed"):
         await host_login._install_agent(failed, provider)
     assert "no archive" in failed.raw
+
+
+@pytest.mark.parametrize("kind", ["login", "install"])
+async def test_an_empty_account_id_is_refused(monkeypatch: pytest.MonkeyPatch, kind: Any) -> None:
+    """A registry agent's id with a bare ``@`` starts no session."""
+    provider = host_login.RegistryProviderFactory.__new__(host_login.RegistryProviderFactory)
+    provider._catalog = cast(Any, _FakeCatalog(host_login.RegistryError("x", "fake")))
+    provider._agent_id, provider.label = "x", "X"
+    monkeypatch.setitem(host_login.registry.PROVIDERS, "acp:x", provider)
+    try:
+        with pytest.raises(host_login.LoginError, match="unknown_provider"):
+            await host_login.start("acp:x@", kind)
+    finally:
+        host_login._SESSIONS.pop("acp:x@", None)

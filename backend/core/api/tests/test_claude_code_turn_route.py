@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_busy
 from ...local.chat_providers import acp_registry
-from ...local.chat_providers.base import BackgroundEnded
+from ...local.chat_providers.base import BackgroundEnded, Notice
 from ...models import ModelConfig
 from ...service_gateway.agents.background_calls import as_utc, end_background_call
 from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings, background_end_data
@@ -202,13 +202,27 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
     signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
+    asked: list[tuple[str | None, str | None, str | None, bool]] = []
 
-    async def listing() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-        """Return the fixed listing.
+    async def listing(
+        codex_account: str | None = None,
+        claude_account: str | None = None,
+        provider_id: str | None = None,
+        *,
+        user_asked: bool = False,
+    ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Note the accounts and return the fixed listing.
+
+        Args:
+            codex_account: The chat's Codex account.
+            claude_account: The chat's Claude Code account.
+            provider_id: The only provider to list.
+            user_asked: Whether a user action needs the provider.
 
         Returns:
             The rows and the signed-out CLIs.
         """
+        asked.append((codex_account, claude_account, provider_id, user_asked))
         return rows, signed_out
 
     monkeypatch.setattr(local_runtime.registry, "host_cli_listing", listing)
@@ -219,7 +233,11 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     assert TestClient(app).get("/local/host-cli/models").json() == {
         "models": rows,
         "signed_out": signed_out,
+        "failed": False,
     }
+    TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
+    TestClient(app).get("/local/host-cli/models?provider=antigravity")
+    assert asked == [(None, None, None, False), ("work", "home", None, False), (None, None, "antigravity", True)]
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 
@@ -782,15 +800,16 @@ class _WakingChat:
         assert response.status_code == 200, response.text
         return response.text
 
-    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event) -> None:
+    async def send_until(self, text: str, conversation_id: str | None, left: asyncio.Event, **extra: Any) -> None:
         """Send one user message on a connection that the client closes.
 
         Args:
             text: The message.
             conversation_id: The chat, or None for a new one.
             left: The client leaves when it is set.
+            **extra: More request fields.
         """
-        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK}
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": _PICK, **extra}
         payload = json.dumps({**body, "conversation_id": conversation_id}).encode()
         parts = [{"type": "http.request", "body": payload, "more_body": False}]
 
@@ -1717,6 +1736,31 @@ async def test_the_turn_events_name_the_saved_times_that_their_writes_join(
     new_chat = _event(await waking_chat.send("new", conversation_id=None), "conversation_meta")
     assert new_chat["updated_from"] is None
     assert new_chat["updated_at"] > ended
+
+
+async def test_a_lost_reply_between_turns_is_a_notice_on_the_stored_reply(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No turn runs when the CLI stops, so the chat's record gets the notice and a new saved time.
+
+    Args:
+        waking_chat: The chat.
+        monkeypatch: Replaces the agent.
+    """
+    _early_end_turn(waking_chat, monkeypatch, "completed", _done)
+    done = _event(await waking_chat.send("go"), "done")
+    for text in ("one", "two"):
+        waking_chat.lost([Notice(level="warning", message=text)])
+        await waking_chat.settle()
+    with Session(waking_chat.engine) as session:
+        replies = session.query(AgentMessageModel).filter_by(role="assistant").order_by(AgentMessageModel.id).all()
+        earlier, notices = [(reply.router_metadata or {}).get("notices") or [] for reply in replies]
+        saved = as_utc(session.query(AgentConversationModel).one().updated_at).isoformat()
+    assert [(row["level"], row["message"]) for row in notices] == [("warning", "one"), ("warning", "two")]
+    assert all(row["at"] > 0 for row in notices)
+    assert earlier == []
+    assert saved > done["updated_at"]
+    assert _stored_end(waking_chat) == "completed"
 
 
 async def test_an_end_before_a_failed_turn_is_stored_reaches_the_open_chat_and_the_reply(

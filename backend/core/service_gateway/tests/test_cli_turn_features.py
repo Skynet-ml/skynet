@@ -25,7 +25,7 @@ import pytest
 from core.api.tests.turn_ends import quiet_background
 from core.exceptions import ServiceError
 from core.local import cli_busy
-from core.local.chat_providers import claude, codex, kept_clis, opencode, pi, registry
+from core.local.chat_providers import codex, kept_clis, opencode, pi, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
@@ -1512,12 +1512,14 @@ async def test_a_forget_and_a_delete_end_only_the_chats_own_kept_cli(
         (chat / cli_turn.CLI_FORK_FILE).write_text(marker, encoding="utf-8")
     calls: list[str] = []
 
-    def end_session(session_id: str) -> None:
+    def end_session(session_id: str, reason: str | None = None) -> None:
         """Record the end, which must come before the file goes.
 
         Args:
             session_id: The CLI's session.
+            reason: The reason for the chat's record, which only an account switch gives.
         """
+        assert reason is None
         assert state_file.exists()
         calls.append(session_id)
 
@@ -2499,6 +2501,7 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         return True
 
     monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
+    monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
 
     def token_then_sign_out(_settings: Any) -> str:
         """Return the old token, then raise the count as a sign-out right after the read does.
@@ -2509,15 +2512,15 @@ async def test_a_claude_turn_and_prewarm_read_the_sign_out_count_before_the_toke
         Returns:
             The old token.
         """
-        kept_clis.sign_outs[claude.PROVIDER_ID] += 1
+        kept_clis.sign_outs[factory.provider_id, ""] += 1
         return "old-token"
 
     monkeypatch.setattr(cli_turn, "claude_login_token", token_then_sign_out)
-    before = claude.login_generation()
+    before = kept_clis.login_count(factory.provider_id)
     assert await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, cli_turn.CliTurnSettings())
     [draft] = prewarmed
     assert (draft.login_generation, draft.env) == (before, {"CLAUDE_CODE_OAUTH_TOKEN": "old-token"})
-    before = claude.login_generation()
+    before = kept_clis.login_count(factory.provider_id)
     await _turn(tmp_path, [])
     [config] = factory.sessions[0].configs
     assert (config.login_generation, config.env) == (before, {"CLAUDE_CODE_OAUTH_TOKEN": "old-token"})

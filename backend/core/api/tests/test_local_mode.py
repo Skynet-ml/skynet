@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
-from ...local import git_access
+from ...local import cli_accounts, git_access
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -117,6 +117,44 @@ def test_local_routes_are_404_outside_local_mode(local_client: TestClient) -> No
     assert session.status_code == 404
 
 
+def test_local_skills_lists_the_skills_of_the_asked_claude_account(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The menu gives the skills that the turn's account loads, and none for an account that is gone.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Turns on local mode and moves HOME and the state folder.
+        tmp_path: Holds HOME and the accounts.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(settings, "local_mode", True)
+    work = cli_accounts.add("claude-code", "Work").id
+    added = Path(cli_accounts.folder_env("claude-code", work)["CLAUDE_CONFIG_DIR"])
+    for root, name in ((tmp_path / "home" / ".claude", "first-skill"), (added, "work-skill")):
+        folder = root / "skills" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\nx\n", encoding="utf-8")
+
+    def menu(**params: str) -> list[str]:
+        """Read the menu.
+
+        Args:
+            **params: The query.
+
+        Returns:
+            The names of the skills.
+        """
+        return [skill["name"] for skill in local_client.get("/local/skills", params=params).json()["skills"]]
+
+    assert menu() == ["first-skill"]
+    assert menu(claude_account=work) == ["work-skill"]
+    assert menu(claude_account="gone") == []
+    assert menu(claude_account="../../home/.claude") == []
+
+
 def test_local_skills_lists_the_chat_folder_skills(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -133,11 +171,12 @@ def test_local_skills_lists_the_chat_folder_skills(
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     folders: list[str | None] = []
 
-    def fake_discover(folder: str | None) -> list[SimpleNamespace]:
+    def fake_discover(folder: str | None, **_: Any) -> list[SimpleNamespace]:
         """Record the folder and return one fixed skill.
 
         Args:
             folder: The folder the router asks about.
+            **_: Unused.
 
         Returns:
             One ``review`` skill.

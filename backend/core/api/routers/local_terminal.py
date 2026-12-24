@@ -15,6 +15,7 @@ local mode, so the hosted API contract does not change.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,6 +23,8 @@ from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...local import app_terminal
+from ...local.cli_accounts import AccountError
+from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import HostLoginInput, HostLoginSize, require_local_mode
@@ -83,8 +86,13 @@ class TerminalStopRequest(BaseModel):
     close: bool = Field(default=False, description="Also end the shell; the next run starts a new one.")
 
 
+# The body of ``POST /local/terminal/{chat}``: the CLI accounts the user picked and did not send yet.
+class TerminalAccounts(BaseModel):
+    accounts: dict[str, str] = Field(default_factory=dict)
+
+
 # The body of ``POST /local/terminal/{chat}/run``: a Run button on a chat code block.
-class TerminalRunLine(BaseModel):
+class TerminalRunLine(TerminalAccounts):
     command: str = Field(min_length=1, max_length=4000)
 
 
@@ -126,8 +134,24 @@ def _draft_owner(user: AuthenticatedUser, chat_id: str) -> str | None:
     return user.username if chat_id.startswith(DRAFT_PREFIX) else None
 
 
+def _chat_folder(key: str) -> Path | None:
+    """Return the folder that keeps the CLI accounts of a shell's chat.
+
+    Args:
+        key: The shell's key (:func:`app_terminal.key`).
+
+    Returns:
+        The folder, or ``None`` for a draft, which has no chat yet.
+    """
+    return None if key.startswith(DRAFT_PREFIX) else local_workspace(key.split("#", 1)[0])
+
+
 async def _run_line(
-    chat_id: str, command: str, opened_by: Literal["agent", "user"], draft_owner: str | None = None
+    chat_id: str,
+    command: str,
+    opened_by: Literal["agent", "user"],
+    draft_owner: str | None = None,
+    accounts: dict[str, str] | None = None,
 ) -> tuple[app_terminal.AppTerminal | None, str, str | None]:
     """Check a command line, then type it into the chat's shell and press Enter.
 
@@ -136,6 +160,7 @@ async def _run_line(
         command: The command line.
         opened_by: Who asks; it starts the shell when none runs.
         draft_owner: The caller, when the chat is a draft.
+        accounts: The CLI accounts that the user picked, by provider id.
 
     Returns:
         The shell (``None`` when it did not start), the outcome, and the reason for a refused line.
@@ -147,8 +172,8 @@ async def _run_line(
     if reason is not None:
         return None, "syntax", reason
     try:
-        terminal = app_terminal.ensure(chat_id, opened_by, draft_owner)
-    except OSError:
+        terminal = app_terminal.ensure(chat_id, opened_by, draft_owner, _chat_folder(chat_id), accounts)
+    except (OSError, AccountError):
         return None, "shell_not_started", None
     if opened_by == "user":
         terminal.user_typed = True
@@ -184,21 +209,26 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if not owns_chat(job_store.engine, user.username, chat_id):
             raise HTTPException(status_code=404, detail="No chat.")
 
-    def _running(chat_id: str, draft_owner: str | None) -> app_terminal.AppTerminal:
+    def _running(chat_id: str, draft_owner: str | None, accounts: dict[str, str]) -> app_terminal.AppTerminal:
         """Return the chat's running shell, starting one when needed.
 
         Args:
             chat_id: The shell's key (:func:`app_terminal.key`).
             draft_owner: The caller, when the chat is a draft.
+            accounts: The CLI accounts that the user picked, by provider id.
 
         Returns:
             The shell.
 
         Raises:
-            HTTPException: 503 when the shell cannot start.
+            HTTPException: 503 when the shell cannot start, 409 with the reason for an account that cannot be used.
         """
         try:
-            return app_terminal.ensure(chat_id, draft_owner=draft_owner)
+            return app_terminal.ensure(
+                chat_id, draft_owner=draft_owner, chat_folder=_chat_folder(chat_id), accounts=accounts
+            )
+        except AccountError as error:
+            raise HTTPException(status_code=409, detail=error.reason) from error
         except OSError as error:
             raise HTTPException(status_code=503, detail="The shell did not start.") from error
 
@@ -220,19 +250,23 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         return found
 
     @router.post("/local/terminal/{chat_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def open_terminal(chat_id: str, user: AuthenticatedUserDep, tab: TabQuery = 0) -> dict[str, Any]:
+    def open_terminal(
+        chat_id: str, user: AuthenticatedUserDep, tab: TabQuery = 0, body: TerminalAccounts | None = None
+    ) -> dict[str, Any]:
         """Start the chat's shell, or return the one that runs.
 
         Args:
             chat_id: The chat.
             user: The signed-in local user.
             tab: The Terminal tab.
+            body: The CLI accounts that a new shell uses; without it, the chat's own.
 
         Returns:
             ``{id, status, exit_code}``.
         """
         _owned(user, chat_id)
-        return app_terminal.state(_running(app_terminal.key(chat_id, tab), _draft_owner(user, chat_id)))
+        accounts = body.accounts if body else {}
+        return app_terminal.state(_running(app_terminal.key(chat_id, tab), _draft_owner(user, chat_id), accounts))
 
     @router.get("/local/terminal/{chat_id}/output", include_in_schema=False, dependencies=_LOCAL_ONLY)
     async def terminal_output(
@@ -290,7 +324,9 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             ``{id, status, exit_code, outcome, detail}``; ``id`` is ``null`` when no shell started.
         """
         _owned(user, chat_id)
-        terminal, outcome, detail = await _run_line(chat_id, body.command, "user", _draft_owner(user, chat_id))
+        terminal, outcome, detail = await _run_line(
+            chat_id, body.command, "user", _draft_owner(user, chat_id), body.accounts
+        )
         base = app_terminal.state(terminal) if terminal else {"id": None, "status": "failed", "exit_code": None}
         return {**base, "outcome": outcome, "detail": detail}
 
@@ -381,8 +417,8 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
         try:
-            terminal = app_terminal.ensure(req.conversation_id, "agent")
-        except OSError:
+            terminal = app_terminal.ensure(req.conversation_id, "agent", chat_folder=_chat_folder(req.conversation_id))
+        except (OSError, AccountError):
             return {"status": "error", "code": "shell_not_started"}
         if terminal.typed_since_prompt:
             return {"status": "error", "code": "in_use"}

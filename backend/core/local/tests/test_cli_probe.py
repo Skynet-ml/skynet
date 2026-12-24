@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 from core.config import Settings
+from core.local.claude_code import claude_env
 from core.local.cli_probe import antigravity_signed_out, cli_env, docker_status
+from core.local.codex_cli import codex_env
+from core.local.terminal import shell_env
 
 # Every name from the review rounds, written out, plus unrelated backend
 # variables and NODE_OPTIONS: none may reach a probe command.
@@ -47,7 +50,8 @@ DROPPED_LITERALS = (
     "FACTORY_EXTRA_CA_CERTS",
     # A host Claude Code token must never leave the backend (SKY-1218).
     "CLAUDE_CODE_OAUTH_TOKEN",
-    # Only the Docker probe runs now, so the CLI homes stay out (SKY-1219).
+    # Only the Docker probe runs now, so the CLI homes stay out (SKY-1219). A chat's own
+    # CLI gets its folder from ``cli_folder_env``.
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "CODEX_CA_CERTIFICATE",
@@ -143,3 +147,23 @@ def test_docker_status(tmp_path: Path) -> None:
     down.write_text("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n", encoding="utf-8")
     down.chmod(0o755)
     assert docker_status(_settings(tmp_path, docker_bin=str(down))) == (False, "Cannot connect to the Docker daemon")
+
+
+def test_each_cli_gets_only_its_own_folder_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat turn uses the folder that the token counts read, and no other CLI gets that variable.
+
+    Args:
+        monkeypatch: Pytest patch helper.
+    """
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/work/claude")
+    monkeypatch.setenv("CODEX_HOME", "/work/codex")
+
+    assert claude_env()["CLAUDE_CONFIG_DIR"] == "/work/claude"
+    assert "CODEX_HOME" not in claude_env()
+    assert codex_env()["CODEX_HOME"] == "/work/codex"
+    assert "CLAUDE_CONFIG_DIR" not in codex_env()
+    shell = shell_env()
+    assert (shell["CLAUDE_CONFIG_DIR"], shell["CODEX_HOME"]) == ("/work/claude", "/work/codex")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
+    assert "CLAUDE_CONFIG_DIR" not in claude_env()

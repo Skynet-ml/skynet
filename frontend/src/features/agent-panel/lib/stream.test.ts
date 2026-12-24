@@ -326,6 +326,24 @@ test("a connection that drops after the send while it was online does not resend
   assert.equal(errors.length, 1);
 });
 
+test("a turn whose CLI account is not known sends nothing and asks for a choice", async () => {
+  let calls = 0;
+  const errors: string[] = [];
+  await withFetch(
+    async () => {
+      calls += 1;
+      return doneResponse();
+    },
+    () =>
+      streamGeneralistAgent(
+        { cli_account: "" } as never,
+        { onDone: () => {}, onError: (message: string) => errors.push(message) } as never,
+      ),
+  );
+  assert.equal(calls, 0);
+  assert.deepEqual(errors, ["cli_accounts.unknown"]);
+});
+
 test("a stream that breaks off is a lost connection, and an error event is not", async () => {
   const codes: unknown[] = [];
   const handlers = { onError: (_message: string, code?: string) => codes.push(code) } as never;

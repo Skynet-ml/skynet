@@ -9,8 +9,11 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info(text) { globalThis.infoTestToasts?.push(text); }, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
+    "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = () => {};" +
+    "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
     "export const hostCliTurnModel = (pick) => pick;",

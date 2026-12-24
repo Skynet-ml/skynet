@@ -166,7 +166,9 @@ class SessionConfig:
         wake: Stream the turn that the chat's kept CLI began by itself, with no user message.
         on_wake: Called when the kept CLI begins a turn by itself, as after its background tasks end.
             Returns the task that streams it, if there is one.
-        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI.
+        subagent: Whether an agent started the turn, not the user.
+        on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI,
+            and with a notice when the kept CLI's own reply was lost.
     """
 
     model: str
@@ -190,8 +192,9 @@ class SessionConfig:
     keep_alive: bool = False
     login_generation: int | None = None
     wake: bool = False
+    subagent: bool = False
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
-    on_background_end: Callable[[list[BackgroundEnded]], None] | None = field(default=None, compare=False)
+    on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -440,6 +443,14 @@ COMMAND_NOTE_REFUSED = Notice(
 
 
 @dataclass(frozen=True)
+class UsageLimitReached:
+    """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
+
+    resets_at: float | None = None
+    type: Literal["usage_limit_reached"] = "usage_limit_reached"
+
+
+@dataclass(frozen=True)
 class PromptSuggestions:
     """Next prompts the CLI suggests (Claude ``prompt_suggestion``)."""
 
@@ -494,6 +505,8 @@ class TurnCompleted:
     can then run the turn again in a new session with the whole history.
     ``joined`` marks a turn that also holds a turn the CLI began by itself, so
     the session has more prompts than the caller sent.
+    ``signed_out`` marks an error for which the CLI's own typed code says that
+    nobody is signed in. It is never read from the error text.
     """
 
     resume_id: str | None
@@ -501,6 +514,7 @@ class TurnCompleted:
     error: str | None = None
     resume_failed: bool = False
     joined: bool = False
+    signed_out: bool = False
     type: Literal["turn_completed"] = "turn_completed"
 
 
@@ -519,6 +533,7 @@ ProviderEvent = (
     | ContextCompacting
     | ContextCompacted
     | Notice
+    | UsageLimitReached
     | PromptSuggestions
     | BackgroundEnded
     | SessionTitled

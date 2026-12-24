@@ -3027,6 +3027,81 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
     assert prompt.count(generalist_module._CUSTOM_INSTRUCTIONS_PROMPT) == 1
 
 
+async def test_a_claude_turn_with_an_unreadable_account_loads_no_skills(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The skills of another account must not load; the turn itself gives the error.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the skills and the CLI turn.
+        tmp_path: Holds the state folder.
+    """
+    asked: list[Any] = []
+    turns: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Record the turn.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply.
+        """
+        turns.append(kwargs["model"])
+        return "Done."
+
+    def discover(folder: Any, environ: Any) -> list[Skill]:
+        """Record a search for skills.
+
+        Args:
+            folder: The chat's folder.
+            environ: Ignored.
+
+        Returns:
+            Nothing.
+        """
+        asked.append(folder)
+        return []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    (tmp_path / "state/cli-accounts").mkdir(parents=True)
+    (tmp_path / "state/cli-accounts/accounts.json").write_text("{")
+    monkeypatch.setattr(generalist_module, "discover_skills", discover)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="hi",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert asked == []
+    assert turns == ["claude-code/sonnet"]
+
+
 @pytest.mark.parametrize(("cli_model", "listed"), [("claude-code/sonnet", False), ("codex-cli/gpt-5", True)])
 async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str, listed: bool
@@ -3066,7 +3141,7 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
 
     skill = Skill(name="tidy-desk", description="Tidies the desk.", path=tmp_path / "SKILL.md", body="Tidy.")
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(generalist_module, "discover_skills", lambda _folder: [skill])
+    monkeypatch.setattr(generalist_module, "discover_skills", lambda _folder, environ: [skill])
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
     monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
@@ -3261,6 +3336,8 @@ async def _run_cli_subagent(
     model: str = "codex-cli/gpt-5",
     events: list[dict[str, Any]] | None = None,
     chat: FeedbackTarget | None = None,
+    state_file: Path | None = None,
+    cli_settings: cli_turn_module.CliTurnSettings | None = None,
 ) -> str:
     """Run a Mac app turn whose parent CLI starts one subagent on a host CLI model.
 
@@ -3274,6 +3351,8 @@ async def _run_cli_subagent(
         model: The subagent's host CLI model.
         events: Receives the turn's events, or ``None``.
         chat: The stored chat, whose own scratch folder the turns then use, or ``None``.
+        state_file: The session file of the replaced folder pick, when there is no ``chat``.
+        cli_settings: The parent turn's picks, or ``None``.
 
     Returns:
         The parent's reply: the subagent's report.
@@ -3330,7 +3409,7 @@ async def _run_cli_subagent(
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
     if chat is None:
-        monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+        monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, state_file))
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
     cli_models = frozenset({"claude-code/sonnet", model})
     catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
@@ -3349,6 +3428,7 @@ async def _run_cli_subagent(
         subagents=SubagentRouting(catalog, route=route, hold=hold),
         subagent_lm=lambda config: None,
         feedback_target=chat,
+        cli_settings=cli_settings,
     )
 
 
@@ -3504,6 +3584,53 @@ async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_sessi
     assert seen["fields"] == {"task": "look around"}
     assert not seen["tools"] & {SUBAGENT_TOOL, SUBMIT_TOOL}
     assert "list_models_for_agent" in seen["tools"]
+
+
+@pytest.mark.parametrize(
+    ("model", "stored", "account"),
+    [("claude-code/opus", False, "work"), ("codex-cli/gpt-5", False, None), ("claude-code/opus", True, None)],
+    ids=["same-cli", "other-cli", "stored-chat"],
+)
+async def test_a_cli_subagent_uses_the_account_of_its_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str, stored: bool, account: str | None
+) -> None:
+    """A subagent on the parent's CLI takes the parent's account: from the chat's record, else from the pick.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turns' folder.
+        model: The subagent's model.
+        stored: Whether the chat is stored, so its folder holds the account.
+        account: The pick that the child turn must get.
+    """
+    seen: dict[str, Any] = {}
+    chat = tmp_path / "chat"
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Record the child turn and reply.
+
+        Args:
+            react: The child's program.
+            **kwargs: The child turn's options.
+
+        Returns:
+            The child's reply.
+        """
+        seen.update(kwargs)
+        return "child report"
+
+    reply = await _run_cli_subagent(
+        monkeypatch,
+        tmp_path,
+        child,
+        model=model,
+        state_file=chat / "cli-session.json" if stored else None,
+        cli_settings=cli_turn_module.CliTurnSettings(account="work"),
+    )
+
+    assert reply.startswith("child report")
+    turn = seen["turn_settings"]
+    assert (turn.account, turn.account_chat, turn.subagent) == (account, chat if stored else None, True)
 
 
 async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_command(

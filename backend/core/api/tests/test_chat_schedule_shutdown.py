@@ -61,6 +61,7 @@ from core.api.routers._helpers import sse_from_events, stream_with_llm_metering
 from core.api.tests.test_app_integration import _make_mock_job_store, _make_mock_worker
 from core.config import settings
 from core.registry import ServiceRegistry
+from core.service_gateway.agents.chat_stop import TurnEnd
 from core.worker import chat_schedule_runner as runner_mod
 
 port, database, mode, grace, need = int(sys.argv[1]), sys.argv[2], sys.argv[3], float(sys.argv[4]), float(sys.argv[5])
@@ -99,6 +100,7 @@ class Turn:
         self.on_event = on_event
         self.body_iterator = self.stream()
         self.conversation_id = None
+        self.turn_end = TurnEnd()
 
     async def stream(self):
         mark("turn")

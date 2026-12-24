@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import stat
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -49,6 +51,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -549,6 +552,26 @@ elif scenario == "refuse":
         message = "Something else about code mode"
     print(message, file=sys.stderr)
     sys.exit(1)
+elif scenario.startswith("auth_"):
+    # "auth_main" is the turn's own failure; the others are a subagent's, an older message's, another error's
+    # and that of a turn which the CLI ends before it starts the prompt.
+    prompt = {"type": "command_lifecycle", "session_id": "sess-1", "command_uuid": _first_message["uuid"]}
+    if scenario == "auth_subagent":
+        assistant([{"type": "tool_use", "id": "toolu_bg", "name": "Agent", "input": {"prompt": "look"}}])
+    if scenario == "auth_queued":
+        out({**prompt, "state": "queued"})
+    for parent, error in {"auth_main": [(None, "authentication_failed")],
+                          "auth_subagent": [("toolu_bg", "authentication_failed")],
+                          "auth_earlier": [(None, "authentication_failed"), (None, None)],
+                          "auth_queued": [(None, "authentication_failed")],
+                          "auth_other": [(None, "server_error")]}[scenario]:
+        out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": parent,
+             "message": {"role": "assistant", "content": []}, **({"error": error} if error else {})})
+    if scenario == "auth_queued":
+        result(is_error=True, text="Please run /login")
+        out({**prompt, "state": "started"})
+    result(is_error=True, text="Please run /login")
+    finish()
 elif scenario == "crash":
     sys.stderr.write("fatal: boom\n")
     sys.stderr.flush()
@@ -628,23 +651,53 @@ def _stdin_if_logged(path: Path) -> list[Any]:
     return _log(path, "stdin") if path.exists() else []
 
 
-async def _collect(session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None) -> list[Any]:
+async def _collect(
+    session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None, prompt: str = "hi"
+) -> list[Any]:
     """Run one turn and collect its events.
 
     Args:
         session: The session.
         config: The session config.
         on_approval: A coroutine function called with each approval request.
+        prompt: The message.
 
     Returns:
         The events.
     """
     events = []
-    async for event in session.run_turn(config, "hi"):
+    async for event in session.run_turn(config, prompt):
         events.append(event)
         if isinstance(event, ApprovalRequested) and on_approval is not None:
             await on_approval(event)
     return events
+
+
+@pytest.mark.parametrize(
+    ("scenario", "signed_out"),
+    [
+        ("auth_main", True),
+        ("auth_subagent", False),
+        ("auth_earlier", False),
+        ("auth_other", False),
+        ("auth_queued", False),
+    ],
+)
+async def test_only_the_turns_own_authentication_error_says_signed_out(
+    tmp_path: Path, fake_cli: Path, scenario: str, signed_out: bool
+) -> None:
+    """The error kind of the turn's last own message decides; the text of the result never does.
+
+    Args:
+        tmp_path: The working folder.
+        fake_cli: The fake CLI's log.
+        scenario: Which message has which error kind.
+        signed_out: Whether the turn's end says so.
+    """
+    events = await _collect(claude.ClaudeCodeSession(), _config(tmp_path, scenario))
+    assert [event for event in events if isinstance(event, TurnCompleted)] == [
+        TurnCompleted("sess-1", "error", "Please run /login", signed_out=signed_out)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1183,6 +1236,48 @@ async def test_list_models_says_when_nobody_is_signed_in(
     assert models[0].id == "claude-opus-5-5"
 
 
+@pytest.mark.parametrize("binary", [None, "gone"])
+@pytest.mark.parametrize("added", [False, True])
+async def test_a_claude_that_cannot_start_is_no_sign_out(
+    binary: str | None, added: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing CLI says nothing about the sign-in, so the list must not ask for one.
+
+    Args:
+        binary: The name of the CLI's file, which does not exist, or ``None`` when no CLI is found.
+        added: Whether an added account is asked, not the first one.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces the CLI and the account signed in to Skynet.
+    """
+    monkeypatch.setattr(claude, "find_claude", lambda: binary and str(tmp_path / binary))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: None)
+    models = await claude.PROVIDER.list_account_models({"CLAUDE_CONFIG_DIR": str(tmp_path)} if added else {})
+    assert models
+    assert not isinstance(models, SignedOutModels)
+
+
+async def test_an_added_accounts_list_uses_its_own_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI is asked in the account's folder, and the account signed in to Skynet says nothing about it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Installs the fake CLI and the account signed in to Skynet.
+    """
+    fake = tmp_path / "claude"
+    fake.write_text(
+        '#!/bin/sh\n[ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 9\n'
+        'case "$CLAUDE_CONFIG_DIR" in */in) echo \'{"loggedIn": true}\';; '
+        "*/out) echo '{\"loggedIn\": false}'; exit 1;; *) exit 9;; esac\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(claude, "find_claude", lambda: str(fake))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: "skynet-account")
+    monkeypatch.setattr(claude, "_AUTH_STATUS_SECONDS", 30.0)
+    for name, signed_out in (("in", False), ("out", True)):
+        models = await claude.PROVIDER.list_account_models({"CLAUDE_CONFIG_DIR": str(tmp_path / name)})
+        assert isinstance(models, SignedOutModels) is signed_out
+
+
 def test_claude_env_offers_todo_write() -> None:
     """The CLI gets the switches that offer ``TodoWrite``, which the plan card reads."""
     env = claude_code.claude_env()
@@ -1357,6 +1452,7 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     )
     assert notices[2].kind == "rate_limit"
     assert notices[2].message.startswith("Claude usage limit reached. This turn is paused until the 5-hour limit")
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached(4102444800.0)]
     assert notices[3] == Notice(level="warning", message="Model is deprecated")
     assert len(notices) == 4
     assert events[-3] == UsageUpdated(
@@ -2373,6 +2469,67 @@ async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
     assert await _gone(kept)
 
 
+async def test_a_sign_out_of_one_account_leaves_the_clis_of_the_others(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """A sign-out of an added account stops its own CLIs only; the first account's stay, and the other way round.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    kept = await _first_turn(tmp_path)
+    added = str(tmp_path / "added")
+    env = {"FAKE_SCENARIO": "text", "CLAUDE_CONFIG_DIR": added}
+    assert await claude.prewarm(_config(tmp_path, "text", env=env))
+    spare = claude._spare
+    assert spare is not None
+    await kept_clis.stop_provider(claude.PROVIDER_ID, added)
+    assert claude._spare is None
+    assert await _gone(spare.proc.pid)
+    assert kept_clis.kept["sess-1"].proc.pid == kept
+    assert await claude.prewarm(_config(tmp_path, "text", env=env))
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
+    assert await _gone(kept)
+    assert claude._spare is not None
+
+
+@pytest.mark.parametrize("spare_added", [True, False], ids=["added_spare", "first_spare"])
+async def test_an_update_stops_the_clis_of_every_account(
+    spare_added: bool, fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """An update of ``claude`` stops the kept CLI of one account and the spare of another one.
+
+    Args:
+        spare_added: Whether the added account has the spare and the first one the kept CLI, or the other way round.
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    added_env = {"FAKE_SCENARIO": "text", "CLAUDE_CONFIG_DIR": str(tmp_path / "added")}
+    first_env = {"FAKE_SCENARIO": "text"}
+    kept_env, spare_env = (first_env, added_env) if spare_added else (added_env, first_env)
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", keep_alive=True, env=kept_env))
+    await session.close()
+    [kept] = kept_clis.kept.values()
+    assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5", env=spare_env))
+    spare = claude._spare
+    assert spare is not None
+    assert spare.account != kept.account
+    before = [claude.login_generation(account) for account in (kept.account, spare.account)]
+    await kept_clis.retire_provider(claude.PROVIDER_ID)
+    assert claude._spare is None
+    assert not kept_clis.kept
+    assert await _gone(spare.proc.pid)
+    assert await _gone(kept.proc.pid)
+    # A turn or a prewarm that started before the update keeps no CLI either.
+    assert [claude.login_generation(account) for account in (kept.account, spare.account)] == [n + 1 for n in before]
+
+
 async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
     fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
 ) -> None:
@@ -2734,6 +2891,60 @@ async def test_an_update_waits_for_a_task_that_names_no_call(
     # The next message runs on the new version.
     assert len(_log(fake_cli, "argv")) == 2
     assert await _gone(entry.proc.pid)
+
+
+@pytest.mark.parametrize("added_works", [True, False], ids=["added_works", "first_works"])
+async def test_an_update_covers_the_kept_clis_of_every_account(
+    added_works: bool, fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Work on one account blocks the update; then the update stops the other account's CLI and retires this one.
+
+    Args:
+        added_works: Whether the added account has the background work, or the first one.
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Replaces the updater and makes the wait for the CLI's own turn short.
+    """
+    monkeypatch.setattr(kept_clis, "REPLY_SECONDS", 0.2)
+    _save_session(tmp_path)
+    shutil.copytree(tmp_path / "cfg", tmp_path / "added")
+    first = {"FAKE_SCENARIO": "multi"}
+    added = {**first, "CLAUDE_CONFIG_DIR": str(tmp_path / "added")}
+    idle_env, work_env = (first, added) if added_works else (added, first)
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=idle_env))
+    await session.close()
+    # The fake gives every chat the same session id.
+    idle = kept_clis.kept["sess-2"] = kept_clis.kept.pop("sess-1")
+    config = _kept_config(tmp_path, env={**work_env, "FAKE_TASK": "open"}, on_wake=lambda: None)
+    session = claude.PROVIDER.create()
+    await _collect(session, config)
+    await session.close()
+    work = kept_clis.kept["sess-1"]
+    assert idle.account != work.account
+    assert await _update(monkeypatch) == "busy"
+    assert list(kept_clis.kept) == ["sess-2", "sess-1"]
+    assert work.proc.stdin is not None
+    stop = {"type": "control_request", "request_id": "stop", "request": {"subtype": "stop_task", "task_id": "bg1"}}
+    work.proc.stdin.write(json.dumps(stop).encode() + b"\n")
+    await _until(lambda: not work.works)
+
+    async def owe() -> None:
+        """Let the working CLI owe a reply again while the updater runs, as after the end of a second task."""
+        work.reply_until = time.monotonic() + 30
+
+    assert await _update(monkeypatch, owe) == "updated"
+    assert await _gone(idle.proc.pid)
+    assert list(kept_clis.kept) == ["sess-1"]
+    work.reply_until = 0.0
+    session = claude.PROVIDER.create()
+    await _collect(session, replace(config, resume_id="sess-1"))
+    await session.close()
+    # The next message runs on the new version, on the same account.
+    assert await _gone(work.proc.pid)
+    assert len(_log(fake_cli, "argv")) == 3
+    assert kept_clis.kept["sess-1"].account == work.account
 
 
 async def test_an_update_does_not_wait_for_a_wake_turn_that_failed(
@@ -3762,6 +3973,7 @@ def tail():
         seen = len(lines)
         time.sleep(0.01)
 threading.Thread(target=tail, daemon=True).start()
+log("argv", sys.argv[1:])
 log("pid", os.getpid())
 for line in sys.stdin:
     message = json.loads(line)
@@ -3772,6 +3984,8 @@ for line in sys.stdin:
 """
 _INIT = {"type": "system", "subtype": "init", "session_id": "sess-1"}
 _RESULT = {"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-1"}
+_FAILED = {**_RESULT, "is_error": True, "result": "It failed."}
+_SAID_NOTHING = {"type": "assistant", "session_id": "sess-1", "message": {"role": "assistant", "content": []}}
 _SUGGESTION = {"type": "prompt_suggestion", "suggestion": "Next"}
 _REPLY_LOST = "Claude Code may not have replied to a background task that ended."
 
@@ -3817,7 +4031,7 @@ class _Fed:
         _save_session(folder)
         self.log = log
         self.wakes: list[int] = []
-        self.ends: list[BackgroundEnded] = []
+        self.ends: list[BackgroundEnded | Notice] = []
         self.config = _kept_config(
             folder, env={}, on_wake=lambda: self.wakes.append(1), on_background_end=self.ends.extend
         )
@@ -4006,6 +4220,34 @@ async def test_the_cap_stops_an_idle_cli_before_one_that_owes_a_reply(
     assert list(kept_clis.kept) == ["owed", "newest"]
 
 
+async def test_a_sign_out_in_the_clis_own_turn_says_nothing_about_the_message_after_it(fed: _Fed) -> None:
+    """The kept CLI's own turn meets the sign-out, and the message then fails for another reason.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("begun")
+    session = claude.PROVIDER.create()
+    turn = asyncio.create_task(_collect(session, replace(fed.config, resume_id="sess-1")))
+    fed.feed({**_SAID_NOTHING, "error": "authentication_failed"}, _FAILED)
+    await _until(lambda: fed.prompts() == 2)
+    fed.feed(_INIT, _FAILED)
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert events[-1] == TurnCompleted("sess-1", "error", "It failed.")
+
+
+async def test_a_wake_turn_that_fails_with_no_message_is_no_sign_out(fed: _Fed) -> None:
+    """A wake turn sends no prompt, so it starts with nothing known about the sign-in.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("begun")
+    events = await fed.turn(_FAILED, resume_id="sess-1", wake=True)
+    assert events[-1] == TurnCompleted("sess-1", "error", "It failed.")
+
+
 @pytest.mark.parametrize("state", ["owed", "used", "begun"])
 async def test_a_message_with_other_settings_streams_the_due_reply_first(fed: _Fed, state: str) -> None:
     """The old CLI gives its own turn, stops, and a new CLI answers the message; nothing else starts.
@@ -4048,7 +4290,7 @@ async def test_a_message_with_other_settings_says_what_it_lost(
         reply: Whether the turn tells that a reply may be lost.
         calls: The calls that end as lost.
     """
-    monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 0.3)
+    monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 0.3)
     entry = await fed.reach(state)
     events = await fed.turn(_INIT, _said("answer"), _RESULT, _SUGGESTION, resume_id="sess-1", mode=ChatMode.FULL_ACCESS)
     message = f"The settings changed. {_REPLY_LOST}"
@@ -4069,7 +4311,7 @@ async def test_a_task_that_ends_while_a_message_waits_for_the_reply_keeps_its_re
         fed: The chat.
         monkeypatch: Sets the wait for the reply.
     """
-    monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 1)
+    monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 1)
     started = [_task_line("task_started"), _task_line("task_started", "b")]
     await fed.turn(_INIT, *started, _said("first"), _RESULT, _SUGGESTION)
     entry = kept_clis.kept["sess-1"]
@@ -4095,7 +4337,7 @@ async def test_a_stop_ends_the_wait_for_the_reply(fed: _Fed, monkeypatch: pytest
         fed: The chat.
         monkeypatch: Makes the wait for the reply long.
     """
-    monkeypatch.setattr(claude, "_LIVE_BEGIN_SECONDS", 60)
+    monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 60)
     entry = await fed.reach("owed")
     session = claude.PROVIDER.create()
     config = replace(fed.config, resume_id="sess-1", mode=ChatMode.FULL_ACCESS)
@@ -4281,9 +4523,9 @@ async def test_a_sign_out_during_a_turn_ends_its_open_tasks(fed: _Fed, late: boo
         async for event in session.run_turn(fed.config, "hi"):
             events.append(event)
             if isinstance(event, TextDelta) and not late:
-                kept_clis.sign_outs[claude.PROVIDER_ID] += 1
+                kept_clis.sign_outs[claude.PROVIDER_ID, ""] += 1
         if late:
-            kept_clis.sign_outs[claude.PROVIDER_ID] += 1
+            kept_clis.sign_outs[claude.PROVIDER_ID, ""] += 1
 
     turn = asyncio.create_task(run())
     await _until(lambda: fed.prompts() == 1)
@@ -4294,6 +4536,227 @@ async def test_a_sign_out_during_a_turn_ends_its_open_tasks(fed: _Fed, late: boo
     told = [("tu_a", "cli_closed")]
     assert _lost(events) == ([] if late else told)
     assert _lost(fed.ends) == (told if late else [])
+
+
+@pytest.mark.parametrize("signed_out", ["added", "first"])
+async def test_a_sign_out_ends_the_open_tasks_of_its_own_account_only(
+    fed: _Fed, tmp_path: Path, signed_out: str
+) -> None:
+    """The chat of the account gets the end of its task, and the task of the other account's chat stays open.
+
+    Args:
+        fed: The chat.
+        tmp_path: The test's temporary folder.
+        signed_out: The account that signs out.
+    """
+    folders = {"added": str(tmp_path / "added"), "first": ""}
+    ends: dict[str, list[Any]] = {name: [] for name in folders}
+    entries = {}
+    for name, folder in folders.items():
+        env = {"CLAUDE_CONFIG_DIR": folder} if folder else {}
+        records = (_INIT, _task_line("task_started", name), _said("first"), _RESULT, _SUGGESTION)
+        await fed.turn(*records, env=env, on_background_end=ends[name].extend)
+        # The fake gives every chat the same session id.
+        entries[name] = kept_clis.kept[name] = kept_clis.kept.pop("sess-1")
+    [other] = set(folders) - {signed_out}
+    await kept_clis.stop_provider(claude.PROVIDER_ID, folders[signed_out])
+    await _until(lambda: bool(ends[signed_out]))
+    assert _lost(ends[signed_out]) == [(f"tu_{signed_out}", "signed_out")]
+    assert await _gone(entries[signed_out].proc.pid)
+    assert ends[other] == []
+    assert kept_clis.open_background_calls() == {f"tu_{other}"}
+
+
+@pytest.mark.parametrize("reason", [claude.LOST_SETTINGS_CHANGED, None])
+async def test_only_an_ended_session_with_a_reason_tells_its_chat(fed: _Fed, reason: str | None) -> None:
+    """A chat that changes its account gets the end of its task; a deleted chat has nobody to tell.
+
+    Args:
+        fed: The chat.
+        reason: Why the session ends, or ``None`` for a deleted chat.
+    """
+    entry = await fed.reach("open")
+    await asyncio.to_thread(kept_clis.end_session, "sess-1", reason)
+    assert await _gone(entry.proc.pid)
+    assert _lost(fed.ends) == ([("tu_a", reason)] if reason else [])
+    await _until(lambda: not kept_clis.open_background_calls())
+
+
+@pytest.mark.parametrize(
+    ("state", "calls", "notice"),
+    [("open", ["tu_a"], False), ("owed", [], True), ("begun", [], True), ("late", [], False), ("idle", [], False)],
+)
+@pytest.mark.parametrize("way", ["sign_out", "session", "too_many", "time_limit"])
+async def test_a_kept_cli_that_stops_between_turns_tells_what_it_lost(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, way: str, state: str, calls: list[str], notice: bool
+) -> None:
+    """The chat gets the end of an open task, and a notice about a reply that was due; an idle CLI lost nothing.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Allows no kept CLI.
+        way: What stops the CLI.
+        state: The kept CLI's state.
+        calls: The calls that end as lost.
+        notice: Whether the chat gets the notice.
+    """
+    entry = await fed.reach(state)
+    fed.ends.clear()
+    if way == "sign_out":
+        reason, text = "signed_out", "The account was signed out."
+        await kept_clis.stop_provider(claude.PROVIDER_ID)
+    elif way == "session":
+        reason, text = "settings_changed", "The settings changed."
+        await asyncio.to_thread(kept_clis.end_session, "sess-1", reason)
+    elif way == "time_limit":
+        reason, text = "time_limit", "Claude Code reached its time limit."
+        kept_clis.lose("sess-1", entry, reason)
+    else:
+        reason, text = "too_many", "Too many chats kept Claude Code open."
+        kept_clis.lose("sess-1", entry, reason)
+    assert await _gone(entry.proc.pid)
+    await asyncio.sleep(0)
+    assert _lost(fed.ends) == [(call, reason) for call in calls]
+    assert [e.message for e in fed.ends if isinstance(e, Notice)] == ([f"{text} {_REPLY_LOST}"] if notice else [])
+
+
+async def _three_kept(fed: _Fed) -> dict[str, kept_clis.KeptCli]:
+    """Keep the CLIs of three chats.
+
+    Args:
+        fed: The chat that starts them.
+
+    Returns:
+        The kept CLIs by session id.
+    """
+    entries = {}
+    for name in "abc":
+        await fed.turn(_INIT, _said("first"), _RESULT, _SUGGESTION)
+        # The fake gives every chat the same session id.
+        entries[name] = kept_clis.kept[name] = kept_clis.kept.pop("sess-1")
+    return entries
+
+
+@pytest.mark.parametrize("stop", ["sign_out", "update", "exit"])
+async def test_one_failing_stop_leaves_no_other_cli_up(fed: _Fed, monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    """The folder of one CLI cannot be removed, and the CLIs after it stop all the same.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Breaks the removal of one folder.
+        stop: What stops the CLIs.
+    """
+    entries = await _three_kept(fed)
+    folder = tempfile.TemporaryDirectory()
+    remove = folder.cleanup
+
+    def fail() -> None:
+        """Fail as a folder in use does.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("in use")
+
+    monkeypatch.setattr(folder, "cleanup", fail)
+    entries["a"].tmpdir = folder
+    if stop == "sign_out":
+        await kept_clis.stop_provider(claude.PROVIDER_ID)
+    elif stop == "update":
+        await kept_clis.retire_provider(claude.PROVIDER_ID)
+    else:
+        kept_clis.kill_all()
+    remove()
+    for entry in entries.values():
+        assert await _gone(entry.proc.pid)
+    assert not kept_clis.kept
+
+
+@pytest.mark.parametrize("stop", [kept_clis.stop_provider, kept_clis.retire_provider])
+async def test_a_chat_that_leaves_during_a_stop_of_all_clis_keeps_none_up(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, stop: Any
+) -> None:
+    """Chat b ends its session in a thread while chat a's CLI stops, and chat c's CLI stops all the same.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Ends chat b's session at the first stop.
+        stop: What stops the CLIs.
+    """
+    entries = await _three_kept(fed)
+    kill = kept_clis.kill
+
+    def leave(entry: kept_clis.KeptCli) -> None:
+        """Stop a CLI, and end chat b's session with the first one.
+
+        Args:
+            entry: The CLI.
+        """
+        if entry is entries["a"]:
+            thread = threading.Thread(target=kept_clis.end_session, args=("b", "settings_changed"))
+            thread.start()
+            thread.join()
+        kill(entry)
+
+    monkeypatch.setattr(kept_clis, "kill", leave)
+    await stop(claude.PROVIDER_ID)
+    for entry in entries.values():
+        assert await _gone(entry.proc.pid)
+    assert not kept_clis.kept
+
+
+@pytest.mark.parametrize("begins", [True, False])
+async def test_a_leaving_chat_waits_for_a_due_reply_to_begin(
+    fed: _Fed, monkeypatch: pytest.MonkeyPatch, begins: bool
+) -> None:
+    """The CLI's own turn counts once it begins, and a reply that does not come ends the wait.
+
+    Args:
+        fed: The chat.
+        monkeypatch: Makes the wait short for the reply that does not come.
+        begins: Whether the reply comes.
+    """
+    if not begins:
+        monkeypatch.setattr(kept_clis, "BEGIN_SECONDS", 0.3)
+    entry = await fed.reach("owed")
+    wake = asyncio.create_task(asyncio.sleep(60))
+    entry.on_wake = lambda: wake
+    waiting = asyncio.create_task(kept_clis.begins_own_turn("sess-1"))
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    if begins:
+        fed.feed(_INIT)
+    assert await asyncio.wait_for(waiting, 5) is begins
+    # The wake turn that failed to start takes nothing more, so the chat does not wait for it.
+    wake.cancel()
+    await asyncio.gather(wake, return_exceptions=True)
+    assert not await kept_clis.begins_own_turn("sess-1")
+
+
+@pytest.mark.parametrize("state", ["open", "idle", "late", "none"])
+async def test_a_leaving_chat_does_not_wait_when_no_reply_is_due(fed: _Fed, state: str) -> None:
+    """A CLI that owes nothing gives no wait.
+
+    Args:
+        fed: The chat.
+        state: The kept CLI's state, or ``none`` for a chat with no kept CLI.
+    """
+    if state != "none":
+        await fed.reach(state)
+    assert not await asyncio.wait_for(kept_clis.begins_own_turn("sess-1"), 0.2)
+
+
+async def test_a_sign_out_ends_the_wait_for_a_due_reply(fed: _Fed) -> None:
+    """The stopped CLI begins no turn, so the chat goes on at once.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("owed")
+    waiting = asyncio.create_task(kept_clis.begins_own_turn("sess-1"))
+    await asyncio.sleep(0.05)
+    await kept_clis.stop_provider(claude.PROVIDER_ID)
+    assert await asyncio.wait_for(waiting, 2) is False
 
 
 async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) -> None:

@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from types import AsyncGeneratorType
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
@@ -52,10 +53,17 @@ from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
-from ...local import cli_busy
+from ...local import cli_accounts, cli_busy
 from ...local.chat_providers import registry
-from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded
-from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, LOST_TURN_ENDED, open_background_calls, woken
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
+from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
+from ...local.chat_providers.kept_clis import (
+    LOST_CLI_CLOSED,
+    LOST_TURN_ENDED,
+    begins_own_turn,
+    open_background_calls,
+    woken,
+)
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
@@ -72,6 +80,7 @@ from ...service_gateway.agents.attachment_sandbox import (
 )
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.background_calls import (
+    add_reply_notice,
     as_utc,
     command_tables,
     end_background_call,
@@ -97,6 +106,7 @@ from ...service_gateway.agents.cli_turn import (
     chat_lock,
     forget_cli_session,
     get_subagent_stops,
+    notice_data,
     read_cli_file,
     rollback_refused,
     runs_in_background,
@@ -251,6 +261,7 @@ _WIZARD_KICKOFF_MARK = "[The wizard opened this screen; I typed nothing.]"
 _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I typed nothing.]"
 # As long as the web app's own session token (``BACKEND_AUTH_TOKEN_TTL_SECONDS`` in ``shared/lib/auth.ts``).
 _WAKE_TOKEN_SECONDS = 900
+_WAKE_FAILED = "Claude Code did not finish its reply to a background task that ended."
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
 # The saves of background ends that no turn waits for. A quit waits for them.
@@ -467,6 +478,14 @@ class GeneralistAgentRequest(BaseModel):
         default=None,
         max_length=64,
         description="IANA time zone of the client. The chat's schedules run in it; missing or unknown means UTC.",
+    )
+    cli_account: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Account id for a host CLI with several accounts. The chat keeps it. Absent uses the chat's "
+            "account, else the default account."
+        ),
     )
     steer_key: str | None = Field(
         default=None,
@@ -1115,6 +1134,19 @@ def _turn_order_lock(conversation_id: str) -> asyncio.Lock:
     return chat_lock(local_workspace(conversation_id) / "turn-order")
 
 
+def _cli_session_id(conversation_id: str) -> str:
+    """Read the CLI session that a chat continues.
+
+    Args:
+        conversation_id: The stored chat.
+
+    Returns:
+        The session id, or an empty string.
+    """
+    session_id = (read_cli_file(local_workspace(conversation_id) / CLI_SESSION_FILE) or {}).get("resume_id")
+    return session_id if isinstance(session_id, str) else ""
+
+
 def _cli_began_a_turn(conversation_id: str) -> bool:
     """Tell whether the chat's kept CLI began a turn by itself that no turn streams yet.
 
@@ -1124,9 +1156,90 @@ def _cli_began_a_turn(conversation_id: str) -> bool:
     Returns:
         Whether a wake turn has something to stream.
     """
-    state = read_cli_file(local_workspace(conversation_id) / CLI_SESSION_FILE) or {}
-    session_id = state.get("resume_id")
-    return isinstance(session_id, str) and woken(session_id)
+    return woken(_cli_session_id(conversation_id))
+
+
+def _left_account_provider(req: GeneralistAgentRequest) -> str | None:
+    """Return the host CLI whose account a message changes for its chat.
+
+    Args:
+        req: The request. A rewind counts as no change: it takes back the reply that the old account owes.
+
+    Returns:
+        The provider id, or ``None`` when the chat stays on its account.
+    """
+    resolved = registry.resolve(req.model)
+    if resolved is None or req.cli_account is None or req.conversation_id is None or _rewinds(req):
+        return None
+    provider_id = resolved[0].provider_id
+    try:
+        before = cli_accounts.recorded(provider_id, local_workspace(req.conversation_id))
+    except cli_accounts.AccountError:
+        # The damaged file names no account that a reply could run on.
+        return None
+    return None if before in (None, req.cli_account) else provider_id
+
+
+def _with_wake_replies(job_store, conversation_id: str, turns: list[ChatTurn]) -> list[ChatTurn]:
+    """Add the replies that a chat's CLI began by itself and that the sending client did not show yet.
+
+    A new session knows only this history, and such a reply can end while the message waits. The client can
+    also have stopped the message before this one, so a reply can belong before the client's last message.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        turns: The client's earlier turns, oldest first.
+
+    Returns:
+        The turns with the missing replies in their stored order.
+    """
+    merged, at = list(turns), len(turns)
+
+    def known(role: str, content: str) -> int | None:
+        """Find a stored row in the client's turns before ``at``, down to the client's last message there.
+
+        Args:
+            role: The row's role.
+            content: The row's text.
+
+        Returns:
+            The turn's place, or ``None``.
+        """
+        for place in range(at - 1, -1, -1):
+            turn = merged[place]
+            if turn.role == role and turn.content.strip() == content.strip():
+                return place
+            if turn.role == "user" and turn.content != _WAKE_MARK:
+                break
+        return None
+
+    with Session(job_store.engine) as session:
+        rows = session.execute(
+            select(AgentMessageModel.role, AgentMessageModel.content)
+            .where(AgentMessageModel.conversation_id == conversation_id)
+            # A reply stored late has a higher id than the newer message, but an earlier time.
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        )
+        messages, reply = 0, ""
+        for role, content in rows:
+            if role != "user":
+                reply = content or ""
+                continue
+            if content != _WAKE_MARK:
+                place = known("user", content)
+                at = at if place is None else place
+                messages += 1
+                if messages == 2 or at == 0:
+                    break
+            elif reply.strip():
+                place = known("assistant", reply)
+                if place is None:
+                    merged.insert(at, ChatTurn(role="assistant", content=reply))
+                else:
+                    at = place
+            reply = ""
+    return merged
 
 
 # The end of a stream whose chat was deleted while it ran. It is not ``agent.conversation.not_found``: that code
@@ -2187,7 +2300,8 @@ class _TurnEnds:
     """The ends of background work that a turn's kept CLI reports outside the turn's stream.
 
     An end is stored on the call that started the work, and that call can be in the reply of the turn that
-    still runs. So the ends wait here until the turn has stored its reply, or never will.
+    still runs. So the ends wait here until the turn has stored its reply, or never will. A notice about a
+    reply that was lost with the CLI waits with them, and goes to the chat's last reply: its call id is ``None``.
     """
 
     def __init__(self, engine: Engine, conversation_id: str, turn_end: TurnEnd | None = None) -> None:
@@ -2202,26 +2316,29 @@ class _TurnEnds:
         self._engine = engine
         self._conversation_id = conversation_id
         # ``None`` once the reply is saved or never will be. Only the event loop changes it, so no end falls between.
-        self._held: list[tuple[str, dict[str, Any]]] | None = []
+        self._held: list[tuple[str | None, dict[str, Any]]] | None = []
 
-    def record(self, ends: list[BackgroundEnded]) -> None:
+    def record(self, ends: list[BackgroundEnded | Notice]) -> None:
         """Take ends from the CLI: hold them while the turn runs, and save them after it.
 
         Args:
-            ends: The ended work.
+            ends: The ended work, and the notice about a lost reply.
         """
         now = int(time.time() * 1000)
-        rows = []
+        rows: list[tuple[str | None, dict[str, Any]]] = []
         # After the turn, its cause does not explain how a kept CLI ends.
         cause = self._turn_end.cause if self._held is not None else None
         state, reason = background_end(cause) if cause else (None, None)
         for ended in ends:
+            if isinstance(ended, Notice):
+                rows.append((None, {**notice_data(ended), "at": now}))
+                continue
             if state == "lost" and ended.reason in (LOST_CLI_CLOSED, LOST_TURN_ENDED):
                 ended = dataclasses.replace(ended, reason=reason)
             data = background_end_data(ended)
             call_id, outcome = data.pop("id"), data.pop("outcome")
             rows.append((call_id, {"backgroundEnd": outcome, "backgroundEndedAt": now, **data}))
-        note_cli_ends(self._conversation_id, ends)
+        note_cli_ends(self._conversation_id, [end for end in ends if isinstance(end, BackgroundEnded)])
         if self._held is not None:
             self._held.extend(rows)
         else:
@@ -2251,7 +2368,7 @@ class _TurnEnds:
             self._save_soon(rows)
 
     @staticmethod
-    def _events(rows: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    def _events(rows: list[tuple[str | None, dict[str, Any]]]) -> list[dict[str, Any]]:
         """Word ends as the stream's events.
 
         Args:
@@ -2260,10 +2377,15 @@ class _TurnEnds:
         Returns:
             The events.
         """
-        return [{"event": "background_end", "data": {"id": call_id, **end}} for call_id, end in rows]
+        return [
+            {"event": "provider_notice", "data": end}
+            if call_id is None
+            else {"event": "background_end", "data": {"id": call_id, **end}}
+            for call_id, end in rows
+        ]
 
-    def _save(self, rows: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
-        """Store each end on the call that started the work; never raise.
+    def _save(self, rows: list[tuple[str | None, dict[str, Any]]]) -> list[tuple[str | None, dict[str, Any]]]:
+        """Store each end on the call that started the work, and a notice on the last reply; never raise.
 
         Args:
             rows: The call ids and their ends.
@@ -2274,13 +2396,17 @@ class _TurnEnds:
         saved = []
         for call_id, end in rows:
             try:
-                if end_background_call(self._engine, self._conversation_id, call_id, end):
+                if (
+                    add_reply_notice(self._engine, self._conversation_id, end)
+                    if call_id is None
+                    else end_background_call(self._engine, self._conversation_id, call_id, end)
+                ):
                     saved.append((call_id, end))
             except Exception:
                 logger.exception("The end of the background work was not saved")
         return saved
 
-    def _save_soon(self, rows: list[tuple[str, dict[str, Any]]]) -> None:
+    def _save_soon(self, rows: list[tuple[str | None, dict[str, Any]]]) -> None:
         """Save off the event loop, with nobody that waits.
 
         Args:
@@ -2865,6 +2991,16 @@ async def _wrap_with_persistence(
                 event = {**event, "data": {**data, **reply_times}}
             elif name == "error":
                 turn_end.record("failed")
+                if wake and not any(notice.get("kind") == "account_limit" for notice in notices):
+                    # No client reads this stream, so only a notice can tell the user.
+                    notices.append(
+                        {
+                            "level": "warning",
+                            "kind": "other",
+                            "message": f"{_WAKE_FAILED} {data.get('error') or ''}".strip(),
+                            "at": int(datetime.now(UTC).timestamp() * 1000),
+                        }
+                    )
                 if background_ends is not None:
                     for end_event in background_ends.held():
                         yield end_event
@@ -2925,6 +3061,13 @@ async def _wrap_with_persistence(
                     await _finish_in_thread(_delete_message, job_store, user_message_id)
                 except Exception:
                     logger.exception("Failed to delete the wake turn's empty row")
+                for notice in notices:
+                    # The turn has no row for them, so the chat's last reply shows them.
+                    if notice.get("level") != "info" and conversation_id is not None:
+                        try:
+                            await _finish_in_thread(add_reply_notice, job_store.engine, conversation_id, notice)
+                        except Exception:
+                            logger.exception("Failed to save the wake turn's notice")
         finally:
             if background_ends is not None:
                 background_ends.release()
@@ -3188,8 +3331,34 @@ def _missing_keys(entries: list[Any]) -> dict[str, str]:
     }
 
 
+def _codex_account(chat_folder: Path | None, picked: str | None = None) -> str | None:
+    """Return the Codex account of a chat, in the order that the turn itself uses.
+
+    Args:
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+        picked: The Codex account that the user picked for this message, or ``None``.
+
+    Returns:
+        The account's id, or ``None`` when the chat has none or its file cannot be read. The turn of a
+        Codex subagent then gives the error.
+    """
+    if picked:
+        return picked
+    try:
+        return cli_accounts.recorded(CODEX_PROVIDER_ID, chat_folder)
+    except cli_accounts.AccountError:
+        return None
+
+
 async def _subagent_catalog(
-    model_config: ModelConfig, engine: Any, username: str, *, fresh_cli: bool = True
+    model_config: ModelConfig,
+    engine: Any,
+    username: str,
+    *,
+    fresh_cli: bool = True,
+    chat_folder: Path | None = None,
+    codex_pick: str | None = None,
+    tagged: Sequence[str] = (),
 ) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
@@ -3206,6 +3375,9 @@ async def _subagent_catalog(
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
         fresh_cli: Whether to list the host CLIs again, or use the rows of the last listing.
+        chat_folder: The chat's folder, whose Codex account the Codex models follow.
+        codex_pick: The Codex account that the user picked for this message, or ``None``.
+        tagged: The models that the user tagged in the message.
 
     Returns:
         The catalogue.
@@ -3216,7 +3388,8 @@ async def _subagent_catalog(
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
-    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli)
+    account = await asyncio.to_thread(_codex_account, chat_folder, codex_pick)
+    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account, tagged=tagged)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
     # build_catalog always adds the parent; a CLI parent that the list misses (a failed or
@@ -3227,14 +3400,23 @@ async def _subagent_catalog(
 
 
 async def _turn_subagent_catalog(
-    model_config: ModelConfig, engine: Any, username: str, offered: bool
+    model_config: ModelConfig,
+    engine: Any,
+    username: str,
+    offered: bool,
+    *,
+    tagged: Sequence[str] = (),
+    chat_folder: Path | None = None,
+    codex_pick: str | None = None,
 ) -> SubagentCatalog | None:
     """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
 
     In the Mac app the build can call a provider's ``/models``. It does not
     list the host CLIs again: a listing can take many seconds, and this
     catalogue is only the tool's hint, as each subagent call reads the models
-    again. A turn that cannot offer subagents skips the build, and a failed
+    again. Only a tagged Codex model that the last listing misses lists Codex
+    alone, once for each account: that listing can be of another account, and
+    the turn's note would say that the model cannot run. A turn that cannot offer subagents skips the build, and a failed
     build costs the turn only its subagent tool.
 
     Args:
@@ -3242,6 +3424,9 @@ async def _turn_subagent_catalog(
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
         offered: Whether the turn can offer the subagent tool.
+        tagged: The models that the user tagged in the message.
+        chat_folder: The chat's folder, or ``None`` for a chat that is not stored.
+        codex_pick: The Codex account that the user picked for this message, or ``None``.
 
     Returns:
         The catalogue, or ``None`` when the turn offers no subagent tool.
@@ -3249,7 +3434,15 @@ async def _turn_subagent_catalog(
     if not offered:
         return None
     try:
-        return await _subagent_catalog(model_config, engine, username, fresh_cli=False)
+        return await _subagent_catalog(
+            model_config,
+            engine,
+            username,
+            fresh_cli=False,
+            chat_folder=chat_folder,
+            codex_pick=codex_pick,
+            tagged=tagged,
+        )
     except Exception:
         logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
         return None
@@ -3689,6 +3882,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
         code_mode=req.code_mode,
+        account=req.cli_account,
         rewind=_rewinds(req),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
@@ -4314,12 +4508,29 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 order = _turn_order_lock(req.conversation_id)
                 await order.acquire()
                 held.append(order)
-                if _cli_began_a_turn(req.conversation_id):
+                left = await asyncio.to_thread(_left_account_provider, req)
+                # The old account's reply is a turn of its own, with its own row, limit and account lock. An
+                # update refuses this message at once, so it waits for nothing.
+                while (
+                    left is not None
+                    and not cli_busy.is_updating(left)
+                    and await begins_own_turn(_cli_session_id(req.conversation_id))
+                ):
+                    held.pop().release()
+                    await asyncio.sleep(0)
+                    await order.acquire()
+                    held.append(order)
+                if left is None and _cli_began_a_turn(req.conversation_id):
                     # That turn began before this message, so its wake turn stores its rows first.
                     held.pop().release()
                     await asyncio.sleep(0)
                     await order.acquire()
                     held.append(order)
+                elif left is not None and job_store is not None:
+                    history = await asyncio.to_thread(
+                        _with_wake_replies, job_store, req.conversation_id, req.chat_history
+                    )
+                    req = req.model_copy(update={"chat_history": history})
             response = await _start_turn(req, current_user, authorization, held)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.
@@ -4375,6 +4586,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     "model_tags": [],
                     "regenerate": False,
                     "edit_user_text": None,
+                    # The chat can have switched since; its own record decides.
+                    "cli_account": None,
                 }
             )
 
@@ -4607,6 +4820,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
+            # The account of a message belongs to the CLI of its model.
+            codex_pick = req.cli_account if (req.model or "").startswith(f"{CODEX_PROVIDER_ID}/") else None
             subagent_catalog = await _turn_subagent_catalog(
                 model_config,
                 engine,
@@ -4614,6 +4829,11 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 # The same gate as run_generalist_agent's subagent tool. A host CLI turn gets the
                 # tool too: its subagents run on the picker's models, host CLIs included.
                 wizard_state.get("wizard_screen") is None,
+                tagged=[tag.value for tag in req.model_tags],
+                chat_folder=local_workspace(req.conversation_id)
+                if settings.local_mode and req.conversation_id
+                else None,
+                codex_pick=codex_pick,
             )
             # An editor's turn in a shared chat keeps the editor's own instructions out of the owner's chat.
             custom_instructions = (
@@ -4677,7 +4897,15 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     SubagentPickError: When the models cannot be read.
                 """
                 try:
-                    catalog = await _subagent_catalog(model_config, engine, current_user.username)
+                    # The subagent's own rule: the record of the stored chat, which a new chat has only since
+                    # this turn began, else the pick.
+                    catalog = await _subagent_catalog(
+                        model_config,
+                        engine,
+                        current_user.username,
+                        chat_folder=local_workspace(feedback_target.conversation_id) if feedback_target else None,
+                        codex_pick=None if feedback_target else codex_pick,
+                    )
                 except Exception as error:
                     logger.warning("Could not read the model picker's models for a subagent", exc_info=True)
                     raise SubagentPickError(

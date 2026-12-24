@@ -3,8 +3,11 @@
 Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
-Every read runs the CLI from its login folder in a helper VM (see
-:func:`.cli_login_folders.read_with_login`). No CLI runs on the host (SKY-1219).
+The reads of :func:`read_cli_quotas` run the CLI from its login folder in a helper VM (see
+:func:`.cli_login_folders.read_with_login`). Two reads run on the host, with the user's own
+CLI and its own sign-in: Codex when only the Mac's ``codex`` is signed in, and every account
+that the user added (:func:`read_account_quotas`), because its login exists only in its own
+folder on this Mac.
 
 - Claude: a one-word Haiku call reports the used percent of each window in
   its ``rate_limit_event`` (see :func:`parse_claude_usage`), because the
@@ -19,7 +22,7 @@ Every read runs the CLI from its login folder in a helper VM (see
   first group gives the windows; each other group shows as a model limit
   with its tightest window, like Codex's per-model limits.
 
-Only the Claude read starts a model turn, the smallest one. Each answer
+Only the Claude read in the helper VM starts a model turn, the smallest one. Each answer
 also names the signed-in account (email and plan) when the CLI gives it, so
 the user sees which subscription the bars belong to.
 """
@@ -28,21 +31,27 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
+from . import cli_accounts
+from .claude_code import search_path
+from .cli_accounts import AccountError, CliAccount
 from .cli_login_folders import (
     LoginFolderError,
     login_change_listeners,
@@ -50,8 +59,10 @@ from .cli_login_folders import (
     read_with_login,
     uses_login_folder,
 )
-from .cli_probe import CLI_IDS, antigravity_signed_out
+from .cli_probe import CLI_IDS, antigravity_signed_out, cli_env
 from .codex_cli import codex_env, find_codex
+
+logger = logging.getLogger(__name__)
 
 _CLAUDE_USAGE_LINE = re.compile(
     r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
@@ -88,6 +99,10 @@ _CLAUDE_READ = (
     f"claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}"
     ' --tools "" --system-prompt "Reply ok" </dev/null 2>&1'
 )
+# An added account has its own full sign-in, so ``/usage`` prints its plan windows with no model call.
+_CLAUDE_ACCOUNT_READ = ("-p", "/usage", *_CLAUDE_FLAGS.split())
+# The providers that can have added accounts, by the CLI id of this module.
+_ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli"}
 _CLAUDE_WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 # Each read boots a helper VM, so the polled usage tab must not boot one
 # every 30 s. A weekly bar moves slowly.
@@ -99,6 +114,8 @@ _IN_TEMP_DIR = 'cd "$(mktemp -d)" && '
 # numbers as current.
 _GOOD_QUOTA_SECONDS = 15 * 60.0
 
+# The keys of the dicts below are a CLI id for the CLI's first account, and
+# ``<provider id>@<account id>`` for an added account (see :func:`_account_key`).
 _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 # The last ``ok`` read of each CLI, with the monotonic time of that read.
@@ -108,12 +125,14 @@ _last_good: dict[str, tuple[float, dict[str, Any]]] = {}
 _cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
-_read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
+_read_locks: dict[str, threading.Lock] = {}
 # How long a usage request waits for the reads. A cached quota answers in
 # well under this; a helper VM read takes seconds and goes on in the background.
 _WAIT_SECONDS = 0.2
 # The running or last background read of each CLI, so a poll during a read does not queue another.
 _reads: dict[str, Future[dict[str, Any]]] = {}
+# The CLI that reads an added account now, so a sign-out can stop it before the login goes.
+_account_processes: dict[str, subprocess.Popen[str]] = {}
 
 
 def _quota(
@@ -250,7 +269,9 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     if account is not None or not settings.local_mode or uses_login_folder("claude", settings):
         return account
     try:
-        return _parse_claude_account((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+        # Claude Code keeps the file in CLAUDE_CONFIG_DIR when the user set it.
+        folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        return _parse_claude_account((folder / ".claude.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -473,19 +494,66 @@ def _kill_group(process: subprocess.Popen[str]) -> None:
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
+def _account_key(provider_id: str, account_id: str) -> str:
+    """Name an added account in the caches of this module.
+
+    Args:
+        provider_id: The provider, such as ``codex-cli``.
+        account_id: The added account.
+
+    Returns:
+        The key.
+    """
+    return f"{provider_id}@{account_id}"
+
+
+@contextlib.contextmanager
+def _account_process(account: CliAccount | None, process: subprocess.Popen[str]) -> Generator[None]:
+    """Let a sign-out of an added account stop the CLI that reads its limits.
+
+    Args:
+        account: The added account, or ``None`` for the first account.
+        process: The running CLI, which leads its own process group.
+
+    Yields:
+        Nothing.
+    """
+    if account is None:
+        yield
+        return
+    key = _account_key(account.provider_id, account.id)
+    with _cache_lock:
+        _account_processes[key] = process
+    # A sign-out that began before the line above did not see this process.
+    if cli_accounts.is_leaving(account.provider_id, account.id):
+        _kill_group(process)
+    try:
+        yield
+    finally:
+        with _cache_lock:
+            _account_processes.pop(key, None)
+
+
+def _host_codex_requests(
+    binary: str, requests: list[dict[str, Any]], account: CliAccount | None = None
+) -> dict[Any, dict[str, Any]]:
     """Send requests to a short ``codex app-server`` session of the user's own ``codex``.
 
-    codex uses its own sign-in from HOME, as it does for a Local chat turn.
-    Skynet reads no credential file.
+    codex uses its own sign-in from HOME, or from the folder of an added account, as it
+    does for a Local chat turn. Skynet reads no credential file.
 
     Args:
         binary: The host ``codex`` binary.
         requests: JSON-RPC requests, each with an ``id`` other than 1.
+        account: The added account to ask, or ``None`` for the first account.
 
     Returns:
         ``{id: message}`` for each answer that came in within the time limit.
+
+    Raises:
+        AccountError: ``removed`` when the folder of the added account is gone.
     """
+    folder = cli_accounts.folder_env(account.provider_id, account.id) if account else {}
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     try:
@@ -495,7 +563,7 @@ def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[An
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
-            env=codex_env(),
+            env={**codex_env(), **folder},
             start_new_session=True,
         )
     except OSError:
@@ -506,12 +574,13 @@ def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[An
     try:
         assert process.stdin is not None
         assert process.stdout is not None
-        process.stdin.write(_codex_rpc(requests))
-        process.stdin.flush()
-        for line in process.stdout:
-            _codex_answer(line, wanted, answers)
-            if len(answers) == len(wanted):
-                break
+        with _account_process(account, process):
+            process.stdin.write(_codex_rpc(requests))
+            process.stdin.flush()
+            for line in process.stdout:
+                _codex_answer(line, wanted, answers)
+                if len(answers) == len(wanted):
+                    break
     except OSError:
         pass
     finally:
@@ -799,6 +868,93 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
     return _quota("ok", parsed["windows"], account, models=parsed["models"])
 
 
+def _read_codex_account(account: CliAccount) -> dict[str, Any]:
+    """Read the limits of an added Codex account with the user's own ``codex``.
+
+    Args:
+        account: The added account.
+
+    Returns:
+        The quota document. It has no credits, because the reset acts on the first account.
+    """
+    binary = find_codex()
+    if binary is None:
+        return _quota("unavailable")
+    quota = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests, account)))
+    return {**quota, "credits": None}
+
+
+def _read_claude_account(account: CliAccount) -> dict[str, Any]:
+    """Read the limits of an added Claude Code account with the user's own ``claude``.
+
+    ``/usage`` starts no model turn. Skynet's own Claude token never goes to this process:
+    it would show the first account's limits under this account's name.
+
+    Args:
+        account: The added account.
+
+    Returns:
+        The quota document, ``unknown`` when ``/usage`` prints no plan numbers.
+    """
+    binary = cli_accounts.find_cli("claude")
+    if binary is None:
+        return _quota("unavailable")
+    env = {
+        **cli_env(),
+        "PATH": search_path(),
+        "DISABLE_AUTOUPDATER": "1",
+        **cli_accounts.folder_env(account.provider_id, account.id),
+    }
+    # An empty folder, so ``--setting-sources project`` loads no settings file.
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            process = subprocess.Popen(
+                [binary, *_CLAUDE_ACCOUNT_READ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                cwd=folder,
+                env=env,
+                start_new_session=True,
+            )
+        except OSError:
+            return _quota("unavailable")
+        with _account_process(account, process):
+            try:
+                output, _ = process.communicate(timeout=_CLAUDE_USAGE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                _kill_group(process)
+                process.communicate()
+                return _quota("unavailable")
+    parsed = parse_claude_usage(output)
+    if parsed["status"] == "ok":
+        return _quota("ok", parsed["windows"], models=parsed["models"])
+    # A sign-out stopped this read, so no other command may touch the folder now.
+    if process.returncode < 0:
+        return _quota("unavailable")
+    # ``/usage`` of a signed-out CLI can print only the cost of its empty session.
+    if parsed["status"] == "reconnect" or cli_accounts.signed_in(account.provider_id, account.id) is False:
+        return _quota("reconnect")
+    return _quota("unknown" if process.returncode == 0 else "unavailable")
+
+
+def _read_account(cli: str, account: CliAccount) -> dict[str, Any]:
+    """Read the limits of one added account.
+
+    Args:
+        cli: ``claude`` or ``codex``.
+        account: The added account.
+
+    Returns:
+        The quota document; ``unavailable`` when the account went away during the read.
+    """
+    try:
+        return _read_claude_account(account) if cli == "claude" else _read_codex_account(account)
+    except AccountError:
+        return _quota("unavailable")
+
+
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
@@ -815,7 +971,7 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
     Returns:
         The quota document.
     """
-    with _read_locks[cli]:
+    with _read_locks.setdefault(cli, threading.Lock()):
         with _cache_lock:
             cached = _cache.get(cli)
             generation = _cache_generation
@@ -886,6 +1042,37 @@ def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[s
     return future
 
 
+def _read_all(readers: dict[str, Callable[[], dict[str, Any]]], wait_seconds: float) -> dict[str, dict[str, Any]]:
+    """Read several quotas at the same time, at most one read for each key.
+
+    Args:
+        readers: The read of each cache key.
+        wait_seconds: How long to wait for the reads before an answer.
+
+    Returns:
+        The quota of each key. A read that still runs gives the last served quota, or
+        ``loading`` when there is none, with ``refreshing: true``.
+    """
+    futures: dict[str, Future[dict[str, Any]]] = {}
+    with _cache_lock:
+        for key, reader in readers.items():
+            future = _reads.get(key)
+            if future is None or future.done():
+                future = _start_read(key, reader)
+                _reads[key] = future
+            futures[key] = future
+    wait(futures.values(), timeout=wait_seconds)
+    quotas: dict[str, dict[str, Any]] = {}
+    for key, future in futures.items():
+        if future.done():
+            quotas[key] = future.result()
+            continue
+        with _cache_lock:
+            cached = _cache.get(key)
+        quotas[key] = {**(cached[1] if cached is not None else _quota("loading")), "refreshing": True}
+    return quotas
+
+
 def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
     """Read every CLI's quota, cached for a short time, without waiting for a helper VM.
 
@@ -908,24 +1095,50 @@ def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) 
         "codex": lambda: read_codex_quota(settings),
         "antigravity": lambda: read_antigravity_quota(settings),
     }
-    futures: dict[str, Future[dict[str, Any]]] = {}
-    with _cache_lock:
-        for cli in CLI_IDS:
-            future = _reads.get(cli)
-            if future is None or future.done():
-                future = _start_read(cli, readers[cli])
-                _reads[cli] = future
-            futures[cli] = future
-    wait(futures.values(), timeout=wait_seconds)
-    quotas: dict[str, dict[str, Any]] = {}
-    for cli, future in futures.items():
-        if future.done():
-            quotas[cli] = future.result()
-            continue
-        with _cache_lock:
-            cached = _cache.get(cli)
-        quotas[cli] = {**(cached[1] if cached is not None else _quota("loading")), "refreshing": True}
-    return quotas
+    return _read_all({cli: readers[cli] for cli in CLI_IDS}, wait_seconds)
+
+
+def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
+    """Read the limits of every account that the user added, with the caching of :func:`read_cli_quotas`.
+
+    :func:`read_cli_quotas` has the limits of each CLI's first account, so the answer has only its name.
+
+    Args:
+        wait_seconds: How long to wait for the reads before an answer.
+
+    Returns:
+        ``{account_name, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``, in the order of
+        the account list. ``account_name`` is empty when the user gave the first account no name. A list
+        that cannot be read gives no accounts, so the first account still shows.
+    """
+    try:
+        # The first account leads each list.
+        listed = {cli: cli_accounts.accounts(provider_id) for cli, provider_id in _ACCOUNT_PROVIDERS.items()}
+    except AccountError as error:
+        logger.warning("The usage of the added accounts does not show: %s", error.reason)
+        return {cli: {"account_name": "", "accounts": []} for cli in _ACCOUNT_PROVIDERS}
+    quotas = _read_all(
+        {
+            _account_key(account.provider_id, account.id): partial(_read_account, cli, account)
+            for cli, (_, *added) in listed.items()
+            for account in added
+        },
+        wait_seconds,
+    )
+    return {
+        cli: {
+            "account_name": first.name,
+            "accounts": [
+                {
+                    "id": account.id,
+                    "name": account.name,
+                    "quota": quotas[_account_key(account.provider_id, account.id)],
+                }
+                for account in added
+            ],
+        }
+        for cli, (first, *added) in listed.items()
+    }
 
 
 def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
@@ -960,3 +1173,24 @@ def clear_quota_cache() -> None:
 
 # cli_login_folders cannot import this module (it is imported here), so it calls this hook instead.
 login_change_listeners.append(clear_quota_cache)
+
+
+def _forget_account(provider_id: str, account_id: str) -> None:
+    """Stop the read of an added account and forget its quota, because its sign-in changes.
+
+    Args:
+        provider_id: The provider.
+        account_id: The added account.
+    """
+    global _cache_generation
+    key = _account_key(provider_id, account_id)
+    with _cache_lock:
+        _cache_generation += 1
+        for kept in (_cache, _last_good, _reads):
+            kept.pop(key, None)
+        process = _account_processes.get(key)
+        if process is not None and process.returncode is None:
+            _kill_group(process)
+
+
+cli_accounts.login_change_listeners.append(_forget_account)

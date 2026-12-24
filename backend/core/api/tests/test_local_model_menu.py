@@ -263,8 +263,11 @@ async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_manag
     """
     _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
 
-    async def host_cli_models() -> list[dict[str, Any]]:
+    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
         """List two signed-in CLI models, one with no effort control.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
@@ -298,7 +301,7 @@ async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_manag
     ]
 
 
-_CLI_ROW = {"value": "codex-cli/gpt-5", "label": "GPT-5", "provider": "codex-cli", "reasoning_efforts": ["low"]}
+_CLI_ROW = {"value": "claude-code/sonnet", "label": "Sonnet", "provider": "claude-code", "reasoning_efforts": ["low"]}
 
 
 async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
@@ -316,8 +319,11 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     release = asyncio.Event()
     calls: list[int] = []
 
-    async def host_cli_models() -> list[dict[str, Any]]:
+    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
         """List one CLI model after the test releases the listing.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Returns:
             The rows.
@@ -333,7 +339,7 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     await asyncio.sleep(0)
 
     assert calls == [1]
-    assert not [row for row in [*first, *second] if row.value == "codex-cli/gpt-5"]
+    assert not [row for row in [*first, *second] if row.value == "claude-code/sonnet"]
 
     release.set()
     warmup = local_model_menu._cli_warmup
@@ -341,7 +347,7 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     await warmup
     after = await local_model_menu.local_menu_models(engine, "u", fresh_cli=False)
 
-    assert [row.value for row in after][:1] == ["codex-cli/gpt-5"]
+    assert [row.value for row in after][:1] == ["claude-code/sonnet"]
     assert calls == [1]
 
 
@@ -357,8 +363,11 @@ async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the
     """
     _menu_sources(monkeypatch, linked=False, hosted=_hosted_catalog)
 
-    async def host_cli_models() -> list[dict[str, Any]]:
+    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
         """Fail as a broken CLI would.
+
+        Args:
+            codex_account: The chat's Codex account.
 
         Raises:
             RuntimeError: Always.
@@ -376,3 +385,16 @@ async def test_a_failed_background_listing_keeps_the_cache_and_never_reaches_the
     assert local_model_menu._last_cli_rows is None
     assert not [row for row in rows if row.provider == "codex-cli"]
     assert "Could not list the host CLIs" in caplog.text
+
+
+async def test_a_chats_account_list_leaves_the_default_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the default account's rows are kept for the next turn starts."""
+
+    async def models(account: str | None) -> list[dict[str, Any]]:
+        """Name the row after the account."""
+        return [{"id": account or "default"}]
+
+    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", models)
+    await local_model_menu._list_host_clis()
+    assert await local_model_menu._list_host_clis("work") == [{"id": "work"}]
+    assert local_model_menu._last_cli_rows == [{"id": "default"}]

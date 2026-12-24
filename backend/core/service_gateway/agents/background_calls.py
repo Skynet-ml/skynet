@@ -207,6 +207,36 @@ def clear_crash_records(engine: Engine | None) -> None:
         logger.warning("Could not clear the crash records; the next start tries again", exc_info=True)
 
 
+def add_reply_notice(engine: Engine, conversation_id: str, notice: dict[str, Any]) -> bool:
+    """Add a notice to a chat's last stored reply, for a CLI that ended while no turn ran.
+
+    Args:
+        engine: The chat database.
+        conversation_id: The chat.
+        notice: The notice, as a reply stores it.
+
+    Returns:
+        Whether the chat has a reply.
+    """
+    with Session(engine) as session:
+        # Locked like a turn's write, chat first.
+        row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
+        reply = session.scalars(
+            select(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+            .limit(1)
+            .with_for_update()
+        ).first()
+        if row is None or reply is None:
+            return False
+        meta = reply.router_metadata or {}
+        reply.router_metadata = cast(Any, {**meta, "notices": [*(meta.get("notices") or []), notice]})
+        mark_changed(row)
+        session.commit()
+    return True
+
+
 def command_end_saver(
     engine: Engine, conversation_id: str, emit: Callable[[dict[str, Any]], None]
 ) -> Callable[[str, dict[str, Any]], bool]:

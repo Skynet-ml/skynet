@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from core.local.cli_probe import cli_env
+from core.local.cli_probe import cli_env, cli_folder_env
 
 # A GUI app gets launchd's short PATH, which has none of the usual install folders.
 _EXTRA_PATH = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
@@ -78,14 +78,15 @@ def claude_env() -> dict[str, str]:
     """Return the environment a turn's ``claude`` process gets.
 
     It is the probe allow-list, so no provider key or Skynet secret reaches
-    the CLI, and the CLI uses its own sign-in. HOME stays, because the CLI
-    reads its login from there.
+    the CLI, and the CLI uses its own sign-in. HOME and ``CLAUDE_CONFIG_DIR``
+    stay, because the CLI reads its login from there.
 
     Returns:
         The environment.
     """
     return {
         **cli_env(),
+        **cli_folder_env("CLAUDE_CONFIG_DIR"),
         "PATH": search_path(),
         "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",

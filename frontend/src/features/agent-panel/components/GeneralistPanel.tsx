@@ -99,11 +99,17 @@ import { formatMsg } from "@/shared/lib/messages";
 
 import {
   AddProviderDialog,
+  cliAccountName,
+  HOST_CLI_PROVIDERS,
   isHostCliModelId,
+  listPickedCli,
   MENU_GROUP_LABELS,
   menuPickState,
   modelMentions,
   RETIRED_AUTO_MODEL,
+  skillsAccount,
+  useChatCliAccount,
+  useChatCliAccounts,
   useLocalAgentMenuModels,
   useLocalSkills,
 } from "@/features/local-runtime";
@@ -116,7 +122,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@/features/artifacts";
+import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
 import {
   openSubagents,
   publishSubagents,
@@ -670,6 +676,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     id: agent.conversationId,
     messages: agent.messages,
     busy: false,
+    // The account picks of the chat, and what a chat that replaces it must keep.
+    picks: agent.cliAccounts,
+    accounts: agent.cliAccounts,
   });
   const streaming = agent.status === "streaming";
   const asked = React.useMemo(() => askedQuestions(agent.messages), [agent.messages]);
@@ -808,7 +817,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (messages: AgentMessage[]) => {
       setupMessagesRef.current = messages;
       keepSetupChat(newSetupChatId());
-      openConversation(null, messages, { moveQueue: true });
+      // The new chat has no record of the old chat's accounts, so they move with the messages.
+      openConversation(null, messages, { moveQueue: true, cliAccounts: liveChatRef.current.accounts });
     },
     [keepSetupChat, openConversation],
   );
@@ -843,7 +853,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
-            { savedAt: load.detail.updatedAt },
+            { cliAccounts: live.picks, savedAt: load.detail.updatedAt },
           );
         }
       } else if (
@@ -1008,10 +1018,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
-  const localSkills = useLocalSkills(
-    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
-  );
-  const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   const changeWorkspace = (workspace: ChatWorkspace | null) => {
     if (agentConversationId === null) {
       setDraftWorkspace(workspace);
@@ -1024,7 +1030,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!ok) setWorkspaceOverride({ id, workspace: before });
     });
   };
-  const localMenu = useLocalAgentMenuModels(agent.model, webChat);
+  const setCliAccount = agent.setCliAccount;
+  const cliPicks = agent.cliAccounts;
+  const chatAccounts = useChatCliAccounts({
+    chat: webChat ? null : agentConversationId,
+    picks: cliPicks,
+    // A turn records the chat's account, so the list loads again when one ends.
+    turn: activeBusy,
+    onPick: setCliAccount,
+  });
+  const carriedAccounts = chatAccounts.carried;
+  // Before the Terminal tab's own effect, which can start a shell in the same commit.
+  React.useLayoutEffect(() => {
+    setTerminalAccounts(agentConversationId, cliPicks);
+  }, [agentConversationId, cliPicks]);
+  const localMenu = useLocalAgentMenuModels(
+    agent.model,
+    webChat,
+    false,
+    chatAccounts.listAccounts,
+    chatAccounts.error && !chatAccounts.data ? chatAccounts.reload : undefined,
+  );
+  // Until the CLI models are known, the first row is not what a turn with no pick runs.
+  const cliKnown = !localMenu.cliList || localMenu.cliList === "ready";
   // Not in activeBusy: that also locks the composer, which stays open during /compact.
   // It counts as busy for the live chat, so a fork that returns during it does not
   // switch away, and a 404 on a setup chat's load waits for the next turn to restart it.
@@ -1034,13 +1062,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       id: agentConversationId,
       messages: agentMessages,
       busy: activeBusy || compacting,
+      picks: cliPicks,
+      accounts: carriedAccounts,
     };
     kickoffTurnRef.current = trackKickoffTurn(kickoffTurnRef.current, activeBusy);
     const id = setupChatRef.current;
     if (!id || agentConversationId !== id || activeBusy) return;
     setupMessagesRef.current = agentMessages;
     keepSetupChat(id);
-  }, [agentMessages, agentConversationId, activeBusy, compacting, keepSetupChat]);
+  }, [agentMessages, agentConversationId, activeBusy, compacting, keepSetupChat, cliPicks, carriedAccounts]);
   const agentErrorCode = agent.errorCode;
   React.useEffect(() => {
     if (setupChatGone(setupChatRef.current, agentConversationId, agentErrorCode)) {
@@ -1415,6 +1445,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toast.info(msg("agent.model_tags.wait_compact"));
       return;
     }
+    // The draft stays: the turn would not start with this model.
+    if (localMenu.refusal) {
+      toast.error(localMenu.refusal.message);
+      if (localMenu.cliList === "failed") localMenu.reload?.();
+      return;
+    }
     const dataset = datasetDraft.take(draft);
     if (dataset) {
       // Sent after the cleared roles render, so the turn's wizard state does
@@ -1448,6 +1484,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     askAnswers,
     streaming,
     modelTags,
+    localMenu,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
@@ -1591,12 +1628,31 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
   const agentStopSubagent = agent.stopSubagent;
-  // The CLI that the chip shows and the turn runs: the pick when the list has it, else its first row.
+  // The CLI that the chip shows and the turn runs: the pick when it is a CLI model or the list has
+  // it, else the first row.
   const cliRows = localMenu.allModels ?? localMenu.models;
-  const cliModel = cliRows?.some((m) => m.value === agent.model)
-    ? agent.model
-    : localMenu.models?.[0]?.value;
+  const cliModel =
+    isHostCliModelId(agent.model) || cliRows?.some((m) => m.value === agent.model)
+      ? agent.model
+      : cliKnown
+        ? localMenu.models?.[0]?.value
+        : undefined;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
+  const {
+    provider: cliProvider,
+    account: cliAccount,
+    failed: cliAccountsFailed,
+  } = useChatCliAccount({
+    accounts: chatAccounts,
+    model: localMenu.side === "local" ? cliModel : null,
+    picks: cliPicks,
+  });
+  const cliAccountRows = cliAccount?.rows;
+  const localSkills = useLocalSkills(
+    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+    skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
+  );
+  const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
@@ -1773,9 +1829,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
       hasCliTurnParts(message) ? (
-        <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+        <CliTurnParts
+          message={message}
+          streaming={message === lastMessage && activeBusy}
+          accounts={cliAccountRows}
+          onContinueWith={
+            // With another CLI's model chosen, the account would not take the message.
+            message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
+              ? (limit, account) => {
+                  setCliAccount(limit.provider, account);
+                  agentSend(msg("cli_accounts.limit.message"));
+                }
+              : undefined
+          }
+        />
       ) : null,
-    [lastMessage, activeBusy],
+    [lastMessage, activeBusy, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -1890,7 +1959,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
-      menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
+      (cliKnown
+        ? menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value
+        : null) ??
       null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
@@ -2044,6 +2115,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     canFork,
     store.conversations,
     localMenu.models,
+    cliKnown,
     localModels,
     localAvailable,
     slashModels,
@@ -2094,6 +2166,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
+  const setAgentModel = agent.setModel;
+  const pickModel = React.useCallback(
+    (model: string | null) => {
+      setAgentModel(model);
+      listPickedCli(model);
+    },
+    [setAgentModel],
+  );
   const [sharing, setSharing] = React.useState(false);
   const [addingProvider, setAddingProvider] = React.useState(false);
   const modelMenuNode = (
@@ -2101,7 +2181,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <ComposerModelMenu
         openRef={modelMenuRef}
         value={agent.model}
-        onChange={agent.setModel}
+        onChange={pickModel}
         effort={agent.reasoningEffort}
         onEffortChange={agent.setReasoningEffort}
         fast={agent.fastMode}
@@ -2112,6 +2192,39 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         allModels={localMenu.allModels}
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
+        cliModels={
+          // The Web side has no CLI list, but a running sign-in can still be cancelled there.
+          (localMenu.cliList || localMenu.cancelAntigravity) && {
+            state: localMenu.cliList ?? "ready",
+            onRetry: () => localMenu.reload?.(),
+            pickName: localMenu.pickName,
+            onCancelAntigravity: localMenu.cancelAntigravity,
+            onRetryAntigravity: localMenu.retryAntigravity,
+          }
+        }
+        accounts={
+          cliProvider && (cliAccount || cliAccountsFailed)
+            ? {
+                rows: (cliAccount?.rows ?? []).map((row) => ({ ...row, name: cliAccountName(row) })),
+                current: cliAccount?.current?.id ?? null,
+                note: !cliAccount
+                  ? msg("cli_accounts.load_failed")
+                  : cliAccount.unreadable
+                    ? msg("cli_accounts.menu.unreadable")
+                    : !cliAccount.current
+                      ? msg("cli_accounts.menu.removed")
+                      : cliAccount.switches
+                        ? msg("cli_accounts.menu.switch", {
+                            cli: HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider,
+                            name: cliAccountName(cliAccount.current),
+                          })
+                        : null,
+                onRetry: cliAccount ? undefined : chatAccounts.reload,
+                onPick: (id) => setCliAccount(cliProvider, id),
+                onManage: () => openSettingsTo("providers"),
+              }
+            : undefined
+        }
       />
       {localMenu.side === "local" && (
         <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
@@ -2144,6 +2257,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           // The same rule as a pick in the model menu: a level or fast mode
           // the new model does not take goes back to its default.
           agent.setModel(value);
+          listPickedCli(value);
           const picked = slashModels.find((m) => m.value === value);
           const effort = liveEffort(agent.reasoningEffort);
           if (

@@ -38,6 +38,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import posixpath
 import re
 import shutil
@@ -74,8 +75,10 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
+from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
+from ...local.cli_accounts import AccountError, account_env
 from ...local.cli_busy import CliUpdatingError
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
@@ -6663,9 +6666,22 @@ async def _drive_generalist_agent(
         # A folder the user did not pick must not load its skills into the chat.
         if skills_folder and not await asyncio.to_thread(is_picked, skills_folder, settings.local_state_dir):
             skills_folder = ""
+        # An added Claude Code account has its own skills folder.
+        skills_env: dict[str, str] | None = {}
+        if (cli_model or "").startswith(f"{CLAUDE_PROVIDER_ID}/"):
+            try:
+                skills_env = await asyncio.to_thread(
+                    account_env,
+                    CLAUDE_PROVIDER_ID,
+                    cli_settings.account if cli_settings else None,
+                    local_workspace(feedback_target.conversation_id) if feedback_target else None,
+                )
+            except AccountError:
+                # The turn itself tells the user; the skills of another account must not load.
+                skills_env = None
         found_skills = (
-            await asyncio.to_thread(discover_skills, skills_folder or None)
-            if settings.local_mode and screen is None
+            await asyncio.to_thread(discover_skills, skills_folder or None, environ={**os.environ, **skills_env})
+            if settings.local_mode and screen is None and skills_env is not None
             else []
         )
         skills = listed_skills(found_skills)
@@ -6756,6 +6772,10 @@ async def _drive_generalist_agent(
                 if chat_file is not None:
                     # Its own session file: the subagent never takes the chat's session or its lock.
                     state_file = await asyncio.to_thread(helper_session_file, chat_file, thread.helper, done)
+                # The chat's record holds this turn's account; a chat that is not stored has only the pick.
+                resolved = resolve_host_cli(model)
+                parent = resolve_host_cli(cli_model)
+                same_cli = resolved is not None and parent is not None and resolved[0] is parent[0]
                 report = await run_host_cli_turn(
                     program,
                     model=model,
@@ -6788,6 +6808,9 @@ async def _drive_generalist_agent(
                         interaction_mode="plan" if planning else "default",
                         code_mode=code_mode,
                         plan_required=planning,
+                        account=cli_settings.account if chat_file is None and same_cli and cli_settings else None,
+                        account_chat=chat_file.parent if chat_file is not None else None,
+                        subagent=True,
                     ),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,

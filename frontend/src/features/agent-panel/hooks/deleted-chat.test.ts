@@ -10,10 +10,13 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
+    "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = () => {};" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
+    "export const pickedCliAccount = () => undefined;" +
     "export const hostCliTurnModel = (pick) => pick;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +

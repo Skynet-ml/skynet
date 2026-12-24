@@ -337,6 +337,10 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
         "antigravity": {"status": "unavailable", "windows": []},
     }
     monkeypatch.setattr(local_cli_usage_router, "read_cli_quotas", lambda _settings: quotas)
+    work = {"id": "a" * 32, "name": "Work", "quota": {"status": "ok", "windows": []}}
+    monkeypatch.setattr(
+        local_cli_usage_router, "read_account_quotas", lambda: {"codex": {"account_name": "Mine", "accounts": [work]}}
+    )
 
     async def _providers() -> list[dict[str, Any]]:
         """Return one added provider, so the test reads no real install or vendor.
@@ -360,6 +364,8 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
     codex = _by_cli(response.json())["codex"]
     assert codex["windows"]["5h"]["input_tokens"] == 4
     assert codex["quota"] == quotas["codex"]
+    assert (codex["account_name"], codex["accounts"]) == ("Mine", [work])
+    assert _by_cli(response.json())["antigravity"]["accounts"] == []
     assert _by_cli(response.json())["claude"]["quota"]["status"] == "reconnect"
     assert response.json()["providers"] == [
         {"id": "acp:cursor", "name": "Cursor", "usage_key": None, "needs_access": False, "quota": {"status": "none"}}

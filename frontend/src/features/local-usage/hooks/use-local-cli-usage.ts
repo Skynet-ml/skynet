@@ -4,13 +4,14 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import { ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
   CliResetOutcome,
 } from "../lib/cli-usage";
-import { mergeLoadingQuotas } from "../lib/cli-usage";
+import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
@@ -99,7 +100,7 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
 
 /**
  * The local CLI usage report, read again every 30 s while the page is
- * visible, and at once when it becomes visible or the window gets focus. A
+ * visible, and at once when it becomes visible, the window gets focus or an account changes. A
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
  * reads it again at once, for example after a limit reset. `patch` changes
@@ -150,7 +151,7 @@ export function useLocalCliUsage(): {
     setLoading(false);
   }, [enabled]);
 
-  const refreshing = report?.clis.some((entry) => entry.quota.refreshing) ?? false;
+  const refreshing = isRefreshing(report);
   React.useEffect(() => {
     if (!refreshing) return;
     const timer = window.setTimeout(load, CLI_USAGE_REFRESH_MS);
@@ -168,10 +169,13 @@ export function useLocalCliUsage(): {
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
+    // An added, renamed, removed or signed-in account changes the list of limits.
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, load);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      window.removeEventListener(ACCOUNTS_CHANGED_EVENT, load);
       // Drop an answer that arrives after unmount.
       request.current += 1;
     };
@@ -202,10 +206,16 @@ async function requestStatus(path: string, init: RequestInit = { method: "POST" 
   return typeof body.status === "string" ? body.status : "error";
 }
 
-/** Read whether the CLI is installed in its login folder, and signed in. */
+/**
+ * Read whether the CLI is installed in its login folder, and signed in. Every screen reads the
+ * folder here, so a changed sign-in reaches every open list.
+ */
 export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
   const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
-  return FOLDER_STATUSES.find((item) => item === status) ?? "error";
+  const folder = FOLDER_STATUSES.find((item) => item === status) ?? "error";
+  // A failed read does not say that the CLI is signed out.
+  if (folder !== "error") noteSignIn(cli, folder === "signed_in");
+  return folder;
 }
 
 /** Install the CLI into its login folder. True when the install worked. */
@@ -382,7 +392,9 @@ export async function cancelSetup(cli: CliProvider): Promise<void> {
   // The user chose to pick by hand, so no other CLI may start on its own now.
   SETUP_CLIS.forEach(holdAutoConnect);
   setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
-  await postCliLogout(cli).catch(() => null);
+  const status = await postCliLogout(cli).catch(() => null);
+  // A folder read during the cancel can have seen the sign-in that this logout ended.
+  if (status === "signed_out") noteSignIn(cli, false);
 }
 
 async function setUpOne(cli: CliProvider): Promise<void> {

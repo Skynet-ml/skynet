@@ -7,7 +7,11 @@ import {
   hostCliTurnModel,
   localAgentEffort,
   localAgentModel,
+  ModelNotSentError,
   localModelRefusalMessage,
+  noteTurnRefusal,
+  pickedCliAccount,
+  type TurnLists,
   useLocalStatus,
 } from "@/features/local-runtime";
 import { browserTimeZone } from "@/shared/lib/schedule-rule";
@@ -154,6 +158,9 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** The CLI account the user picked in the displayed chat, by CLI provider; the next message uses it. */
+  cliAccounts: Readonly<Record<string, string>>;
+  setCliAccount: (provider: string, account: string) => void;
   /** Answer the local CLI's question request `requestId`. */
   answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
@@ -193,12 +200,9 @@ export interface GeneralistAgentState {
   /**
    * Open a conversation as the displayed session. A null id shows messages
    * the server has no copy of: the next turn saves a new conversation.
+   * `cliAccounts` are the account picks the session starts with.
    */
-  openConversation: (
-    id: string | null,
-    messages: AgentMessage[],
-    options?: { moveQueue?: boolean; savedAt?: string },
-  ) => void;
+  openConversation: (id: string | null, messages: AgentMessage[], options?: OpenOptions) => void;
   /**
    * Show the saved messages that `read` returns in the live session of this conversation, which
    * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
@@ -289,6 +293,12 @@ const STOP_WAIT_MS = 2_000;
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
 
+interface OpenOptions {
+  moveQueue?: boolean;
+  cliAccounts?: Record<string, string>;
+  savedAt?: string;
+}
+
 /** Per-session render state — everything the panel needs to draw one chat. */
 interface SessionView {
   key: string;
@@ -313,6 +323,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** The picked CLI account by provider. The server keeps the one that ran; this is the user's newer choice. */
+  cliAccounts: Record<string, string>;
 }
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
@@ -493,6 +505,7 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    cliAccounts: {},
   };
 }
 
@@ -690,6 +703,15 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       });
     },
     [commit],
+  );
+
+  const setCliAccount = React.useCallback(
+    (provider: string, account: string) => {
+      const key = activeKeyRef.current;
+      const picks = sessionsRef.current.get(key)?.cliAccounts;
+      patchSession(key, { cliAccounts: { ...picks, [provider]: account } });
+    },
+    [patchSession],
   );
 
   const patchApprovals = React.useCallback(
@@ -1070,8 +1092,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return busy;
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
-      void localAgentModel(modelRef.current, hosted).then((sentModel) => {
-        return streamGeneralistAgent(
+      // The model list can take a while, and the turn keeps what the user chose when they sent it.
+      const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
+      const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+      let turnLists: TurnLists | null = null;
+      const listed = (lists: TurnLists) => (turnLists = lists);
+      const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
+      const resolved = localAgentModel(turnModel, hosted, false, of).then(
+        (model) => ({ model, refusal: null }),
+        (error: Error) => ({ model: null, refusal: error.message }),
+      );
+      void resolved.then(({ model: sentModel, refusal }) => {
+        // A turn whose model is not known ends as a failed turn, so its message stays and can go again.
+        const stream: typeof streamGeneralistAgent =
+          refusal === null ? streamGeneralistAgent : async (_request, handlers) => handlers.onError(refusal);
+        return stream(
           {
             user_message: run.message,
             chat_history: run.chatHistory,
@@ -1086,11 +1121,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             timezone: browserTimeZone(),
             model: sentModel ?? undefined,
             reasoning_effort:
-              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
+              localAgentEffort(turnModel, pickedEffort, sentModel, hosted) ??
               undefined,
-            fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-            ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+            fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+            ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
             code_mode: readPref("agentCodeMode") || undefined,
+            cli_account: pickedCliAccount(cliAccounts, sentModel),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -1488,6 +1524,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onError: (message, code, params) => {
               if (ended()) return;
+              noteTurnRefusal(turnLists, code, params);
+              // The text for this code names the account, and the first account has no name.
+              const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
               // The server can still hold the stream open for the title.
               settled = true;
               openTailsRef.current.add(controller);
@@ -1512,7 +1551,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
-                          : ((params && knownErrorCodeMessage(code, params)) ?? message)),
+                          : ((params && !unnamed && knownErrorCodeMessage(code, params)) || message)),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools
@@ -2033,7 +2072,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
       let chatGone = false;
-      void localAgentModel(modelRef.current, hosted)
+      const [picked, pickedEffort, pickedFast, pickedUltrafast] = [
+        modelRef.current,
+        effortRef.current,
+        fastRef.current,
+        ultrafastRef.current,
+      ];
+      void localAgentModel(picked, hosted, false, { chat: saved?.id ?? null, picks: session.cliAccounts })
         .then((sentModel) =>
           streamCompaction(
             {
@@ -2043,9 +2088,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               conversation_id: saved?.id ?? null,
               model: sentModel ?? undefined,
               reasoning_effort:
-                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
-              fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-              ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+                localAgentEffort(picked, pickedEffort, sentModel, hosted) ?? undefined,
+              fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+              ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
             },
             {
               signal: controller.signal,
@@ -2096,8 +2141,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             source,
           ),
         )
-        .catch(() => {
-          if (!controller.signal.aborted) fail(msg("agent.compact.failed"));
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            fail(error instanceof ModelNotSentError ? error.message : msg("agent.compact.failed"));
         })
         .finally(() => {
           // An aborted compact returns first: the held send may belong to a
@@ -2209,6 +2255,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
+        // An account pick lives only here until a turn records it.
+        if (Object.keys(session.cliAccounts).length > 0) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);
@@ -2222,9 +2270,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (cur && cur.status === "idle" && cur.messages.length === 0 && cur.conversationId === null) {
       return;
     }
-    const key = nextKey();
+    // An empty chat with an account pick waits for its first message; the pick is its only trace.
+    const waiting = [...sessionsRef.current.values()].find(
+      (s) =>
+        s.status === "idle" &&
+        s.messages.length === 0 &&
+        s.conversationId === null &&
+        Object.keys(s.cliAccounts).length > 0,
+    );
+    const key = waiting?.key ?? nextKey();
     commit((draft) => {
-      draft.set(key, blankSession(key));
+      if (!waiting) draft.set(key, blankSession(key));
       pruneInactive(draft, key);
     });
     setActive(key);
@@ -2249,7 +2305,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const openConversation = React.useCallback(
-    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean; savedAt?: string }) => {
+    (id: string | null, loaded: AgentMessage[], options?: OpenOptions) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
       const moved = from?.drain() ?? [];
       const key = nextKey();
@@ -2259,6 +2315,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           conversationId: id,
           savedAt: options?.savedAt ?? null,
           messages: loaded,
+          cliAccounts: options?.cliAccounts ?? {},
         });
         pruneInactive(draft, key);
       });
@@ -2550,10 +2607,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.
   const draft = isLocalMode() && !active.conversationId && active.messages.length === 0;
+  const cliAccounts = active.cliAccounts;
   React.useEffect(() => {
     if (!draft) return;
     let current = true;
-    void localAgentModel(model, false).then((sent) => {
+    const own = { chat: null, picks: cliAccounts };
+    // With no known model there is nothing to start early; the send says why.
+    void localAgentModel(model, false, false, own).catch(() => null).then((sent) => {
       if (!current || !sent || !hostCliCapabilities(sent)) return;
       void prewarmHostCli({
         model: sent,
@@ -2561,12 +2621,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
         code_mode: readPref("agentCodeMode") || undefined,
+        cli_account: pickedCliAccount(cliAccounts, sent),
       });
     });
     return () => {
       current = false;
     };
-  }, [draft, model, reasoningEffort, fastMode, trustMode]);
+  }, [draft, model, reasoningEffort, fastMode, trustMode, cliAccounts]);
 
   const backgroundBusyCount = React.useMemo(() => {
     let count = 0;
@@ -2603,6 +2664,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    cliAccounts,
+    setCliAccount,
     answerInput,
     send,
     midTurn,

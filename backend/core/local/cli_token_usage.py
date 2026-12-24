@@ -49,6 +49,7 @@ from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cli_token_pricing as pricing
+from .cli_accounts import added_folders
 
 logger = logging.getLogger(__name__)
 
@@ -1583,6 +1584,9 @@ def _transcript_roots(provider: str, env: Mapping[str, str], home: Path) -> list
     return []
 
 
+# The CLIs that can have several accounts, by the name of their transcripts here.
+_ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli"}
+
 _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callable[..., list[UsageRecord]]]] = {
     "claude": (lambda name: name.endswith(".jsonl"), (b'"usage"',), _parse_claude),
     "codex": (
@@ -1679,7 +1683,11 @@ def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, sinc
     """
     accept, markers, parse = _JSONL_FORMATS[provider]
     source = _SourceScan(provider)
-    for root in _transcript_roots(provider, env, home):
+    roots = _transcript_roots(provider, env, home)
+    # A token count covers this Mac, so it adds up every account of the CLI.
+    for folder in added_folders(_ACCOUNT_PROVIDERS.get(provider, "")):
+        roots += _transcript_roots(provider, {"CLAUDE_CONFIG_DIR": str(folder), "CODEX_HOME": str(folder)}, home)
+    for root in roots:
         if not _is_dir(root):
             continue
         source.found = True

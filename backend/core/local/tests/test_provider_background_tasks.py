@@ -304,7 +304,7 @@ async def test_a_failed_watch_of_a_kept_codex_is_logged_once(
     proc: Any = SimpleNamespace(pid=1, returncode=None)
     chat._proc, chat._thread_id, chat._handed = proc, "t1", {"c1": True}
     chat._rows["c1"] = ToolStarted("c1", "commandExecution", "npm run dev", {}, "command")
-    chat._sign_outs = kept_clis.sign_outs[codex.PROVIDER_ID]
+    chat._sign_outs = kept_clis.login_count(codex.PROVIDER_ID)
     monkeypatch.setattr(chat, "_watch", _fail)
     async with quiet_background(caplog) as errors:
         assert chat._park()

@@ -464,6 +464,11 @@ test("the host CLI's models fill the Local menu, and its pick stays only on the 
   assert.equal(otherSidePick(haiku, "local"), false);
   assert.equal(otherSidePick(haiku, "web"), true);
   assert.deepEqual(menuPickState(haiku, rows, "local"), { unlisted: false, stale: false });
+  // The chat's account does not have the model: the pick stays, and Send refuses it.
+  assert.deepEqual(menuPickState("codex-cli/other-account-only", rows, "local"), {
+    unlisted: false,
+    stale: false,
+  });
   assert.deepEqual(menuPickState(haiku, [keyRow("openrouter/openai/gpt-5")], "web"), {
     unlisted: true,
     stale: false,
@@ -729,6 +734,18 @@ test("the @ menu lists every local row with its source, under the id a request s
     { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
     { value: "vendor/one", name: "One", source: "Credits", label: "One" },
   ]);
+});
+
+test("the @ menu has no Antigravity model until Antigravity listed its own", () => {
+  const row = (value: string) => ({ value, label: value, provider: "antigravity", reasoning_efforts: [] });
+  const offered = (values: string[], pick: string | null = null) =>
+    modelMentions(localMenuModels(hostCliCatalog(values.map(row)), [], [], pick), pick, false, "Credits").map(
+      (m) => m.value,
+    );
+  assert.deepEqual(offered(["antigravity/default"]), []);
+  // The saved pick's row is not an answer of Antigravity.
+  assert.deepEqual(offered(["antigravity/default"], "antigravity/pro"), []);
+  assert.deepEqual(offered(["antigravity/default", "antigravity/pro"]), ["antigravity/default", "antigravity/pro"]);
 });
 
 test("the @ menu gives a signed-out CLI one row of its own in place of its models", () => {

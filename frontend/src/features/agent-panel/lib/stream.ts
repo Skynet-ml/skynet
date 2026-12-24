@@ -58,6 +58,8 @@ export interface GeneralistAgentRequest {
   ultrafast_mode?: boolean;
   /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
   code_mode?: boolean;
+  /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
+  cli_account?: string;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;
@@ -284,6 +286,12 @@ export function streamGeneralistAgent(
   handlers: GeneralistAgentHandlers,
   source: ApiSource = "local",
 ): Promise<void> {
+  // An empty account means "not known" (ASK_ACCOUNT). The backend would take the default one,
+  // which the user did not choose, so the turn stops here and Retry works after a pick.
+  if (req.cli_account === "") {
+    handlers.onError?.(msg("cli_accounts.unknown"));
+    return Promise.resolve();
+  }
   return streamAgentRoute("/optimizations/generalist-agent", req, handlers, source);
 }
 
@@ -459,7 +467,7 @@ export async function stopTurn(steerKey: string, source: ApiSource = "local"): P
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode"
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode" | "cli_account"
 > & { model: string };
 
 /**
@@ -467,6 +475,7 @@ export type CliPrewarmRequest = Pick<
  * Desktop does for a draft. A failure only means the first turn starts cold.
  */
 export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
+  if (body.cli_account === "") return;
   try {
     await fetchWithAuthRetry(`${apiBase()}/local/cli-usage/prewarm`, {
       method: "POST",

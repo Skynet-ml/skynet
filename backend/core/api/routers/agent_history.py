@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
@@ -33,6 +34,7 @@ from sqlalchemy.orm import Session, load_only
 from ...config import settings
 from ...constants import WAKE_MARK
 from ...local.chat_providers.kept_clis import LOST_CLI_CLOSED, open_background_calls
+from ...local.cli_accounts import AccountError, copy_choices
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -732,7 +734,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 404 when unknown, 403 when the caller does not own it,
                 409 when the copies of its files would go over the storage quota,
-                and 409 ``agent.media.changed`` when its files change during the fork.
+                409 ``agent.media.changed`` when its files change during the fork,
+                and 409 ``agent.conversation.fork_accounts`` when its CLI accounts cannot be copied.
             HTTPException: 404 when one of its files is deleted during the fork.
         """
         with Session(job_store.engine) as session:
@@ -815,6 +818,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
                 ).all()
             )
+            # Before the commit, so a fork that would lose its source's accounts leaves no chat.
+            if settings.local_mode:
+                _copy_accounts(conversation_id, row.id)
             session.commit()
             session.refresh(row)
             # Only the Mac app runs host CLIs; a hosted chat has no session file.
@@ -1231,6 +1237,24 @@ def is_steer(message: AgentMessageModel) -> bool:
     """
     meta = message.router_metadata if isinstance(message.router_metadata, dict) else {}
     return message.role == "user" and bool(meta.get("steer"))
+
+
+def _copy_accounts(source_id: str, fork_id: str) -> None:
+    """Give a fork the CLI accounts of its source, also when it gets no session copy.
+
+    Args:
+        source_id: The forked conversation.
+        fork_id: The fork.
+
+    Raises:
+        DomainError: 409 when the source's file cannot be read or the copy cannot be written.
+    """
+    target = local_workspace(fork_id)
+    try:
+        copy_choices(local_workspace(source_id), target)
+    except (AccountError, OSError) as error:
+        shutil.rmtree(target, ignore_errors=True)
+        raise DomainError("agent.conversation.fork_accounts", status=409) from error
 
 
 def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | None) -> None:

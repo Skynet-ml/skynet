@@ -56,6 +56,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
+import { CliAccountsSection } from "@/features/local-runtime";
 import { LocalCliUsagePanel } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
@@ -1458,6 +1459,7 @@ export function SettingsModal() {
               </TabsContent>
               <TabsContent value="providers">
                 <ByokKeysSection />
+                <CliAccountsSection />
               </TabsContent>
               <TabsContent value="connectors">
                 <ConnectorsTab />

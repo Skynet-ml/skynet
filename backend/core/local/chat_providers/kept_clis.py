@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import logging
 import os
 import signal
 import tempfile
@@ -22,10 +23,12 @@ from types import MappingProxyType
 from typing import Any
 
 from core.async_tasks import log_failure
-from core.local.chat_providers.base import BackgroundEnded, SubagentOutcome
+from core.local.chat_providers.base import BackgroundEnded, Notice, SubagentOutcome
 from core.service_gateway.agents.command_groups import end_session as end_session_processes
 from core.service_gateway.agents.command_groups import forget, remember, remember_calls, started_groups
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED
+
+logger = logging.getLogger(__name__)
 
 # Why background work was lost with its CLI. The panel has the words for each code.
 LOST_CLI_CLOSED = "cli_closed"
@@ -47,6 +50,24 @@ TASK_SECONDS = 2 * 60 * 60.0
 # How long a kept CLI counts as working after a task ended, while it did not begin its turn about that end.
 # It need not begin one, as after a stop, so this wait has an end.
 REPLY_SECONDS = 30.0
+# How long a message with other settings or another account waits for a CLI that owes a reply to begin its turn.
+BEGIN_SECONDS = 5.0
+
+# The variable that points a CLI at the folder of an added account, by provider id.
+_ACCOUNT_VARIABLES = {"claude-code": "CLAUDE_CONFIG_DIR", "codex-cli": "CODEX_HOME"}
+
+
+def account_folder(provider_id: str, env: Mapping[str, str]) -> str:
+    """Return the added account's folder that a turn sets, which names the account here.
+
+    Args:
+        provider_id: The provider.
+        env: ``SessionConfig.env``, which holds no folder that the backend only inherited.
+
+    Returns:
+        The folder, or ``""`` for the first account and for a provider with one account.
+    """
+    return env.get(_ACCOUNT_VARIABLES.get(provider_id, ""), "")
 
 
 # What happens to a CLI that a turn left up. This table is the one place that decides it.
@@ -64,6 +85,9 @@ REPLY_SECONDS = 30.0
 # message, other settings stop, calls lost  wait up to 5 s for begun,     stream it, then stop        stop
 #                                           else stop and notice
 # message after a rewind  stop, calls lost  stop and notice               stop and notice             stop
+# message, other account  stop, calls lost  wait up to 5 s for begun,     let its own turn end, then  stop
+#                                           else stop and notice          stop (``begins_own_turn``)
+# sign-out, removal       stop, calls lost  stop and notice               stop and notice             stop
 # fork of the chat        keep              keep                          keep                        keep
 # delete, app close       stop              stop                          stop                        stop
 # update                  refuse            refuse                        refuse; keep if wake failed stop
@@ -73,7 +97,8 @@ REPLY_SECONDS = 30.0
 # Stop acts only on a turn that streams: it stops the CLI, and the open calls are lost.
 # Cancel on an approval does the same, also in a turn that the CLI began by itself.
 # No row stops a CLI without the ends of its open calls: the turn gives them in its stream, and ``tell_lost``
-# between turns. Only a deleted chat tells nobody. A crash of the app cannot tell, but the crash record then
+# between turns, with the notice when a reply was due. Only a deleted chat tells nobody, and an app close gives
+# no notice. A crash of the app cannot tell, but the crash record then
 # proves that the app closed (``crashed_calls``). With no end and no such proof, a chat reads its work as lost
 # with its CLI: that is all it knows.
 #
@@ -94,6 +119,8 @@ class KeptCli:
     """
 
     provider_id: str
+    # The added account's folder, or "" for the first account.
+    account: str = ""
     # Whether the chat's next turn runs on this process; else :func:`end_before_turn` ends it first.
     takes_turns: bool = True
     proc: asyncio.subprocess.Process
@@ -117,7 +144,7 @@ class KeptCli:
     wake: asyncio.Task[None] | None = None
     # Called when a task ends between turns, and when the CLI ends with work in ``task_calls``, except for a
     # deleted chat or a turn that takes it.
-    on_background_end: Callable[[list[BackgroundEnded]], None] | None = None
+    on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
     # Lines that the last turn read and did not handle; they come before stdout.
     unread: deque[bytes] = field(default_factory=deque)
     # Whether the CLI began a turn by itself that no turn streams yet.
@@ -134,6 +161,17 @@ class KeptCli:
     def works(self) -> bool:
         """Whether the CLI is in any state but idle."""
         return bool(self.open_tasks) or self.owes
+
+    def lost(self, reason: str) -> list[BackgroundEnded | Notice]:
+        """Word what stops with this CLI when no turn takes it.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            The ends of the open calls. An adapter whose CLI can owe a reply adds the notice about it.
+        """
+        return [*open_calls(self.task_calls, self.open_tasks, reason, self.titles)]
 
     async def shut(self) -> None:
         """Stop the CLI as a turn's close does. It runs on the CLI's own event loop."""
@@ -156,14 +194,30 @@ kept: OrderedDict[str, KeptCli] = OrderedDict()
 # The CLIs out of ``kept`` that still exit, or whose chat does not have the ends yet. Their work reads as open
 # until then. A CLI is in here once for each of the two.
 _ending: list[KeptCli] = []
-# How often the user signed out of each provider or updated its CLI. A turn that began before that keeps no
-# CLI, since that CLI may still hold the old login or run the old binary.
-sign_outs: Counter[str] = Counter()
-# How a provider ends what it holds besides its kept CLIs, such as a prewarmed spare, by provider id.
-spare_stops: dict[str, Callable[[], Awaitable[None]]] = {}
+# How often the user signed out of each account, by provider id and account folder, and how often each
+# provider's CLI was updated. A turn that began before that keeps no CLI, since that CLI may still hold the
+# old login or run the old binary.
+sign_outs: Counter[tuple[str, str]] = Counter()
+updates: Counter[str] = Counter()
+# How a provider ends what it holds besides its kept CLIs, such as a prewarmed spare, by provider id. It takes
+# the account's folder, or ``None`` for each account.
+spare_stops: dict[str, Callable[[str | None], Awaitable[None]]] = {}
 # Background closes of kept CLIs and waits for a recorded CLI's exit; the loop holds tasks only weakly.
 closing: set[asyncio.Task[None]] = set()
 _exits: set[asyncio.Task[None]] = set()
+
+
+def login_count(provider_id: str, account: str = "") -> int:
+    """Count the sign-outs of an account and the updates of its CLI.
+
+    Args:
+        provider_id: The provider.
+        account: The added account's folder, or ``""`` for the first account.
+
+    Returns:
+        The count; a CLI that started at another count must not stay up.
+    """
+    return sign_outs[provider_id, account] + updates[provider_id]
 
 
 def record_cli(proc: asyncio.subprocess.Process) -> None:
@@ -215,11 +269,15 @@ def _cancel(entry: KeptCli) -> None:
     if entry.timer is not None:
         entry.timer.cancel()
     if entry.watcher is not None:
-        entry.watcher.cancel()
+        # The loop of the CLI can be closed.
+        with contextlib.suppress(RuntimeError):
+            entry.watcher.cancel()
 
 
 def kill(entry: KeptCli) -> None:
     """Kill a kept CLI and its commands at once and remove its folder.
+
+    It does not raise, so a caller that stops several CLIs reaches each one.
 
     Args:
         entry: The kept CLI.
@@ -231,7 +289,10 @@ def kill(entry: KeptCli) -> None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(group, signal.SIGKILL)
     if entry.tmpdir is not None:
-        entry.tmpdir.cleanup()
+        try:
+            entry.tmpdir.cleanup()
+        except OSError:
+            logger.warning("Could not remove the folder of a kept CLI", exc_info=True)
 
 
 async def end(entry: KeptCli) -> None:
@@ -265,7 +326,7 @@ def end_soon(entry: KeptCli) -> None:
 
 
 def tell_lost(entry: KeptCli, reason: str) -> None:
-    """Tell the chat of a kept CLI that its background work ended with the CLI.
+    """Tell the chat of a kept CLI that its background work, and a reply that was due, ended with the CLI.
 
     The caller takes the CLI out of ``kept`` first, so a chat read that follows the ends finds no open work.
 
@@ -273,7 +334,7 @@ def tell_lost(entry: KeptCli, reason: str) -> None:
         entry: The kept CLI that ends.
         reason: Why it ends.
     """
-    lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
+    lost = entry.lost(reason)
     on_background_end = entry.on_background_end
     if on_background_end is None or not lost:
         return
@@ -318,7 +379,7 @@ async def end_before_turn(session_id: str, reason: str = LOST_NEXT_MESSAGE, *, r
     if entry is None or (resumes and entry.takes_turns):
         return
     del kept[session_id]
-    lost = open_calls(entry.task_calls, entry.open_tasks, reason, entry.titles)
+    lost = entry.lost(reason)
     _ending.append(entry)
     try:
         await end(entry)
@@ -340,7 +401,7 @@ def full_of_work(session_id: str) -> bool:
     Returns:
         Whether an idle CLI has no place.
     """
-    others = [entry for sid, entry in kept.items() if sid != session_id]
+    others = [entry for sid, entry in list(kept.items()) if sid != session_id]
     return len(others) >= LIMIT and all(entry.works for entry in others)
 
 
@@ -375,9 +436,10 @@ def park(session_id: str, entry: KeptCli) -> None:
     remember_calls(entry.proc.pid, entry.task_calls.values())
     while len(kept) > LIMIT:
         # A CLI that still works goes last, so its tasks and its reply are not cut off.
-        idle = [sid for sid, other in kept.items() if not other.works]
-        victim = idle[0] if idle else next(iter(kept))
-        lose(victim, kept[victim], LOST_TOO_MANY)
+        # Another thread can take a CLI out of ``kept`` at any time (``end_session``).
+        now = list(kept.items())
+        victim, over = next(((sid, other) for sid, other in now if not other.works), now[0])
+        lose(victim, over, LOST_TOO_MANY)
 
 
 def release(entry: KeptCli) -> None:
@@ -401,32 +463,34 @@ atexit.register(kill_all)
 
 def quit_all() -> None:
     """Kill every kept CLI when the app quits, and tell the chats while they can still store it."""
-    for session_id, entry in list(kept.items()):
-        del kept[session_id]
-        kill(entry)
-        tell_lost(entry, LOST_APP_CLOSED)
+    for session_id in list(kept):
+        entry = kept.pop(session_id, None)
+        if entry is not None:
+            kill(entry)
+            tell_lost(entry, LOST_APP_CLOSED)
 
 
-async def stop_provider(provider_id: str) -> None:
-    """Kill every kept CLI of one provider and its spare, so none keeps a login that the user ended or replaced.
+async def stop_provider(provider_id: str, account: str = "") -> None:
+    """Kill the kept CLIs and the spare of one account, so none keeps a login that the user ended or replaced.
 
-    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare. The other
+    accounts keep their CLIs.
 
     Args:
         provider_id: The provider.
+        account: The added account's folder, or ``""`` for the first account.
     """
-    sign_outs[provider_id] += 1
+    sign_outs[provider_id, account] += 1
     for session_id, entry in list(kept.items()):
-        if entry.provider_id == provider_id:
-            del kept[session_id]
+        if (entry.provider_id, entry.account) == (provider_id, account) and kept.pop(session_id, None) is not None:
             kill(entry)
             tell_lost(entry, LOST_SIGNED_OUT)
     if provider_id in spare_stops:
-        await spare_stops[provider_id]()
+        await spare_stops[provider_id](account)
 
 
 async def retire_provider(provider_id: str) -> None:
-    """Let no later message run on a CLI of one provider that started before an update.
+    """Let no later message run on a CLI of one provider, of any account, that started before an update.
 
     An idle CLI stops now. One that works stays until a turn streamed its reply: a task can end while the
     update runs, and an update does not wait for a CLI whose wake turn failed. A prewarm that runs now parks
@@ -435,17 +499,16 @@ async def retire_provider(provider_id: str) -> None:
     Args:
         provider_id: The provider.
     """
-    sign_outs[provider_id] += 1
+    updates[provider_id] += 1
     if provider_id in spare_stops:
-        await spare_stops[provider_id]()
+        await spare_stops[provider_id](None)
     for session_id, entry in list(kept.items()):
         if entry.provider_id != provider_id:
             continue
         if entry.works:
             # No message's key equals this one, so the chat's next message starts a new CLI.
             entry.key = (*entry.key, "retired")
-        else:
-            del kept[session_id]
+        elif kept.pop(session_id, None) is not None:
             kill(entry)
 
 
@@ -460,6 +523,25 @@ def woken(session_id: str) -> bool:
     """
     entry = kept.get(session_id)
     return entry is not None and entry.woke
+
+
+async def begins_own_turn(session_id: str) -> bool:
+    """Tell whether a kept CLI's own reply comes in a wake turn, after a short wait for a reply that is due.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        Whether a wake turn is about to stream it. ``False`` also when that wake turn failed.
+    """
+    entry = kept.get(session_id)
+    if entry is None or entry.loop is not asyncio.get_running_loop():
+        return False
+    if entry.owes and not entry.woke and entry.watcher is not None:
+        # The watcher ends when the CLI begins its turn, and also when the CLI ends.
+        due = min(entry.reply_until - time.monotonic(), BEGIN_SECONDS)
+        await asyncio.wait({entry.watcher}, timeout=due)
+    return kept.get(session_id) is entry and entry.woke and entry.wake is not None and not entry.wake.done()
 
 
 def open_background_calls() -> set[str]:
@@ -525,18 +607,33 @@ async def stop_background_call(session_id: str, call_id: str) -> SubagentOutcome
     return await entry.stop_task(task_id)
 
 
-def end_session(session_id: str) -> None:
-    """Stop the kept CLI of a deleted chat and its background work.
+def _end_and_tell(entry: KeptCli, reason: str) -> None:
+    """Stop a CLI that is out of ``kept``, and tell its chat.
+
+    Args:
+        entry: The CLI.
+        reason: Why it ends.
+    """
+    end_soon(entry)
+    tell_lost(entry, reason)
+
+
+def end_session(session_id: str, reason: str | None = None) -> None:
+    """Stop the kept CLI of a chat that leaves its session, and its background work.
 
     Safe to call from any thread.
 
     Args:
         session_id: The CLI's session id.
+        reason: Why the work ends, for a chat that stays; ``None`` tells nobody, as for a deleted chat.
     """
     entry = kept.pop(session_id, None)
     if entry is not None:
         try:
-            entry.loop.call_soon_threadsafe(end_soon, entry)
+            if reason is None:
+                entry.loop.call_soon_threadsafe(end_soon, entry)
+            else:
+                entry.loop.call_soon_threadsafe(_end_and_tell, entry, reason)
         except RuntimeError:
             # The loop is closed, so nothing else reads this CLI.
             kill(entry)

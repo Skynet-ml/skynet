@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,8 @@ from fastapi.testclient import TestClient
 from core.api.auth import get_authenticated_user
 from core.api.routers import local_terminal
 from core.api.routers.local_runtime import require_local_mode
-from core.local import app_terminal
+from core.config import settings
+from core.local import app_terminal, cli_accounts
 from core.local.shell_integration import MarkReader, launch
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 
@@ -229,6 +231,28 @@ def test_agent_run_opens_the_tab_and_reports_the_end(client: TestClient) -> None
     assert "handed-off" in reply["terminal"]["screen"]
 
 
+def test_the_terminal_opens_on_the_pick_or_gives_the_reason(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unusable account is a 409 with its reason, and a run on it starts no shell."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    gone = {"accounts": {"codex-cli": "0" * 32}}
+    reply = client.post("/local/terminal/chat-route", json=gone)
+    assert (reply.status_code, reply.json()) == (409, {"detail": "removed"})
+    ran = client.post("/local/terminal/chat-route/run", json={"command": "true", **gone})
+    assert ran.json()["outcome"] == "shell_not_started"
+    assert app_terminal.get("chat-route") is None
+    work = cli_accounts.add("codex-cli", "Work").id
+    line = {"command": 'test "$(basename "$CODEX_HOME")" = "$W"'.replace("$W", work), "accounts": {"codex-cli": work}}
+    client.post("/local/terminal/chat-route/run", json=line)
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    deadline = time.monotonic() + 10
+    while terminal.last_exit is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert terminal.last_exit == 0
+
+
 def test_agent_run_refuses_a_broken_line(client: TestClient) -> None:
     """A line that does not parse is refused before any key is typed."""
     reply = client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "echo 'x"}).json()
@@ -427,3 +451,15 @@ def test_a_late_request_with_an_adopted_draft_key_starts_no_shell(client: TestCl
     assert late["outcome"] == "shell_not_started"
     assert app_terminal.get(draft) is None
     assert app_terminal.get(app_terminal.key(draft, 1)) is None
+
+
+def test_agent_write_reports_an_unreadable_account_list(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``terminal_write`` answers with its error code when the shell has no usable account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    cli_accounts.add("codex-cli", "Work")
+    (tmp_path / "state/cli-accounts/accounts.json").write_text("{damaged")
+    body = {"conversation_id": "chat-route", "data": "x", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body)
+    assert reply.json() == {"status": "error", "code": "shell_not_started"}

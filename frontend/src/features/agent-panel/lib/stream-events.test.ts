@@ -619,6 +619,41 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
   ]);
 });
 
+const LIMIT_EVENT = {
+  level: "warning",
+  kind: "account_limit",
+  message: "",
+  retry_in_s: null,
+  limit: {
+    provider: "claude-code",
+    account: { id: "first", name: "" },
+    others: [{ id: "a1", name: "Work" }, { name: "no id" }],
+    resets_at: 1_800_000_000,
+  },
+};
+const LIMIT = {
+  provider: "claude-code",
+  account: { id: "first", name: "" },
+  others: [{ id: "a1", name: "Work" }],
+  resetsAt: 1_800_000_000_000,
+};
+
+test("an account limit arrives without a message, live and from the stored turn", () => {
+  const [call] = dispatch([["provider_notice", LIMIT_EVENT]]) as [string, { limit?: unknown }][];
+  assert.equal(call?.[0], "providerNotice");
+  assert.deepEqual(call?.[1].limit, LIMIT);
+  assert.deepEqual(storedNotices([{ ...LIMIT_EVENT, at: 5 }], "Compacted")?.[0]?.limit, LIMIT);
+});
+
+test("a limit with no other account, or a bad reset time, offers no guess", () => {
+  const none = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, others: [] } };
+  assert.deepEqual(dispatch([["provider_notice", none]]), []);
+  for (const resets_at of [null, "soon", 1e300]) {
+    const event = { ...LIMIT_EVENT, limit: { ...LIMIT_EVENT.limit, resets_at }, at: 5 };
+    assert.equal(storedNotices([event], "Compacted")?.[0]?.limit?.resetsAt, null);
+  }
+});
+
 test("a CLI compaction goes to its own handler", () => {
   const calls = dispatch([
     ["compaction", { source: "cli", trigger: "auto", summary: "" }],

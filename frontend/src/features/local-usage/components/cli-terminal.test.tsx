@@ -29,6 +29,8 @@ interface Backend {
   codes: string[];
   /** The pages the terminal opened in the browser, in order. */
   opened: string[];
+  /** How many times the page heard that a CLI account changed. */
+  accountEvents: number;
   /** How many times the usage panel read `/local/cli-usage`. */
   usageReads: number;
   /** While set, login-folder reads wait here, each answering with the state at its start. */
@@ -83,6 +85,7 @@ async function withSetup(
     calls: [],
     codes: [],
     opened: [],
+    accountEvents: 0,
     usageReads: 0,
     heldFolders: null,
     folderReads: [],
@@ -100,6 +103,9 @@ async function withSetup(
     backend.opened.push(String(url));
     return null;
   };
+  dom.window.addEventListener(ACCOUNTS_CHANGED_EVENT, () => {
+    backend.accountEvents += 1;
+  });
   resetOpenedPagesForTests();
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
   const globals = {
@@ -274,9 +280,10 @@ async function withSetup(
   }
 }
 
+const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
-const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { getLoginFolder, loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
@@ -714,6 +721,105 @@ void describe("loadLoginFolders", () => {
         await again;
       });
       assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+    });
+  });
+});
+
+// The limit card in an open chat offers accounts by their sign-in state, and only this event makes it ask again.
+void describe("The account event of the CLI's own account", () => {
+  void it("goes out once when a sign-in ends, and not for a CLI that was signed in already", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, {}, async ({ backend, click, poll }) => {
+      await click("localUsage.terminal.connect");
+      await poll();
+      assert.equal(backend.accountEvents, 0, "the sign-in still runs");
+      backend.folders.claude = "signed_in";
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.equal(readSetups().claude.step, "done");
+      assert.equal(backend.accountEvents, 1);
+      const { act } = await import("react");
+      await act(async () => {
+        await setUpClis(["claude"]);
+        await loadLoginFolders();
+      });
+      assert.equal(backend.accountEvents, 1, "no new sign-in");
+    });
+  });
+
+  void it("goes out once when a sign-in from before a page reload ends", async () => {
+    await withSetup(<CliTerminal />, { claude: "signing_in", codex: "signed_in" }, async ({ backend, poll }) => {
+      await poll();
+      assert.equal(backend.accountEvents, 0);
+      backend.folders.claude = "signed_in";
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.equal(readSetups().claude.folder, "signed_in");
+      assert.equal(backend.accountEvents, 1);
+    });
+  });
+
+  void it("goes out once when a sign-in ended between a page reload and the first read", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, { codex: "signed_in" }, async ({ backend, click, poll }) => {
+      await click("localUsage.terminal.connect");
+      await poll();
+      const { act } = await import("react");
+      const reloadPage = () =>
+        act(async () => {
+          resetSetupsForTests();
+          await loadLoginFolders();
+        });
+      backend.folders.claude = "signed_in";
+      await reloadPage();
+      assert.equal(readSetups().claude.folder, "signed_in");
+      assert.equal(backend.accountEvents, 1);
+      await reloadPage();
+      assert.equal(backend.accountEvents, 1, "the next page load has no open sign-in");
+    });
+  });
+
+  void it("does not go out on the first load of accounts that were signed in already", async () => {
+    const folders = { claude: "signed_in", codex: "signed_in", antigravity: "signed_in" } as const;
+    await withSetup(<LocalCliUsagePanel />, folders, async ({ backend, poll }) => {
+      for (let turn = 0; turn < 2; turn += 1) await poll();
+      await loadLoginFolders();
+      assert.deepEqual(CLIS.map((cli) => readSetups()[cli].folder), ["signed_in", "signed_in", "signed_in"]);
+      assert.equal(backend.accountEvents, 0);
+    });
+  });
+
+  void it("does not go out when the user leaves a sign-in", async () => {
+    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, poll }) => {
+      await poll();
+      const { act } = await import("react");
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      for (let turn = 0; turn < 2; turn += 1) await poll();
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      assert.equal(backend.accountEvents, 0);
+    });
+  });
+
+  void it("goes out when the user leaves a sign-in that another screen already read as signed in", async () => {
+    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, poll }) => {
+      await poll();
+      const { act } = await import("react");
+      backend.folders.claude = "signed_in";
+      await act(async () => void (await getLoginFolder("claude")));
+      assert.equal(backend.accountEvents, 1);
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      assert.equal(backend.accountEvents, 2);
+    });
+  });
+
+  void it("goes out once when the Usage panel signs the CLI out", async () => {
+    await withSetup(<LocalCliUsagePanel />, { claude: "signed_in" }, async ({ backend, click, poll }) => {
+      assert.equal(backend.accountEvents, 0);
+      await click("localUsage.signOut");
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.deepEqual(backend.calls, ["logout claude"]);
+      assert.equal(backend.accountEvents, 1);
     });
   });
 });

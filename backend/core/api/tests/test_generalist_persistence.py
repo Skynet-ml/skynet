@@ -406,7 +406,7 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
         seen.update(kwargs)
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
-    async def catalogue(*_args: Any) -> SubagentCatalog:
+    async def catalogue(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
         """List one model a subagent may use."""
         return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
 
