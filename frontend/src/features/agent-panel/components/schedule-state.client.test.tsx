@@ -85,6 +85,7 @@ const { ScheduleStrip } = await import("./ScheduleStrip");
 const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { ContinuousTab } = await import("@/features/optimizations/components/ContinuousTab");
 const { msg } = await import("@/shared/lib/messages");
+const { scheduleShows } = await import("@/shared/lib/schedule-state");
 
 let chat: ChatSchedule[] = [];
 let plan: ContinuousPlan | null = null;
@@ -176,6 +177,8 @@ const stopped = { status: "ended", reason: "stopped" } as const;
 /** State, kinds, the label, what the server allows besides Edit, the notes. */
 const CHAT_ROWS: Array<[Partial<ChatSchedule>, Kind[], string, string, Note[]]> = [
   [active, ALL, "Active", "pause run", []],
+  // Its last run comes after the last day.
+  [{ ...active, ends_at: PAST }, LOOPS, "Active", "pause run", []],
   [{ ...active, reason: "busy" }, ALL, "Active", "pause run", ["chat_schedule.reason.busy"]],
   [{ ...active, run_waits: true }, ALL, "Active", "pause", ["chat_schedule.run_waits"]],
   [{ ...active, running: true }, ALL, "Running now", "stop", []],
@@ -304,6 +307,14 @@ for (const [state, kinds, label, allowed, notes] of CHAT_ROWS) {
     });
   }
 }
+
+void test("the shared answer is right also where a card hides the control anyway", () => {
+  const facts = { status: "active", reason: null, running: false, waits: false } as const;
+  assert.equal(scheduleShows({ ...facts, kind: "self_paced" }).edit, false);
+  assert.equal(scheduleShows({ ...facts, kind: "interval" }).edit, true);
+  const waiting = scheduleShows({ ...facts, kind: "optimization", status: "waiting" });
+  assert.deepEqual([waiting.runNow, waiting.toggle, waiting.edit], [false, null, false]);
+});
 
 type Reason = ContinuousPlan["pause_reason"];
 type Cycle = ContinuousCycle["status"];
