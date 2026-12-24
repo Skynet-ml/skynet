@@ -80,8 +80,8 @@ def _no_sudo() -> SandboxApiError:
     Returns:
         The SDK's error.
     """
-    return SandboxApiError(  # ty: ignore[invalid-argument-type]
-        httpx.Response(400),
+    return SandboxApiError(
+        httpx.Response(400),  # ty: ignore[invalid-argument-type]
         "HTTP 400: [invalid_argument] executable file not found in $PATH: sudo (code=executable_not_found)",
         data={"error": {"code": "executable_not_found"}},
     )
@@ -601,7 +601,8 @@ def test_another_refusal_of_the_provider_is_tried_again(tmp_path: Path, monkeypa
     """Only a missing ``sudo`` is a fault of the image; a refusal for another reason keeps no failure."""
     rig = Rig(tmp_path)
     rig.has_sudo = False
-    monkeypatch.setattr(f"{__name__}._no_sudo", lambda: SandboxApiError(httpx.Response(400), "bad"))
+    refused = SandboxApiError(httpx.Response(400), "bad")  # ty: ignore[invalid-argument-type]
+    monkeypatch.setattr(f"{__name__}._no_sudo", lambda: refused)
 
     with pytest.raises(attachment_sandbox.WorkspaceError, match="did not run"):
         rig.setup().prepare()
