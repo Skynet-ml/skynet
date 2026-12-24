@@ -143,6 +143,7 @@ import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
 import {
   openSubagents,
+  runningTasks,
   publishSubagents,
   stableShellLister,
   worksInBackground,
@@ -2888,6 +2889,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         key={agent.conversationId ?? "new"}
         messages={agent.messages}
         streaming={streaming}
+        waiting={
+          agent.pendingApprovals.length > 0 ||
+          agent.pendingInputs.length > 0 ||
+          agent.compacting !== null
+        }
+        tasks={runningTasks({ items: subagentItems, shells: shellItems })}
+        onOpenTasks={() => openSubagents(null)}
         className={CHAT_COLUMN}
       />
       {agent.conversationId && !setupChat && (

@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "העתקה ללוח ההעתקה",
   "agent.cli.plan_stale": "הרשימה הזו היא מלפני ההודעה האחרונה שלך.",
   "agent.cli.todos_more": "{count, plural, one {עוד שלב אחד} other {עוד # שלבים}}",
+  "agent.cli.todos_running": "{count, plural, one {משימה אחת פועלת} other {# משימות פועלות}}",
   "agent.computer.screen_title": "{term.appName} רוצה לשלוט בכל המסך",
   "agent.computer.screen_hint": "הוא יוכל לראות את כל המסך ולהשתמש בעכבר ובמקלדת באפליקציות שאישרתם, עד סוף התשובה הזו או עד שתלחצו על עצירה. סגרו קודם חלונות פרטיים.",
   "agent.computer.clipboard_title": "{term.appName} רוצה להשתמש בלוח ההעתקה",

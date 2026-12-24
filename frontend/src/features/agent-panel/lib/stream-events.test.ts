@@ -733,6 +733,8 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
   // The agent cleared its list, so an older turn's list must not come back.
   assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
+  // A turn that was cut short keeps its open list in the panel.
+  assert.equal(storedTodos({ steps: [], cut_short: true })?.cutShort, true);
 });
 
 test("a report that comes while the turn works says so", () => {

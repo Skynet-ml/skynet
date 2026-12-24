@@ -66,6 +66,7 @@ PROVIDER_CAPABILITIES = frozenset(
         "rollback",
         "steer",
         "stop_subagent",
+        "todo_list",
         "tool_search",
         "user_input",
     }
@@ -366,8 +367,7 @@ class PlanStep:
 class PlanUpdated:
     """The CLI's to-do list changed (Claude ``TodoWrite``, Codex ``turn/plan/updated``). Carries the whole list.
 
-    ``superseded`` is T3's plan status for a plan the CLI removed: the UI keeps
-    the last steps but shows the plan as no longer current.
+    ``superseded`` is T3's plan status for a plan the CLI removed: the UI hides it.
     """
 
     steps: tuple[PlanStep, ...]

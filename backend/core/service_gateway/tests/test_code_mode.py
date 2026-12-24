@@ -386,7 +386,7 @@ async def test_some_tools_stay_direct(name: str) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["subagent", "Skill", "TodoWrite", "share_plan", "request_folder", "create_artifact", "job_start"],
+    ["subagent", "Skill", "TodoWrite", "request_folder", "create_artifact", "job_start"],
 )
 async def test_a_script_reaches_the_tools_of_the_chat(name: str) -> None:
     """A tool with a card of its own works from a script too.

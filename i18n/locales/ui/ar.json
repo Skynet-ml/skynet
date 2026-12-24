@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "نسخ إلى الحافظة",
   "agent.cli.plan_stale": "هذه القائمة من قبل رسالتك الأخيرة.",
   "agent.cli.todos_more": "{count, plural, one {خطوة واحدة متبقية} other {# خطوات متبقية}}",
+  "agent.cli.todos_running": "{count, plural, zero {لا مهام قيد التشغيل} one {مهمة واحدة قيد التشغيل} two {مهمتان قيد التشغيل} few {# مهام قيد التشغيل} many {# مهمة قيد التشغيل} other {# مهمة قيد التشغيل}}",
   "agent.computer.screen_title": "يريد {term.appName} التحكم في شاشتك بالكامل",
   "agent.computer.screen_hint": "يمكنه رؤية شاشتك بالكامل واستخدام الماوس ولوحة المفاتيح في التطبيقات التي تسمح بها، حتى ينتهي هذا الرد أو تضغط على إيقاف. أغلق النوافذ الخاصة أولاً.",
   "agent.computer.clipboard_title": "يريد {term.appName} استخدام الحافظة",

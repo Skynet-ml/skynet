@@ -1313,7 +1313,7 @@ class _OpenCodeFactory:
     label = "OpenCode"
     binary = "opencode"
     capabilities = frozenset(
-        {"attachments", "effort", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
+        {"attachments", "effort", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input", "todo_list"}
     )
 
     def available(self) -> bool:

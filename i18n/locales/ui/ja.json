@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "クリップボードにコピー",
   "agent.cli.plan_stale": "このリストは最後のメッセージより前のものです。",
   "agent.cli.todos_more": "{count, plural, other {残り # 件のステップ}}",
+  "agent.cli.todos_running": "{count, plural, other {# 件のタスクを実行中}}",
   "agent.computer.screen_title": "{term.appName} が画面全体の操作を求めています",
   "agent.computer.screen_hint": "この返信が終わるか停止を押すまで、画面全体を見て、許可したアプリでマウスとキーボードを使えます。先に個人的なウィンドウを閉じてください。",
   "agent.computer.clipboard_title": "{term.appName} がクリップボードの使用を求めています",

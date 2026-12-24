@@ -51,10 +51,10 @@ const { CliTurnParts, hasCliTurnParts } = await import("./CliTurnParts");
 
 after(() => dom.window.close());
 
-const turn = (steps: TodoStep[]): AgentMessage => ({
+const turn = (steps: TodoStep[], cutShort = false): AgentMessage => ({
   role: "assistant",
   content: "",
-  todos: { explanation: "", steps },
+  todos: { explanation: "", steps, ...(cutShort ? { cutShort } : {}) },
 });
 
 async function mount(messages: AgentMessage[], streaming: boolean) {
@@ -86,7 +86,9 @@ void test("a hidden row that the app wrote does not make the plan old", () => {
   const list = turn([{ step: "Open", status: "in_progress" }, { step: "Next", status: "pending" }]);
   const wake: AgentMessage = { role: "user", content: "wake", hidden: true };
   assert.equal(planState([list, wake], true)?.stale, false);
-  assert.ok(planState([list, wake, { role: "assistant", content: "x" }], false));
+  assert.equal(planState([list, wake], false), null);
+  // Work in the background keeps it.
+  assert.ok(planState([list, wake, { role: "assistant", content: "x" }], false, 1));
   assert.equal(planState([list, { role: "user", content: "hi" }], true)?.stale, true);
 });
 
@@ -164,9 +166,9 @@ void test("the plan goes when the turn ends with every step done", async () => {
   await view.unmount();
 });
 
-void test("a turn that stops with open steps keeps the plan, with no spinner", async () => {
+void test("a turn that is cut short with open steps keeps the plan, with no spinner", async () => {
   const view = await mount([turn(running)], true);
-  await view.render([turn(running)], false);
+  await view.render([turn(running, true)], false);
   assert.ok(panel(view.container));
   const live = rows(view.container)[1]!;
   assert.equal(live.querySelector("svg.animate-spin"), null);

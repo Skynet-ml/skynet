@@ -2204,6 +2204,7 @@ class _CodexFactory:
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
             "tool_search",
             "user_input",
         }

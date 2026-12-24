@@ -61,6 +61,7 @@ ENTRY_KINDS: dict[str, Literal["row", "signed"]] = {
     "media": "row",
     "model_parts": "row",
     "scheduled": "row",
+    "todos": "row",
     "compaction": "signed",
 }
 # On the hidden row of a turn that counts for ``MAX_CHAINED_WAKES``.

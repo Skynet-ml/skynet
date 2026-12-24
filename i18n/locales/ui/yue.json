@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "複製到剪貼簿",
   "agent.cli.plan_stale": "呢張清單係你上一個訊息之前嘅。",
   "agent.cli.todos_more": "{count, plural, other {仲有 # 個步驟}}",
+  "agent.cli.todos_running": "{count, plural, other {# 個工作進行緊}}",
   "agent.computer.screen_title": "{term.appName} 想控制你成個畫面",
   "agent.computer.screen_hint": "佢可以睇到成個畫面，喺你允許嘅 App 用滑鼠同鍵盤，直到呢個回覆完結或者你撳停止為止。請先閂咗私人視窗。",
   "agent.computer.clipboard_title": "{term.appName} 想用你嘅剪貼簿",

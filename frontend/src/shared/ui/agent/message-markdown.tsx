@@ -1146,6 +1146,53 @@ const NO_PLACES: ModelToken[] = [];
 // options, and not each time something around the chat draws.
 const MarkdownBody = React.memo(ReactMarkdown);
 
+/** Turns off every Markdown block and raw HTML, so "1. Read" or "# Title" stays as typed. */
+function remarkInlineOnly(this: { data: () => object }) {
+  const data = this.data() as { micromarkExtensions?: object[] };
+  (data.micromarkExtensions ??= []).push({
+    disable: {
+      null: [
+        "blockQuote",
+        "codeFenced",
+        "codeIndented",
+        "definition",
+        "headingAtx",
+        "htmlFlow",
+        "htmlText",
+        "labelStartImage",
+        "list",
+        "setextUnderline",
+        "thematicBreak",
+      ],
+    },
+  });
+}
+
+const INLINE_PLUGINS = [remarkInlineOnly];
+const INLINE_ELEMENTS = ["code", "em", "p", "strong"];
+const INLINE_COMPONENTS: Components = {
+  p: ({ children }) => <>{children}</>,
+  code: ({ children }) => (
+    <code dir="ltr" className="rounded bg-muted px-1 py-px font-mono text-[0.92em]">
+      {children}
+    </code>
+  ),
+};
+
+/** One line of text with its inline code, bold and italic. Links show as text. */
+export function InlineMarkdown({ content }: { content: string }) {
+  return (
+    <MarkdownBody
+      remarkPlugins={INLINE_PLUGINS}
+      allowedElements={INLINE_ELEMENTS}
+      unwrapDisallowed
+      components={INLINE_COMPONENTS}
+    >
+      {content}
+    </MarkdownBody>
+  );
+}
+
 export function MessageMarkdown({
   content,
   className,

@@ -1522,13 +1522,15 @@ async def test_each_screen_tool_runs_through_the_bridge(monkeypatch: pytest.Monk
     assert lm.requests[1]["messages"][-2]["role"] == "tool"
 
 
-async def test_plan_tool_runs_through_the_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``share_plan`` streams its plan event and no tool row, as on the DSPy loop."""
-    reply, events, _ = await _setup_turn(monkeypatch, {}, "share_plan", {"plan": "Fill the name, then go on."})
+async def test_todo_tool_runs_through_the_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``TodoWrite`` streams the whole list, as on the DSPy loop."""
+    todos = [{"content": "Fill the name", "status": "in_progress"}]
+    reply, events, _ = await _setup_turn(monkeypatch, {}, "TodoWrite", {"todos": todos, "intro": "I fill it."})
 
     assert reply == _SETUP_REPLY
-    assert {"event": "plan", "data": {"text": "Fill the name, then go on."}} in events
-    assert not [event for event in events if event["event"] == "tool_pending"]
+    steps = [{"step": "Fill the name", "status": "in_progress"}]
+    data = {"explanation": "I fill it.", "steps": steps, "status": "active"}
+    assert {"event": "todo_update", "data": data} in events
 
 
 async def test_setup_turn_without_an_answer_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1959,7 +1961,9 @@ async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.Mon
         screen: The wizard screen, or ``None`` for the chat with no screen.
     """
     state = _READY if screen is None else {**_READY, "wizard_screen": screen}
-    _, _, lm = await _setup_turn(monkeypatch, state, "share_plan", {"plan": "Look."})
+    _, _, lm = await _setup_turn(
+        monkeypatch, state, "TodoWrite", {"todos": [{"content": "Look", "status": "in_progress"}]}
+    )
     prompt = lm.requests[0]["messages"][0]["content"]
     tools = {spec["function"]["name"] for spec in lm.requests[0]["tools"]}
 

@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Copy to the clipboard",
   "agent.cli.plan_stale": "This list is from before your last message.",
   "agent.cli.todos_more": "{count, plural, one {# more step to go} other {# more steps to go}}",
+  "agent.cli.todos_running": "{count, plural, one {# task running} other {# tasks running}}",
   "agent.computer.screen_title": "{term.appName} wants to control your whole screen",
   "agent.computer.screen_hint": "It can see your whole screen and use the mouse and keyboard in the apps you allow, until this reply ends or you press Stop. Close private windows first.",
   "agent.computer.clipboard_title": "{term.appName} wants to use your clipboard",

@@ -1723,6 +1723,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               noteTurnRefusal(turnLists, code, params);
               // The text for this code names the account, and the first account has no name.
               const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
+              patchLast((last) =>
+                last.todos ? { ...last, todos: { ...last.todos, cutShort: true } } : last,
+              );
               // The server can still hold the stream open for the title.
               settled = true;
               onTurnEnd?.(code ?? "");
@@ -2228,12 +2231,18 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
+      if (!last || last.role !== "assistant" || !(last.toolCalls?.length || last.todos)) {
         return prev;
       }
       const next = prev.slice();
+      const todos = last.todos ? { todos: { ...last.todos, cutShort: true } } : {};
+      if (!last.toolCalls?.length) {
+        next[next.length - 1] = { ...last, ...todos };
+        return next;
+      }
       next[next.length - 1] = {
         ...last,
+        ...todos,
         toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }

@@ -96,7 +96,6 @@ from core.service_gateway.agents.generalist import (
     chat_instructions,
     fallback_summary,
     note_sample_language,
-    plan_tool,
     scope_wizard_tool,
     screen_fields,
     screen_nav_tools,
@@ -1192,7 +1191,6 @@ def test_system_prompt_names_only_real_tools() -> None:
         "row_count",
         "setup_in_progress",
         "setup_incomplete",
-        "share_plan",
         "shinka_evolve",
         "user_message",
         "wizard_code_assist",
@@ -5028,7 +5026,6 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "search_docs",
         "request_secret",
         "ask_user",
-        "share_plan",
         "TodoWrite",
         "submit",
     ]
@@ -5041,7 +5038,6 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "list_models_for_agent",
         "request_secret",
         "search_docs",
-        "share_plan",
     ]
     assert [e["event"] for e in events if e["event"] in ("tool_start", "tool_end")] == ["tool_start", "tool_end"]
     # One clear per loop step, so a pending row whose call never ran is dropped.
@@ -5909,30 +5905,6 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
             }
         ]
     }
-
-
-def test_share_plan_streams_a_plan_event_and_no_tool_row() -> None:
-    """The plan reaches the panel as its own event, trimmed to one line."""
-    events: list[dict] = []
-    tool = plan_tool(events.append)
-
-    assert tool.func(plan="   ").startswith("Empty plan")
-    result = tool.func(plan="  I'll fill the inputs,\n then move on.  ")
-
-    assert events == [{"event": "plan", "data": {"text": "I'll fill the inputs, then move on."}}]
-    assert "Carry it out" in result
-
-
-def test_share_plan_keeps_the_first_plan_of_a_turn() -> None:
-    """A second plan in one turn is refused, so the shown plan never changes mid-turn."""
-    events: list[dict] = []
-    tool = plan_tool(events.append)
-
-    tool.func(plan="Fill the inputs.")
-    second = tool.func(plan="Actually, pick the optimizer.")
-
-    assert [e["data"]["text"] for e in events] == ["Fill the inputs."]
-    assert "already shown" in second
 
 
 @pytest.mark.parametrize(

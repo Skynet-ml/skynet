@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "复制到剪贴板",
   "agent.cli.plan_stale": "此列表来自你上一条消息之前。",
   "agent.cli.todos_more": "{count, plural, other {还剩 # 个步骤}}",
+  "agent.cli.todos_running": "{count, plural, other {# 个任务正在运行}}",
   "agent.computer.screen_title": "{term.appName} 想要控制你的整个屏幕",
   "agent.computer.screen_hint": "在此回复结束或你点击停止之前，它可以看到整个屏幕，并在你允许的应用中使用鼠标和键盘。请先关闭私人窗口。",
   "agent.computer.clipboard_title": "{term.appName} 想要使用你的剪贴板",

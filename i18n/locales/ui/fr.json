@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Copier dans le presse-papiers",
   "agent.cli.plan_stale": "Cette liste date d’avant votre dernier message.",
   "agent.cli.todos_more": "{count, plural, one {Encore # étape} other {Encore # étapes}}",
+  "agent.cli.todos_running": "{count, plural, one {# tâche en cours} other {# tâches en cours}}",
   "agent.computer.screen_title": "{term.appName} veut contrôler tout votre écran",
   "agent.computer.screen_hint": "Il peut voir tout votre écran et utiliser la souris et le clavier dans les apps que vous autorisez, jusqu'à la fin de cette réponse ou jusqu'à ce que vous appuyiez sur Arrêter. Fermez d'abord les fenêtres privées.",
   "agent.computer.clipboard_title": "{term.appName} veut utiliser votre presse-papiers",

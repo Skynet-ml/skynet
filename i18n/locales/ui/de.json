@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "In die Zwischenablage kopieren",
   "agent.cli.plan_stale": "Diese Liste stammt aus der Zeit vor Ihrer letzten Nachricht.",
   "agent.cli.todos_more": "{count, plural, one {Noch # Schritt} other {Noch # Schritte}}",
+  "agent.cli.todos_running": "{count, plural, one {# Aufgabe läuft} other {# Aufgaben laufen}}",
   "agent.computer.screen_title": "{term.appName} möchte deinen ganzen Bildschirm steuern",
   "agent.computer.screen_hint": "Es kann deinen ganzen Bildschirm sehen und Maus und Tastatur in den erlaubten Apps nutzen, bis diese Antwort endet oder du auf Stopp drückst. Schließe zuerst private Fenster.",
   "agent.computer.clipboard_title": "{term.appName} möchte deine Zwischenablage verwenden",

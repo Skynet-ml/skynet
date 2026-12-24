@@ -246,7 +246,11 @@ export function storedNotices(raw: unknown, words: Record<string, string>): Prov
 export function storedTodos(raw: unknown): TodoList | undefined {
   const data = record(raw);
   if (!Array.isArray(data.steps)) return undefined;
-  return { explanation: String(data.explanation ?? ""), steps: todoSteps(data.steps) };
+  return {
+    explanation: String(data.explanation ?? ""),
+    steps: todoSteps(data.steps),
+    ...(data.cut_short === true ? { cutShort: true } : {}),
+  };
 }
 
 /** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
@@ -443,7 +447,8 @@ export function dispatchGeneralistEvent(
     case "todo_update":
       handlers.onTodoUpdate?.({
         explanation: String(data.explanation ?? ""),
-        steps: todoSteps(data.steps),
+        // A list the CLI removed leaves the panel, as an empty one does.
+        steps: data.status === "superseded" ? [] : todoSteps(data.steps),
       });
       break;
     case "context_usage":

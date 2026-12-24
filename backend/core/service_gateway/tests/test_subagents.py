@@ -61,7 +61,7 @@ from core.service_gateway.agents.subagents import (
     tag_parent,
     tool_parameters,
 )
-from core.service_gateway.agents.todo_tools import todo_tool
+from core.service_gateway.agents.todo_tools import TodoState, todo_tool
 from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
@@ -1511,7 +1511,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         use_folder_tool(_bind_folder),
         request_folder_tool(),
         secret_request_tool(),
-        todo_tool(emit),
+        todo_tool(emit, TodoState()),
     ]
     tools.append(
         waiting_subagent_tool(

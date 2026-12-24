@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Copia negli appunti",
   "agent.cli.plan_stale": "Questo elenco è precedente al tuo ultimo messaggio.",
   "agent.cli.todos_more": "{count, plural, one {Manca # passaggio} other {Mancano # passaggi}}",
+  "agent.cli.todos_running": "{count, plural, one {# attività in corso} other {# attività in corso}}",
   "agent.computer.screen_title": "{term.appName} vuole controllare tutto lo schermo",
   "agent.computer.screen_hint": "Può vedere tutto lo schermo e usare mouse e tastiera nelle app che consenti, finché questa risposta non finisce o non premi Interrompi. Chiudi prima le finestre private.",
   "agent.computer.clipboard_title": "{term.appName} vuole usare i tuoi appunti",

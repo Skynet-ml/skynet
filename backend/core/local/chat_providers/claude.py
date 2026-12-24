@@ -3858,6 +3858,7 @@ class ClaudeCodeProviderFactory:
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
             "tool_search",
             "user_input",
         }

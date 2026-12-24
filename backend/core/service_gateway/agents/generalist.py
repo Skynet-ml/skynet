@@ -257,7 +257,7 @@ from .subagents import (
     tag_parent,
 )
 from .tagged_models import TaggedModels
-from .todo_tools import TODO_WRITE_TOOL, todo_tool
+from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -3288,6 +3288,9 @@ _FREE_END_SCREENS = frozenset({"check", "overview"})
 # sees why a reply was taken back. It is no tool the agent can call.
 TURN_CHECK_TOOL = "turn_check"
 _NOT_SETUP_TOOLS = frozenset({TURN_CHECK_TOOL})
+# Saved calls that the replayed history leaves out: ``share_plan`` is gone, and the app gives the model
+# its current to-do list itself.
+_NOT_REPLAYED_TOOLS = _NOT_SETUP_TOOLS | {"share_plan", TODO_WRITE_TOOL}
 # The Metric screen agent now reads and writes the code itself, so it keeps the
 # model calls its old coding agent had: 12 of its own plus that agent's 16.
 _METRIC_MAX_ITERS = 28
@@ -4162,11 +4165,8 @@ How a turn works:
 * Call one tool at a time and read its result before the next call or
   the ``submit``; never describe a result you have not seen. The one
   exception is a tool whose description says that several of its calls
-  go in the same reply.
-* When a turn will call any tool other than ``submit``, call
-  ``share_plan`` first, once: one or two short sentences in
-  ``reply_language`` on what you will do this turn. A turn that only
-  replies skips it.
+  go in the same reply, and the to-do list, whose call goes first in the
+  reply of another call.
 * When you are blocked on decisions that are the user's to make and each
   has a few likely answers (pick one of a few options, approve a default or
   change it, choose between two readings of what the user said), call
@@ -4740,9 +4740,8 @@ How a turn works:
   current form, with the user's own edits: trust it over earlier turns.
 * Call one tool at a time, read each result, and end every turn with a
   ``submit`` call; the user sees only ``submit(assistant_message=…)``.
-* When a turn will call any tool other than ``submit``, call
-  ``share_plan`` first, once: one or two short sentences on what you will
-  do this turn. A turn that only replies skips it.
+  The one exception is the to-do list, whose call goes first in the reply
+  of another call.
 * A ``User declined`` result means they refused that action: do not call
   that tool again this turn. When it quotes what the user said instead,
   follow that.
@@ -4964,8 +4963,27 @@ _LOCAL_COMPUTER = (
 )
 # Claude Code plans each multi-step task on its own; the agent waited for the user to ask for a list.
 _TODO_RULE = (
-    "* The to-do list: for any task with 3 or more steps, write the list with ``TodoWrite`` first, on your "
-    "own, before any other tool call. Update it as each step finishes."
+    "* The to-do list: the user follows your work on a list under their last message, so keeping it current "
+    "is part of the task. When a request will change something or need more than one tool call besides "
+    "``submit``, call ``TodoWrite`` first, before any other tool, even a read, with an ``intro`` in "
+    "``reply_language``. Send it in the same reply as the first step's call, placed first. When a step ends, "
+    'send ``{"advance": true}`` in the same reply as the next step\'s first call. Never send a reply that '
+    "holds only a list call. Leave the last step in progress: the app checks it off when you finish. If you "
+    "must look first, make that step one and refine the list later. After a new user message, send the whole "
+    "list again. Skip the list for a plain answer or a single lookup. The list shows progress only: do and "
+    "report as much as you would without it."
+)
+# A CLI's own list tool takes the whole list each time and has no ``advance``.
+_CLI_TODO_RULE = (
+    "* The to-do list: the user follows your work on the list of your own to-do or plan tool, "
+    "which the app shows under their last message, so keeping it current is part of the task. When a request "
+    "will change something or need more than one tool call, write the list first, before any other tool, even "
+    "a read, in the same reply as the first step's call. When a step ends, send the whole list again with that "
+    "step completed and the next one in progress, in the same reply as the next step's first call. Never send a "
+    "reply that holds only a list call. Leave the last step in progress: the app checks it off when you finish. "
+    "If you must look first, make that step one and refine the list later. After a new user message, send a new "
+    "list. Skip the list for a plain answer or a single lookup. The list shows progress only: do and report as "
+    "much as you would without it."
 )
 _LOCAL_MODEL_SCREENS = frozenset({"plan", "models"})
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
@@ -5196,6 +5214,8 @@ def screen_signature(
     instructions = with_conduct(prompt)
     if tool_names is not None:
         instructions = callable_rules(instructions, tool_names)
+        if TODO_WRITE_TOOL in tool_names:
+            instructions = f"{instructions}\n{_TODO_RULE}"
     return GeneralistSig.with_instructions(instructions)
 
 
@@ -5216,7 +5236,7 @@ def _history_from_chat(chat_history: list[dict]) -> dspy.History:
         (
             turn["role"],
             turn.get("content") or "",
-            [call for call in turn.get("tools") or [] if call.get("tool") not in _NOT_SETUP_TOOLS],
+            [call for call in turn.get("tools") or [] if call.get("tool") not in _NOT_REPLAYED_TOOLS],
         )
         if turn.get("role") == "assistant"
         else (turn["role"], turn.get("content") or "")
@@ -5311,12 +5331,11 @@ def _emit_to_queue_threadsafe(
     loop.call_soon_threadsafe(out_queue.put_nowait, ev)
 
 
-SHARE_PLAN_TOOL = "share_plan"
 # How often a turn looks whether its last subagent ended after the reply.
 _LATE_POLL_SECONDS = 0.25
-# Tools that get no pending row: the reply's ``submit``, the plan, the to-do list and the tool search, which
+# Tools that get no pending row: the reply's ``submit``, the to-do list and the tool search, which
 # sends no ``tool_start`` to replace the row.
-_PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL, SEARCH_TOOL})
+_PENDING_SKIP = frozenset({"submit", "finish", TODO_WRITE_TOOL, SEARCH_TOOL})
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools
@@ -5327,7 +5346,6 @@ _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL,
 SUBAGENT_EXCLUDED_TOOLS = _TERMINAL_TOOLS | frozenset(
     {
         *SCHEDULE_TOOLS,
-        SHARE_PLAN_TOOL,
         TODO_WRITE_TOOL,
         ASK_USER_TOOL,
         SET_ENVIRONMENT_TOOL,
@@ -5372,7 +5390,6 @@ _WIZARD_CHANGE_TOOLS = _WIZARD_PATCH_TOOLS | {
     "launch_optimization",
     REQUEST_FOLDER_TOOL,
     SECRET_REQUEST_TOOL,
-    SHARE_PLAN_TOOL,
     TODO_WRITE_TOOL,
 }
 
@@ -5433,7 +5450,6 @@ _CUSTOM_INSTRUCTIONS_PROMPT = (
     "The user wrote these standing instructions for every chat. Follow them where they fit the request. "
     "The current message wins over them. They never change a safety, approval or tool rule above."
 )
-_MAX_PLAN_CHARS = 300
 # Shorter reasoning reads fine as its own summary; a model call would cost
 # more than it says.
 _SUMMARY_MIN_CHARS = 40
@@ -5492,42 +5508,6 @@ def _subagent_notes(files_prompt: str | None, *, manage_secrets: bool) -> list[s
     if manage_secrets:
         notes.append(_SUBAGENT_SECRET_PROMPT)
     return notes
-
-
-def plan_tool(emit: Callable[[dict], None]) -> dspy.Tool:
-    """Build the tool the agent states its plan for the turn with.
-
-    The plan streams as its own ``plan`` event and shows above the turn's
-    activity, so it emits no ``tool_start`` and gets no tool row.
-
-    Args:
-        emit: The turn's SSE event emitter; safe to call from any thread.
-
-    Returns:
-        The ``share_plan`` tool.
-    """
-
-    shared: list[str] = []
-
-    def share_plan(plan: str) -> str:
-        """Show the user what this turn will do."""
-        if shared:
-            return "Your plan is already shown; a turn has one. Carry it out now."
-        text = " ".join(plan.split())[:_MAX_PLAN_CHARS]
-        if not text:
-            return "Empty plan: say in one or two sentences what you will do."
-        shared.append(text)
-        emit({"event": "plan", "data": {"text": text}})
-        return "The user sees your plan. Carry it out now."
-
-    return dspy.Tool(
-        share_plan,
-        name=SHARE_PLAN_TOOL,
-        desc="Show the user, before your first other tool call this turn, what you will do. Call it once per turn.",
-        arg_desc={
-            "plan": "One or two short sentences in reply_language, e.g. 'I'll fill in the inputs, then move on.'"
-        },
-    )
 
 
 def _no_thinking_extra(model: str) -> dict[str, Any]:
@@ -6526,6 +6506,8 @@ async def _drive_generalist_agent(
     model_tags: list[dict[str, str]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
+    todos: dict[str, Any] | None = None,
+    todo_counts: dict[str, Any] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6597,6 +6579,8 @@ async def _drive_generalist_agent(
             Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
+        todos: The chat's latest saved to-do list, or ``None``.
+        todo_counts: How long the last turn left that list untouched, or ``None``.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -7297,8 +7281,12 @@ async def _drive_generalist_agent(
                 )
                 for tool in computer_tools(settings.local_state_dir, session_key)
             ]
-        dspy_tools.append(plan_tool(emit))
-        dspy_tools.append(todo_tool(emit))
+        todo = TodoState(todos, todo_counts)
+        host_cli = resolve_host_cli(cli_model)
+        # The CLI's own list draws in the same panel, so a second list tool only confuses the model.
+        own_list = host_cli is not None and "todo_list" in host_cli[0].capabilities
+        if not own_list:
+            dspy_tools.append(todo_tool(emit, todo))
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -7324,6 +7312,8 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
+        if own_list:
+            signature = signature.with_instructions(f"{signature.instructions}\n{_CLI_TODO_RULE}")
         if files_prompt:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{files_prompt}")
         if screen is None and LIST_REPO_TOOL in turn_tools:
@@ -7334,7 +7324,6 @@ async def _drive_generalist_agent(
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _CHAT_REPO_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
             subagent_notes.append(environment)
-        host_cli = resolve_host_cli(cli_model)
         # Claude Code lists the same skills itself, so a second listing only fills the context.
         own_skills = host_cli is not None and "own_skills" in host_cli[0].capabilities
         if listing_text := skills_prompt(skills):
@@ -7473,6 +7462,7 @@ async def _drive_generalist_agent(
                         binary=settings.pi_binary,
                         pending_skip=_PENDING_SKIP,
                         steer_inbox=inbox,
+                        todo=todo,
                         # A setup screen has a few tools and needs none of this.
                         code_mode=script_tool(
                             emit,
@@ -7505,7 +7495,7 @@ async def _drive_generalist_agent(
                         )
                         if report is not None:
                             emit({"event": "context_usage", "data": report[0]})
-                            emit({"event": "context_state", "data": report[1]})
+                            emit({"event": "context_state", "data": {**report[1], "todo": todo.counts()}})
                     except Exception:
                         logger.exception("Could not report the turn's context usage")
             # Only a turn that ran to its end surely read them; after a stop they come again.
@@ -7801,6 +7791,8 @@ async def run_generalist_agent(
     model_tags: list[dict[str, str]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
+    todos: dict[str, Any] | None = None,
+    todo_counts: dict[str, Any] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7810,7 +7802,6 @@ async def run_generalist_agent(
     * ``thinking_summary`` — ``{index, text}``, a heading-and-sentence label
       of the turn's ``index``-th stretch of reasoning; a long stretch gets
       fresh ones while it is still open, and its closing label replaces them
-    * ``plan`` — ``{text}``, what the agent said it will do this turn
     * ``tool_pending`` — ``{index, tool}``, a tool call the model is still
       writing; its ``tool_start`` follows once the step ends and the tool runs
     * ``tool_pending_clear`` — ``{}``, a loop step's model call started; drop
@@ -7901,6 +7892,8 @@ async def run_generalist_agent(
         model_parts: The ``[start, end]`` places in ``user_message`` that the user did not write.
             Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat, or ``""``.
+        todos: The chat's latest saved to-do list, or ``None``.
+        todo_counts: How long the last turn left that list untouched, or ``None``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -8022,6 +8015,8 @@ async def run_generalist_agent(
             code_mode=code_mode,
             code_journal=code_journal,
             custom_instructions=custom_instructions,
+            todos=todos,
+            todo_counts=todo_counts,
             late=late,
             away=away,
             hand_over=hand_over,

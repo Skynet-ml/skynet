@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Copiar al portapapeles",
   "agent.cli.plan_stale": "Esta lista es de antes de tu último mensaje.",
   "agent.cli.todos_more": "{count, plural, one {Falta # paso} other {Faltan # pasos}}",
+  "agent.cli.todos_running": "{count, plural, one {# tarea en curso} other {# tareas en curso}}",
   "agent.computer.screen_title": "{term.appName} quiere controlar toda tu pantalla",
   "agent.computer.screen_hint": "Puede ver toda tu pantalla y usar el ratón y el teclado en las apps que permitas, hasta que termine esta respuesta o pulses Detener. Cierra antes las ventanas privadas.",
   "agent.computer.clipboard_title": "{term.appName} quiere usar tu portapapeles",

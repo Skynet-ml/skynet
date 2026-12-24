@@ -496,7 +496,10 @@ type BackgroundRow =
   | { kind: "shell"; id: string; state: BackgroundState; at: number; shell: BackgroundShell }
   | { kind: "optimization"; id: string; state: BackgroundState; at: number; run: ChatRun };
 
-function backgroundRows(source: SubagentsSource | null, runs: readonly ChatRun[]): BackgroundRow[] {
+function backgroundRows(
+  source: Pick<SubagentsSource, "items" | "shells"> | null,
+  runs: readonly ChatRun[],
+): BackgroundRow[] {
   const rows: BackgroundRow[] = [
     ...onePerHelper(source?.items ?? []).map((entry) => ({
       kind: "subagent" as const,
@@ -528,6 +531,11 @@ function useChatRuns(ctx: Pick<TabContext, "chatKey" | "background">): { runs: r
   const hosted = ctx.chatKey ? parseSourceKey(ctx.chatKey).source === "hosted" : false;
   const hostedRuns = useHostedChatRuns(hosted ? ctx.chatKey : null);
   return hosted ? { runs: hostedRuns, source: "hosted" } : { runs: ctx.background?.runs ?? [], source: "local" };
+}
+
+/** The chat's subagents and commands that run now, without its optimization runs. */
+export function runningTasks(source: Pick<SubagentsSource, "items" | "shells">): number {
+  return runningCount(backgroundRows(source, []));
 }
 
 /**

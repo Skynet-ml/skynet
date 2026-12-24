@@ -33,7 +33,7 @@ def _spec(name: str, description: str = "Does a thing.") -> dict[str, Any]:
 
 
 _SPECS = [
-    _spec("share_plan"),
+    _spec("ask_user"),
     _spec("list_jobs", "List the runs."),
     _spec("cancel_job", "Stop a run."),
     _spec("send_mail", "Send a message about jobs."),
@@ -67,8 +67,8 @@ def test_a_large_list_keeps_only_the_core_loaded() -> None:
     large = DeferredTools([*_SPECS, _spec("big", "x" * 50_000)])
 
     assert large
-    assert "share_plan" in CORE_TOOLS
-    assert not large.waiting("share_plan")
+    assert "ask_user" in CORE_TOOLS
+    assert not large.waiting("ask_user")
     assert large.waiting("list_jobs")
     assert large.waiting("big")
 
@@ -126,7 +126,7 @@ def test_load_skips_the_search(tools: DeferredTools) -> None:
     Args:
         tools: The split tools.
     """
-    tools.load({"list_jobs", "share_plan", "nope"})
+    tools.load({"list_jobs", "ask_user", "nope"})
 
     assert not tools.waiting("list_jobs")
     assert tools.waiting("cancel_job")

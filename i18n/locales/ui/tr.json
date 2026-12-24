@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Panoya kopyala",
   "agent.cli.plan_stale": "Bu liste son mesajınızdan öncesine ait.",
   "agent.cli.todos_more": "{count, plural, one {# adım daha} other {# adım daha}}",
+  "agent.cli.todos_running": "{count, plural, one {# görev çalışıyor} other {# görev çalışıyor}}",
   "agent.computer.screen_title": "{term.appName} tüm ekranınızı kontrol etmek istiyor",
   "agent.computer.screen_hint": "Bu yanıt bitene veya siz Durdur'a basana kadar tüm ekranınızı görebilir ve izin verdiğiniz uygulamalarda fare ile klavyeyi kullanabilir. Önce özel pencereleri kapatın.",
   "agent.computer.clipboard_title": "{term.appName} panonuzu kullanmak istiyor",

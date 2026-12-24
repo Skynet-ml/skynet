@@ -168,7 +168,7 @@ def test_meta_prompt_names_no_tool_or_competitor() -> None:
     A tool name would tie a rule to one agent's tools, and the repository is
     public: the rules borrow ideas from other agent prompts, never their names.
     """
-    always_on = {"submit", "share_plan", "ask_user", "search_docs", "start_optimization"}
+    always_on = {"submit", "TodoWrite", "ask_user", "search_docs", "start_optimization"}
     names = set(_BACKTICKED_NAME.findall(META_PROMPT)) | set(re.findall(r"`(\w+)`", META_PROMPT))
     assert not names & (_TURN_TOOL_RULES | always_on)
     for vendor in ("Claude", "Codex", "Antigravity", "OpenAI", "Anthropic", "T3", "DSPy"):

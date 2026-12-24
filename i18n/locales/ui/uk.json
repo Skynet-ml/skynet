@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Скопіювати в буфер обміну",
   "agent.cli.plan_stale": "Цей список складено до вашого останнього повідомлення.",
   "agent.cli.todos_more": "{count, plural, one {Залишився # крок} few {Залишилося # кроки} many {Залишилося # кроків} other {Залишилося # кроку}}",
+  "agent.cli.todos_running": "{count, plural, one {Виконується # завдання} few {Виконуються # завдання} many {Виконується # завдань} other {Виконується # завдання}}",
   "agent.computer.screen_title": "{term.appName} хоче керувати всім екраном",
   "agent.computer.screen_hint": "Він бачить увесь екран і може використовувати мишу й клавіатуру в дозволених застосунках, доки не закінчиться ця відповідь або ви не натиснете «Стоп». Спершу закрийте особисті вікна.",
   "agent.computer.clipboard_title": "{term.appName} хоче використати буфер обміну",

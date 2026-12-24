@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "Copiar para a área de transferência",
   "agent.cli.plan_stale": "Esta lista é de antes da sua última mensagem.",
   "agent.cli.todos_more": "{count, plural, one {Falta # etapa} other {Faltam # etapas}}",
+  "agent.cli.todos_running": "{count, plural, one {# tarefa em execução} other {# tarefas em execução}}",
   "agent.computer.screen_title": "{term.appName} quer controlar toda a sua tela",
   "agent.computer.screen_hint": "Ele pode ver toda a sua tela e usar o mouse e o teclado nos apps que você permitir, até esta resposta terminar ou você tocar em Parar. Feche janelas privadas antes.",
   "agent.computer.clipboard_title": "{term.appName} quer usar sua área de transferência",

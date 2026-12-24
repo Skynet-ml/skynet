@@ -966,6 +966,7 @@ def test_capabilities() -> None:
         "background_work",
         "steer",
         "stop_subagent",
+        "todo_list",
         "tool_search",
         "user_input",
     }

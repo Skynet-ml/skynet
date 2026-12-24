@@ -30,7 +30,6 @@ _SELECT = "select:"
 CORE_TOOLS = frozenset(
     {
         "ask_user",
-        "share_plan",
         "set_environment",
         "use_folder",
         "request_access",

@@ -123,6 +123,8 @@ export interface TodoStep {
 export interface TodoList {
   explanation: string;
   steps: TodoStep[];
+  /** The turn was stopped or failed, so its open steps stay on screen. */
+  cutShort?: boolean;
 }
 
 /** The CLI account that reached its usage limit, and the accounts that can continue the chat. */

@@ -1430,7 +1430,7 @@ async def _serve_large_list(
             authoring_flag=_TurnAuthoringFlag(),
             approval_owner="alice",
         )
-        for name in ("share_plan", "request_secret", "list_jobs")
+        for name in ("ask_user", "request_secret", "list_jobs")
     ]
     reply = await cli_turn.run_host_cli_turn(
         _program(*wrapped),
@@ -1470,7 +1470,7 @@ async def test_a_cli_with_its_own_search_gets_marked_tools(monkeypatch: pytest.M
     await _serve_large_list(monkeypatch, tmp_path, frozenset({"tool_search"}), use)
 
     waits = {"anthropic/alwaysLoad": False}
-    assert marks == {"share_plan": None, "request_secret": waits, "list_jobs": waits}
+    assert marks == {"ask_user": None, "request_secret": waits, "list_jobs": waits}
 
 
 async def test_a_cli_without_a_search_finds_and_calls_tools_by_proxy(
@@ -1518,7 +1518,7 @@ async def test_a_cli_without_a_search_finds_and_calls_tools_by_proxy(
 
     await _serve_large_list(monkeypatch, tmp_path, frozenset(), use)
 
-    assert seen["parent"] == {"share_plan", "tool_search", "call_tool"}
+    assert seen["parent"] == {"ask_user", "tool_search", "call_tool"}
     assert seen["child"] == {"tool_search", "call_tool"}
     assert "request_secret" not in seen["child_search"]
     assert '"name": "list_jobs"' in seen["found"]

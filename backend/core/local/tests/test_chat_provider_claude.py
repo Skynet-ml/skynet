@@ -1428,6 +1428,7 @@ def test_capabilities_declared() -> None:
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
             "tool_search",
             "user_input",
         }

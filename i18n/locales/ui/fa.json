@@ -5340,6 +5340,7 @@
   "agent.tool.computer.write_clipboard.title": "کپی در کلیپ‌بورد",
   "agent.cli.plan_stale": "این فهرست مربوط به قبل از آخرین پیام شماست.",
   "agent.cli.todos_more": "{count, plural, one {# مرحلهٔ دیگر مانده} other {# مرحلهٔ دیگر مانده}}",
+  "agent.cli.todos_running": "{count, plural, one {# کار در حال اجرا} other {# کار در حال اجرا}}",
   "agent.computer.screen_title": "{term.appName} می‌خواهد کل صفحه‌نمایش شما را کنترل کند",
   "agent.computer.screen_hint": "می‌تواند کل صفحه را ببیند و در برنامه‌هایی که اجازه داده‌اید از ماوس و صفحه‌کلید استفاده کند، تا وقتی این پاسخ تمام شود یا توقف را بزنید. اول پنجره‌های خصوصی را ببندید.",
   "agent.computer.clipboard_title": "{term.appName} می‌خواهد از کلیپ‌بورد شما استفاده کند",

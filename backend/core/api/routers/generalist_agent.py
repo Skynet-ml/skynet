@@ -2986,7 +2986,7 @@ async def _wrap_with_persistence(
             content: Final assistant message text for the row.
             cut_off: Whether the turn ended without ``done``, so its open calls get their end here.
         """
-        nonlocal persisted
+        nonlocal persisted, todos
         if persisted or not (conversation_id and job_store is not None):
             return
         if wake and not content.strip() and not tool_calls:
@@ -2994,6 +2994,8 @@ async def _wrap_with_persistence(
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
+        if todos is not None:
+            todos = _ended_todos(todos, cut_off)
         stopped = _mark_stopped(tool_calls)
         known: set[str] = set()
         open_ids = late_subagents.open_ids() if late_subagents is not None else ()
@@ -3298,7 +3300,9 @@ async def _wrap_with_persistence(
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
                 late_stats = data["stats"]
             elif name == "todo_update":
-                todos = {"explanation": data.get("explanation", ""), "steps": data.get("steps", [])}
+                # A list the CLI removed leaves the panel, as an empty one does.
+                steps = [] if data.get("status") == "superseded" else data.get("steps", [])
+                todos = {"explanation": data.get("explanation", ""), "steps": steps}
             elif name == "provider_notice" or (name == "compaction" and data.get("source") == "cli"):
                 # The panel words a CLI compaction from its kind, in the viewer's language.
                 notice = data if name == "provider_notice" else {"level": "info", "kind": "compaction", "message": ""}
@@ -4113,6 +4117,46 @@ def _shown_before(state: dict[str, Any] | None, estimate: int) -> int:
     """
     reported = _count(state.get("reported_tokens")) if state else None
     return estimate if reported is None else reported
+
+
+def _ended_todos(todos: dict[str, Any], cut_off: bool) -> dict[str, Any]:
+    """Close a turn's to-do list for storage.
+
+    Args:
+        todos: The list, ``{explanation, steps}``.
+        cut_off: Whether the turn ended without ``done``.
+
+    Returns:
+        The list with ``cut_short`` after a cut. After a normal end, a last
+        step that is the only open one is completed: the model leaves it so.
+    """
+    if cut_off:
+        return {**todos, "cut_short": True}
+    steps = todos["steps"]
+    open_steps = [step for step in steps if step.get("status") != "completed"]
+    if len(open_steps) == 1 and open_steps[0] is steps[-1] and steps[-1].get("status") == "in_progress":
+        return {**todos, "steps": [*steps[:-1], {**steps[-1], "status": "completed"}]}
+    return todos
+
+
+def _last_todos(engine: Engine, conversation_id: str, username: str) -> dict[str, Any] | None:
+    """Read the to-do list that the chat saved last.
+
+    Args:
+        engine: The database engine.
+        conversation_id: The chat.
+        username: Whose turn reads it. It gets the lists of :func:`own_rows` only.
+
+    Returns:
+        The latest ``{explanation, steps}``, or ``None``.
+    """
+    with Session(engine) as session:
+        rows = chat_rows(session, conversation_id)
+    for own in reversed(own_rows(rows, username)):
+        todos = own.router_metadata.get("todos") if own is not None and own.router_metadata else None
+        if isinstance(todos, dict):
+            return todos
+    return None
 
 
 def _last_context_state(job_store, conversation_id: str, username: str | None = None) -> dict[str, Any] | None:
@@ -5634,6 +5678,11 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             summary = req.compaction_summary
             history = full_history
             context_state: dict[str, Any] | None = None
+            todos = (
+                await asyncio.to_thread(_last_todos, job_store.engine, conversation_id, current_user.username)
+                if conversation_id and job_store is not None
+                else None
+            )
             last = (
                 await asyncio.to_thread(_last_context_state, job_store, conversation_id)
                 if conversation_id and job_store is not None
@@ -5779,6 +5828,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 model_parts=req.model_parts,
                 schedule=schedule_target,
                 custom_instructions=custom_instructions,
+                todos=todos,
+                todo_counts=(last or {}).get("todo"),
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
