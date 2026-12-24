@@ -64,6 +64,12 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
   );
 });
 
+test("toSummary reads the mark of a sandbox start, and an older server's row has none", () => {
+  assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
+  assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
+  assert.equal(toSummary(ROW).startMark, null);
+});
+
 test("toSummary reads a missing, null or malformed workspace as no workspace", () => {
   assert.equal(toSummary(ROW).workspace, null);
   assert.equal(toSummary({ ...ROW, workspace: null }).workspace, null);
@@ -300,4 +306,44 @@ test("a loaded or shared chat notes its tool names under its own id only", async
   // An old chat's stored calls stay in its messages, where the panel reads their tools.
   assert.equal(detail?.messages[0]?.toolCalls?.[0]?.tool, "old_tools-a");
   assert.equal(shared?.conversation.messages[0]?.toolCalls?.[0]?.tool, "old_tools-b");
+});
+
+test("the saved start of a sandbox shows on the turn's reply, also when the turn has none", async () => {
+  const realFetch = globalThis.fetch;
+  const steps = [
+    { id: "repository", state: "done" },
+    { id: "setup", state: "failed", problem: "no such package" },
+  ];
+  const user = (content: string, start_steps: unknown = null) => ({
+    role: "user",
+    content,
+    start_steps,
+  });
+  const reply = { role: "assistant", content: "done" };
+  const shown = async (messages: unknown[]) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages });
+    const { detail } = await loadConversation("c-steps");
+    return detail?.messages.map((m) => [m.role, m.content, m.startSteps]);
+  };
+  try {
+    assert.deepEqual(await shown([user("a", steps), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "done", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps)]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps), user("b"), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+      ["user", "b", undefined],
+      ["assistant", "done", undefined],
+    ]);
+    for (const none of [null, [], "bad"]) {
+      assert.deepEqual(await shown([user("a", none)]), [["user", "a", undefined]]);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

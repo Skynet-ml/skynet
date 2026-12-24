@@ -71,6 +71,7 @@ from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
 from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
@@ -128,6 +129,7 @@ from .routers.artifact_library_share import create_artifact_library_share_router
 from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
+from .routers.chat_environments import create_chat_environments_router
 from .routers.chat_media import create_chat_media_router
 from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
@@ -544,6 +546,8 @@ _LOCAL_STOP_STEP_SECONDS = 3.0
 # The cloud kills the process 120 s after the stop signal (infra/terraform/modules/environment/services.tf,
 # stop_timeout). Every wait at the lifespan's end shares this one deadline, which counts from the signal.
 _STOP_SECONDS = 105.0
+# A provider that does not answer may not take the worker's part of the time that ECS gives a stopping task.
+_CHAT_BOX_STOP_SECONDS = 10.0
 
 _OPENAPI_TAGS = [
     {
@@ -1007,6 +1011,8 @@ def create_app(
                     kept_clis.quit_all()
                     await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
                     await asyncio.to_thread(cli_update.stop_updates)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)
                     # A background judge score needs the app's database to store its outcome, so it ends first.
                     await asyncio.wait_for(
                         # The scores also ran while the scheduled chats finished, and the platform counts that time.
@@ -1539,6 +1545,7 @@ def create_app(
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
+    app.include_router(create_chat_environments_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])

@@ -17,6 +17,7 @@ Hidden from the public Scalar reference — wizard-internal flow.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -24,12 +25,12 @@ import shutil
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
 
@@ -56,6 +57,8 @@ from ...service_gateway.agents.background_calls import (
     running_background_count,
 )
 from ...service_gateway.agents.chat_stop import stop_deleted_chat
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
@@ -80,11 +83,13 @@ from ...storage.models import (
     JobModel,
 )
 from ...storage.scratch_files import carry_scratch_files
+from ...storage.tree_purge import purge_chats
 from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule_marks
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
+from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
 from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
@@ -112,6 +117,7 @@ ACTIVITY_QUESTION = "question"
 # may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
+ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
@@ -160,6 +166,7 @@ class ConversationSummary(BaseModel):
     updated_at: datetime
     preview: str | None = Field(default=None, description="Trimmed first user message.")
     workspace: ConversationWorkspace | None = None
+    environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     activity: Literal["idle", "working", "waiting"] = Field(
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
@@ -170,6 +177,10 @@ class ConversationSummary(BaseModel):
     schedule: Literal["active", "needs_user"] | None = Field(
         default=None,
         description="Whether a loop or a scheduled run is set up on the chat, and whether it needs the user.",
+    )
+    start_mark: str | None = Field(
+        default=None,
+        description="Changes with each start step of the running turn's sandbox; null when no sandbox starts in it.",
     )
 
 
@@ -203,6 +214,7 @@ class ConversationDetail(BaseModel):
     updated_at: datetime
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
+    environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
     tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
 
@@ -243,6 +255,8 @@ class ConversationMessage(BaseModel):
     model_tags: list[dict[str, Any]] | None = None
     # The [start, end] places in a user turn's content that the user did not write, from router_metadata.
     model_parts: list[list[int]] | None = None
+    # How the chat's sandbox started in this user turn, from router_metadata. Only the owner gets it.
+    start_steps: list[dict[str, Any]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -257,6 +271,8 @@ class ConversationPatchRequest(BaseModel):
     workspace: ConversationWorkspace | None = None
     # Replaces the saved tabs; an explicit null clears them. A tab change is not chat activity.
     pane_tabs: PaneTabs | None = None
+    # The caller's environment for the chat's next sandbox; an explicit null goes back to the default one.
+    environment_id: str | None = Field(default=None, max_length=36)
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
@@ -264,20 +280,61 @@ class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
 
 
+_ChatView = TypeVar("_ChatView", ConversationSummary, ConversationDetail)
+
+
+def _owns(row: AgentConversationModel, reader: str | None) -> bool:
+    """Tell whether the reader owns the chat.
+
+    Args:
+        row: The chat.
+        reader: Who gets the answer, or None for a view that nobody owns.
+
+    Returns:
+        True for the owner.
+    """
+    return reader is not None and reader.strip().lower() == row.username.strip().lower()
+
+
+def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None) -> _ChatView:
+    """Keep the owner's private fields only for the owner.
+
+    Args:
+        view: The projected chat.
+        row: The chat that it shows.
+        reader: Who gets the answer, or None for a view that shows them to nobody.
+
+    Returns:
+        The same view for the owner, else one without the repository binding,
+        the environment, the mark of the sandbox start and the pane tabs
+        (which can hold a local path).
+    """
+    if _owns(row, reader):
+        return view
+    hidden = {"workspace", "environment_id", "start_mark", "pane_tabs"} & type(view).model_fields.keys()
+    return view.model_copy(update=dict.fromkeys(hidden))
+
+
 def _row_to_summary(
-    row: AgentConversationModel, preview: str | None, schedule: Literal["active", "needs_user"] | None = None
+    row: AgentConversationModel,
+    preview: str | None,
+    reader: str,
+    start_mark: str | None = None,
+    schedule: Literal["active", "needs_user"] | None = None,
 ) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
+        reader: Who gets the answer; only the owner gets the private fields.
+        start_mark: The chat's mark from :func:`_start_marks`.
         schedule: The mark of the chat's schedules, or ``None``.
 
     Returns:
         The serializable summary the route returns.
     """
-    return ConversationSummary(
+    summary = ConversationSummary(
         id=cast(str, row.id),
         title=cast(str, row.title),
         pinned=cast(bool, row.pinned),
@@ -286,11 +343,14 @@ def _row_to_summary(
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
         workspace=row_workspace(row),
+        environment_id=row.environment_id,
         activity=row_activity(row),
         background_running=running_background_count(row.id),
         last_seen_at=row.last_seen_at,
         schedule=schedule,
+        start_mark=start_mark,
     )
+    return _for_reader(summary, row, reader)
 
 
 def _offers_choices(question: Any) -> bool:
@@ -507,8 +567,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    marks = schedule_marks(session, page_ids)
-                    return [_row_to_summary(r, previews.get(r.id), marks.get(r.id)) for r in ordered]
+                    marks = _start_marks(session, ordered, user.username)
+                    schedules = schedule_marks(session, page_ids)
+                    return [
+                        _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                        for r in ordered
+                    ]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -539,8 +603,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            marks = schedule_marks(session, [r.id for r in rows])
-            return [_row_to_summary(r, previews.get(cast(str, r.id)), marks.get(r.id)) for r in rows]
+            marks = _start_marks(session, rows, user.username)
+            schedules = schedule_marks(session, [r.id for r in rows])
+            return [
+                _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                for r in rows
+            ]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -558,7 +626,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
             ordered ``created_at`` ascending. An editor who is not the owner
-            gets no ``workspace`` or ``pane_tabs``.
+            gets no ``workspace``, ``environment_id`` or ``pane_tabs``.
 
         Raises:
             DomainError: 404 when unknown, 403 when the caller may not open it.
@@ -573,11 +641,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 session, conversation_id, partial(late_work_runs, session, conversation_id)
             ):
                 session.commit()
-            detail = conversation_detail(session, row, own=row.username == user.username)
+            detail = conversation_detail(session, row, reader=user.username, own=row.username == user.username)
             _end_lost_work(detail.id, detail.messages)
-            if row.username != user.username:
-                # The owner's workspace binding and pane tabs (a local path) stay private.
-                detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
             return detail
 
     @router.patch(
@@ -609,7 +674,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 folder binding is refused (see :func:`bind_workspace`).
         """
         sent = req.model_fields_set
-        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs"}:
+        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs", "environment_id"}:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -623,6 +688,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
+            if "environment_id" in sent:
+                row.environment_id = (
+                    usable_environment(session, user.username, req.environment_id).id if req.environment_id else None
+                )
             if "pane_tabs" in sent:
                 row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
             # Saving the open tabs alone does not move the chat up the list or mark it changed.
@@ -633,7 +702,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
-            return _row_to_summary(row, None)
+            mark = _start_marks(session, [row], user.username).get(row.id)
+            return _row_to_summary(row, None, user.username, mark)
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -719,9 +789,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if owner != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             delete_chat_schedules(session, [conversation_id])
+            _, _, snapshots = purge_chats(session, [conversation_id])
             session.delete(row)
             session.commit()
         stop_deleted_chat(conversation_id)
+        drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -775,6 +847,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repository=source.repository,
                 repo_path=source.repo_path,
                 repo_branch=source.repo_branch,
+                environment_id=source.environment_id,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
@@ -840,7 +913,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if settings.local_mode:
                 dropped_steer = any(is_steer(m) for m in msgs[len(kept) :])
                 _copy_cli_session(conversation_id, row.id, kept_session_index(kept, dropped_steer))
-            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
+            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id), user.username)
 
     @router.post(
         "/agent/conversations/bulk-delete",
@@ -890,6 +963,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 # A transfer won the lock: its chat stays and keeps its artifacts, so start again without it.
                 session.rollback()
             delete_chat_schedules(session, list(owners))
+            _, _, snapshots = purge_chats(session, list(owners))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None or conversation_id not in owners:
@@ -900,6 +974,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.commit()
         for conversation_id in deleted:
             stop_deleted_chat(conversation_id)
+        drop_snapshots(snapshots, PaidSnapshots(job_store.engine, user.username))
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router
@@ -1097,6 +1172,7 @@ def conversation_detail(
     session: Session,
     row: AgentConversationModel,
     *,
+    reader: str | None,
     run_started_at: datetime | None = None,
     own: bool = False,
 ) -> ConversationDetail:
@@ -1105,6 +1181,8 @@ def conversation_detail(
     Args:
         session: Active SQLAlchemy session.
         row: The conversation, already access-checked by the caller.
+        reader: Who gets the answer; only the owner gets the private fields.
+            None hides them from the owner too.
         run_started_at: When a run's setup chat is read, the run's creation
             time. The chat then ends with the turn that started the run,
             including the agent's reply saved after it; later turns are left
@@ -1128,6 +1206,7 @@ def conversation_detail(
     if turn_may_run(row):
         lost.pop(len(msgs), None)
     messages = []
+    owned = _owns(row, reader)
     for index, m in enumerate(msgs):
         if index in lost:
             messages.append(_lost_reply(lost[index], msgs[index - 1]))
@@ -1153,6 +1232,8 @@ def conversation_detail(
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
                 model_parts=meta.get("model_parts"),
+                # A failed setup step holds the output of the owner's own script.
+                start_steps=meta.get("start_steps") if owned else None,
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )
@@ -1171,7 +1252,7 @@ def conversation_detail(
             messages=messages,
             tool_names=_named_tools(msgs, owner=row.username if own else None),
         )
-    return ConversationDetail(
+    detail = ConversationDetail(
         id=cast(str, row.id),
         title=cast(str, row.title),
         pinned=cast(bool, row.pinned),
@@ -1180,9 +1261,11 @@ def conversation_detail(
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
         workspace=row_workspace(row),
+        environment_id=row.environment_id,
         pane_tabs=_pane_tabs(row),
         tool_names=_named_tools(msgs, owner=row.username if own else None),
     )
+    return _for_reader(detail, row, reader)
 
 
 def _without_records(tool_calls: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
@@ -1386,7 +1469,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. The subagents of a turn that still runs belong to the source chat.
+    its cost goes. The subagents of a turn that still runs and the start of the
+    sandbox belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1397,7 +1481,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", AUTHOR_KEY)}
+    dropped = ("stats", "side_cents", "helpers", "start_steps", AUTHOR_KEY)
+    copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         # As for the rows: the marks name the source chat's writers.
         copy["compaction"] = {**without_author(copy["compaction"]), "cents": None}
@@ -1658,3 +1743,44 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
             continue
         out[cid] = content[:200]
     return out
+
+
+def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:
+    """Mark the sandbox start of each listed chat's running turn, so a tab knows when to read the chat again.
+
+    Only a chat that works now can have a mark, so a list with no such chat sends no query, and any
+    number of them share one. The mark holds the turn's message id, so two turns never share a mark,
+    and a digest in place of the steps, whose failure text can be long.
+
+    Args:
+        session: Active SQLAlchemy session.
+        rows: The listed chats.
+        reader: Who gets the answer; only the owner may see the steps.
+
+    Returns:
+        The mark of each chat whose running turn starts a sandbox, by chat id.
+    """
+    working = [row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)]
+    if not working:
+        return {}
+    meta = AgentMessageModel.router_metadata
+    # A steer is a later message of the same turn, and the turn keeps its steps on its first one.
+    turns = (
+        select(func.max(AgentMessageModel.id))
+        .where(
+            AgentMessageModel.conversation_id.in_(working),
+            AgentMessageModel.role == "user",
+            meta["steer"].as_boolean().is_not(True),
+        )
+        .group_by(AgentMessageModel.conversation_id)
+    )
+    found = session.execute(
+        select(AgentMessageModel.conversation_id, AgentMessageModel.id, meta["start_steps"]).where(
+            AgentMessageModel.id.in_(turns)
+        )
+    )
+    return {
+        chat: f"{message}:{hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]}"
+        for chat, message, steps in found
+        if steps
+    }

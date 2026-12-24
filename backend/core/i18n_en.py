@@ -27,6 +27,21 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "agent.cli.rollback_unavailable": (
         "This provider does not support reverting conversation history. Start a new chat instead."
     ),
+    "agent.environment.not_found": "This environment does not exist.",
+    "agent.environment.limit": "You can have at most {limit} environments. Archive one first.",
+    "agent.environment.default_stays": "The default environment cannot be archived.",
+    "agent.environment.variables_invalid": "Line {line} of the environment variables cannot be read. Write NAME=value.",
+    "agent.environment.name_invalid": "Give the environment a name of 1 to {limit} characters.",
+    "agent.environment.script_too_long": "The setup script is too long. It can have at most {limit} KB.",
+    "agent.environment.variables_too_long": "The environment variables are too long. They can have at most {limit} KB.",
+    "agent.environment.dockerfile_too_long": "The Dockerfile is too long. It can have at most {limit} KB.",
+    "agent.environment.hosts_limit": "You can allow at most {limit} hosts.",
+    "agent.environment.host_invalid": "“{host}” is not a valid host. Write a name such as pypi.org or *.npmjs.org.",
+    "agent.environment.image_too_long": "The image reference is too long. It can have at most {limit} characters.",
+    "agent.environment.image_or_dockerfile": "Use an image or a Dockerfile, not both.",
+    "agent.environment.character_invalid": "The settings contain a character that cannot be saved. Delete it and try again.",
+    "agent.environment.setup_running": "The setup of this environment is running now. Wait until it ends.",
+    "agent.environment.setup_empty": "This environment has no setup script to run.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
     "agent.status.tool_end": "Tool finished.",
@@ -39,6 +54,9 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "agent_settings.invalid_value": "The value for {field} is not valid.",
     "agent_settings.missing_target": "The {action} action needs a target.",
     "agent_settings.not_writable": "The chat cannot change {key}. Change it on the {tab} tab.",
+    "accounts.deletion_image_active": (
+        "An image for a chat sandbox is being prepared now. Wait until it ends, then delete your account."
+    ),
     "accounts.deletion_storage_unavailable": (
         "Your account was not deleted: its stored run data could not be removed right now. Try again in a few minutes."
     ),

@@ -662,6 +662,11 @@ class Settings(BaseSettings):
         alias="VERCEL_SANDBOX_IMAGE",
         description="Immutable container image the protected optimization sandbox boots from. The SDK's universal default does not contain Skynet's pinned optimizer, harness, and offline dependency set.",
     )
+    chat_sandbox_image: str | None = Field(
+        default=None,
+        alias="CHAT_SANDBOX_IMAGE",
+        description="Immutable image of a web chat's machine, built from backend/chat-sandbox. Unset uses VERCEL_SANDBOX_IMAGE, which lacks many of its tools. Optimization runs never use it.",
+    )
     vercel_sandbox_max_lifetime_seconds: float = Field(
         default=2_700.0,
         alias="VERCEL_SANDBOX_MAX_LIFETIME_SECONDS",

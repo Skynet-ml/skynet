@@ -974,18 +974,18 @@ def _purge_after_a_merge_moves_ada(
     locks: list[tuple[list[str], int]] = []
     deletes: list[str] = []
 
-    def read_then_merge(session: Session, username: str, run_ids: list[str]) -> set[str]:
+    def read_then_merge(session: Session, owners: list[str], run_ids: list[str]) -> set[str]:
         """Read the pack keys, then let a merge commit before the purge locks them.
 
         Args:
             session: The purge transaction.
-            username: The account.
+            owners: The account and its chat workspaces.
             run_ids: The account's runs.
 
         Returns:
             The keys as read before the merge.
         """
-        keys = read(session, username, run_ids)
+        keys = read(session, owners, run_ids)
         if not moved:
             moved.append(_move_to_a_new_pack(engine, objects, packs["ada"]))
         return keys
@@ -1082,19 +1082,19 @@ def test_a_purge_whose_packs_keep_moving_fails_and_can_be_retried(
     before = _rows(engine, "ada", ADA_RUNS)
     reads: list[int] = []
 
-    def read_a_new_key(session: Session, username: str, run_ids: list[str]) -> set[str]:
+    def read_a_new_key(session: Session, owners: list[str], run_ids: list[str]) -> set[str]:
         """Read the pack keys, plus one new key on each read, as if a merge committed before each read.
 
         Args:
             session: The purge transaction.
-            username: The account.
+            owners: The account and its chat workspaces.
             run_ids: The account's runs.
 
         Returns:
             The keys with one new key.
         """
         reads.append(len(reads))
-        return read(session, username, run_ids) | {f"{tree_compactor.COMPACTED_PREFIX}/{len(reads):04d}.pack"}
+        return read(session, owners, run_ids) | {f"{tree_compactor.COMPACTED_PREFIX}/{len(reads):04d}.pack"}
 
     monkeypatch.setattr(tree_purge, "_read_pack_keys", read_a_new_key)
 
@@ -1280,7 +1280,7 @@ def test_only_the_tree_object_delete_returns_and_only_the_pack_key(
     deletes = [sql for sql, _ in statements if sql.startswith("DELETE")]
     assert deletes
     (returning,) = [sql for sql in deletes if "RETURNING" in sql]
-    assert returning.startswith("DELETE FROM tree_objects WHERE tree_objects.username = ")
+    assert returning.startswith("DELETE FROM tree_objects WHERE tree_objects.username IN (")
     assert returning.endswith((" RETURNING pack_key", " RETURNING tree_objects.pack_key"))
 
 
@@ -1299,22 +1299,22 @@ def test_a_tree_object_written_after_the_pack_lock_marks_its_pack(
     late = "packs/w9/late.pack"
     lock = tree_purge._lock_account_packs
 
-    def lock_then_write(session: Session, username: str, run_ids: list[str]) -> set[str]:
+    def lock_then_write(session: Session, owners: list[str], run_ids: list[str]) -> set[str]:
         """Lock the account's packs, then write a row of the account into a new pack, as a late flush does.
 
         Args:
             session: The purge transaction.
-            username: The account.
+            owners: The account and its chat workspaces.
             run_ids: The account's runs.
 
         Returns:
             The locked keys, without the new pack.
         """
-        pointed = lock(session, username, run_ids)
+        pointed = lock(session, owners, run_ids)
         session.add(StoragePackModel(pack_key=late, worker_id="w9", byte_size=1))
         session.add(
             TreeObjectModel(
-                username=username, object_id="late-object", byte_size=1, pack_key=late, pack_offset=0, pack_length=1
+                username=owners[0], object_id="late-object", byte_size=1, pack_key=late, pack_offset=0, pack_length=1
             )
         )
         session.flush()

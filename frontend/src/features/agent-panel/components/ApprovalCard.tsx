@@ -13,6 +13,7 @@ import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
+import { PullRequestDetails } from "./PullRequestDetails";
 import { nextText, repeatText } from "./ScheduleItem";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
@@ -160,7 +161,9 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = withoutScript(payload).filter(
+  const pull = payload.pull_request;
+  // A pull request's own details show its title and body with hidden characters made visible.
+  const entries: Array<[string, unknown]> = (pull ? [] : withoutScript(payload)).filter(
     ([key]) => key !== detailKey && !(shownReason && key === "reason"),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
@@ -176,6 +179,12 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
       <ScriptRequest payload={payload} />
       {payload.schedule && <ScheduleSummary schedule={payload.schedule} />}
+      {payload.tool === "open_draft_pull_request" && (
+        <p className="mb-1.5 px-2 pt-1 text-[0.75rem] text-foreground" data-testid="approval-push-warning">
+          {msg("agent.approval.push_runs_ci")}
+        </p>
+      )}
+      {pull && <PullRequestDetails pull={pull} />}
       {payload.detail &&
         (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.

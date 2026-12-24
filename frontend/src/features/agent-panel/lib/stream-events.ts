@@ -2,6 +2,7 @@
 import { parseStoredModelParts } from "./stored-model-tags.ts";
 import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
+  PullRequestApproval,
   ApprovalKind,
   ApprovalOffer,
   FileChange,
@@ -11,6 +12,8 @@ import type {
   UserInputQuestion,
 } from "./types";
 import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStartSteps } from "./start-steps.ts";
 import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
@@ -291,6 +294,11 @@ export function dispatchGeneralistEvent(
       if (text) handlers.onPlan?.(text);
       break;
     }
+    case "start_steps": {
+      const steps = parseStartSteps(data.steps);
+      if (steps.length) handlers.onStartSteps?.(steps);
+      break;
+    }
     case "tool_pending": {
       const tool = String(data.tool ?? "");
       if (tool)
@@ -364,6 +372,9 @@ export function dispatchGeneralistEvent(
         ...(isApprovalKind(data.kind) ? { kind: data.kind } : {}),
         ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
         ...(typeof data.detail === "string" && data.detail ? { detail: data.detail } : {}),
+        ...(data.pull_request && typeof data.pull_request === "object"
+          ? { pull_request: data.pull_request as PullRequestApproval }
+          : {}),
         ...(text(data.reason) ? { reason: text(data.reason) } : {}),
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),

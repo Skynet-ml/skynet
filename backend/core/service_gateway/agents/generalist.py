@@ -64,6 +64,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ...api.errors import DomainError
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
@@ -112,6 +113,7 @@ from .attachment_sandbox import (
     FILE_TOOLS_PROMPT,
     REPO_CHECKOUT_PROMPT,
     WRITE_STDIN_TOOL,
+    SandboxCommandRunner,
     chat_file_loader,
     chat_runner,
     command_tools,
@@ -129,6 +131,14 @@ from .browser_tools import (
     read_control,
 )
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
+from .chat_repo import CHAT_FILES_PROMPT, CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
+from .chat_repo_publish import (
+    PreparedChange,
+    approved_change,
+    prepare_change,
+    prepare_for_approval,
+    pull_request_tool,
+)
 from .cli_turn import (
     CLI_SESSION_FILE,
     CliTurnSettings,
@@ -400,7 +410,10 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
 # can lock the user out. ``request_secret`` pauses on the same flow so the
 # user can type the secret in the browser while the turn waits (SKY-641).
 # ``use_folder`` opens a folder of the user's to an unsandboxed Mac shell, as the folder picker does.
-_ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"change_protected_setting", SECRET_REQUEST_TOOL, USE_FOLDER_TOOL})
+# A pull request sends the chat's edits out of its sandbox.
+_ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset(
+    {"change_protected_setting", SECRET_REQUEST_TOOL, USE_FOLDER_TOOL, PULL_REQUEST_TOOL}
+)
 
 # Safe mutations — metadata toggles, local-only operations.
 # Confirm in Supervised mode; auto-approve in the other modes.
@@ -876,6 +889,18 @@ async def _decline_away(_pending: dict[str, Any]) -> tuple[bool, str]:
     return False, "once"
 
 
+# The tools that work in the sandbox's copy of the chat's repository.
+_CHECKOUT_TOOLS = frozenset({EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL, PULL_REQUEST_TOOL})
+_OTHER_CHECKOUT = (
+    "The chat's repository or branch changed in this turn, and the sandbox still holds the first one, so this did "
+    "not run. Commands and pull requests work in the new repository from the user's next message. Tell the user."
+)
+_CHECKOUT_NEXT = (
+    "Commands get this repository's files, in repo/, from the user's next message. In this turn they work only with "
+    "the chat's own files."
+)
+
+
 class _TurnAuthoringFlag:
     """Turn-scoped state shared by the tool wrappers of one user turn.
 
@@ -929,6 +954,12 @@ class _TurnAuthoringFlag:
         self.secret_current_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
         # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every chat mode.
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
+        # Builds the change that a pull request card shows, from the chat's open sandbox.
+        self.prepare_pull_request: Callable[[dict[str, Any]], PreparedChange] | None = None
+        # A plain web chat's turn works in the sandbox of the repository that it started with. ``fixed_checkout``
+        # is False in the other chats, whose commands do not follow the selected repository.
+        self.fixed_checkout = False
+        self.checkout: tuple[str, str] | None = None
 
 
 _SAMPLE_STAGE_TOOL = "stage_sample_dataset_datasets_samples"
@@ -1321,6 +1352,7 @@ def _privacy_refusal(fields: dict[str, Any]) -> str | None:
 
 
 _NO_CHANGES_SENTENCE = "You cannot change its files from this chat. "
+_CHAT_REPO_CHANGES_SENTENCE = f"{EXEC_COMMAND_TOOL} can edit and run a copy of the repository in a sandbox. "
 _HOST_CHANGES_SENTENCE = f"{EXEC_COMMAND_TOOL} runs commands in the folder itself, so a command can change its files. "
 # A plain chat bound to a folder or repository reads it like a coding agent reads its working directory.
 _CHAT_ENVIRONMENT_PROMPT = (
@@ -1332,7 +1364,15 @@ _CHAT_ENVIRONMENT_PROMPT = (
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
 _ERROR_RESULT_TOOLS = frozenset(
-    {LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL, *SCRATCH_TOOLS, *SCHEDULE_TOOLS}
+    {
+        LIST_REPO_TOOL,
+        READ_REPO_TOOL,
+        WRITE_FILE_TOOL,
+        EDIT_FILE_TOOL,
+        *SCRATCH_TOOLS,
+        *SCHEDULE_TOOLS,
+        PULL_REQUEST_TOOL,
+    }
 )
 
 # These dataset routes return a wizard patch that the page applies. The turn
@@ -1441,7 +1481,13 @@ class _ApprovalGatedTool:
                 raise RuntimeError(f"The agent turn stopped before {self._tool_name} finished")
 
     async def _ask_user(
-        self, call_id: str, arguments: dict[str, Any], *, denied: bool, schedule: dict[str, Any] | None = None
+        self,
+        call_id: str,
+        arguments: dict[str, Any],
+        *,
+        denied: bool,
+        schedule: dict[str, Any] | None = None,
+        pull_request: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Show the approval card and wait for the user's decision.
 
@@ -1450,6 +1496,7 @@ class _ApprovalGatedTool:
             arguments: What the card shows, with every host that a saved secret goes to.
             denied: Whether the auto-review denied the call.
             schedule: What the card tells about a schedule tool's call.
+            pull_request: What the card tells about the change that a pull request sends.
 
         Returns:
             Whether the user approved, and if not, the result that the agent reads.
@@ -1476,6 +1523,8 @@ class _ApprovalGatedTool:
                 pending["comment"] = True
             if schedule is not None:
                 pending["schedule"] = schedule
+            if pull_request is not None:
+                pending["pull_request"] = pull_request
             self._emit({"event": "pending_approval", "data": pending})
             try:
                 # Bounded wait racing the local future against the durable
@@ -1648,6 +1697,14 @@ class _ApprovalGatedTool:
                     }
                 )
                 return problem
+            if moved := self._other_checkout():
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": moved},
+                    }
+                )
+                return moved
             # An injected policy must not be able to wave a protected
             # settings action through.
             save_hosts = await self._secret_save_hosts(kwargs)
@@ -1712,12 +1769,26 @@ class _ApprovalGatedTool:
                     }
                 )
                 return USER_AWAY
+            change: PreparedChange | None = None
+            if self._tool_name == PULL_REQUEST_TOOL:
+                prepared = await prepare_for_approval(self._authoring_flag.prepare_pull_request, kwargs)
+                if isinstance(prepared, str):
+                    refused = {"error": prepared}
+                    self._emit(
+                        {
+                            "event": "tool_end",
+                            "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": refused},
+                        }
+                    )
+                    return refused
+                change = prepared
             if gated:
                 approved, refusal = await self._ask_user(
                     call_id,
                     {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs,
                     denied=denied,
                     schedule=await self._describe_schedule(kwargs) if self._describe_schedule else None,
+                    pull_request=change.card if change is not None else None,
                 )
                 if not approved:
                     declined: Any = (
@@ -1738,12 +1809,24 @@ class _ApprovalGatedTool:
                         }
                     )
                     return declined
+            # The repository can change while a command's card waits. An approved pull request
+            # is exact: it goes to the repository that its card named.
+            if change is None and (moved := self._other_checkout()):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": moved},
+                    }
+                )
+                return moved
             stream = ToolOutputStream(call_id, self._emit)
             token = tool_stream.set(stream)
             # The save sends the value only to the hosts that this gate checked and the user approved.
             hosts_token = checked_save_hosts.set(save_hosts) if save_hosts is not None else None
             # The host change applies only while the secret still has the hosts that this gate read.
             current_token = checked_secret_hosts.set(set_hosts_current) if set_hosts_current is not None else None
+            # The tool sends the change that the card showed, not what the sandbox holds after the approval.
+            change_token = approved_change.set(change) if change is not None else None
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1759,6 +1842,8 @@ class _ApprovalGatedTool:
                     checked_save_hosts.reset(hosts_token)
                 if current_token is not None:
                     checked_secret_hosts.reset(current_token)
+                if change_token is not None:
+                    approved_change.reset(change_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -1818,6 +1903,22 @@ class _ApprovalGatedTool:
                 }
             )
             raise
+
+    def _other_checkout(self) -> dict[str, str] | None:
+        """Refuse a command or pull request after this turn changed the chat's repository.
+
+        The turn's sandbox still holds the first repository, so the call would work in the wrong one. A turn that
+        began with no repository has only the chat's own files there, so its commands go on.
+
+        Returns:
+            The refusal, or None when the call may go on.
+        """
+        flag = self._authoring_flag
+        if not flag.fixed_checkout or flag.checkout is None or self._tool_name not in _CHECKOUT_TOOLS:
+            return None
+        if _repo_checkout({**self._wizard_state, **flag.wizard_patch}) == flag.checkout:
+            return None
+        return {"error": _OTHER_CHECKOUT}
 
     def _previous_values(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Read what each field of a wizard write held before it.
@@ -3423,6 +3524,8 @@ async def _store_environment(
             "repo_branch": stored.get("repo_branch"),
         }
     )
+    if turn.fixed_checkout and turn.checkout is None and _repo_checkout(turn.wizard_patch) is not None:
+        return {**result, "note": _CHECKOUT_NEXT}
     return result
 
 
@@ -5066,7 +5169,7 @@ async def _github_repo_tools(
         stack: The turn's exit stack; it closes the server with the turn.
         wizard_state: Snapshot of the wizard state.
         allowed_names: Names of the MCP tools this turn offers.
-        github_token: Returns the caller's repository host token, or ``None``.
+        github_token: Returns the caller's repository host token, or raises why there is none.
 
     Returns:
         The GitHub tools, or an empty list.
@@ -5075,7 +5178,10 @@ async def _github_repo_tools(
         return []
     if str(wizard_state.get("repo_provider") or "github") != "github":
         return []
-    token = await asyncio.to_thread(github_token)
+    try:
+        token = await asyncio.to_thread(github_token)
+    except DomainError:  # no connection, a dead one, or no answer to the refresh must not fail the whole turn
+        return []
     if not token:
         return []
     return await stack.enter_async_context(github_repo_tools(settings.github_mcp_binary, token))
@@ -5155,6 +5261,7 @@ SUBAGENT_EXCLUDED_TOOLS = _TERMINAL_TOOLS | frozenset(
         USE_FOLDER_TOOL,
         REQUEST_FOLDER_TOOL,
         SECRET_REQUEST_TOOL,
+        PULL_REQUEST_TOOL,
     }
 )
 # Tools that the model calls itself, never from a code-mode script (SKY-1390).
@@ -5162,12 +5269,14 @@ SUBAGENT_EXCLUDED_TOOLS = _TERMINAL_TOOLS | frozenset(
 # * ``use_folder``: the turn must end after it, because the chat moves with the next turn.
 # * The browser and the screen: the model must see each step before it picks the next.
 # * The schedules: each one spends money later, so the user approves it from the agent's own call.
+# * The pull request: its card shows the change that is sent, and only the agent's own call prepares it.
 _NO_SCRIPT_TOOLS = (
     frozenset(
         {
             "submit",
             ASK_USER_TOOL,
             USE_FOLDER_TOOL,
+            PULL_REQUEST_TOOL,
             "request_user_dataset_datasets_request_upload_post",
             "request_user_dataset_from_library",
             "request_access",
@@ -6535,6 +6644,7 @@ async def _drive_generalist_agent(
                     local_workspace(feedback_target.conversation_id) / "shell",
                 )
         host_tools: list[dspy.Tool] = []
+        publish_tools: list[dspy.Tool] = []
         # The folder shell has the attachment shell's tool names, and its commands run in the folder copy.
         files_prompt = FILE_TOOLS_PROMPT if file_tools else None
         if host is not None and feedback_target is not None:
@@ -6602,6 +6712,28 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        elif screen is None and feedback_target is not None and not settings.local_mode:
+            authoring_flag.fixed_checkout = True
+            authoring_flag.checkout = _repo_checkout(dict(wizard_state))
+            repo_runner = await asyncio.to_thread(
+                choose_chat_repo,
+                github_token,
+                feedback_target.engine,
+                feedback_target.username,
+                feedback_target.conversation_id,
+                authoring_flag.checkout,
+            )
+            if repo_runner is not None:
+                file_tools = file_tools or command_tools(repo_runner)
+                files_prompt = f"{files_prompt}\n\n{CHAT_REPO_PROMPT}" if files_prompt else CHAT_REPO_PROMPT
+                publish_tools = [pull_request_tool(feedback_target.engine, feedback_target.username)]
+                authoring_flag.prepare_pull_request = partial(
+                    prepare_change, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+                )
+            elif files_prompt:
+                files_prompt = f"{files_prompt}\n\n{CHAT_FILES_PROMPT}"
+            if isinstance(box := held_chat_runner(feedback_target.conversation_id), SandboxCommandRunner):
+                box.set_step_listener(emit)
         if feedback_target is not None:
             save_end = command_end_saver(feedback_target.engine, feedback_target.conversation_id, emit)
             # On the web a Stop can reach another worker, which stores it for the one that runs the command.
@@ -6612,6 +6744,8 @@ async def _drive_generalist_agent(
                 table.stop_taken = None if settings.local_mode else partial(stops.take_stored_stop, owner=owner)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
+        if publish_tools:
+            files_prompt = f"{files_prompt}\n\n{PULL_REQUEST_PROMPT}"
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -6656,6 +6790,7 @@ async def _drive_generalist_agent(
                 *(file_tools or []),
                 # Each command asks first in Supervised mode, as Claude Code's Bash tool does.
                 *host_tools,
+                *publish_tools,
                 *([request_folder_tool()] if folder_request else []),
                 # A chat that already has a folder also moves to a new one by path; set_environment takes only
                 # folders the user opened before, so without this an approved switch to a new folder fails.
@@ -7100,6 +7235,8 @@ async def _drive_generalist_agent(
             environment = _CHAT_ENVIRONMENT_PROMPT
             if host_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
+            elif publish_tools:
+                environment = environment.replace(_NO_CHANGES_SENTENCE, _CHAT_REPO_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
             subagent_notes.append(environment)
         host_cli = resolve_host_cli(cli_model)

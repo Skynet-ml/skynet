@@ -207,6 +207,21 @@ export interface ApprovalChoice {
   note?: string;
 }
 
+/** The exact change that an approval sends; its hidden characters show as codes. */
+export interface PullRequestApproval {
+  repository: string;
+  branch: string;
+  base: string;
+  /** Each changed file: git's letter for the change, the path, and its line counts and mode. */
+  files: Array<{ change: string; path: string; note: string }>;
+  /** Also the commit message. */
+  title: string;
+  body: string;
+  diff: string;
+  /** True when the diff holds only the start of a longer one. */
+  truncated: boolean;
+}
+
 export interface PendingApprovalPayload {
   id: string;
   tool: string;
@@ -221,6 +236,8 @@ export interface PendingApprovalPayload {
   kind?: ApprovalKind;
   title?: string;
   detail?: string;
+  /** What `open_draft_pull_request` sends to GitHub. */
+  pull_request?: PullRequestApproval;
   /** Why the local CLI asks. */
   reason?: string;
   /** False when the CLI cannot remember the choice for the chat. */

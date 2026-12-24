@@ -90,6 +90,7 @@ from ..storage.models import (
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
@@ -253,6 +254,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     theme_row = session.get(AppThemePreferenceModel, username)
     mod_rows = session.scalars(
         select(UserModModel).where(UserModModel.username == username).order_by(UserModModel.name)
+    )
+    environment_rows = session.scalars(
+        select(ChatEnvironmentModel)
+        .where(ChatEnvironmentModel.username == username)
+        .order_by(ChatEnvironmentModel.created_at)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -703,6 +709,20 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for mod in mod_rows
         ],
+        # The variables can hold a secret, so the export says only that there are some.
+        "chat_environments": [
+            {
+                "name": row.name,
+                "setup_script": row.setup_script,
+                "has_variables": row.variables is not None,
+                "allowed_hosts": row.allowed_hosts,
+                "image": row.image,
+                "dockerfile": row.dockerfile,
+                "created_at": _iso(row.created_at),
+                "archived_at": _iso(row.archived_at),
+            }
+            for row in environment_rows
+        ],
     }
 
 
@@ -715,6 +735,13 @@ class AccountRunsActiveError(Exception):
     run counts as in progress while its worker holds a live lease, because the
     worker stops its image build only later. A CodeBuild image build that is not
     complete also counts, because its worker can be dead (SKY-896).
+    """
+
+
+class AccountImageActiveError(Exception):
+    """Refuse an account deletion while an image of one of the account's chat sandboxes is built or copied (SKY-1406).
+
+    The late image would outlive the account in a registry, with no row that names it.
     """
 
 
@@ -754,6 +781,8 @@ def delete_account(
             one of the account's runs is not in a terminal status, or a worker
             still holds a live lease on it, or CodeBuild does not report one of
             the account's image builds as complete; nothing is deleted.
+        AccountImageActiveError: An image of a chat sandbox is built, copied or
+            not stored yet; nothing is deleted.
         ImageBuildError: A CodeBuild read or stop failed; nothing is deleted.
         ImageRegistryError: The user image registry or Vercel's registry
             refused to delete the account's repository, or the registry
@@ -928,6 +957,10 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A chat image commits its budget, then takes a share lock on this row before the provider call. It either
+    # shows here, or it waits for the deletion and finds no account (SKY-1406).
+    if BudgetService(engine=session.get_bind()).chat_image_active(username, session=session):
+        raise AccountImageActiveError
     # A worker writes the start of a run under this lock, so no start comes after this delete.
     _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     # A first provider sign-in adds its identity row and writes the user row
@@ -984,6 +1017,15 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    # The saved sandbox files go after the commit, with the snapshots of the chats.
+    trees.snapshots.extend(
+        copy
+        for copy in session.scalars(
+            select(ChatEnvironmentModel.saved_copy).where(ChatEnvironmentModel.username == username)
+        )
+        if copy
+    )
+    _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
     tombstone = _deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))

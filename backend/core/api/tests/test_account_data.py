@@ -42,12 +42,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...billing.budgets import BudgetService
+from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, local_customer_id
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
-from ...service_gateway.agents import chat_stop
+from ...service_gateway.agents import chat_stop, chat_workspace
+from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
 from ...storage.models import (
     AgentCodeStateModel,
@@ -60,8 +61,10 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
     ChatScheduleModel,
+    ChatWorkspaceModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     DatasetModel,
@@ -701,6 +704,102 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     assert sorted(ended) == [(chat, False) for chat in owned]
     assert sorted(closed) == owned
     assert drafts_of == [_EMAIL]
+
+
+def test_delete_drops_only_the_account_sandbox_images(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting an account deletes the sandbox images of its chats after the commit, and no other account's.
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[dict[str, Any]] = []
+    rows_left: list[str] = []
+
+    def drop(snapshots: list[dict[str, Any]]) -> None:
+        """Record the images and the workspaces that are left by then.
+
+        Args:
+            snapshots: The images.
+        """
+        dropped.extend(snapshots)
+        with Session(harness.engine) as session:
+            rows_left.extend(session.scalars(select(ChatWorkspaceModel.id)))
+
+    monkeypatch.setattr(account_data_mod, "drop_snapshots", drop)
+    with Session(harness.engine) as session:
+        for owner, name in ((_EMAIL, "mine"), (_OTHER, "theirs")):
+            session.add(AgentConversationModel(id=name, username=owner, title="t"))
+            session.flush()
+            session.add(
+                ChatWorkspaceModel(
+                    id=f"ws-{name}",
+                    conversation_id=name,
+                    repository="acme/shop",
+                    ref="main",
+                    commit="c" * 40,
+                    snapshot={"id": f"snap-{name}"},
+                )
+            )
+            session.add(
+                ChatEnvironmentModel(
+                    id=f"env-{name}",
+                    username=owner,
+                    name="Web",
+                    setup_script="make",
+                    variables="sealed",
+                    allowed_hosts=[],
+                    saved_copy={"id": f"copy-{name}"},
+                )
+            )
+        session.commit()
+    exported = harness.client.get("/account/export").json()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert dropped == [{"id": "snap-mine"}, {"id": "copy-mine"}]
+    assert rows_left == ["ws-theirs"]
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatEnvironmentModel.id)).all() == ["env-theirs"]
+    (environment,) = exported["chat_environments"]
+    assert (environment["setup_script"], environment["has_variables"]) == ("make", True)
+    assert "sealed" not in str(environment)
+
+
+def test_delete_drops_the_sandbox_images_when_no_thread_starts(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the delete thread, the request calls the provider itself: no job knows these images (SKY-1403).
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[str] = []
+    provider = SimpleNamespace(drop=lambda image: dropped.append(image["id"]) or True)
+    monkeypatch.setattr(chat_workspace, "VercelSnapshots", lambda: provider)
+    with Session(harness.engine) as session:
+        session.add(AgentConversationModel(id="mine", username=_EMAIL, title="t"))
+        session.flush()
+        session.add(
+            ChatWorkspaceModel(
+                id="ws-mine",
+                conversation_id="mine",
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": "snap-mine", "builder": "box"},
+            )
+        )
+        session.commit()
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert failed
+    assert dropped == ["snap-mine"]
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:
@@ -3082,3 +3181,22 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
     with Session(full_schema_engine) as session:
         for model in (ScheduleRunModel, ChatScheduleModel, ContinuousPlanModel, ContinuousCycleModel):
             assert session.scalars(select(model)).all() == []
+
+
+def test_deletion_waits_for_an_image_of_a_chat_sandbox(harness: SimpleNamespace) -> None:
+    """The answer names the image, because no optimization runs (SKY-1406).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        session.merge(BillingCustomerModel(username=_EMAIL, stripe_customer_id="local", balance_cents=1000))
+        session.commit()
+    service = BudgetService(engine=harness.engine)
+    budget = service.create(_EMAIL, 1, idempotency_key=f"{CHAT_IMAGE_KEY_PREFIX}one", uncapped=True)
+
+    resp = harness.client.post("/account/delete")
+
+    assert (resp.status_code, resp.json()["code"]) == (409, "accounts.deletion_image_active")
+    service.stop_admission(budget.id, _EMAIL, reason="image_done")
+    assert harness.client.post("/account/delete").status_code == 200

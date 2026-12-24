@@ -13,7 +13,9 @@ import json
 import threading
 import time
 from collections.abc import AsyncIterator, MutableMapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,7 +27,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents import chat_storage_hold
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
+from ...service_gateway.agents.chat_workspace import RepoChoice, SavedWorkspace, SupersededError, WorkspaceStore
 from ...service_gateway.agents.generalist import ASK_USER_TOOL
+from ...service_gateway.tests.chat_shell_box import FolderSnapshots, fund, open_holds, wallet_charges
 from ...storage.models import (
     AgentCodeStateModel,
     AgentConversationModel,
@@ -34,8 +40,13 @@ from ...storage.models import (
     Base,
     ChatMediaModel,
     ChatShareLinkModel,
+    ChatWorkspaceModel,
+    ExecutionOperationModel,
+    TreeObjectModel,
 )
+from ...storage.object_store import LocalObjectStore
 from ...storage.remote import RemoteDBJobStore
+from ...storage.tree_store import TreeEntry, TreeStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
@@ -342,6 +353,29 @@ def test_editor_gets_no_owner_workspace_or_pane_tabs() -> None:
     assert [m["content"] for m in editor_view["messages"]] == ["hi", "hello"]
 
 
+def test_only_the_owner_gets_the_setup_output() -> None:
+    """A failed setup's output stays with the owner: no editor and no link reader gets it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    steps = [{"id": "setup", "state": "failed", "problem": "private-package not found"}]
+    with Session(store.engine) as session:
+        session.query(AgentMessageModel).filter_by(role="user").one().router_metadata = {"start_steps": steps}
+        session.commit()
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    token = _share_anyone(alice, chat_id)
+
+    assert alice.get(f"/agent/conversations/{chat_id}").json()["messages"][0]["start_steps"] == steps
+    for answer in (
+        bob.get(f"/agent/conversations/{chat_id}"),
+        carol.get(f"/agent/share/{token}"),
+        alice.get(f"/agent/share/{token}"),
+    ):
+        assert answer.status_code == 200, answer.text
+        assert "hello" in answer.text
+        assert "private-package" not in answer.text
+
+
 def test_revoking_the_link_and_removing_members() -> None:
     """Restricting the link and removing a grant both close access."""
     store = _MemStore()
@@ -381,6 +415,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
         assert row is not None
         row.repo_path = "/Users/alice/private"
         row.repo_branch = "dev"
+        row.environment_id = "alice-env"
         row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
         session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
         session.commit()
@@ -397,6 +432,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
             None,
             None,
         )
+        assert row.environment_id is None
         paths = session.scalars(
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
         ).all()
@@ -490,6 +526,110 @@ def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
     assert stopped_runners == []
     assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
     assert stopped_runners == [chat_id]
+
+
+def test_transfer_deletes_the_saved_repository_files(
+    monkeypatch: pytest.MonkeyPatch, stopped_runners: list[str], tmp_path: Path
+) -> None:
+    """The new owner gets nothing of the old owner's repository copy: no state, no files, no sandbox image.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        stopped_runners: The chats whose sandbox the router stopped.
+        tmp_path: Pytest's temporary folder.
+    """
+    dropped: list[tuple[list[dict[str, Any]], list[str]]] = []
+    monkeypatch.setattr(
+        chat_share_mod, "drop_snapshots", lambda images, _keeper: dropped.append((images, list(stopped_runners)))
+    )
+    store = _MemStore()
+    chat_id = _chat(store)
+    objects = LocalObjectStore(tmp_path)
+    mine = WorkspaceStore(store.engine, objects, "alice", chat_id)
+    choice = RepoChoice("acme/shop", "dev", "ok", commit="c" * 40)
+    saved = mine.claim(choice, "box")
+
+    def write(trees: TreeStore) -> tuple[SavedWorkspace, set[str]]:
+        """Store one file.
+
+        Args:
+            trees: The tree store.
+
+        Returns:
+            The new state and its objects.
+        """
+        blob = trees.put_blob(saved.id, b"private")
+        tree = trees.put_tree(saved.id, [TreeEntry("a.txt", "file", blob)])
+        return replace(saved, tree_id=tree), {blob, tree}
+
+    mine.save(saved, "box", write, list)
+    mine.set_snapshot(saved.id, "box", {"id": "snap"})
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert WorkspaceStore(store.engine, objects, "bob", chat_id).load("acme/shop", "dev") is None
+    with Session(store.engine) as session:
+        assert session.scalars(select(ChatWorkspaceModel)).all() == []
+        assert session.scalars(select(TreeObjectModel)).all() == []
+    assert dropped == [([{"id": "snap"}], [chat_id])]
+    with pytest.raises(SupersededError):
+        mine.set_snapshot(saved.id, "box", {"id": "late"})
+
+
+@pytest.mark.parametrize("end", ["delete", "bulk delete", "transfer"])
+def test_the_owner_stops_paying_for_the_image_of_a_chat_that_goes(
+    end: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The image goes, its used storage is charged once to the owner who had it, and nobody else pays.
+
+    Args:
+        end: How the owner gives the chat up.
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    images = FolderSnapshots(tmp_path / "images")
+    image = images.root / "snap-1"
+    image.mkdir(parents=True)
+    monkeypatch.setattr(chat_storage_hold, "VercelSnapshots", lambda: images)
+    store = _MemStore()
+    # The image goes in a thread, which needs its own connection.
+    store._engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(store._engine)
+    store._session_factory = sessionmaker(bind=store._engine)
+    for name in ("alice", "bob"):
+        fund(store.engine, 1_000, name)
+    chat_id = _chat(store)
+    PaidSnapshots(store.engine, "alice", images)._hold({"id": "snap-1", "builder": "box"}, 100_000_000_000)
+    with Session(store.engine) as session:
+        session.add(
+            ChatWorkspaceModel(
+                id="ws",
+                conversation_id=chat_id,
+                repository="acme/shop",
+                ref="dev",
+                commit="c",
+                snapshot={"id": "snap-1"},
+            )
+        )
+        session.execute(update(ExecutionOperationModel).values(dispatched_at=datetime.now(UTC) - timedelta(days=7)))
+        session.commit()
+    alice = _client(store, _ALICE)
+    if end == "delete":
+        assert alice.delete(f"/agent/conversations/{chat_id}").status_code == 204
+    elif end == "bulk delete":
+        assert alice.post("/agent/conversations/bulk-delete", json={"ids": [chat_id]}).status_code == 200
+    else:
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+        moved = alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+        assert moved.status_code == 200
+    for thread in threading.enumerate():
+        if thread.name == "chat-snapshot-delete":
+            thread.join()
+
+    assert not image.exists()
+    assert open_holds(store.engine) == 0
+    assert len(wallet_charges(store.engine)) == 1
+    assert wallet_charges(store.engine, "bob") == []
 
 
 @pytest.mark.parametrize("activity", ["working", "approval"])

@@ -22,12 +22,14 @@ import {
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { listGithubBranches } from "@/shared/lib/api";
+import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
+import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import {
   workspaceFullName,
   workspaceKey,
@@ -99,14 +101,20 @@ export function WorkspaceChip({
   onChange,
   allowFolder,
   chats,
+  environment,
 }: {
   value: ChatWorkspace | null;
   onChange: (workspace: ChatWorkspace | null) => void;
   allowFolder: boolean;
   chats: readonly ConversationSummary[];
+  /** Only a web chat runs in an environment; without this the menu has no environments. */
+  environment?: EnvironmentChoice;
 }) {
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [editedEnvironment, setEditedEnvironment] = React.useState<{
+    environment: ChatEnvironment | null;
+  } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(desktopFolderBridge()), []);
@@ -260,6 +268,28 @@ export function WorkspaceChip({
                 <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
                 {msg("agent.workspace.choose_repo")}
               </button>
+              {environment && (
+                <>
+                  {sectionLabel(msg("agent.workspace.environment.heading"))}
+                  <EnvironmentMenu
+                    value={environment.value}
+                    onPick={(id) => {
+                      setMenuOpen(false);
+                      environment.onChange(id);
+                    }}
+                    onEdit={(edited) => {
+                      setMenuOpen(false);
+                      setEditedEnvironment({ environment: edited });
+                    }}
+                  />
+                </>
+              )}
+              {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
+              {!allowFolder && (
+                <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
+                  {msg("agent.workspace.cloud_cost")}
+                </p>
+              )}
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
@@ -295,6 +325,19 @@ export function WorkspaceChip({
           )}
         </DialogContent>
       </Dialog>
+      {environment && editedEnvironment && (
+        <ChatEnvironmentDialog
+          environment={editedEnvironment.environment}
+          onClose={() => setEditedEnvironment(null)}
+          onSaved={(saved) => {
+            // The user made it for this chat, so the chat takes it.
+            if (!editedEnvironment.environment) environment.onChange(saved.id);
+          }}
+          onArchived={(id) => {
+            if (environment.value === id) environment.onChange(null);
+          }}
+        />
+      )}
     </>
   );
 }

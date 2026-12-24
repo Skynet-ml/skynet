@@ -17,8 +17,8 @@ from pathlib import Path, PurePosixPath
 from ..api.errors import DomainError
 from .github import API_URL, PROVIDER, _headers, app_install_url
 from .github_publish import _NO_LFS, COMMIT_AUTHOR
-from .github_repo import RepoFetchError, _git, git_auth_env, git_host
-from .transport import get_json, request
+from .github_repo import RepoFetchError, _git, failure_text, git_auth_env, git_host
+from .transport import BadTokenError, get_json, request
 
 
 class RepoCreateError(RuntimeError):
@@ -61,11 +61,12 @@ def existing_repository(token: str, name: str) -> tuple[str, str] | None:
         RepoCreateError: When GitHub fails with anything but 404, so an
             outage never looks like a free name.
     """
-    login = str(get_json(f"{API_URL}/user", provider=PROVIDER, headers=_headers(token))["login"])
+    login = ""
     try:
+        login = str(get_json(f"{API_URL}/user", provider=PROVIDER, headers=_headers(token))["login"])
         found = get_json(f"{API_URL}/repos/{login}/{name}", provider=PROVIDER, headers=_headers(token))
     except DomainError as error:
-        if error.code == "connectors.not_found":
+        if login and error.code == "connectors.not_found":
             return None
         raise RepoCreateError(f"Could not check GitHub for a repository named '{name}'. Retry later.") from error
     return str(found["full_name"]), str(found.get("default_branch") or "main")
@@ -100,15 +101,20 @@ def create_repository(token: str, name: str, *, private: bool, description: str 
                     f"Your GitHub account already has a repository named '{name}'. Choose another name."
                 ) from error
             raise RepoCreateError(f"GitHub does not accept '{name}' as a repository name.") from error
+        refusal = (
+            "GitHub refused to create the repository. Your GitHub connection may not have permission to create one."
+        )
         install_url = app_install_url()
         # An App user token (``ghu_``) can create a repository only when the App has the
         # Administration write permission and an install on all repositories, so the new one is covered.
-        if token.startswith("ghu_") and install_url and error.code == "connectors.rejected":
-            raise RepoCreateError(
+        if isinstance(error, BadTokenError):
+            refusal = "GitHub refused to create the repository. Reconnect GitHub and retry."
+        elif token.startswith("ghu_") and install_url and error.code == "connectors.rejected":
+            refusal = (
                 "GitHub refused to create the repository. Install the Skynet GitHub App on all your repositories"
                 f" and accept its updated permissions, then retry: {install_url}"
-            ) from error
-        raise RepoCreateError("GitHub refused to create the repository. Connect GitHub again and retry.") from error
+            )
+        raise RepoCreateError(failure_text(error, refusal, "create the repository")) from error
     created = response.json()
     return str(created["full_name"]), str(created.get("default_branch") or "main")
 

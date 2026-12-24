@@ -567,9 +567,7 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
     return rows
 
 
-def restore_lost_calls(
-    session: Session, conversation_id: str, work_runs: Callable[[], bool] = lambda: False
-) -> bool:
+def restore_lost_calls(session: Session, conversation_id: str, work_runs: Callable[[], bool] = lambda: False) -> bool:
     """Put the changes of a turn that was never stored into the chat's history.
 
     An app or a worker can stop in the middle of a turn. The caller holds the

@@ -13,20 +13,21 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial, partialmethod
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
 from core.api.tests.turn_ends import quiet_background
-from core.billing.pricing import cents_for_usage
 from core.billing.vercel_usage import sandbox_hold_cents
 from core.sandbox.environment import ExecResult
+from core.sandbox.errors import KillUnconfirmedError
 from core.service_gateway.agents import attachment_sandbox as module
-from core.service_gateway.agents import repo_browser
+from core.service_gateway.agents import local_command_runner, repo_browser
 from core.service_gateway.agents.attachment_sandbox import (
     EXEC_COMMAND_TOOL,
     WRITE_STDIN_TOOL,
@@ -37,11 +38,23 @@ from core.service_gateway.agents.attachment_sandbox import (
     command_tools,
     rewrite_paths,
 )
+from core.service_gateway.agents.chat_box_hold import BoxHold
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     _needs_approval,
     _wrap_tool_with_approval,
     chat_rule_allowed,
+)
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, STOPPED_BY_USER
+from core.service_gateway.tests.chat_repo_rig import RepoChat
+from core.service_gateway.tests.chat_shell_box import (
+    ShellBox,
+    chat_database,
+    fund,
+    no_thread,
+    open_holds,
+    wallet_charges,
 )
 from core.storage.models import Base, ChatMediaModel
 
@@ -64,6 +77,9 @@ class FakeBox:
         self.archives: list[bytes] = []
         self.gate: asyncio.Event | None = None
         self.dead = False
+
+    async def prepare(self) -> None:
+        """Do nothing, because this box has no image to copy."""
 
     async def start(self) -> None:
         """Mark the box as started."""
@@ -140,13 +156,16 @@ class Clock:
         return self.now
 
 
-def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> SandboxCommandRunner:
+def make_runner(
+    files: list[ChatFile], boxes: list[FakeBox], clock: Clock, engine: Engine | None = None
+) -> SandboxCommandRunner:
     """Build a runner on fake boxes and a fixed file list.
 
     Args:
         files: The chat's files.
         boxes: Takes each box the runner opens.
         clock: The test clock.
+        engine: The database with the owner's wallet; None for a box that nobody pays for.
 
     Returns:
         The runner.
@@ -176,7 +195,24 @@ def make_runner(files: list[ChatFile], boxes: list[FakeBox], clock: Clock) -> Sa
         boxes.append(box)
         return box
 
-    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock)
+    hold = None if engine is None else partial(BoxHold, engine, "alice", 2)
+    return SandboxCommandRunner("chat-1", load, environment_factory=factory, clock=clock, hold=hold)
+
+
+@pytest.fixture
+def wallet(tmp_path: Path) -> Iterator[Engine]:
+    """Give a database where ``alice`` has a wallet with credit.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Yields:
+        The engine.
+    """
+    engine = chat_database(tmp_path)
+    fund(engine, 100_000)
+    yield engine
+    engine.dispose()
 
 
 def test_attachment_path_and_rewrite() -> None:
@@ -320,31 +356,29 @@ def _cents(seconds: float) -> int:
     return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=2))
 
 
-def test_charge_counts_live_time_once_per_box() -> None:
+def test_charge_counts_live_time_once_per_box(wallet: Engine) -> None:
     """Check that each charge takes only the new cents and the creation cost once."""
     clock = Clock()
     boxes: list[FakeBox] = []
-    runner = make_runner([], boxes, clock)
+    runner = make_runner([], boxes, clock, wallet)
     assert runner.take_charge_cents() == 0
     runner.exec_command("true")
-    clock.now = 600
+    clock.now = 100
     first = runner.take_charge_cents()
-    assert first == _cents(600)
-    clock.now = 1800
+    assert first == _cents(100)
+    clock.now = 280
     second = runner.take_charge_cents()
-    assert second == _cents(1800) - _cents(600)
+    assert second == _cents(280) - _cents(100)
     assert runner.take_charge_cents() == 0
-    runner.owe_back(5)
-    assert runner.take_charge_cents() == 5
     runner.close()
 
 
-def test_box_reopens_near_its_end_and_keeps_old_cents() -> None:
+def test_box_reopens_near_its_end_and_keeps_old_cents(wallet: Engine) -> None:
     """Check that a box near its lifetime end closes and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
+    runner = make_runner(files, boxes, clock, wallet)
     lifetime = module.sandbox_lifetime_seconds()
     runner.exec_command("true")
     clock.now = lifetime - 60
@@ -353,6 +387,7 @@ def test_box_reopens_near_its_end_and_keeps_old_cents() -> None:
     assert boxes[0].stopped
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     clock.now = lifetime
+    # No timer ran in this test, so the end of the first box takes the time after its first interval too.
     assert runner.take_charge_cents() == _cents(lifetime - 60) + _cents(60)
     runner.close()
 
@@ -417,12 +452,12 @@ def test_file_loader_reads_one_file_at_a_time(tmp_path: Path) -> None:
     engine.dispose()
 
 
-def test_dead_box_reopens_and_keeps_its_cents() -> None:
+def test_dead_box_reopens_and_keeps_its_cents(wallet: Engine) -> None:
     """Check that a box that stopped early is dropped, and the next command opens a new one."""
     clock = Clock()
     boxes: list[FakeBox] = []
     files = [ChatFile("m1", "a.txt", b"a")]
-    runner = make_runner(files, boxes, clock)
+    runner = make_runner(files, boxes, clock, wallet)
     runner.exec_command("true")
     clock.now = 300
     boxes[0].dead = True
@@ -512,7 +547,7 @@ def test_a_turn_after_a_web_chat_delete_opens_no_box(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     boxes: list[FakeBox] = []
-    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args: make_runner([], boxes, Clock()))
+    monkeypatch.setattr(module, "SandboxCommandRunner", lambda *_args, **_kwargs: make_runner([], boxes, Clock()))
     module.chat_runner(None, "alice@example.com", "chat-1").exec_command("true")
     assert len(boxes) == 1
     _stop_and_wait("chat-1")
@@ -522,8 +557,10 @@ def test_a_turn_after_a_web_chat_delete_opens_no_box(monkeypatch: pytest.MonkeyP
     assert module._RUNNERS == {}
 
 
-def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
+@pytest.mark.parametrize("refused", ["", "chat-sandbox-sweep"])
+def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch, refused: str) -> None:
+    """Check that a web chat's runner leaves memory and stops its box after a lifetime, also when no thread starts."""
+    no_thread(monkeypatch, refused)
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     monkeypatch.setattr(module, "_RUNNERS_USED", {})
@@ -589,83 +626,23 @@ def test_stop_chat_runner_closes_the_box(monkeypatch: pytest.MonkeyPatch) -> Non
     assert boxes[0].stopped
 
 
-def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a box closed by a chat delete keeps its live time for the turn's charge."""
+def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.MonkeyPatch, wallet: Engine) -> None:
+    """Check that a box closed by a chat delete keeps its live time for the turn's cost."""
     clock = Clock()
-    runner = make_runner([], [], clock)
+    runner = make_runner([], [], clock, wallet)
     runner.exec_command("true")
-    clock.now = 600
+    clock.now = 200
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
     _stop_and_wait("chat-1")
     clock.now = 900
-    assert runner.take_charge_cents() == _cents(600)
-    assert runner.take_charge_cents() == 0
+    assert module.charge_chat_sandbox(runner) == _cents(200)
+    assert module.charge_chat_sandbox(runner) == 0
+    assert sum(wallet_charges(wallet)) == _cents(200)
 
 
-def test_charge_debits_exact_cents(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that the debit asks for the owed cents and gives them back on failure."""
-    clock = Clock()
-    runner = make_runner([], [], clock)
-    runner.exec_command("true")
-    clock.now = 600
-    calls: list[dict[str, Any]] = []
-
-    class Billing:
-        """Record a debit and price it with the billing code that ``debit_run`` uses."""
-
-        def __init__(self, engine: Any) -> None:
-            """Keep nothing.
-
-            Args:
-                engine: Not used.
-            """
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Record the debit.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Returns:
-                The charged cents.
-            """
-            calls.append({"username": username, **kwargs})
-            return cents_for_usage(usages)
-
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    charged = module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k1")
-    assert charged == _cents(600)
-    for owed in (1, 2, 7, 99, 1000, 123457):
-        monkeypatch.setattr(runner, "take_charge_cents", lambda owed=owed: owed)
-        assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k") == owed
-    monkeypatch.undo()
-    monkeypatch.setattr(module, "StripeBillingService", Billing)
-    assert calls[0]["settlement_key"] == "k1"
-    assert calls[0]["token_source"] == "managed"
-
-    class Broken(Billing):
-        """Fail every debit."""
-
-        def debit_run(self, username: str, usages: list[Any], **kwargs: Any) -> int:
-            """Fail.
-
-            Args:
-                username: The owner.
-                usages: The usages.
-                **kwargs: The debit options.
-
-            Raises:
-                RuntimeError: Always.
-            """
-            raise RuntimeError("down")
-
-    clock.now = 1200
-    monkeypatch.setattr(module, "StripeBillingService", Broken)
-    assert module.charge_chat_sandbox(object(), "ann", runner, settlement_key="k2") == 0
-    assert runner.take_charge_cents() == _cents(1200) - _cents(600)
-    runner.close()
+def test_a_runner_without_a_box_costs_nothing(tmp_path: Path) -> None:
+    """Check that the Mac app's runner, which has no cloud sandbox, has no charge."""
+    assert module.charge_chat_sandbox(module._LocalFilesRunner(tmp_path, lambda skip: (set(), []))) == 0
 
 
 def test_commands_ask_only_in_ask_mode() -> None:
@@ -1128,17 +1105,18 @@ def test_the_first_command_finds_the_checkout_and_the_token_never_enters_the_box
     specs: list[Any] = []
     boxes: list[FakeBox] = []
 
-    def create_environment(_kind: str, spec: Any) -> FakeBox:
+    def create_environment(_kind: str, spec: Any, **options: Any) -> FakeBox:
         """Record the box's spec and open a fake box.
 
         Args:
             _kind: The provider.
             spec: The box's spec, with its env.
+            options: The provider options.
 
         Returns:
             The box.
         """
-        specs.append(spec)
+        specs.append((spec, options))
         boxes.append(FakeBox())
         return boxes[-1]
 
@@ -1456,7 +1434,7 @@ def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     _set_repo(runner, "main")
-    assert "GitHub did not send" in runner.exec_command("true")
+    assert "GitHub did not answer, so Skynet could not download acme/shop at main." in runner.exec_command("true")
     runner.exec_command("true")
     assert len(github["calls"]) == 1
     _set_repo(runner, "main")
@@ -1581,3 +1559,173 @@ async def test_a_box_command_that_fails_is_logged_once(caplog: pytest.LogCapture
     async with quiet_background(caplog) as errors:
         await module._BoxCall(env, module.CommandSession(1)).run(work)
         errors.append("A task that nobody waits for any more failed")
+
+
+_SHELL_EXEC = ShellBox.exec
+
+
+async def _stay(box: ShellBox, command: str, *, confirms: bool, **options: Any) -> ExecResult:
+    """Run a command that writes a file and then stays until its stop.
+
+    Args:
+        box: The box.
+        command: The command.
+        confirms: Whether the workspace proves the kill.
+        **options: The other options of the call.
+
+    Returns:
+        The result of a shorter command.
+    """
+    result = await _SHELL_EXEC(box, command.replace("sleep 300", "true"), **options)
+    if "sleep 300" in command:
+        try:
+            await asyncio.sleep(300)
+        except asyncio.CancelledError as cancelled:
+            raise cancelled from (None if confirms else KillUnconfirmedError("no answer"))
+    return result
+
+
+@pytest.fixture
+def staying(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], tuple[RepoChat, Any]]:
+    """Give a way to start a command that stays in a chat with a saved repository copy.
+
+    Args:
+        tmp_path: Holds the chat.
+        monkeypatch: Replaces the box's command call.
+
+    Returns:
+        Takes whether the kill is confirmed, and gives the chat and the running command's session.
+    """
+
+    def start(confirms: bool) -> tuple[RepoChat, Any]:
+        """Start the command and wait until its file is there."""
+        monkeypatch.setattr(ShellBox, "exec", partialmethod(_stay, confirms=confirms))
+        chat = RepoChat(tmp_path, monkeypatch)
+        chat.runner.exec_command("echo new > repo/new.txt; sleep 300", None, 250)
+        _until((chat.boxes[0].root / "repo/new.txt").exists)
+        return chat, chat.runner.held()[0]
+
+    return start
+
+
+def _until(done: Callable[[], bool]) -> None:
+    """Wait at most ten seconds.
+
+    Args:
+        done: Whether the wait is over.
+    """
+    end = time.monotonic() + 10
+    while not done():
+        assert time.monotonic() < end, "the wait ran out"
+        time.sleep(0.02)
+
+
+def test_an_unconfirmed_kill_with_a_saved_copy_runs_on_until_its_box_stops(
+    staying: Callable[[bool], tuple[RepoChat, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the stop is not reported, the last files are saved, and the box is paid once."""
+    monkeypatch.setattr(local_command_runner, "_STOP_WAIT_SECONDS", 0.3)
+    chat, session = staying(False)
+
+    assert not chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+    _until(lambda: not chat.runner._busy())
+    assert not session.done
+    assert len(chat.open_boxes) == 1
+
+    # The second stop closes the box, which is what ends the command.
+    chat.now += 60
+    chat.runner.stop(session, STOPPED_BY_USER)
+    _until(lambda: session.done and not chat.open_boxes)
+    assert session.end()["backgroundEnd"] == "cancelled"
+    assert chat.runner._calls == {}
+    _until(lambda: open_holds(chat.engine) == 0)
+    paid = wallet_charges(chat.engine)
+    after = chat.run("cat repo/new.txt")
+    assert "new" in after
+    assert "result is unknown" not in after
+    assert wallet_charges(chat.engine)[: len(paid)] == paid
+
+
+def test_an_unconfirmed_kill_does_not_keep_an_idle_box_open(
+    staying: Callable[[bool], tuple[RepoChat, Any]],
+) -> None:
+    """Check that a box is not paid for its whole lifetime because one kill had no proof."""
+    chat, session = staying(False)
+    chat.runner.stop(session, STOPPED_BY_USER)
+    _until(lambda: not chat.runner._busy())
+    chat.advance(IDLE_CLOSE_SECONDS + 120)
+    assert chat.open_boxes == []
+    assert session.done
+    assert chat.runner._calls == {}
+
+
+def test_a_confirmed_stop_saves_the_files_of_the_command(staying: Callable[[bool], tuple[RepoChat, Any]]) -> None:
+    """Check that a stopped command's files are saved, and that the next box does not call it lost."""
+    chat, session = staying(True)
+    assert chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+    assert session.end()["backgroundEnd"] == "cancelled"
+    _until(lambda: chat.runner._calls == {})
+    chat.boxes[0].lost = True
+    after = chat.run("true") + chat.run("cat repo/new.txt")
+    assert len(chat.boxes) == 2
+    assert "new" in after
+    assert "result is unknown" not in after
+
+
+def test_a_shutdown_ends_a_running_command_and_tells_the_next_process(
+    staying: Callable[[bool], tuple[RepoChat, Any]],
+) -> None:
+    """Check the reason of the end, the one settle of the box, and the note in the next backend process."""
+    chat, session = staying(True)
+    chat.now += 60
+    chat.runner.shutdown()
+    assert chat.open_boxes == []
+    _until(lambda: session.done)
+    assert (session.end()["backgroundEnd"], session.reason) == ("lost", LOST_APP_CLOSED)
+    assert chat.runner._calls == {}
+    assert open_holds(chat.engine) == 0
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "their result is unknown" in chat.run("true")
+
+
+@pytest.mark.parametrize("saving", [False, True])
+def test_the_exit_waits_until_the_end_of_a_command_is_stored(
+    staying: Callable[[bool], tuple[RepoChat, Any]], monkeypatch: pytest.MonkeyPatch, saving: bool
+) -> None:
+    """Check that no thread that the process exit cuts holds the end, also while the command's files are saved.
+
+    Args:
+        staying: Starts a command that runs until its stop.
+        monkeypatch: Pytest's patcher.
+        saving: Whether the command ended by itself and its files are being saved at the exit.
+    """
+    chat, session = staying(True)
+    if saving:
+        chat.runner.stop_and_wait(session, STOPPED_BY_USER)
+        _until(lambda: chat.runner._calls == {})
+        save = DurableCopy.save
+
+        def slow_save(copy: DurableCopy, **options: Any) -> None:
+            """Save the files late."""
+            time.sleep(0.5)
+            save(copy, **options)
+
+        monkeypatch.setattr(DurableCopy, "save", slow_save)
+        chat.runner.exec_command("sleep 0.6", None, 250)
+        session = chat.runner.held()[-1]
+        _until(lambda: any(call.saving for call in chat.runner._calls.values()))
+    assert session.left_running
+    session.call_id = "call-1"
+    ends: dict[str, dict[str, Any]] = {}
+
+    def slow_store(call_id: str, end: dict[str, Any]) -> bool:
+        """Store an end after a slow database answer."""
+        time.sleep(0.5)
+        ends[call_id] = end
+        return True
+
+    chat.runner.save_end = slow_store
+    monkeypatch.setattr(module, "_RUNNERS", {"chat-1": chat.runner})
+    module.close_all_chat_boxes()
+    assert (ends["call-1"]["backgroundEnd"], ends["call-1"]["backgroundReason"]) == ("lost", LOST_APP_CLOSED)

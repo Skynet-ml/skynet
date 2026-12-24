@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import quote, urlencode
@@ -58,7 +59,7 @@ from ...connectors.dataset_mcp import (
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
-from ...connectors.transport import label
+from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
 from ...local import git_access, hosted_link
 from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
@@ -1185,6 +1186,38 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """Load the caller's credential for a generic provider; see :func:`connector_secret`."""
         return connector_secret(vault, username, provider)
 
+    def _github_secret(username: str) -> ConnectorSecret:
+        """Load the caller's GitHub credential for the repository picker.
+
+        Args:
+            username: The caller.
+
+        Returns:
+            The credential.
+
+        Raises:
+            DomainError: As :func:`connector_secret`, or GitHub's own failure when it did not answer
+                the token refresh, because a reconnect does not help then.
+        """
+        try:
+            return _secret(username, github.PROVIDER)
+        except DomainError as error:
+            if (outage := generic_oauth.refresh_outage(error)) is not None:
+                raise outage from error
+            raise
+
+    @contextmanager
+    def _picker_limits() -> Generator[None]:
+        """Report GitHub's secondary rate limit to the picker as a limit, not as a refusal that blocks the repository.
+
+        Raises:
+            DomainError: 429 ``connectors.rate_limited`` for that limit; any other failure as it is.
+        """
+        try:
+            yield
+        except SecondaryLimitError as error:
+            raise DomainError("connectors.rate_limited", status=429, params=error.params) from error
+
     def _optional_github_token(username: str) -> str | None:
         """Load the caller's GitHub token, or ``None`` to read a public repository anonymously.
 
@@ -1196,12 +1229,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             always on the Mac, which uses no GitHub token.
 
         Raises:
-            DomainError: 409 ``connectors.expired`` when the link expired.
+            DomainError: 409 ``connectors.expired`` when the link expired, and as :func:`_github_secret`.
         """
         if settings.local_mode:
             return None
         try:
-            return _secret(username, github.PROVIDER).access_token
+            return _github_secret(username).access_token
         except DomainError as error:
             # An expired link still asks for a reconnect: an anonymous read would hide the user's private repositories.
             if error.code != "connectors.not_connected":
@@ -1239,7 +1272,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 raise HTTPException(status_code=502, detail=str(error)) from error
             # ``private`` is null for a typed repository that git reads, as the ``/local/git-access`` list sends it.
             return JSONResponse({"repositories": repos})
-        repos = github.list_repositories(_secret(user.username, github.PROVIDER), search)
+        with _picker_limits():
+            repos = github.list_repositories(_github_secret(user.username), search)
         return GithubRepositoriesResponse(repositories=[GithubRepository(**r) for r in repos])
 
     def _create_seeded(
@@ -1316,11 +1350,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The new repository, its default branch and the first commit.
 
         Raises:
-            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked.
+            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked, and as :func:`_github_secret`.
             HTTPException: 409 for a taken name, 413 for oversized cases,
                 422 for a name GitHub refuses, 502 when GitHub refuses the request or the first push fails.
         """
-        token = _secret(user.username, github.PROVIDER).access_token
+        with _picker_limits():
+            token = _github_secret(user.username).access_token
         return _create_seeded(
             lambda files: create_repository_with_files(
                 token, body.name, files, private=body.private, description=body.description or None
@@ -1389,7 +1424,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 return GithubBranchesResponse(**git_access.list_branches(method, repo))
             except RepoFetchError as error:
                 raise HTTPException(status_code=502, detail=str(error)) from error
-        return GithubBranchesResponse(**github.list_branches(_optional_github_token(user.username), repo))
+        with _picker_limits():
+            return GithubBranchesResponse(**github.list_branches(_optional_github_token(user.username), repo))
 
     @router.get(
         "/connectors/github/commits",

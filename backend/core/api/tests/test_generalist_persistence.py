@@ -535,6 +535,45 @@ def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
         return session.get_one(AgentMessageModel, message_id).router_metadata or {}
 
 
+async def test_the_sandbox_start_is_on_the_user_row_while_it_runs_and_after_it_fails(wrapper_engine: Engine) -> None:
+    """A reload reads the steps of a turn that has no reply yet, and of one that never gets a reply."""
+
+    def event(state: str, **details: str) -> dict[str, Any]:
+        """Build the event of one start step.
+
+        Args:
+            state: The step's state.
+            **details: More of the step.
+
+        Returns:
+            The event.
+        """
+        return {"event": "start_steps", "data": {"steps": [{"id": "setup", "state": state, **details}]}}
+
+    active, failed = event("active"), event("failed", problem="no such package")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start the sandbox, and fail.
+
+        Yields:
+            The events.
+        """
+        yield active
+        yield failed
+        yield {"event": "error", "data": {"error": "setup failed"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    seen = []
+    async for item in wrapped:
+        if item["event"] == "start_steps":
+            seen.append(item)
+            assert _user_meta(wrapper_engine, user_id)["start_steps"] == item["data"]["steps"]
+
+    assert seen == [active, failed]
+    assert _user_meta(wrapper_engine, user_id)["start_steps"] == failed["data"]["steps"]
+    assert _assistant_rows(wrapper_engine) == []
+
+
 def _helper_start(call_id: str) -> dict[str, Any]:
     """Build the start event of a subagent.
 
@@ -1954,7 +1993,7 @@ async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_en
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        detail = conversation_detail(session, conversation)
+        detail = conversation_detail(session, conversation, reader=None)
     assert detail.messages[-1].notices == notices
 
 
@@ -2003,7 +2042,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+        assert conversation_detail(session, conversation, reader=None).messages[-1].proposed_plan is True
 
 
 async def test_a_script_of_code_mode_keeps_its_card_for_a_reload(wrapper_engine: Engine) -> None:
@@ -2179,7 +2218,7 @@ async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_re
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        message = conversation_detail(session, conversation).messages[-1]
+        message = conversation_detail(session, conversation, reader=None).messages[-1]
     assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
 
 
@@ -2216,7 +2255,7 @@ async def test_a_cli_turn_saves_its_commentary_cut_at_the_tool_calls(wrapper_eng
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].narration == meta["narration"]
+        assert conversation_detail(session, conversation, reader=None).messages[-1].narration == meta["narration"]
 
 
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:

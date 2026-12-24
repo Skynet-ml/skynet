@@ -436,7 +436,9 @@ def register_detail_routes(router: APIRouter, *, job_store) -> None:
             own = row is not None and row.username.strip().lower() == current_user.username.strip().lower()
             if bound is None or row is None or not (own or is_admin(current_user)):
                 raise DomainError("agent.conversation.not_found", status=404)
-            detail = conversation_detail(session, row, run_started_at=bound.created_at, own=own)
+            detail = conversation_detail(
+                session, row, reader=current_user.username, run_started_at=bound.created_at, own=own
+            )
         if own:
             return detail
         # The chat's user may paste a key into the chat; an admin must not read it.

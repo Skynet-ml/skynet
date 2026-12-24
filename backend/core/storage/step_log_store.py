@@ -50,6 +50,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -61,7 +62,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from .base import ObjectStore
-from .models import AgentStepModel, JobModel, StoragePackModel, TreeObjectModel
+from .models import AgentStepModel, ChatWorkspaceModel, JobModel, StoragePackModel, TreeObjectModel, chat_owner
 from .shard_map import MAIN, ShardMap, UnroutableRunError
 
 logger = logging.getLogger(__name__)
@@ -705,6 +706,8 @@ class StepLogStore:
             owner = session.scalar(
                 select(func.coalesce(JobModel.username, "")).where(JobModel.optimization_id == run_id)
             )
+            if owner is None and session.get(ChatWorkspaceModel, run_id) is not None:
+                owner = chat_owner(run_id)
         if owner is None:
             return None
         # The run's own shard first; another run of the account can have stored the object on another shard.
@@ -1089,6 +1092,7 @@ class StepLogStore:
         if engine is self._engine:
             with Session(self._engine) as session:
                 jobs = _fence_shard(session, _lock_jobs(session, run_ids), shard)
+                jobs |= _lock_chats(session, [run_id for run_id in run_ids if run_id not in jobs])
                 return self._record(session, jobs, pack_key, byte_size, manifest)
         with Session(engine) as shard_session:
             # The shard connection comes before the ``jobs`` locks: a shard that does not answer holds no lock.
@@ -1282,6 +1286,34 @@ def _lock_jobs(session: Session, run_ids: list[str]) -> dict[str, Any]:
             .order_by(JobModel.optimization_id)
             .with_for_update()
         )
+    }
+
+
+def _lock_chats(session: Session, run_ids: list[str]) -> dict[str, Any]:
+    """Lock the chat workspaces among the ids, so their tree objects land under the chat's own owner (SKY-1403).
+
+    A chat has no steps: no step has the generation ``None``, so each step of these rows fails the fence.
+
+    Args:
+        session: A session on the main database, the one shard that holds chat workspaces.
+        run_ids: The ids that are not a job, sorted.
+
+    Returns:
+        A row like the ones of :func:`_lock_jobs` for each chat workspace, by id.
+    """
+    if not run_ids:
+        return {}
+    found = session.scalars(
+        select(ChatWorkspaceModel.id)
+        .where(ChatWorkspaceModel.id.in_(run_ids))
+        .order_by(ChatWorkspaceModel.id)
+        .with_for_update()
+    )
+    return {
+        workspace_id: SimpleNamespace(
+            optimization_id=workspace_id, execution_generation=None, username=chat_owner(workspace_id)
+        )
+        for workspace_id in found
     }
 
 

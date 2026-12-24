@@ -1,0 +1,331 @@
+"use client";
+
+import * as React from "react";
+
+import {
+  archiveChatEnvironment,
+  listChatEnvironments,
+  runChatEnvironmentSetup,
+  saveChatEnvironment,
+  type ChatEnvironment,
+  type ChatEnvironmentBody,
+} from "@/shared/lib/api";
+import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
+import { ConfirmDialog, guardOpenChange } from "@/shared/ui/confirm-dialog";
+import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
+import { Button } from "@/shared/ui/primitives/button";
+import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
+import { Input } from "@/shared/ui/primitives/input";
+import { Label } from "@/shared/ui/primitives/label";
+import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Spinner } from "@/shared/ui/spinner";
+
+const SETUP_POLL_MS = 3_000;
+const CODE_CLASS = "resize-y font-mono text-xs";
+
+const SETUP_TEXT = {
+  running: "agent.workspace.environment.setup_running",
+  done: "agent.workspace.environment.setup_done",
+  failed: "agent.workspace.environment.setup_failed",
+  stopped: "agent.workspace.environment.setup_stopped",
+} as const;
+
+/** The form's text fields; the hosts are one on each line. */
+interface Draft {
+  name: string;
+  hosts: string;
+  script: string;
+  variables: string;
+  image: string;
+  dockerfile: string;
+}
+
+function draftOf(environment: ChatEnvironment | null): Draft {
+  return {
+    name: environment?.name ?? "",
+    hosts: environment?.allowed_hosts.join("\n") ?? "",
+    script: environment?.setup_script ?? "",
+    variables: environment?.variables ?? "",
+    image: environment?.image ?? "",
+    dockerfile: environment?.dockerfile ?? "",
+  };
+}
+
+function bodyOf(draft: Draft): ChatEnvironmentBody {
+  return {
+    name: draft.name.trim(),
+    setup_script: draft.script,
+    variables: draft.variables,
+    allowed_hosts: draft.hosts.split(/[\s,]+/).filter(Boolean),
+    image: draft.image.trim() || null,
+    dockerfile: draft.dockerfile.trim() ? draft.dockerfile : null,
+  };
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+interface ChatEnvironmentDialogProps {
+  /** The environment to change; null for a new one. */
+  environment: ChatEnvironment | null;
+  onClose: () => void;
+  /** Called with each saved state, so the caller's list and choice stay right. */
+  onSaved: (environment: ChatEnvironment) => void;
+  onArchived: (id: string) => void;
+}
+
+/** The settings of one web chat environment, with a run of only its setup script. */
+export function ChatEnvironmentDialog({
+  environment,
+  onClose,
+  onSaved,
+  onArchived,
+}: ChatEnvironmentDialogProps) {
+  const [saved, setSaved] = React.useState(environment);
+  const [draft, setDraft] = React.useState(() => draftOf(environment));
+  const [busy, setBusy] = React.useState<"save" | "setup" | "archive" | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [archiving, setArchiving] = React.useState(false);
+  const fieldId = React.useId();
+
+  const savedId = saved?.id ?? null;
+  const running = saved?.setup?.state === "running";
+  React.useEffect(() => {
+    if (!running || !savedId) return;
+    const abort = new AbortController();
+    const timer = setInterval(() => {
+      // A failed read says nothing about the setup, so the next one asks again.
+      void listChatEnvironments(abort.signal)
+        .then((list) => {
+          const now = list.find((item) => item.id === savedId);
+          if (now && !abort.signal.aborted) setSaved(now);
+        })
+        .catch(() => {});
+    }, SETUP_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      abort.abort();
+    };
+  }, [running, savedId]);
+
+  const act = async (kind: "save" | "setup" | "archive", action: () => Promise<void>) => {
+    setBusy(kind);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const store = async () => {
+    const next = await saveChatEnvironment(savedId, bodyOf(draft));
+    setSaved(next);
+    onSaved(next);
+    return next;
+  };
+  const save = () =>
+    act("save", async () => {
+      await store();
+      onClose();
+    });
+  const runSetup = () =>
+    act("setup", async () => {
+      const { id } = await store();
+      setSaved(await runChatEnvironmentSetup(id));
+    });
+  const archive = () =>
+    act("archive", async () => {
+      if (!savedId) return;
+      try {
+        await archiveChatEnvironment(savedId);
+      } finally {
+        setArchiving(false);
+      }
+      onArchived(savedId);
+      onClose();
+    });
+
+  const field = (key: keyof Draft) => ({
+    id: `${fieldId}-${key}`,
+    value: draft[key],
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      setDraft((now) => ({ ...now, [key]: event.target.value })),
+  });
+  const label = (key: keyof Draft, text: string) => (
+    <Label htmlFor={`${fieldId}-${key}`}>{text}</Label>
+  );
+  const hint = (key: keyof Draft, text: string) => (
+    <p id={`${fieldId}-${key}-hint`} className="text-xs text-muted-foreground">
+      {text}
+    </p>
+  );
+  const bothImages = Boolean(draft.image.trim() && draft.dockerfile.trim());
+  const blocked = busy !== null || !draft.name.trim() || bothImages;
+  const setup = saved?.setup ?? null;
+  const setupLog = [setup?.output, setup?.state === "running" ? null : setup?.reason]
+    .filter(Boolean)
+    .join("\n");
+
+  return (
+    <>
+      <Dialog open onOpenChange={guardOpenChange(busy !== null, (open) => !open && onClose())}>
+        <DialogContent className="max-h-[90dvh] w-[min(40rem,92vw)] max-w-[min(40rem,92vw)] overflow-y-auto sm:max-w-2xl">
+          <DialogTitleRow
+            title={msg(
+              saved
+                ? "agent.workspace.environment.title_edit"
+                : "agent.workspace.environment.title_new",
+            )}
+            description={msg("agent.workspace.environment.description")}
+          />
+          <div className="flex min-w-0 flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              {label("name", msg("datasets.rename.label"))}
+              <Input dir="auto" maxLength={100} {...field("name")} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {label("hosts", msg("agent.workspace.environment.hosts"))}
+              <Textarea
+                dir="ltr"
+                rows={3}
+                spellCheck={false}
+                className={CODE_CLASS}
+                aria-describedby={`${fieldId}-hosts-hint`}
+                {...field("hosts")}
+              />
+              {hint("hosts", msg("agent.workspace.environment.hosts_hint"))}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {label("variables", msg("agent.workspace.environment.variables"))}
+              <Textarea
+                dir="ltr"
+                rows={3}
+                spellCheck={false}
+                autoComplete="off"
+                className={CODE_CLASS}
+                aria-describedby={`${fieldId}-variables-hint`}
+                {...field("variables")}
+              />
+              {hint("variables", msg("agent.workspace.environment.variables_hint"))}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {label("image", msg("agent.workspace.environment.image"))}
+              <Input
+                dir="ltr"
+                maxLength={512}
+                spellCheck={false}
+                className="font-mono text-xs"
+                aria-describedby={`${fieldId}-image-hint`}
+                aria-invalid={bothImages || undefined}
+                {...field("image")}
+              />
+              {label("dockerfile", "Dockerfile")}
+              <Textarea
+                dir="ltr"
+                rows={3}
+                spellCheck={false}
+                className={CODE_CLASS}
+                aria-describedby={`${fieldId}-image-hint`}
+                aria-invalid={bothImages || undefined}
+                {...field("dockerfile")}
+              />
+              <p
+                id={`${fieldId}-image-hint`}
+                className={cn("text-xs text-muted-foreground", bothImages && "text-destructive")}
+              >
+                {msg("agent.workspace.environment.image_hint")}
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {label("script", msg("agent.workspace.environment.script"))}
+              <Textarea
+                dir="ltr"
+                rows={6}
+                spellCheck={false}
+                className={CODE_CLASS}
+                aria-describedby={`${fieldId}-script-hint`}
+                {...field("script")}
+              />
+              {hint("script", msg("agent.workspace.environment.script_hint"))}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={blocked || running || !draft.script.trim()}
+                  onClick={() => void runSetup()}
+                >
+                  {busy === "setup" && <Spinner />}
+                  {msg("agent.workspace.environment.run_setup")}
+                </Button>
+                <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+                  {msg("agent.workspace.environment.run_setup_hint")}
+                </span>
+              </div>
+              {setup && (
+                <div data-setup-state={setup.state} className="flex min-w-0 flex-col gap-1.5">
+                  <p
+                    role="status"
+                    className={cn(
+                      "flex items-center gap-2 text-sm",
+                      setup.state === "failed" && "text-destructive",
+                    )}
+                  >
+                    {running && <Spinner className="size-3.5" />}
+                    {msg(SETUP_TEXT[setup.state])}
+                  </p>
+                  {setupLog && (
+                    <pre
+                      dir="ltr"
+                      tabIndex={0}
+                      className="max-h-56 overflow-auto whitespace-pre-wrap rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-xs wrap-anywhere"
+                    >
+                      {setupLog}
+                    </pre>
+                  )}
+                </div>
+              )}
+            </div>
+            {error && (
+              <p role="alert" dir="auto" className="text-sm text-destructive wrap-anywhere">
+                {error}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            {saved && !saved.is_default && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="sm:me-auto"
+                disabled={busy !== null}
+                onClick={() => setArchiving(true)}
+              >
+                {msg("agent.workspace.environment.archive")}
+              </Button>
+            )}
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={onClose}>
+              {msg("shared.agent.cancel")}
+            </Button>
+            <Button type="button" disabled={blocked} onClick={() => void save()}>
+              {busy === "save" && <Spinner />}
+              {msg("datasets.rename.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={archiving}
+        onOpenChange={setArchiving}
+        title={msg("agent.workspace.environment.archive_title")}
+        description={msg("agent.workspace.environment.archive_description")}
+        confirmLabel={msg("agent.workspace.environment.archive")}
+        cancelLabel={msg("shared.agent.cancel")}
+        pending={busy === "archive"}
+        onConfirm={() => void archive()}
+      />
+    </>
+  );
+}

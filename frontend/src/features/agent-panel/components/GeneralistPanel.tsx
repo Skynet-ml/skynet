@@ -145,6 +145,7 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
+import { useChatEnvironment } from "../hooks/use-chat-environment";
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { composeTurn } from "../hooks/compose-turn";
@@ -170,6 +171,7 @@ import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover"
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
+import { CloudCostNotice } from "./CloudCostNotice";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
@@ -187,6 +189,8 @@ import {
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
+  useFollowStartSteps,
+  useOneReadAtATime,
   useReloadOnServerTurn,
   useResyncOnTurnEnd,
   useSeenOnLeave,
@@ -268,6 +272,7 @@ import {
   NoticeRow,
   RunPlanButton,
 } from "./CliTurnParts";
+import { StartSteps } from "./StartSteps";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -641,6 +646,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       setWorkspaceOverride({ id, workspace });
     };
   });
+  const environment = useChatEnvironment({
+    conversations: store.conversations,
+    save: store.setEnvironment,
+  });
+  const { adopt: adoptEnvironment, remember: rememberEnvironment, reset: resetEnvironment } = environment;
 
   const shownChatRef = React.useRef<string | null>(null);
   // The drafts follow the agent's chat, so the agent's callbacks reach them through a ref.
@@ -660,12 +670,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setWorkspaceOverride({ id, workspace: draftWorkspaceRef.current });
         setDraftWorkspace(null);
       }
+      adoptEnvironment(id);
       // The user is actively in this conversation — every new turn is "seen"
       // by definition. Without this, the row would render as unread the
       // moment the server bumps its updated_at.
       store.markSeen(id);
     },
-    [store, keepSetupChat],
+    [store, keepSetupChat, adoptEnvironment],
   );
 
   // Chats whose turn followed one that the server ran by itself, so the chat on view may lack its reply.
@@ -678,6 +689,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     wizardState: effectiveWizard,
     trustMode: savedMode,
     workspace: setupChat ? null : draftWorkspace,
+    environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onAfterWake: noteMissedReply,
@@ -752,6 +764,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
+        rememberEnvironment(id, detail.environmentId ?? null);
       } else {
         // The server may have run a turn of the kept chat while another chat showed.
         noteMissedReply(id);
@@ -759,14 +772,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply],
+    [agent, store, noteMissedReply, rememberEnvironment],
   );
 
   const handleNewConversation = React.useCallback(() => {
     agent.newSession();
     store.setActiveId(null);
     setDraftWorkspace(null);
-  }, [agent, store]);
+    resetEnvironment();
+  }, [agent, store, resetEnvironment]);
   const newChatFromLink = React.useCallback(
     (workspace: ChatWorkspace | null) => {
       handleNewConversation();
@@ -1265,26 +1279,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
       });
       if (!taken) noteMissedReply(id);
+      return taken;
     },
     [reloadLiveChat, noteMissedReply],
   );
   const refusedForRun = agent.errorCode === SCHEDULE_RUNNING_CODE;
+  const readShownChat = useOneReadAtATime(reloadShownChat);
   useReloadOnServerTurn(
     shownChatId,
     activeBusy,
     store.serverActivity.busy,
     store.conversations,
     agent.savedAt,
-    reloadShownChat,
+    readShownChat,
     refusedForRun,
   );
+  useFollowStartSteps(shownChatId, activeBusy, store.conversations, readShownChat);
   // An error stays on view with its Retry, so the read waits for a turn that ends well. After a
   // refusal for a scheduled run, Retry needs the run's reply first.
   const turnFailed = Boolean(agent.error) && !refusedForRun;
   React.useEffect(() => {
     if (!shownChatId || activeBusy || compacting || turnFailed) return;
-    if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
-  }, [shownChatId, activeBusy, compacting, turnFailed, reloadShownChat]);
+    if (missedRepliesRef.current.delete(shownChatId)) void readShownChat(shownChatId);
+  }, [shownChatId, activeBusy, compacting, turnFailed, readShownChat]);
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.
@@ -1985,25 +2002,38 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [inSetup, renderEditedFiles, lastMessage, activeBusy, sendWithPicks],
   );
+  // A turn that another tab or the time before a reload started still runs on the server.
+  const chatWorks =
+    activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
-      hasCliTurnParts(message) ? (
-        <CliTurnParts
-          message={message}
-          streaming={message === lastMessage && activeBusy}
-          accounts={cliAccountRows}
-          onContinueWith={
-            // With another CLI's model chosen, the account would not take the message.
-            message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
-              ? (limit, account) => {
-                  setCliAccount(limit.provider, account);
-                  agentSend(msg("cli_accounts.limit.message"));
-                }
-              : undefined
-          }
-        />
+      message.startSteps || hasCliTurnParts(message) ? (
+        <>
+          {message.startSteps && (
+            <StartSteps
+              steps={message.startSteps}
+              streaming={message === lastMessage && chatWorks}
+            />
+          )}
+          {hasCliTurnParts(message) && (
+            <CliTurnParts
+              message={message}
+              streaming={message === lastMessage && activeBusy}
+              accounts={cliAccountRows}
+              onContinueWith={
+                // With another CLI's model chosen, the account would not take the message.
+                message === lastMessage && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
+                  ? (limit, account) => {
+                      setCliAccount(limit.provider, account);
+                      agentSend(msg("cli_accounts.limit.message"));
+                    }
+                  : undefined
+              }
+            />
+          )}
+        </>
       ) : null,
-    [lastMessage, activeBusy, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [lastMessage, activeBusy, chatWorks, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
@@ -2791,6 +2821,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           className={CHAT_COLUMN}
         />
       )}
+      {webChat && !setupChat && (
+        <div className={CHAT_COLUMN}>
+          <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
+        </div>
+      )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
@@ -2850,6 +2885,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               onChange={changeWorkspace}
               allowFolder={!webChat}
               chats={store.conversations}
+              // The Mac app's web account link is closed for environments, which hold the user's variables.
+              environment={
+                webChat && !isLocalMode()
+                  ? {
+                      value: environment.of(agentConversationId),
+                      onChange: (id) => environment.change(agentConversationId, id),
+                    }
+                  : undefined
+              }
             />
           )
         }

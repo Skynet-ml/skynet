@@ -17,7 +17,7 @@ import type {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
-import type { ModelTag } from "@/shared/ui/agent/types";
+import type { ModelTag, StartStep } from "@/shared/ui/agent/types";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
@@ -82,6 +82,8 @@ export interface GeneralistAgentRequest {
   model_parts?: ModelParts;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
+  /** The environment a new web chat runs in; absent for the user's default one. */
+  environment_id?: string;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
 }
@@ -134,6 +136,8 @@ export interface GeneralistAgentHandlers {
   onThinkingSummary?: (ev: { index: number; text: string }) => void;
   /** What the agent said it will do this turn. */
   onPlan?: (text: string) => void;
+  /** Every step of the sandbox start, each time one changes. */
+  onStartSteps?: (steps: StartStep[]) => void;
   /** The model is still writing a call to `tool`; its `tool_start` follows once the call runs. */
   onToolPending?: (ev: { tool: string; index?: number }) => void;
   /** More of the `content` argument an artifact call at pending `index` writes (SKY-1059). */

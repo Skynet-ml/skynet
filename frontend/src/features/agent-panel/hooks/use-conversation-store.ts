@@ -158,6 +158,8 @@ export interface ConversationStoreState {
   togglePin: (id: string, pinned: boolean) => Promise<void>;
   /** Bind a chat to a repository or folder, or clear it with null. Resolves false when the save fails. */
   setWorkspace: (id: string, workspace: ChatWorkspace | null) => Promise<boolean>;
+  /** Set the environment of a web chat; null for the default one. Resolves false when the save failed. */
+  setEnvironment: (id: string, environmentId: string | null) => Promise<boolean>;
   /** Show a binding the server already saved (the agent's own change), with no save. */
   noteWorkspace: (id: string, workspace: ChatWorkspace | null) => void;
   remove: (id: string) => Promise<boolean>;
@@ -357,6 +359,26 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [conversations, applyPatch, announce],
   );
 
+  const setEnvironment = React.useCallback(
+    async (id: string, environmentId: string | null) => {
+      const before = conversations.find((row) => row.id === id);
+      const show = (shown: string | null | undefined) =>
+        setConversations((rows) =>
+          rows.map((row) => (row.id === id ? { ...row, environmentId: shown } : row)),
+        );
+      show(environmentId);
+      const updated = await patchConversation(id, { environment_id: environmentId });
+      if (updated) {
+        applyPatch(updated);
+        announce();
+      } else if (before) {
+        show(before.environmentId);
+      }
+      return updated !== null;
+    },
+    [conversations, applyPatch, announce],
+  );
+
   const noteWorkspace = React.useCallback((id: string, workspace: ChatWorkspace | null) => {
     setConversations((rows) => rows.map((row) => (row.id === id ? { ...row, workspace } : row)));
   }, []);
@@ -475,6 +497,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     rename,
     togglePin,
     setWorkspace,
+    setEnvironment,
     noteWorkspace,
     remove,
     upsertFromMeta,

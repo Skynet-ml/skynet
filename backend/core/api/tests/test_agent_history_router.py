@@ -21,18 +21,21 @@ import signal
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, update
+from sqlalchemy import create_engine, delete, event, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import settings
+from ...config import app_env, settings
 from ...constants import WAKE_MARK
 from ...local import cli_accounts
 from ...local.picked_folders import PICKED_FOLDERS_FILE
@@ -51,10 +54,12 @@ from ...storage.models import (
     Base,
     ChatMediaModel,
     ChatShareGrantModel,
+    ChatWorkspaceModel,
     SetupDraftModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ...storage.scratch_files import ScratchFiles
+from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
@@ -77,8 +82,16 @@ def _foreign_keys_on(dbapi_connection: object, _record: object) -> None:
 class _MemStore(RemoteDBJobStore):
     """In-memory SQLite job store for agent-history tests (no pgvector)."""
 
-    def __init__(self) -> None:
-        """Build an in-memory SQLite engine and create the ORM tables."""
+    def __init__(self, engine: Engine | None = None) -> None:
+        """Build an in-memory SQLite engine and create the ORM tables.
+
+        Args:
+            engine: A database that already has the tables, used instead.
+        """
+        if engine is not None:
+            self._engine = engine
+            self._session_factory = sessionmaker(bind=engine)
+            return
         self._engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},
@@ -89,16 +102,17 @@ class _MemStore(RemoteDBJobStore):
         self._session_factory = sessionmaker(bind=self._engine)
 
 
-def _client(user: AuthenticatedUser) -> tuple[TestClient, _MemStore]:
+def _client(user: AuthenticatedUser, engine: Engine | None = None) -> tuple[TestClient, _MemStore]:
     """Mount the agent-history router on a fresh store, authed as ``user``.
 
     Args:
         user: Identity the auth dependency resolves to for every request.
+        engine: A database that already has the tables; None makes a new one in memory.
 
     Returns:
         A ``(client, store)`` pair sharing one in-memory store.
     """
-    store = _MemStore()
+    store = _MemStore(engine)
     app = FastAPI()
     app.include_router(create_agent_history_router(job_store=store))
     app.dependency_overrides[get_authenticated_user] = lambda: user
@@ -409,6 +423,22 @@ def test_a_subagent_of_a_turn_that_skynet_did_not_finish_shows_its_end(monkeypat
     monkeypatch.setattr(agent_history, "turn_may_run", lambda _row: True)
     assert read() == [*first, ("user", "again", [])]
     assert _fork_metadata({"helpers": [call]}, {}) == {}
+
+
+def test_the_start_of_the_sandbox_shows_on_its_turn_and_no_fork_takes_it() -> None:
+    """The owner reads the saved start steps again after a reload; a fork has its own sandbox."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "go")])
+    steps = [{"id": "setup", "state": "failed", "problem": "no such package"}]
+    with store._session_factory() as session:
+        session.query(AgentMessageModel).one().router_metadata = {"start_steps": steps}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["start_steps"] for message in messages] == [steps]
+    assert _fork_metadata({"start_steps": steps}, {}) == {}
 
 
 def test_fork_saves_a_copy_that_loads_again() -> None:
@@ -1020,6 +1050,71 @@ def test_a_delete_ends_the_child_of_a_command_whose_shell_ended(
             os.kill(child, signal.SIGKILL)
 
 
+def _seed_image(store: _MemStore, chat: str) -> None:
+    """Give a chat a repository workspace with a sandbox image.
+
+    Args:
+        store: The store.
+        chat: The chat's id.
+    """
+    with store._session_factory() as session:
+        session.add(
+            ChatWorkspaceModel(
+                id=f"ws-{chat}",
+                conversation_id=chat,
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": f"snap-{chat}"},
+            )
+        )
+        session.commit()
+
+
+def test_delete_and_bulk_delete_drop_the_chats_sandbox_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deleted chat's sandbox images go after the commit; a failed delete and a skipped chat keep theirs."""
+    client, store = _client(_ALICE)
+    dropped: list[tuple[list[dict[str, Any]], bool]] = []
+
+    def drop(snapshots: list[dict[str, Any]], _keeper: Any) -> None:
+        """Record the images, and whether the chat rows were gone by then.
+
+        Args:
+            snapshots: The images.
+            _keeper: Deletes them.
+        """
+        left = _ids(store)
+        dropped.append((snapshots, all(str(item["id"]).removeprefix("snap-") not in left for item in snapshots)))
+
+    monkeypatch.setattr(agent_history, "drop_snapshots", drop)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
+    for chat in ("c-1", "c-2", "c-3"):
+        _seed_image(store, chat)
+
+    def fail(_session: Session) -> None:
+        """Make a commit fail.
+
+        Args:
+            _session: The session.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no commit")
+
+    event.listen(Session, "before_commit", fail)
+    try:
+        with pytest.raises(RuntimeError, match="no commit"):
+            client.delete("/agent/conversations/c-1")
+    finally:
+        event.remove(Session, "before_commit", fail)
+    assert dropped == []
+
+    assert client.delete("/agent/conversations/c-1").status_code == 204
+    client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3"]})
+    assert dropped == [([{"id": "snap-c-1"}], True), ([{"id": "snap-c-2"}], True)]
+
+
 def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Deleting a Mac app chat ends the CLI that its session file names, before the folder goes."""
     monkeypatch.setattr(settings, "local_mode", True)
@@ -1485,6 +1580,169 @@ def test_list_reports_each_activity_state_and_ignores_a_stale_turn() -> None:
         "ok": "waiting",
         "dead": "idle",
     }
+
+
+def _user_row(store: _MemStore, conversation_id: str, metadata: dict[str, Any] | None = None) -> int:
+    """Save one user message, as a turn does when it starts.
+
+    Args:
+        store: The store.
+        conversation_id: The chat of the message.
+        metadata: The message's metadata.
+
+    Returns:
+        The id of the message.
+    """
+    with store._session_factory() as session:
+        message = AgentMessageModel(
+            conversation_id=conversation_id, role="user", content="go", router_metadata=metadata
+        )
+        session.add(message)
+        session.commit()
+        return message.id
+
+
+def _save_steps(store: _MemStore, message_id: int, **states: str) -> None:
+    """Save the start steps of a turn on its user message.
+
+    Args:
+        store: The store.
+        message_id: The turn's user message.
+        **states: The state of each step; a failed step also gets a problem text.
+    """
+    steps = [
+        {"id": name, "state": state} | ({"problem": "secret-host refused"} if state == "failed" else {})
+        for name, state in states.items()
+    ]
+    with store._session_factory() as session:
+        message = session.get(AgentMessageModel, message_id)
+        assert message is not None
+        message.router_metadata = {**(message.router_metadata or {}), "start_steps": steps}
+        session.commit()
+
+
+def _check_start_mark(client: TestClient, store: _MemStore, chat: str) -> None:
+    """Follow the start mark of one chat through two turns.
+
+    Args:
+        client: The owner's client.
+        store: The store, which holds the chat.
+        chat: The owner's chat.
+    """
+
+    def mark() -> str | None:
+        """Read the chat's start mark from the list."""
+        return _listed(client)[chat]["start_mark"]
+
+    first = _user_row(store, chat)
+    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    # No sandbox starts yet; a chat of a local CLI stays like this.
+    assert mark() is None
+    marks = []
+    for states in (
+        {"setup": "active", "sandbox": "waiting"},
+        {"setup": "failed", "sandbox": "waiting"},
+        {"setup": "active", "sandbox": "waiting"},
+        {"setup": "done", "sandbox": "done"},
+    ):
+        _save_steps(store, first, **states)
+        marks.append(mark())
+        assert mark() == marks[-1]
+    assert None not in marks
+    assert all(a != b for a, b in pairwise(marks))
+    assert not any("secret-host" in (m or "") or len(m or "") > 64 for m in marks)
+    # A steer joins the running turn, so the turn keeps its mark.
+    _user_row(store, chat, {"steer": True})
+    assert mark() == marks[-1]
+    # A rename answers with the same row as the list.
+    assert client.patch(f"/agent/conversations/{chat}", json={"title": "new"}).json()["start_mark"] == marks[-1]
+    _set_row(store, chat, activity=None)
+    assert mark() is None
+    # The next turn has no steps at first, and then the same states as the turn before it.
+    second = _user_row(store, chat)
+    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    assert mark() is None
+    _save_steps(store, second, setup="done", sandbox="done")
+    assert mark() not in (None, marks[-1])
+
+
+def test_a_listed_chat_marks_each_change_of_its_sandbox_start() -> None:
+    """The mark changes with the steps of the running turn, and is absent without a sandbox start."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    _check_start_mark(client, store, "c-1")
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_a_listed_chat_marks_each_change_on_postgresql() -> None:
+    """PostgreSQL reads the steps from its own JSON type."""
+    url = cast(str, app_env("APP_TEST_DB_URL"))
+    migrate_test_db(url)
+    engine = create_engine(url)
+    owner, chat = f"mark-{uuid4().hex[:8]}", str(uuid4())
+    client, store = _client(AuthenticatedUser(username=owner, role="user", groups=()), engine)
+    _seed(store, (chat, owner))
+    try:
+        _check_start_mark(client, store, chat)
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat))
+            session.commit()
+        engine.dispose()
+
+
+def test_the_start_mark_shows_to_the_owner_only() -> None:
+    """An editor and an old owner get no mark, as the chat hides the steps from them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"), ("mine", "alice"))
+    for chat in ("theirs", "mine"):
+        _save_steps(store, _user_row(store, chat), setup="active")
+        _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+
+    with store._session_factory() as session:
+        rows = session.query(AgentConversationModel).all()
+        marks = agent_history._start_marks(session, rows, "alice")
+        assert marks.keys() == {"mine"}
+        theirs = next(row for row in rows if row.id == "theirs")
+        assert agent_history._row_to_summary(theirs, None, "alice", start_mark="m").start_mark is None
+        assert agent_history._row_to_summary(theirs, None, "bob", start_mark="m").start_mark == "m"
+    # The chat is now of another account.
+    _set_row(store, "mine", username="bob")
+    assert _listed(client) == {}
+
+
+def test_the_start_mark_costs_one_query_for_all_chats_and_loads_no_message() -> None:
+    """The list adds no query with no working chat, and one small query for any number of them."""
+    client, store = _client(_ALICE)
+    chats = [f"c-{n}" for n in range(5)]
+    _seed(store, *((chat, "alice") for chat in chats))
+    for chat in chats:
+        _save_steps(store, _user_row(store, chat), setup="active")
+    sent: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: sent.append(sql))
+
+    def queries() -> list[str]:
+        """List the chats and return the queries that it sent."""
+        sent.clear()
+        _listed(client)
+        return list(sent)
+
+    idle = queries()
+    _set_row(store, chats[0], activity="working", activity_at=datetime.now(UTC))
+    one = queries()
+    for chat in chats[1:]:
+        _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    every = queries()
+
+    assert (len(one), len(every)) == (len(idle) + 1, len(idle) + 1)
+    assert not any("router_metadata" in sql for sql in idle)
+    added = next(sql for sql in every if "router_metadata" in sql)
+    assert "agent_messages.content" not in added
+    assert "tool_calls" not in added
 
 
 def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:

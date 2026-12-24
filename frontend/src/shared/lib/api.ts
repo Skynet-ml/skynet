@@ -2308,6 +2308,54 @@ function pickerPath(list: "repos" | "branches", host: RepoHost) {
   return gitPickerPath(list, host, isLocalMode());
 }
 
+/** What a web chat's sandbox starts with (SKY-1406). */
+export interface ChatEnvironmentBody {
+  name: string;
+  setup_script: string;
+  /** The variables as `.env` text. */
+  variables: string;
+  allowed_hosts: string[];
+  image: string | null;
+  dockerfile: string | null;
+}
+
+export interface ChatEnvironment extends ChatEnvironmentBody {
+  id: string;
+  is_default: boolean;
+  /** When the files after the setup were saved; null when no copy can start a chat. */
+  saved_at: string | null;
+  setup: {
+    state: "running" | "done" | "failed" | "stopped";
+    reason: string | null;
+    output: string;
+    at: string;
+  } | null;
+}
+
+const CHAT_ENVIRONMENTS_PATH = "/agent/environments";
+
+/** List the user's environments, the default one included. */
+export async function listChatEnvironments(signal?: AbortSignal): Promise<ChatEnvironment[]> {
+  const list = await request<{ environments: ChatEnvironment[] }>(CHAT_ENVIRONMENTS_PATH, { signal });
+  return list.environments;
+}
+
+/** Create an environment, or replace the one with this id. */
+export async function saveChatEnvironment(id: string | null, body: ChatEnvironmentBody) {
+  const path = id ? `${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}` : CHAT_ENVIRONMENTS_PATH;
+  return request<ChatEnvironment>(path, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+}
+
+/** Take an environment out of the list. Chats that use it go on. */
+export async function archiveChatEnvironment(id: string) {
+  return request<void>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/archive`, { method: "POST" });
+}
+
+/** Start only the setup of an environment, to test it. The list shows how it goes. */
+export async function runChatEnvironmentSetup(id: string) {
+  return request<ChatEnvironment>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/setup`, { method: "POST" });
+}
+
 /** One recent commit of a repository branch, for the commit picker. */
 export interface RepoCommit {
   sha: string;

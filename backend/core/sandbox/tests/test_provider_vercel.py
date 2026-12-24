@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import io
 import json
 import os
 import posixpath
@@ -15,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,7 +36,7 @@ from core.billing.signals import BudgetReached
 from core.exceptions import DETERMINISTIC_FAILURE
 from core.sandbox import egress_record, sync_bridge
 from core.sandbox.capabilities import SandboxSpecError
-from core.sandbox.environment import NetworkPolicy
+from core.sandbox.environment import NetworkPolicy, NetworkUse
 from core.sandbox.errors import KillUnconfirmedError, SandboxFatalError, SandboxInfraError, SandboxRejectedError
 from core.sandbox.grants import METRIC_BOX_GRANTS, Grant, resolve_grants
 from core.sandbox.pacing import SYSTEM_CLOCK
@@ -158,6 +160,41 @@ class FakeFs:
         self.stopped = False
         self.exists_calls: list[str] = []
         self.batches: list[list[str]] = []
+        # Files whose path ends so never end, as a root user of the box can make them.
+        self.endless: tuple[str, ...] = ()
+        self.streamed = 0
+
+    @contextlib.asynccontextmanager
+    async def open(self, path: str, mode: str, *, cwd: str) -> AsyncGenerator[SimpleNamespace]:
+        """Open one file as a byte stream, as the SDK does.
+
+        Args:
+            path: The file path.
+            mode: The mode; the provider only reads bytes.
+            cwd: The working directory.
+
+        Yields:
+            A reader that counts the bytes it gives in ``streamed``.
+        """
+        assert mode == "rb"
+        endless = path.endswith(self.endless)
+        data = io.BytesIO(b"" if endless else (await self.read_text(path, cwd=cwd)).encode())
+
+        async def read(size: int) -> bytes:
+            """Give at most ``size`` bytes.
+
+            Args:
+                size: The most bytes to give.
+
+            Returns:
+                The bytes.
+            """
+            assert size > 0, "a read without a limit"
+            chunk = b"1" * size if endless else data.read(size)
+            self.streamed += len(chunk)
+            return chunk
+
+        yield SimpleNamespace(read=read)
 
     def batch(self, *, cwd: str) -> FakeFsBatch:
         """Start a batch of writes.
@@ -211,6 +248,7 @@ class FakeFs:
             SandboxPathNotFoundError: The file does not exist, as the SDK HTTP read answers.
         """
         self._check()
+        assert not path.endswith(self.endless), "a read without a limit"
         if path not in self.files:
             raise SandboxPathNotFoundError(
                 path, operation="read_text", cwd=cwd, cause=SandboxApiError(httpx.Response(404), "missing")
@@ -322,6 +360,7 @@ class FakeSession:
         self.stage_steps: list[tuple[str, bool]] = []
         self.upload_code = 0
         self.stage_errors: list[BaseException] = []
+        self.flood = 0
 
     @property
     def fs(self) -> FakeFs:
@@ -372,6 +411,19 @@ class FakeSession:
         if self.stops:
             raise _gone()
         script = args.index("-c") + 1
+        if "stdout" in kwargs:
+            # The SDK writes each log event to the given streams and keeps nothing itself.
+            out, err = kwargs.pop("stdout"), kwargs.pop("stderr")
+            done = SimpleNamespace(returncode=1, stdout="", stderr="")
+            if not self.flood:
+                done = await self.run_process(command, args, **kwargs, capture_output=True)
+            for _ in range(self.flood):
+                out.write("x" * 65_536)
+                err.write("x" * 65_536)
+            out.write(done.stdout)
+            err.write(done.stderr)
+            return SimpleNamespace(returncode=done.returncode, stdout=None, stderr=None)
+        assert not self.flood, "a capture without a limit"
         self.launchers.append([command, *args[: script - len(vercel.SHELL_FLAGS)]])
         if args[script] == vercel.UPLOAD_SCRIPT:
             stage, *paths = args[script + 2 :]
@@ -2922,11 +2974,12 @@ async def test_snapshot_stops_the_services_first(client: FakeClient, log: list[s
             The snapshot handle.
         """
         seen.append(_service_scripts(box, "kill -TERM"))
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     session.snapshot = snapshot
-    await env.snapshot(run_deadline=DEADLINE, now=NOW)
+    pending = await env.snapshot(run_deadline=DEADLINE, now=NOW)
     assert seen == [["cache", "db"]]
+    assert pending.size_bytes == 2_048
     await env.stop()
 
 
@@ -3953,7 +4006,7 @@ async def test_a_snapshot_records_the_proxy_requests_first(client: FakeClient, l
             The snapshot handle.
         """
         rows_at_snapshot.append(len(calls))
-        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000)
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
 
     session.snapshot = snapshot
     await env.snapshot(run_deadline=DEADLINE, now=NOW)
@@ -4093,6 +4146,24 @@ def _user_env(client: FakeClient, log: list[str], copier: Any, **options: Any) -
     """
     options.setdefault("user_image_repository", _OWNER_REPOSITORY)
     return make_env(client, log, image=None, options={"source_image": _USER_IMAGE, "copy_image": copier, **options})
+
+
+async def test_a_prepared_box_copies_its_image_before_the_start_and_only_once(
+    client: FakeClient, log: list[str]
+) -> None:
+    """The caller can take funds between the copy and the box.
+
+    Args:
+        client: The fake client.
+        log: The shared call log.
+    """
+    copier = FakeCopier(log)
+    env = _user_env(client, log, copier)
+    await env.prepare()
+    assert log == ["copy"]
+    await env.start()
+    await env.stop()
+    assert len(copier.calls) == 1
 
 
 async def test_a_user_image_is_copied_before_the_box_is_reserved_and_created(
@@ -4390,3 +4461,192 @@ def test_a_cancel_after_the_group_write_starts_no_command(tmp_path: Path) -> Non
     finally:
         script.kill()
         script.wait()
+
+
+def _receipt(status: str, transferred: int | None) -> httpx.Response:
+    """Answer like Vercel's stop call.
+
+    Args:
+        status: The session's status.
+        transferred: The bytes in; None when Vercel does not report them.
+
+    Returns:
+        The response.
+    """
+    session: dict[str, Any] = {"id": "session-1", "status": status}
+    if transferred is not None:
+        session["networkTransfer"] = {"ingress": transferred, "egress": 1}
+    url = "https://vercel.com/api/v2/sandboxes/sessions/session-1/stop"
+    return httpx.Response(200, json={"session": session}, request=httpx.Request("POST", url))
+
+
+@pytest.mark.parametrize("count", [True, False])
+async def test_a_box_keeps_the_transfer_that_vercel_reports(client: FakeClient, log: list[str], count: bool) -> None:
+    """The count grows with each receipt and is final after a stopped one; other boxes keep none."""
+    env = make_env(client, log, protected=False, options={"count_network": count} if count else None)
+    await env.start()
+    for status, transferred, final in (("running", 50, False), ("running", 20, False), ("stopped", 70, True)):
+        await env._capture(_receipt(status, transferred))
+        assert env.network_use().final is (final and count)
+    assert env.network_use().transferred == (71 if count else 0)
+    await env.stop()
+
+
+async def test_a_running_box_reads_its_transfer_from_the_control_plane(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read keeps the last count, and a stop without a final receipt ends with it."""
+    answers: list[Any] = [{"id": "session-1", "status": "running", "networkTransfer": {"ingress": 5, "egress": 6}}]
+
+    def read(_session_id: str) -> dict[str, Any]:
+        """Answer one read, or fail like an outage.
+
+        Returns:
+            The session.
+
+        Raises:
+            ConnectionError: When no answer is left.
+        """
+        if not answers:
+            raise ConnectionError("down")
+        return answers.pop(0)
+
+    monkeypatch.setattr(vercel, "VercelSessionUsageClient", lambda *_: read)
+    monkeypatch.setattr(vercel.settings, "vercel_token", SecretStr("test"))
+    env = make_env(client, log, protected=False, options={"count_network": True})
+    await env.start()
+    await env.read_network_use()
+    await env.read_network_use()
+    assert env.network_use() == NetworkUse(11, final=False)
+
+    await env.stop()
+
+    assert env.network_use() == NetworkUse(11, final=True)
+
+
+_READ_LIMIT = 4096
+
+
+async def _limited_box(client: FakeClient, log: list[str], **options: Any) -> tuple[VercelEnvironment, FakeSession]:
+    """Start a box whose answers the backend cuts.
+
+    Args:
+        client: The fake client.
+        log: The shared call log.
+        options: Other provider options.
+
+    Returns:
+        The started box and its session.
+    """
+    env = make_env(client, log, protected=False, options={"read_limit_bytes": _READ_LIMIT, **options})
+    await env.start()
+    return env, client.boxes[env.name].current_session
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+@pytest.mark.parametrize("sink", [False, True])
+async def test_the_backend_stops_an_endless_output(client: FakeClient, log: list[str], stream: str, sink: bool) -> None:
+    """Root in the box can replace the output file, so only the backend's own limit counts."""
+    env, session = await _limited_box(client, log)
+    session.fs.endless = (".out" if stream == "stdout" else ".err",)
+    chunks: list[tuple[str, str]] = []
+
+    result = await env.exec("guest", on_output=(lambda *chunk: chunks.append(chunk)) if sink else None)
+
+    text = getattr(result, stream)
+    assert text.startswith("1" * _READ_LIMIT)
+    assert text.endswith(vercel.CUT_NOTE)
+    assert len(text) == _READ_LIMIT + len(vercel.CUT_NOTE)
+    assert session.fs.streamed < 2 * _READ_LIMIT
+    streamed = "".join(part for name, part in chunks if name == stream)
+    assert (len(streamed) > 0, len(streamed) < 2 * _READ_LIMIT) == (sink, True)
+    await env.stop()
+
+
+async def test_an_output_within_the_limit_is_whole(client: FakeClient, log: list[str]) -> None:
+    """The limit changes nothing for a normal answer, and a missing file stays missing."""
+    env, session = await _limited_box(client, log)
+    session.fs.files["/full"] = "1" * _READ_LIMIT
+
+    assert (await env.exec("guest")).stdout == "hello\n"
+    assert await env.download_file("/full") == "1" * _READ_LIMIT
+    assert await env.download_file("/missing") is None
+    await env.stop()
+
+
+async def test_a_cut_download_is_an_error(client: FakeClient, log: list[str]) -> None:
+    """A caller must not take the start of a file for the file."""
+    env, session = await _limited_box(client, log)
+    session.fs.endless = ("/big",)
+
+    with pytest.raises(SandboxRejectedError, match="larger than"):
+        await env.download_file("/big")
+
+    assert session.fs.streamed <= _READ_LIMIT + 1
+    await env.stop()
+
+
+async def test_an_endless_exit_code_file_is_no_exit_code(client: FakeClient, log: list[str]) -> None:
+    """The exit file is a box answer too, and it needs only a few bytes."""
+    env, session = await _limited_box(client, log)
+    session.fs.endless = ("/exit",)
+
+    assert await env._read_exit(session, "/exit") is None
+
+    assert session.fs.streamed < 100
+    await env.stop()
+
+
+async def test_a_read_that_gives_no_bytes_ends(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pipe in place of a file never answers, so the backend has its own deadline."""
+    monkeypatch.setattr(vercel, "LIMITED_READ_TIMEOUT", 0.05)
+    env, session = await _limited_box(client, log)
+
+    @contextlib.asynccontextmanager
+    async def silent(*_args: Any, **_kwargs: Any) -> AsyncGenerator[SimpleNamespace]:
+        """Open a stream that never gives a byte.
+
+        Yields:
+            The reader.
+        """
+        yield SimpleNamespace(read=lambda _size: asyncio.Event().wait())
+
+    monkeypatch.setattr(session.fs, "open", silent)
+    with pytest.raises(SandboxInfraError, match="did not end in time"):
+        await asyncio.wait_for(env.download_file("/pipe"), 5)
+    await env.stop()
+
+
+async def test_a_flood_from_a_helper_command_is_an_error(client: FakeClient, log: list[str]) -> None:
+    """The output poll and the upload run a command of the box, whose log the SDK would keep whole."""
+    env, session = await _limited_box(client, log)
+    session.flood = 200
+
+    for run in (env._run_helper(session, *vercel._bash(["true"], sudo=False)), env.upload_files({"/a": "text"})):
+        with pytest.raises(SandboxRejectedError, match="too much output"):
+            await run
+    await env.stop()
+
+
+def test_a_limited_output_keeps_only_its_limit() -> None:
+    """The writer drops the rest, so a flood uses no memory."""
+    writer = vercel._LimitedOutput(10)
+    for _ in range(1000):
+        writer.write("1234")
+    assert (writer.text(), writer.cut) == ("1234123412", True)
+
+
+async def test_a_run_box_reads_as_before(client: FakeClient, log: list[str]) -> None:
+    """Without the option no read is a stream, so optimization runs do not change."""
+    env = make_env(client, log, protected=False)
+    await env.start()
+    fs = client.boxes[env.name].current_session.fs
+    fs.files["/big"] = "1" * (3 * _READ_LIMIT)
+
+    assert await env.download_file("/big") == "1" * (3 * _READ_LIMIT)
+    assert (await env.exec("guest")).stdout == "hello\n"
+
+    assert fs.streamed == 0
+    await env.stop()

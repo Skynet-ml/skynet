@@ -1324,3 +1324,15 @@ def test_a_too_large_mac_checkout_is_a_permanent_checkout_error(monkeypatch: pyt
     with pytest.raises(RepoCheckoutError, match="larger than") as refused:
         checkout_fetcher(None, "acme/shop", "d" * 40)()
     assert refused.value.permanent
+
+
+def test_a_link_with_a_target_that_no_system_can_make_stays_out() -> None:
+    """A target can be a 100 MB blob that compresses to nothing, and a later reader of the copy keeps each one."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as tar:
+        for name, target in (("top/ok", "x" * 4095), ("top/huge", "x" * 4096)):
+            link = tarfile.TarInfo(name)
+            link.type, link.linkname = tarfile.SYMTYPE, target
+            tar.addfile(link)
+    with tarfile.open(fileobj=io.BytesIO(checkout_tarball(data.getvalue(), links=True))) as tar:
+        assert tar.getnames() == ["ok"]

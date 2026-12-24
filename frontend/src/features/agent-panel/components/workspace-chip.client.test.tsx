@@ -73,6 +73,7 @@ Object.assign(dom.window, { matchMedia });
 
 const { createRoot } = await import("react-dom/client");
 const { WorkspaceChip } = await import("./WorkspaceChip");
+const { CloudCostNotice } = await import("./CloudCostNotice");
 
 after(() => dom.window.close());
 
@@ -145,6 +146,21 @@ void test("a browser without the desktop bridge offers no folder", async () => {
     assert.equal(view.item("Open folder…"), undefined);
   } finally {
     await view.unmount();
+  }
+});
+
+void test("the web chat says that commands in a repository use wallet credit; the local app does not", async () => {
+  const web = await mount(undefined, { localMode: false, allowFolder: false });
+  try {
+    assert.match(document.body.textContent ?? "", /cloud sandbox.*wallet credit.*your own keys/);
+  } finally {
+    await web.unmount();
+  }
+  const local = await mount(undefined);
+  try {
+    assert.doesNotMatch(document.body.textContent ?? "", /wallet credit/);
+  } finally {
+    await local.unmount();
   }
 });
 
@@ -234,3 +250,58 @@ for (const [name, options] of [
     }
   });
 }
+
+const REPO: ChatWorkspace = { provider: "github", repository: "acme/app", path: null, branch: null };
+
+/** Mount the cost notice; `show` renders it again, as the panel does when the chat's repository changes. */
+async function mountNotice() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  return {
+    show: (chatId: string | null, workspace: ChatWorkspace | null) =>
+      React.act(async () => root.render(<CloudCostNotice key={chatId} chatId={chatId} workspace={workspace} />)),
+    text: () => container.textContent ?? "",
+    dismiss: () => container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]'),
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("the cost shows with no click when a chat gets a repository, until the user dismisses it", async () => {
+  const cost = /cloud sandbox.*wallet credit.*your own keys/;
+  const view = await mountNotice();
+  try {
+    await view.show("chat-1", null);
+    assert.equal(view.text(), "");
+    // The agent's set_environment changes only the shown workspace.
+    await view.show("chat-1", REPO);
+    assert.match(view.text(), cost);
+    await React.act(async () => view.dismiss()!.click());
+    assert.equal(view.text(), "");
+    await view.show("chat-2", REPO);
+    assert.match(view.text(), cost);
+    await view.show("chat-1", { ...REPO, repository: "acme/other" });
+    assert.equal(view.text(), "", "the notice came back in a chat that dismissed it");
+  } finally {
+    await view.unmount();
+    dom.window.localStorage.clear();
+  }
+});
+
+void test("a new chat keeps the cost notice, and other places have none", async () => {
+  const view = await mountNotice();
+  try {
+    await view.show(null, REPO);
+    assert.match(view.text(), /wallet credit/);
+    assert.equal(view.dismiss(), null);
+    await view.show("chat-3", { provider: "gitlab", repository: "acme/app", path: null });
+    assert.equal(view.text(), "");
+    await view.show("chat-3", { provider: "local", repository: null, path: "/tmp/app" });
+    assert.equal(view.text(), "");
+  } finally {
+    await view.unmount();
+  }
+});

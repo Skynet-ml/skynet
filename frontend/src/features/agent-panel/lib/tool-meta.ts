@@ -445,6 +445,14 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: Key,
   },
+  // Asks in every chat mode; its card shows the exact change.
+  open_draft_pull_request: {
+    title: () => msg("agent.tool.open_draft_pull_request.title"),
+    description: () => msg("agent.tool.open_draft_pull_request.description"),
+    confirmLabel: () => msg("agent.tool.open_draft_pull_request.confirm"),
+    severity: "warning",
+    icon: GitBranch,
+  },
   // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
   use_folder: {
     title: () => msg("agent.tool.use_folder.title"),

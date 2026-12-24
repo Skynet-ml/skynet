@@ -68,6 +68,9 @@ class Box:
         self.result = result
         self.cancelled = False
 
+    async def prepare(self) -> None:
+        """Prepare nothing."""
+
     async def start(self) -> None:
         """Start nothing."""
 

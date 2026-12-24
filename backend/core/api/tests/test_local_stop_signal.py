@@ -436,7 +436,7 @@ def _shown_calls(database: Path, chat: str) -> dict[str, tuple[Any, ...]]:
     with Session(engine) as session:
         conversation = session.get_one(AgentConversationModel, chat)
         conversation.activity = conversation.activity_at = None
-        messages = conversation_detail(session, conversation).messages
+        messages = conversation_detail(session, conversation, reader=None).messages
         calls = [message for message in messages if message.role == "assistant"][-1].tool_calls or []
         session.rollback()
     engine.dispose()
@@ -567,7 +567,7 @@ def test_a_message_after_a_turns_end_keeps_the_order_and_the_rows(
         client.close()
     engine = create_engine(f"sqlite:///{database}")
     with Session(engine) as session:
-        messages = conversation_detail(session, session.get_one(AgentConversationModel, "c")).messages
+        messages = conversation_detail(session, session.get_one(AgentConversationModel, "c"), reader=None).messages
         shown = [(message.role, message.content) for message in messages]
         session.rollback()
     engine.dispose()

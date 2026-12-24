@@ -1,22 +1,24 @@
-"""Tests that a setup chat's repository checkout box is charged and shown in the turn cost (SKY-945)."""
+"""Tests that a chat's repository box is charged and shown in the turn cost (SKY-945, SKY-1403)."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...models import ModelConfig
-from ...storage.models import Base
+from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 
 _USER = "alice@example.com"
@@ -81,14 +83,11 @@ def turn(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["opened"].append((username, conversation_id))
         return _RUNNER
 
-    def charge(engine: Engine, username: str, runner: object, *, settlement_key: str) -> int:
+    def charge(runner: object) -> int:
         """Record one charge.
 
         Args:
-            engine: The wallet engine.
-            username: The chat's owner.
             runner: The runner that the turn used.
-            settlement_key: The charge's idempotency key.
 
         Returns:
             Seven cents.
@@ -198,3 +197,100 @@ def test_a_chat_with_files_keeps_its_own_runner(
     _post(engine, {"repository": "acme/shop"})
     assert turn["opened"] == []
     assert turn["charged"] == [files_runner]
+
+
+@pytest.mark.parametrize("source", ["managed", "byok"])
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_plain_repository_chat_charges_its_box_once(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+    turn: dict[str, list[Any]],
+    source: Literal["managed", "byok"],
+    failed: bool,
+) -> None:
+    """Check that a plain chat pays its box once a turn, on its stored repository, with both model sources and after a failure."""
+    config = ModelConfig(name="openrouter/anthropic/claude-sonnet-4.5", token_source=source, byok_provider="openrouter")
+    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
+    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
+    states: list[dict[str, Any]] = []
+
+    async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the environment, then answer or fail.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+
+        Raises:
+            RuntimeError: When the turn fails.
+        """
+        states.append(kwargs["wizard_state"])
+        if failed:
+            raise RuntimeError("the model stopped")
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
+    with Session(engine) as session:
+        session.add(
+            AgentConversationModel(
+                id="chat-1", username=_USER, repo_provider="github", repository="acme/shop", repo_branch="dev"
+            )
+        )
+        session.commit()
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_Store(engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
+    TestClient(app, raise_server_exceptions=False).post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "run the tests",
+            "chat_history": [],
+            "conversation_id": "chat-1",
+            # The browser cannot pick a repository that the chat did not store.
+            "wizard_state": {"repository": "other/private"},
+            "trust_mode": "ask",
+        },
+    )
+    assert [(s["repository"], s["repo_branch"]) for s in states] == [("acme/shop", "dev")]
+    assert turn["opened"] == [(_USER, "chat-1")]
+    assert turn["charged"] == [_RUNNER]
+
+
+@pytest.mark.parametrize("cause", ["connectors.unreachable", "connectors.rejected"])
+def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, turn: dict[str, list[Any]], cause: str
+) -> None:
+    """Check that the agent sees GitHub's outage, and a dead link only when GitHub refused the refresh."""
+    seen: list[str | None] = []
+
+    def expired(*_args: Any) -> None:
+        """Fail as a stale link does.
+
+        Raises:
+            DomainError: Always.
+        """
+        failed = DomainError(cause, status=502, provider="GitHub")
+        raise DomainError("connectors.expired", status=409, provider="GitHub") from failed
+
+    async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record what the agent gets for the token.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        try:
+            seen.append(kwargs["github_token"]())
+        except DomainError as error:
+            seen.append(error.code)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "connector_secret", expired)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
+    _post(engine, {"repository": "acme/shop"})
+    assert seen == [cause if cause == "connectors.unreachable" else "connectors.expired"]

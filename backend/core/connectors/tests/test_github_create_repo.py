@@ -140,15 +140,15 @@ def test_invalid_name_is_not_reported_as_taken(monkeypatch: pytest.MonkeyPatch) 
             "ghu_tok",
             "Install the Skynet GitHub App on all your repositories and accept its updated permissions, then retry: https://github.com/apps/skynet-ml/installations/new",
         ),
-        ("skynet-ml", "gho_tok", "Connect GitHub again and retry."),
-        ("skynet-ml", "github_pat_tok", "Connect GitHub again and retry."),
-        (None, "ghu_tok", "Connect GitHub again and retry."),
+        ("skynet-ml", "gho_tok", "Your GitHub connection may not have permission to create one."),
+        ("skynet-ml", "github_pat_tok", "Your GitHub connection may not have permission to create one."),
+        (None, "ghu_tok", "Your GitHub connection may not have permission to create one."),
     ],
 )
 def test_refused_create_links_to_the_app_install(
     monkeypatch: pytest.MonkeyPatch, slug: str | None, token: str, expected: str
 ) -> None:
-    """A 403 on create points an App user token to the App install page; other tokens are asked to reconnect."""
+    """A 403 on create points an App user token to the App install page; other tokens lack the permission."""
     monkeypatch.setattr(settings, "github_app_slug", slug)
     monkeypatch.setattr(settings, "github_app_client_id", "app-id")
     monkeypatch.setattr(settings, "github_app_client_secret", SecretStr("app-secret"))

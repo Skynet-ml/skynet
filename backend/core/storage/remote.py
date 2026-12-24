@@ -833,7 +833,126 @@ def _step_resume_at(session: Session, run_id: str) -> datetime | None:
     return session.query(func.min(newest_per_agent.c.newest)).scalar()
 
 
-class RemoteDBJobStore:
+class ImageBuildStore:
+    """Store the builds of users' Dockerfiles, for runs and for chat sandboxes."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Keep the engine that the store opens its sessions on.
+
+        Args:
+            engine: The SQLAlchemy engine.
+        """
+        self._session_factory = sessionmaker(bind=engine)
+
+    def _get_session(self) -> Session:
+        """Open a session.
+
+        Returns:
+            The session; the caller closes it.
+        """
+        return self._session_factory()
+
+    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
+        """Return the newest finished build of a user's Dockerfile with this input hash.
+
+        Args:
+            username: The run's owner; a build is never reused for another user.
+            input_hash: The ``sha256:`` hash of the build inputs.
+
+        Returns:
+            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(ImageBuildModel)
+                .filter(
+                    ImageBuildModel.username == username,
+                    ImageBuildModel.input_hash == input_hash,
+                    ImageBuildModel.image.isnot(None),
+                )
+                .order_by(ImageBuildModel.created_at.desc())
+                .first()
+            )
+            if row is None:
+                return None
+            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
+        finally:
+            session.close()
+
+    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
+        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
+
+        Account deletion stops the build by its id when the worker dies before it records the result.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            codebuild_id: The CodeBuild build id.
+
+        Returns:
+            The row id, which :meth:`save_image_build` takes to record the result.
+        """
+        session = self._get_session()
+        try:
+            row = ImageBuildModel(
+                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
+            )
+            session.add(row)
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+    def save_image_build(
+        self,
+        username: str,
+        input_hash: str,
+        *,
+        builder: str,
+        image: str | None,
+        size_bytes: int | None,
+        log: str,
+        row_id: str | None = None,
+    ) -> str:
+        """Store one build of a user's Dockerfile and its full log.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            image: The pinned image, or None for a failed build.
+            size_bytes: The image size, or None for a failed build.
+            log: The full build log.
+            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
+                A built image clears the row's CodeBuild id; a failed build keeps it.
+                A row that an account deletion removed stays removed.
+
+        Returns:
+            The row id, which the run record names as the build log reference.
+        """
+        session = self._get_session()
+        try:
+            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
+            if row is None:
+                if row_id is not None:
+                    return row_id
+                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
+                session.add(row)
+            row.image = image
+            row.size_bytes = size_bytes
+            row.log = log
+            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
+            if image is not None:
+                row.codebuild_id = None
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+
+class RemoteDBJobStore(ImageBuildStore):
     """PostgreSQL-backed job storage using SQLAlchemy.
 
     No threading lock needed — PostgreSQL handles concurrent access natively.
@@ -2381,102 +2500,6 @@ class RemoteDBJobStore:
                 job.box_images = images  # type: ignore[assignment]
                 session.commit()
             return dict(job.box_images or {})
-        finally:
-            session.close()
-
-    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
-        """Return the newest finished build of a user's Dockerfile with this input hash.
-
-        Args:
-            username: The run's owner; a build is never reused for another user.
-            input_hash: The ``sha256:`` hash of the build inputs.
-
-        Returns:
-            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
-        """
-        session = self._get_session()
-        try:
-            row = (
-                session.query(ImageBuildModel)
-                .filter(
-                    ImageBuildModel.username == username,
-                    ImageBuildModel.input_hash == input_hash,
-                    ImageBuildModel.image.isnot(None),
-                )
-                .order_by(ImageBuildModel.created_at.desc())
-                .first()
-            )
-            if row is None:
-                return None
-            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
-        finally:
-            session.close()
-
-    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
-        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
-
-        Account deletion stops the build by its id when the worker dies before it records the result.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            codebuild_id: The CodeBuild build id.
-
-        Returns:
-            The row id, which :meth:`save_image_build` takes to record the result.
-        """
-        session = self._get_session()
-        try:
-            row = ImageBuildModel(
-                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
-            )
-            session.add(row)
-            session.commit()
-            return str(row.id)
-        finally:
-            session.close()
-
-    def save_image_build(
-        self,
-        username: str,
-        input_hash: str,
-        *,
-        builder: str,
-        image: str | None,
-        size_bytes: int | None,
-        log: str,
-        row_id: str | None = None,
-    ) -> str:
-        """Store one build of a user's Dockerfile and its full log.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            image: The pinned image, or None for a failed build.
-            size_bytes: The image size, or None for a failed build.
-            log: The full build log.
-            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
-                A built image clears the row's CodeBuild id; a failed build keeps it.
-
-        Returns:
-            The row id, which the run record names as the build log reference.
-        """
-        session = self._get_session()
-        try:
-            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
-            if row is None:
-                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
-                session.add(row)
-            row.image = image
-            row.size_bytes = size_bytes
-            row.log = log
-            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
-            if image is not None:
-                row.codebuild_id = None
-            session.commit()
-            return str(row.id)
         finally:
             session.close()
 

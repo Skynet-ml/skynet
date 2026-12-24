@@ -17,6 +17,8 @@ import contextvars
 import threading
 from collections.abc import Callable
 
+from .background_thread import start_thread
+
 TOOL_OUTPUT_EVENT = "tool_output"
 FLUSH_SECONDS = 0.1
 # The most text in one event. When a command prints more within one batch, the
@@ -63,9 +65,10 @@ class ToolOutputStream:
                 self._buffer = self._buffer[-MAX_CHUNK_CHARS:]
                 self._skipped = True
             if self._timer is None:
-                self._timer = threading.Timer(FLUSH_SECONDS, self.flush)
-                self._timer.daemon = True
-                self._timer.start()
+                timer = threading.Timer(FLUSH_SECONDS, self.flush)
+                timer.daemon = True
+                # Without a timer, the next write or the end of the read sends the text.
+                self._timer = timer if start_thread(timer) else None
 
     def flush(self) -> None:
         """Send the queued output now."""

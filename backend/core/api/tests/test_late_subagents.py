@@ -213,7 +213,7 @@ class _Chat(_Turn):
     def notices(self) -> list[dict[str, Any]]:
         """Return the notices of every reply as the chat shows them."""
         with Session(self.engine) as session:
-            detail = conversation_detail(session, session.query(AgentConversationModel).one())
+            detail = conversation_detail(session, session.query(AgentConversationModel).one(), reader=None)
         return [notice for message in detail.messages for notice in message.notices or []]
 
     def stored_reports(self) -> str:
@@ -234,7 +234,7 @@ class _Chat(_Turn):
     def helpers(self) -> list[dict[str, Any]]:
         """Return the subagent calls as the chat shows them."""
         with Session(self.engine) as session:
-            detail = conversation_detail(session, session.query(AgentConversationModel).one())
+            detail = conversation_detail(session, session.query(AgentConversationModel).one(), reader=None)
         return [call for m in detail.messages for call in m.tool_calls or [] if call["tool"] == SUBAGENT_TOOL]
 
     def edit_reply(self, change: Callable[[AgentMessageModel], None]) -> None:
@@ -893,7 +893,7 @@ def test_a_summary_is_own_only_when_all_that_it_covers_is_own(tmp_path: Any, by:
     own = by == before == "alice"
     assert ("SECRET" in _reads(engine)) == own
     with Session(engine) as session:
-        detail = conversation_detail(session, session.query(AgentConversationModel).one())
+        detail = conversation_detail(session, session.query(AgentConversationModel).one(), reader=None)
     assert detail.messages[1].compaction == {"summary": "SECRET"}
     engine.dispose()
 

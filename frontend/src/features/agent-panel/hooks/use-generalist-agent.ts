@@ -276,6 +276,8 @@ export interface UseGeneralistAgentArgs {
   trustMode: ChatMode;
   /** The repository or folder a new chat's first turn binds it to. */
   workspace?: ChatWorkspace | null;
+  /** The environment a new web chat runs in; null for the default one. */
+  environmentId?: string | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => void;
@@ -387,6 +389,8 @@ interface PendingRun {
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
   workspace: ChatWorkspace | null;
+  /** The environment the turn gives the chat when it creates it. */
+  environmentId: string | null;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -480,6 +484,61 @@ function queuedTurn(m: Partial<QueuedTurn>): QueuedTurn | undefined {
   return hidden || media?.length || modelTags?.length || compaction || editOf || wizardState
     ? { hidden, media, modelTags, compaction, editOf, wizardState }
     : undefined;
+}
+
+/** Whether a reply holds work of the agent, not only the start of its sandbox. */
+function hasWork(m: AgentMessage): boolean {
+  return Boolean(m.content || m.toolCalls?.length || m.thinkingSegments?.length || m.plan);
+}
+
+/**
+ * Put the steps of a sandbox start on the reply that already shows them, else on the one at
+ * `fallback`. A steer cuts a turn into more replies, but the turn has one start (SKY-1406).
+ */
+function withStartSteps(
+  messages: AgentMessage[],
+  turnStart: number,
+  fallback: number,
+  startSteps: AgentMessage["startSteps"],
+): AgentMessage[] {
+  const held = messages.findIndex((m, i) => i >= turnStart && m.startSteps);
+  const at = held < 0 ? fallback : held;
+  if (messages[at]?.role !== "assistant") return messages;
+  return messages.map((m, i) => (i === at ? { ...m, startSteps } : m));
+}
+
+/**
+ * The shown messages, when their newest reply is one that the saved chat does not have yet; else
+ * null. The server saves the reply of a stopped turn only when the start of the sandbox ends
+ * (SKY-1406). The saved chat still gives the steps of that start.
+ */
+function withUnsavedReply(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] | null {
+  const isWork = (m: AgentMessage) => m.role === "assistant" && hasWork(m);
+  // A steer can follow the reply, so the newest user message does not have to be the asked one.
+  const replyAt = shown.findLastIndex(isWork);
+  const at = shown.findLastIndex((m, i) => i < replyAt && m.role === "user");
+  const id = shown[at]?.id;
+  const savedAt = id === undefined ? -1 : saved.findIndex((m) => m.role === "user" && m.id === id);
+  if (savedAt < 0 || saved.slice(savedAt + 1).some(isWork)) return null;
+  // Other later messages mean that the chat went on elsewhere, so the saved chat is right. A shown
+  // message without an id is unsent, or a steer that the agent read as the stream ended.
+  const later = (list: AgentMessage[], from: number) =>
+    list.slice(from + 1).filter((m) => m.role === "user");
+  const savedLater = later(saved, savedAt);
+  const shownLater = later(shown, at);
+  const same = shownLater.every((m, i) =>
+    m.id === undefined
+      ? !savedLater[i] || savedLater[i].content === m.content
+      : savedLater[i]?.id === m.id,
+  );
+  if (!same || savedLater.length > shownLater.length) return null;
+  // The steps are on the first reply of the turn, which can be above a steer.
+  const startAt = saved.findLastIndex((m) => m.startSteps);
+  const asked = saved.findLast((m, i) => i < startAt && m.role === "user")?.id;
+  const askedAt = asked === undefined ? -1 : shown.findIndex((m) => m.id === asked);
+  if (askedAt < 0) return shown;
+  const first = shown.findIndex((m, i) => i > askedAt && m.role === "assistant");
+  return withStartSteps(shown, askedAt + 1, first, saved[startAt]?.startSteps);
 }
 
 /**
@@ -627,7 +686,7 @@ function leftRunning(messages: readonly AgentMessage[]): string[] {
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode, workspace = null } = args;
+  const { wizardState, trustMode, workspace = null, environmentId = null } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -721,10 +780,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
   // programmatic send sees the latest props.
-  const snapshotRef = React.useRef({ wizardState, trustMode, workspace });
+  const snapshotRef = React.useRef({ wizardState, trustMode, workspace, environmentId });
   React.useEffect(() => {
-    snapshotRef.current = { wizardState, trustMode, workspace };
-  }, [wizardState, trustMode, workspace]);
+    snapshotRef.current = { wizardState, trustMode, workspace, environmentId };
+  }, [wizardState, trustMode, workspace, environmentId]);
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
@@ -1166,7 +1225,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchMessages(key, (prev) => {
           const last = prev[prev.length - 1];
           const kept = last && last.role === "assistant" && !last.content &&
-            !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan
+            !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan && !last.startSteps
             ? prev.slice(0, -1) : prev;
           return [...kept, message,
             { role: "assistant", content: "", toolCalls: [] }];
@@ -1238,6 +1297,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
+            ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
           },
           {
             signal: connection.signal,
@@ -1339,6 +1399,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPlan: (text) => {
               if (ended()) return;
               patchLast((last) => ({ ...last, plan: text }));
+            },
+            onStartSteps: (steps) => {
+              if (ended()) return;
+              patchMessages(key, (prev) => withStartSteps(prev, turnStart, prev.length - 1, steps));
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
@@ -1863,7 +1927,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // (accumulated across turns from panel-side derivations like
       // ``staged_dataset_id``) <- this-turn override. The sticky layer
       // is what survives between turns when there's no wizardCtx writer.
-      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0 } = snapshotRef.current;
+      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0, environmentId: env0 } = snapshotRef.current;
       const ws = {
         ...snapshotWs,
         ...rt.persistentExtras,
@@ -1887,6 +1951,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
         workspace: ws0,
+        environmentId: env0,
       };
 
       // The meter showed the old turns and the old model's window: an edit, a retry
@@ -2492,7 +2557,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
         const refused = now.status === "error";
-        const messages = withUnsentTurns(now.messages, loaded.messages, refused);
+        // After a refusal the saved chat is right: a run comes only after the reply before it is saved.
+        const messages =
+          (refused ? null : withUnsavedReply(now.messages, loaded.messages)) ??
+          withUnsentTurns(now.messages, loaded.messages, refused);
         patchMessages(now.key, () => messages);
         patchSession(now.key, {
           savedAt: loaded.updatedAt,

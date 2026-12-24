@@ -52,6 +52,10 @@ from ..constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
 )
 from ..notifications import notify_job_completed
+from ..service_gateway.agents.chat_box_hold import settle_lost_holds
+from ..service_gateway.agents.chat_environment_setup import drop_old_copies
+from ..service_gateway.agents.chat_storage_hold import settle_ended_storage
+from ..service_gateway.agents.chat_workspace import VercelSnapshots
 from ..storage.usage import purge_expired_staged_datasets
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import failed_properties
@@ -509,8 +513,24 @@ class OrphanRecoverySweeper:
         if engine is None:
             return
         self._reconcile_model_usage(engine)
+        try:
+            images = VercelSnapshots() if settings.vercel_token and settings.vercel_team_id else None
+            if ended := settle_lost_holds(engine, images=images):
+                logger.info("Ended the wallet holds of %d lost chat sandbox(es)", ended)
+        except Exception as error:
+            logger.warning("Lost chat sandbox holds were not ended: %s", type(error).__name__)
+        try:
+            if ended := settle_ended_storage(engine):
+                logger.info("Settled the storage of %d ended chat sandbox image(s)", ended)
+        except Exception as error:
+            logger.warning("Ended chat sandbox images were not settled: %s", type(error).__name__)
         if not settings.vercel_token or not settings.vercel_team_id:
             return
+        try:
+            if dropped := drop_old_copies(engine):
+                logger.info("Deleted %d old saved chat environment(s)", dropped)
+        except Exception as error:
+            logger.warning("Old saved chat environments were not deleted: %s", type(error).__name__)
         try:
             reader = VercelSessionUsageClient(settings.vercel_token.get_secret_value(), str(settings.vercel_team_id))
             page = VercelUsageReconciler(BudgetService(engine=engine), reader).sweep(

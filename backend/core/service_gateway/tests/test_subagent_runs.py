@@ -598,7 +598,7 @@ def _shown_helper(engine: Engine, chat: str = _CONV_ID) -> tuple[Any, ...]:
         conversation = session.get_one(AgentConversationModel, chat)
         # As after a restart: no server says that the turn still runs.
         conversation.activity = conversation.activity_at = None
-        (call,) = conversation_detail(session, conversation).messages[-1].tool_calls or []
+        (call,) = conversation_detail(session, conversation, reader=None).messages[-1].tool_calls or []
         session.rollback()
     payload = call["payload"]
     keys = ("stopped", "backgroundEnd", "backgroundReason", "result")

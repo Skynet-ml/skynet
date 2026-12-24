@@ -59,6 +59,7 @@ from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
+from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
@@ -98,6 +99,7 @@ from ...service_gateway.agents.background_calls import (
     note_cli_ends,
     save_command_ends,
 )
+from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_stop import (
     TurnCause,
     TurnEnd,
@@ -215,6 +217,7 @@ from .agent_history import (
 )
 from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
+from .chat_environments import usable_environment
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -594,6 +597,14 @@ class GeneralistAgentRequest(BaseModel):
             "The repository or local folder the chat is about. The server stores it only when this "
             "turn creates the conversation; later turns keep the stored binding. A local folder "
             "binding needs the desktop app and a folder the user picked in it."
+        ),
+    )
+    environment_id: str | None = Field(
+        default=None,
+        max_length=36,
+        description=(
+            "The environment that the chat's sandboxes start with; null means the default one. The server "
+            "stores it only when this turn creates the conversation."
         ),
     )
 
@@ -1504,6 +1515,7 @@ def _ensure_conversation(
     session: Session | None = None,
     workspace: ConversationWorkspace | None = None,
     schedule_title: str | None = None,
+    environment_id: str | None = None,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1522,6 +1534,7 @@ def _ensure_conversation(
             gets; an existing conversation keeps its own.
         schedule_title: The schedule's title on a scheduled turn. It names a
             new chat, and the chat stays unread: the user did not write.
+        environment_id: The caller's environment for a new conversation.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1529,8 +1542,8 @@ def _ensure_conversation(
 
     Raises:
         DomainError: 403 when ``conversation_id`` exists and the caller is
-            neither its owner nor an editor; 404 when an explicit id is unknown; 400 when a
-            local folder binding is refused (see ``bind_workspace``).
+            neither its owner nor an editor; 404 when an explicit id is unknown or the caller
+            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``).
     """
     now = datetime.now(UTC)
     with _write_session(job_store, session) as session:
@@ -1558,6 +1571,8 @@ def _ensure_conversation(
             last_seen_at=now if schedule_title is None else None,
         )
         bind_workspace(row, workspace)
+        if environment_id is not None:
+            row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
         return new_id, title
 
@@ -2926,7 +2941,7 @@ async def _wrap_with_persistence(
         try:
             await _finish_in_thread(_save_late_metadata, job_store, user_message_id, updates)
         except Exception:
-            logger.exception("Failed to save the turn's subagents on its message")
+            logger.exception("Failed to save the turn's %s on its message", ", ".join(updates))
 
     async def _save_helpers() -> None:
         """Keep the turn's subagents on its user row, so they survive a crash before the reply is stored."""
@@ -3173,6 +3188,9 @@ async def _wrap_with_persistence(
                 if queued is not None:
                     _set_waiting(queued, data)
                     await _save_helpers()
+            elif name == START_STEPS_EVENT:
+                # On the user row, as no reply is stored while the sandbox starts, or after it failed.
+                await _save_on_user_row({"start_steps": data.get("steps")})
             elif name == SUBAGENT_NOTICES_EVENT:
                 await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
                 continue
@@ -5134,6 +5152,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                         session=session,
                         workspace=req.workspace,
                         schedule_title=schedule.run.title if schedule else None,
+                        environment_id=req.environment_id,
                     )
                     # A scheduled turn runs without code mode, so it leaves a new chat's mode open.
                     if schedule is None and not is_host_cli_model(req.model):
@@ -5566,15 +5585,21 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             """Load the caller's token for the run's repository host, for the coding agent's reads.
 
             Returns:
-                The token, or ``None`` when the host is not linked or the link expired.
+                The token, or ``None`` without a database.
+
+            Raises:
+                DomainError: The host is not linked, the link expired, or the host did not answer the
+                    token refresh. The texts for the user need to know which.
             """
             if engine is None:
                 return None
             provider = str(wizard_state.get("repo_provider") or github.PROVIDER)
             try:
                 return connector_secret(ConnectorVault(engine), current_user.username, provider).access_token
-            except DomainError:
-                return None
+            except DomainError as error:
+                if (outage := refresh_outage(error)) is not None:
+                    raise outage from error
+                raise
 
         async def _turn_source() -> AsyncIterator[dict[str, Any]]:
             """Clear old tool results, then compact, when the prompt nears the context window; then run the turn.
@@ -5742,7 +5767,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 yield event
 
         async def _charge_sandbox() -> int:
-            """Debit the chat's file workspace for this turn.
+            """Settle the chat's file workspace for this turn.
 
             Returns:
                 The cents charged.
@@ -5753,12 +5778,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             def _charge() -> None:
                 """Charge and keep the cents in one step: a cancel drops the thread's return value."""
                 nonlocal sandbox_cents
-                sandbox_cents = charge_chat_sandbox(
-                    engine,
-                    current_user.username,
-                    file_runner,
-                    settlement_key=f"chat-sandbox:{conversation_id}:{user_message_id}",
-                )
+                sandbox_cents = charge_chat_sandbox(file_runner)
 
             await _finish_in_thread(_charge)
             return sandbox_cents
@@ -5767,19 +5787,13 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             """Charge a subagent that ended after the reply: its model use and its time in the chat's box.
 
             Args:
-                call_id: The subagent's call.
+                call_id: The subagent's call. The box's wallet hold settles the box time without a key for it.
                 lms: Its model clients.
             """
             if late_turn is not None and engine is not None:
                 await _finish_in_thread(bill_late_helper, engine, late_turn, lms)
             if file_runner is not None:
-                await _finish_in_thread(
-                    charge_chat_sandbox,
-                    engine,
-                    current_user.username,
-                    file_runner,
-                    settlement_key=f"chat-sandbox:{conversation_id}:{call_id}",
-                )
+                await _finish_in_thread(charge_chat_sandbox, file_runner)
 
         async def _with_sandbox_charge(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[dict[str, Any]]:
             """Debit the chat's file workspace after the turn, also when the turn stops early.

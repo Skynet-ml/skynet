@@ -1,8 +1,8 @@
 # Tree and step log packs (SKY-710). The worker writes, reads, lists and
-# compacts them. The backend reads and deletes objects but never writes
-# them: the run replay routes read step bodies and trees (SKY-726, SKY-1283),
-# and account deletion purges the packs that only the deleted account used
-# (SKY-733).
+# compacts them. The backend also uses them: the run replay routes read step
+# bodies and trees (SKY-726, SKY-1283), a chat writes and reads its saved
+# repository files (SKY-1403), and account deletion purges the packs that only
+# the deleted account used (SKY-733).
 
 resource "aws_s3_bucket" "trees" {
   bucket        = "${local.name}-trees-${local.account_id}"
@@ -105,7 +105,8 @@ data "aws_iam_policy_document" "trees_backend" {
   }
 
   statement {
-    actions   = ["s3:GetObject", "s3:DeleteObject"]
+    # PutObject: the chat's repository copy is saved after each command (SKY-1403).
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.trees.arn}/*"]
   }
 }

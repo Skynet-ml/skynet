@@ -22,6 +22,20 @@ Keep runtime networking disabled. The parent owns model dispatch, sandbox contro
 
 Every run uses the engine loop (`core/worker/engine_loop.py`, hosted by `core/worker/loop_host.py`) and keeps no box alive for the whole job. The worker runs the engine loop and its model calls with no box open. Each engine command opens one box for one step, commits that step to the step log, and the box then stops. Each call of the run's repository scorer is one `evaluate` step (`blackbox/repo_scorer.py`). That step opens its own candidate box, its own metric box, and one box for each `[target.<name>]` stage (see Repository scoring boxes). The metric box gets the metric files, the case, its model route, the candidate box's output, and the parent's answers to the metric's stage calls, `[services.<name>]` requests and MCP server calls. The metric box never gets the candidate tree, so no candidate code reaches the metric. A resume replays the step log: each committed step gives its recorded result, with no model call and no box, and real work starts again at the first new step. Each paid Continue check runs in one outer box (`blackbox/preflight.py`). The outer box asks the API process (the trusted parent) to score, and the parent opens the scorer boxes (`core/api/preflight_execution.py`). A fresh wizard path has two Continue checks (Evaluation and Optimization) plus the submitted run; matching evidence retries reuse the completed check rather than opening another session. Python scorers also use one dependency-resolution session when a matching lock is unavailable, before the full readiness check. The runtime estimate includes this additional setup session.
 
+## Web chat machine
+
+A web chat's sandbox can use its own image (SKY-1406). `backend/chat-sandbox/Dockerfile` installs the languages, tools, databases, browser and Docker that each chat has. Optimization runs never use this image.
+
+1. Build it: `docker buildx build --platform linux/amd64 backend/chat-sandbox`. The last build step runs `check-tools`, which runs the version command of each tool. The build fails when one is missing.
+2. Push it to the project's VCR and wait for **Ready**.
+3. Add the key `CHAT_SANDBOX_IMAGE` with the digest reference to the app secret `skynet/<environment>/app`. Do this before step 4. ECS does not start a task that names a key that is not in the secret, so the wrong order stops new tasks.
+4. Add `CHAT_SANDBOX_IMAGE` to the Terraform key list and apply. For one environment, use `app_secret_keys_extra` in `infra/terraform/environments/<environment>/main.tf`. For both, use `backend_only_secret_keys` in `infra/terraform/modules/environment/secrets.tf`; then each environment's secret needs the key first.
+5. For a later digest, change the value in the secret and deploy again. A running task keeps the old value.
+
+The key is not in Terraform now. Without step 4 the backend does not get the value, and a chat uses `VERCEL_SANDBOX_IMAGE` with no error. That image has no Docker and lacks many of the tools.
+
+A new digest rebuilds each saved environment copy at its next use, because the image is part of the copy's key. PostgreSQL and Redis are installed but do not run. Skynet starts only the Docker daemon.
+
 ## Local Docker sandbox (local mode)
 
 With `APP_LOCAL_MODE=1` (the Mac app), the protected parent opens its boxes as containers on the local Docker daemon instead of Vercel microVMs. The async Docker provider in `core/sandbox/providers/docker.py` implements the same `SandboxEnvironment` contract as the Vercel provider, and the sync bridge in `blackbox/sandbox_runtime.py` opens both, so the model mailbox, the sandbox broker and the guest protocol do not change. Hosted deployments (local mode off) still accept only Vercel.

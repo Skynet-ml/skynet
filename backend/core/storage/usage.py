@@ -26,12 +26,14 @@ from sqlalchemy.sql.selectable import ScalarSelect
 from ..config import settings
 from ..constants import PAYLOAD_OVERVIEW_NAME
 from .models import (
+    CHAT_OWNER_PREFIX,
     EMBEDDING_DIM,
     AgentConversationModel,
     AgentMessageModel,
     AgentStagedDatasetModel,
     BlackboxAgentRunModel,
     ChatMediaModel,
+    ChatWorkspaceModel,
     ConversationEmbeddingModel,
     DatasetModel,
     GepaCheckpointModel,
@@ -317,6 +319,9 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         )
         # A sent file folds into its chat's cleanup item. A file no chat sent
         # has no item; the upload sweep removes it after a day.
+        chat_files = scalar(
+            select(func.coalesce(func.sum(_chat_file_bytes()), 0)).where(AgentConversationModel.username == normalized)
+        )
         chat_media = scalar(
             select(func.coalesce(func.sum(ChatMediaModel.byte_size), 0)).where(ChatMediaModel.username == normalized)
         )
@@ -377,7 +382,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         + trees
         + optimization_embeddings,
         "datasets": datasets,
-        "agent_chats": agent_chats + chat_embeddings + chat_media,
+        "agent_chats": agent_chats + chat_embeddings + chat_media + chat_files,
         "staged_uploads": staged_uploads + setup_draft,
     }
     return StorageUsage(total=sum(breakdown.values()), breakdown=breakdown, counts=counts)
@@ -475,7 +480,7 @@ def compute_user_storage_items(engine: Engine, username: str, limit: int = 20) -
         chat_bytes = func.sum(
             _byte_size(AgentMessageModel.content, dialect) + _byte_size(AgentMessageModel.tool_calls, dialect)
         )
-        chat_size = func.coalesce(chat_bytes, 0) + _chat_media_bytes()
+        chat_size = func.coalesce(chat_bytes, 0) + _chat_media_bytes() + _chat_file_bytes()
         conversation_rows = session.execute(
             select(AgentConversationModel.id, AgentConversationModel.title, chat_size.label("chat_size"))
             .join(AgentMessageModel, AgentMessageModel.conversation_id == AgentConversationModel.id)
@@ -503,6 +508,21 @@ def _chat_media_bytes() -> ScalarSelect[int]:
     return (
         select(func.coalesce(func.sum(ChatMediaModel.byte_size), 0))
         .where(ChatMediaModel.conversation_id == AgentConversationModel.id)
+        .scalar_subquery()
+    )
+
+
+def _chat_file_bytes() -> ScalarSelect[int]:
+    """Build the bytes of the repository files a conversation saved, for a per-chat query (SKY-1403).
+
+    Returns:
+        A scalar subquery correlated on ``AgentConversationModel.id``.
+    """
+    return (
+        select(func.coalesce(func.sum(TreeObjectModel.byte_size), 0))
+        .join(ChatWorkspaceModel, TreeObjectModel.username == literal(CHAT_OWNER_PREFIX) + ChatWorkspaceModel.id)
+        .where(ChatWorkspaceModel.conversation_id == AgentConversationModel.id)
+        .correlate(AgentConversationModel)
         .scalar_subquery()
     )
 
@@ -617,7 +637,9 @@ def compute_user_storage_category_items(
                 if settings.embeddings_enabled
                 else literal(0)
             )
-            footprint = (func.coalesce(chat_bytes, 0) + embedding_bytes + _chat_media_bytes()).label("chat_size")
+            footprint = (
+                func.coalesce(chat_bytes, 0) + embedding_bytes + _chat_media_bytes() + _chat_file_bytes()
+            ).label("chat_size")
             conversation_rows = session.execute(
                 select(AgentConversationModel.id, AgentConversationModel.title, footprint)
                 .join(AgentMessageModel, AgentMessageModel.conversation_id == AgentConversationModel.id)

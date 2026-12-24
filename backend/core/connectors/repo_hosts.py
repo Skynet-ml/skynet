@@ -18,7 +18,7 @@ from . import github, gitlab
 from .github_create_repo import CreatedRepository, checked_paths, push_initial_commit
 from .github_create_repo import create_repository as github_create_repository
 from .github_publish import HardeningSummary, PublishedChange, open_pull_request
-from .github_repo import RepoFetchError, mac_git_advice
+from .github_repo import RepoFetchError, mac_git_advice, no_token_text
 from .github_repo import resolve_commit as github_resolve_commit
 from .oauth import current_oauth_token
 from .transport import label
@@ -112,8 +112,8 @@ def host_token(engine: Any, username: str, provider: str | None) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When the host is not connected or the link expired, and
-            always on the Mac (``local_mode``), which holds no host token.
+        RepoFetchError: When the host is not connected, the link expired or the
+            host did not answer the refresh, and always on the Mac (``local_mode``), which holds no host token.
     """
     module = host(provider)
     if settings.local_mode:
@@ -122,9 +122,7 @@ def host_token(engine: Any, username: str, provider: str | None) -> str:
     try:
         return current_oauth_token(module.oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
-        raise RepoFetchError(
-            f"Connect {label(module.PROVIDER)} again: the connection is missing or has expired."
-        ) from error
+        raise RepoFetchError(no_token_text(label(module.PROVIDER), error)) from error
 
 
 def resolve_commit(provider: str | None, token: str | None, repository: str, branch: str | None) -> str:
