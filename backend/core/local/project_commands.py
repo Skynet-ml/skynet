@@ -13,6 +13,7 @@ import re
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ _MAX_ENTRIES = 2000
 _MAX_FILES = 200
 _MAX_DEPTH = 4
 _HEAD_BYTES = 8192
+_MAX_YAML_DEPTH = 8
 _FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 
@@ -53,7 +55,54 @@ _FILES = {
 }
 
 
-def _head(path: str, root: str) -> dict[str, Any] | None:
+def _fields(text: str) -> dict[str, str]:
+    """Read the top-level text fields of a frontmatter.
+
+    This reads the parser's events and builds no objects, because a small file can grow without an end through
+    aliases and merge keys.
+
+    Args:
+        text: The YAML.
+
+    Returns:
+        The text and true/false fields, and a list as it is written. A field of another kind is left out.
+
+    Raises:
+        yaml.YAMLError: The text is not valid, has an alias or is nested too deeply.
+    """
+    loader = yaml.SafeLoader(text)
+    fields: dict[str, str] = {}
+    depth = 0
+    key: str | None = None
+    start = 0
+    while loader.check_event():
+        event = loader.get_event()
+        if isinstance(event, yaml.AliasEvent):
+            raise yaml.YAMLError("An alias is not read")
+        if isinstance(event, yaml.CollectionStartEvent):
+            depth += 1
+            start = event.start_mark.index if depth == 2 else start
+            if depth > _MAX_YAML_DEPTH:
+                raise yaml.YAMLError("The nesting is too deep")
+        elif isinstance(event, yaml.CollectionEndEvent):
+            depth -= 1
+            if depth == 1:
+                # `argument-hint: [file]` is a list in YAML, but the author means the text.
+                if key and isinstance(event, yaml.SequenceEndEvent) and text[start] == "[":
+                    fields[key] = text[start : event.end_mark.index]
+                key = None
+        elif isinstance(event, yaml.ScalarEvent) and depth == 1:
+            if key is None:
+                key = event.value
+                continue
+            tag = loader.resolve(yaml.ScalarNode, event.value, event.implicit)
+            if tag in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:bool"):
+                fields[key] = event.value
+            key = None
+    return fields
+
+
+def _head(path: str, root: str) -> dict[str, str] | None:
     """Read the frontmatter of a file that is inside the project.
 
     Args:
@@ -81,10 +130,9 @@ def _head(path: str, root: str) -> dict[str, Any] | None:
         os.close(handle)
     match = _FRONTMATTER.match(text)
     try:
-        fields = yaml.safe_load(match.group(1)) if match else None
+        return _fields(match.group(1)) if match else {}
     except (yaml.YAMLError, ValueError, RecursionError):
-        fields = None
-    return fields if isinstance(fields, dict) else {}
+        return {}
 
 
 def _walk(base: str, budget: Iterator[int], depth: int = 0) -> Iterator[os.DirEntry[str]]:
@@ -159,9 +207,9 @@ def read_project_commands(provider_id: str, folder: Path) -> list[dict[str, Any]
         return []
     root = folder.resolve()
     rows: list[dict[str, Any]] = []
-    for path, name, skill in _found(root, files):
+    for path, name, skill in islice(_found(root, files), _MAX_FILES):
         fields = _head(path, str(root))
-        if fields is None or fields.get("user-invocable") is False:
+        if fields is None or fields.get("user-invocable", "").lower() in ("false", "no", "off"):
             continue
         given = fields.get("name") if skill else None
         if skill and files.named and not given:
@@ -169,6 +217,4 @@ def read_project_commands(provider_id: str, folder: Path) -> list[dict[str, Any]
         rows.append(
             {"name": given or name, "description": fields.get("description"), "hint": fields.get("argument-hint")}
         )
-        if len(rows) == _MAX_FILES:
-            break
     return rows

@@ -84,6 +84,12 @@ def test_a_link_out_of_the_project_is_not_read(project: Path, tmp_path: Path) ->
     assert _names("claude-code", project) == ["check", "plan-it", "ship", "web:build"]
     (tmp_path / "secret/commands").mkdir()
     _write(tmp_path / "secret/commands/leak.md", "x")
+    # Outside files that lead back into the project still give no name.
+    (tmp_path / "secret/back.md").symlink_to(project / ".claude/commands/ship.md")
+    (tmp_path / "secret/commands/back.md").symlink_to(project / ".claude/commands/ship.md")
+    assert "tree:back" not in _names("claude-code", project)
+    (project / ".opencode/command").symlink_to(tmp_path / "secret/commands")
+    assert _names("opencode", project) == ["web/build"]
     other = tmp_path / "other"
     other.mkdir()
     (other / ".claude").symlink_to(tmp_path / "secret")
@@ -94,7 +100,7 @@ def test_hostile_files_have_limits(project: Path, monkeypatch: pytest.MonkeyPatc
     """A pipe does not block, a broken frontmatter has no fields, and the size and the number are bounded."""
     folder = project / ".opencode/commands"
     os.mkfifo(folder / "a-pipe.md")
-    _write(folder / "b-deep.md", f"---\n{'[' * 5000}\n---\n")
+    _write(folder / "b-deep.md", f"---\ndescription: x\na: {'[' * 5000}\n---\n")
     _write(folder / "c-date.md", "---\ndescription: 2001-99-99\n---\n")
     _write(folder / "d-long.md", f"---\ndescription: {'x' * 100_000}\n---\n")
     assert [row["name"] for row in read_project_commands("opencode", project) if not row["description"]] == [
@@ -102,7 +108,34 @@ def test_hostile_files_have_limits(project: Path, monkeypatch: pytest.MonkeyPatc
         "c-date",
         "d-long",
     ]
-    monkeypatch.setattr(project_commands, "_MAX_FILES", 2)
+    monkeypatch.setattr(project_commands, "_MAX_FILES", 3)
     assert _names("opencode", project) == ["b-deep", "c-date"]
     monkeypatch.setattr(project_commands, "_MAX_ENTRIES", 0)
     assert _names("opencode", project) == []
+
+
+def test_a_small_file_cannot_grow(project: Path) -> None:
+    """An alias or a merge key is never expanded; the file loses its own texts, and the others keep theirs."""
+    folder = project / ".opencode/commands"
+    lists = "\n".join(f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 40))
+    merges = "\n".join(f"m{n}: &m{n} {{<<: [{', '.join([f'*m{n - 1}'] * 9)}]}}" for n in range(1, 40))
+    _write(folder / "a-lists.md", f"---\na0: &a0 [x]\n{lists}\ndescription: x\n---\n")
+    _write(folder / "b-merges.md", f"---\nm0: &m0 {{k: v}}\n{merges}\ndescription: x\n---\n")
+    _write(folder / "c-merge.md", "---\nbase: &b {description: x}\n<<: *b\n---\n")
+    _write(folder / "d-inline.md", "---\n<<: {description: hidden}\nargument-hint: [a, b]\n---\n")
+    assert [(row["name"], row["description"], row["hint"]) for row in read_project_commands("opencode", project)] == [
+        ("a-lists", None, None),
+        ("b-merges", None, None),
+        ("c-merge", None, None),
+        ("d-inline", None, "[a, b]"),
+        ("web/build", "Ships it", "[where]"),
+    ]
+
+
+@pytest.mark.parametrize("value", ["12", "null", "2001-99-99", "{a: b}", "\n  - a", "\n  a: b"])
+def test_a_value_that_is_no_text_is_left_out(project: Path, value: str) -> None:
+    """A name or description of another kind counts as absent, so the folder names the skill."""
+    _write(project / ".claude/skills/audit/SKILL.md", f"---\nname: {value}\ndescription: {value}\n---\n")
+    assert read_project_commands("claude-code", project)[0] == {"name": "audit", "description": None, "hint": None}
+    assert _names("claude-code", project) == ["audit", "ship", "web:build"]
+    assert _names("copilot", project) == ["triage", "plan-it"]

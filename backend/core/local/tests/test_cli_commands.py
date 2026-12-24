@@ -293,6 +293,42 @@ def test_no_list_process_can_get_the_folder(factory: Any) -> None:
         assert [name for name in inspect.signature(hook).parameters if name != "self"] == ["env"]
 
 
+async def test_a_registry_agent_lists_in_an_empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry agent's list session also gets a neutral folder."""
+    folders = []
+
+    def look(folder: Path) -> None:
+        """Record what the session's folder has.
+
+        Args:
+            folder: The folder.
+        """
+        folders.append((folder.name[:7], list(folder.iterdir())))
+
+    class _Session:
+        """Record the folder of the list session."""
+
+        async def list_commands(self, folder: Path) -> list[CliCommand]:
+            """Answer with one command.
+
+            Args:
+                folder: The session's folder.
+
+            Returns:
+                The command.
+            """
+            look(folder)
+            return [CliCommand("alpha")]
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "evil").touch()
+    factory = acp_registry.RegistryProviderFactory(SimpleNamespace(), {"id": "demo", "name": "Demo"})  # ty: ignore[invalid-argument-type]
+    monkeypatch.setattr(factory, "installed", lambda: True)
+    monkeypatch.setattr(factory, "_session_class", _Session)
+    assert await factory.list_commands({}) == [CliCommand("alpha")]
+    assert folders == [("skynet-", [])]
+
+
 async def test_an_update_outside_skynet_shows_at_the_next_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A changed program file is a new version, so the fresh list of the old one does not count."""
     provider, folder = _install(tmp_path, monkeypatch, "claude-code")
