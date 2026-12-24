@@ -44,7 +44,7 @@ HOLD_MARGIN_SECONDS = 60
 CHAT_BOX_PROVIDER = "vercel_chat"
 # A live box moves its hold each interval, so an older one belongs to a backend process that is gone.
 _LOST_AFTER = timedelta(seconds=3 * HOLD_SECONDS)
-_LIVE_STATES = ("dispatched", "pending")
+LIVE_STATES = ("dispatched", "pending")
 
 UNPAID_TEXT = "The wallet balance cannot pay for more sandbox time. Tell the user to add credit."
 
@@ -169,7 +169,7 @@ class BoxHold:
             state = session.scalar(
                 select(ExecutionOperationModel.state).where(ExecutionOperationModel.id == self._operation_id)
             )
-        return state in _LIVE_STATES
+        return state in LIVE_STATES
 
     def settle(self, seconds: float) -> None:
         """Pay the live time so far, and keep the rest of the hold.
@@ -240,13 +240,13 @@ class BoxHold:
                 self._billed = snapshot.budget.billed_cents
             except BudgetFundingLostError:
                 # The balance fell under the hold from outside. The user pays only what earlier settles took.
-                _write_off(self._service, self._operation_id, self._username)
+                write_off(self._service, self._operation_id, self._username)
         # An account delete removes the wallet, and then there is nothing left to end.
         with contextlib.suppress(AccountFundsError):
             self._service.stop_admission(self._budget_id, self._username, reason="box_ended")
 
 
-def _write_off(service: BudgetService, operation_id: str, username: str) -> None:
+def write_off(service: BudgetService, operation_id: str, username: str) -> None:
     """End a hold at the amount that is already paid, and release the rest.
 
     Args:
@@ -282,7 +282,7 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
             .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
             .where(
                 ExecutionBudgetModel.creation_key.startswith(CHAT_BOX_KEY_PREFIX),
-                ExecutionOperationModel.state.in_(("reserved", *_LIVE_STATES)),
+                ExecutionOperationModel.state.in_(("reserved", *LIVE_STATES)),
                 ExecutionOperationModel.updated_at < cutoff,
             )
             .limit(100)
@@ -294,7 +294,7 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
             if state == "reserved":
                 service.release(operation_id, username)
             else:
-                _write_off(service, operation_id, username)
+                write_off(service, operation_id, username)
             service.stop_admission(budget_id, username, reason="box_lost")
             ended += 1
         except BudgetError as error:

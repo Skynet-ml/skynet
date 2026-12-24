@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "Messaggi e dettagli interni",
   "agent.copy_chat.copied": "Chat copiata",
   "agent.workspace.none": "Nessun progetto",
-  "agent.workspace.cloud_cost": "I comandi in un repository vengono eseguiti in una sandbox cloud. Il suo tempo consuma il credito del portafoglio finché non si chiude, anche con le tue chiavi.",
+  "agent.workspace.cloud_cost": "I comandi in un repository vengono eseguiti in una sandbox cloud. Il suo tempo consuma il credito del portafoglio finché non si chiude, anche con le tue chiavi. Anche conservare il suo stato salvato consuma un po' di credito, per 7 giorni al massimo.",
   "agent.workspace.choose_repo": "Scegli repository…",
   "agent.workspace.choose_folder": "Scegli cartella…",
   "agent.workspace.menu_label": "Progetto di questa chat",

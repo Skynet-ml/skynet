@@ -1929,7 +1929,7 @@ class VercelEnvironment(SandboxEnvironment):
             expires_at_ms=created.expires_at,
             reservation=reservation,
             builder_usage=self._usage,
-            size_bytes=getattr(created, "size_bytes", None),
+            size_bytes=created.size_bytes,
         )
 
     @classmethod

@@ -10,7 +10,6 @@ chats never pay for the same setup twice.
 from __future__ import annotations
 
 import logging
-import math
 import posixpath
 import shlex
 import threading
@@ -26,13 +25,12 @@ from uuid import uuid4
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from ...billing.budgets import CHAT_BOX_KEY_PREFIX, BudgetInFlightError, BudgetInsufficientError, BudgetService
-from ...billing.vercel_usage import chat_copy_cents
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import HOLD_MARGIN_SECONDS, UNPAID_TEXT, BoxHold, BoxHoldError, BoxUnpaidError
+from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold
 from .chat_environment import ChatEnvironment, loaded_environment
+from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import SnapshotKeeper, WorkspaceError
 
 logger = logging.getLogger(__name__)
@@ -127,102 +125,6 @@ def failure_text(setup: Mapping[str, Any]) -> str:
         "opened. Tell the user to correct the script in the environment's settings. The end of its output:\n"
         f"{str(setup.get('output', ''))[-4000:]}\n"
     )
-
-
-class CopyStorage:
-    """Hold and charge the storage of one saved copy: one charge for its whole two days."""
-
-    def __init__(self, engine: Engine, username: str) -> None:
-        """Prepare the hold.
-
-        Args:
-            engine: The engine of the wallet.
-            username: The environment's owner, who pays.
-        """
-        self._service = BudgetService(engine=engine)
-        self._username = username
-        self._budget_id = ""
-        self._operation_id = ""
-
-    def open(self) -> None:
-        """Hold the most that the storage can cost, before the provider stores anything.
-
-        Raises:
-            BoxUnpaidError: When the balance cannot pay for it.
-            BoxHoldError: When the wallet did not answer.
-        """
-        key = f"copy:{uuid4().hex}"
-        most = chat_copy_cents(None, COPY_LIFE)
-        try:
-            # The prefix lets the sweep of lost chat holds release this one too.
-            budget = self._service.create(
-                self._username, math.ceil(most), idempotency_key=f"{CHAT_BOX_KEY_PREFIX}{key}", uncapped=True
-            )
-            self._budget_id = budget.id
-            operation = self._service.reserve(
-                budget.id,
-                self._username,
-                operation_key=key,
-                generation=budget.generation,
-                phase="setup",
-                cost_kind="sandbox",
-                request_fingerprint=key,
-                price_snapshot={"version": "chat-copy-v1", "provider": "vercel_chat", "days": COPY_LIFE.days},
-                max_cents=most,
-            )
-            self._operation_id = operation.id
-            self._service.mark_dispatched(operation.id, self._username)
-        except Exception as error:
-            self.cancel()
-            if isinstance(error, (BudgetInsufficientError, BudgetInFlightError)):
-                raise BoxUnpaidError(UNPAID_TEXT) from error
-            logger.warning("No wallet hold for a saved copy: %s", type(error).__name__)
-            raise BoxHoldError("The wallet did not answer, so the setup was not saved. Try again later.") from error
-
-    def charge(self, size_bytes: int | None) -> int:
-        """Pay for the copy's two days, and release the rest of the hold.
-
-        Args:
-            size_bytes: The size that the provider reports; None when it reports none, and then the user pays nothing.
-
-        Returns:
-            The whole cents that left the wallet.
-        """
-        if size_bytes is None:
-            logger.warning("A saved copy has no size, so its storage was not charged")
-        snapshot = self._service.settle(
-            self._operation_id,
-            self._username,
-            evidence_key="stored",
-            actual_cents=chat_copy_cents(size_bytes or 0, COPY_LIFE),
-            evidence={"size_bytes": size_bytes, "days": COPY_LIFE.days},
-        )
-        self._stop("copy_stored")
-        return snapshot.budget.billed_cents
-
-    def cancel(self) -> None:
-        """Release a hold for a copy that nobody stored."""
-        if self._operation_id:
-            # A dispatched operation takes no release, so it settles at nothing.
-            with suppress(Exception):
-                self._service.settle(
-                    self._operation_id,
-                    self._username,
-                    evidence_key="stored",
-                    actual_cents=chat_copy_cents(0, COPY_LIFE),
-                    evidence={"stored": False},
-                )
-        if self._budget_id:
-            self._stop("copy_not_stored")
-
-    def _stop(self, reason: str) -> None:
-        """Close the budget.
-
-        Args:
-            reason: Why.
-        """
-        with suppress(Exception):
-            self._service.stop_admission(self._budget_id, self._username, reason=reason)
 
 
 @dataclass
@@ -334,7 +236,7 @@ class EnvironmentSetup:
             The cents for the setup's sandbox and for the storage of its copy.
         """
         cents, self._cents = self._cents, 0
-        return cents
+        return cents + self.snapshots.take_cents()
 
     def forget_copy(self, snapshot_id: str) -> None:
         """Remove a copy that no sandbox could start from, so the next start makes a new one.
@@ -376,7 +278,7 @@ class EnvironmentSetup:
         """
         output: list[str] = []
         try:
-            snapshot, storage = self._snapshot_after_script(environment, token, stopped, output)
+            snapshot = self._snapshot_after_script(environment, token, stopped, output)
         except SetupFailedError as error:
             setup = self._finish(environment, token, state="failed", reason=str(error), output=output, key=key)
             raise SetupFailedError(failure_text(setup)) from error
@@ -399,20 +301,13 @@ class EnvironmentSetup:
         try:
             old = self._store(environment, token, copy, output)
         except Exception as error:
-            storage.cancel()
             self.snapshots.drop(copy)
             self._finish(environment, token, state="stopped", reason="the setup was not saved", output=output, key="")
             logger.warning("A saved copy was not recorded: %s", type(error).__name__)
             raise WorkspaceError("The setup of this chat's environment could not be saved. Try again later.") from error
         if old is copy:
-            storage.cancel()
             self.snapshots.drop(copy)
             return None
-        try:
-            self._cents += storage.charge(snapshot.get("size_bytes"))
-        except Exception as error:
-            # The copy is good; the sweep of lost holds ends this one.
-            logger.warning("The storage of a saved copy was not charged: %s", type(error).__name__)
         if old:
             self.snapshots.drop(old)
         return copy
@@ -423,7 +318,7 @@ class EnvironmentSetup:
         token: str,
         stopped: threading.Event,
         output: list[str],
-    ) -> tuple[dict[str, Any], CopyStorage]:
+    ) -> dict[str, Any]:
         """Open the sandbox, run the script as root, and keep the file system.
 
         Args:
@@ -433,7 +328,7 @@ class EnvironmentSetup:
             output: Takes the script's output.
 
         Returns:
-            The snapshot, and the open hold for its storage.
+            The snapshot, whose storage the wallet holds.
 
         Raises:
             SetupFailedError: When the script did not end with 0 in time.
@@ -443,7 +338,6 @@ class EnvironmentSetup:
         hold.open()
         env: SandboxEnvironment | None = None
         started: float | None = None
-        storage = CopyStorage(self.engine, self.username)
         try:
             env = self.factory(environment)
             sync_bridge.run(env.start)
@@ -455,13 +349,7 @@ class EnvironmentSetup:
                     if result.timed_out
                     else f"exit code {result.exit_code}"
                 )
-            storage.open()
-            try:
-                snapshot = self.snapshots.take(env)
-            except BaseException:
-                storage.cancel()
-                raise
-            return snapshot, storage
+            return self.snapshots.take(env)
         finally:
             if env is not None:
                 # After a snapshot the sandbox is stopped already, and a stop of it does nothing.
@@ -660,12 +548,12 @@ def _tail(output: list[str]) -> str:
     return "".join(output)[-OUTPUT_KEPT_CHARS:].replace("\0", "")
 
 
-def drop_old_copies(engine: Engine, snapshots: SnapshotKeeper, now: datetime | None = None) -> int:
-    """Delete the copies whose paid time is over, so nobody stores a copy that no chat may use.
+def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: datetime | None = None) -> int:
+    """Delete the copies that are too old for a new chat, so nobody pays to store them.
 
     Args:
         engine: The database.
-        snapshots: Deletes a copy.
+        keeper: Deletes a copy; Vercel by default.
         now: The time now.
 
     Returns:
@@ -674,19 +562,23 @@ def drop_old_copies(engine: Engine, snapshots: SnapshotKeeper, now: datetime | N
     now = now or datetime.now(UTC)
     with Session(engine) as session:
         stored = session.execute(
-            select(ChatEnvironmentModel.id, ChatEnvironmentModel.saved_copy).where(
+            select(ChatEnvironmentModel.id, ChatEnvironmentModel.username, ChatEnvironmentModel.saved_copy).where(
                 ChatEnvironmentModel.saved_copy.is_not(None)
             )
         ).all()
-        old = [(row_id, copy) for row_id, copy in stored if copy and now - _parse(copy.get("created_at")) >= COPY_LIFE]
+        old = [
+            (row_id, owner, copy)
+            for row_id, owner, copy in stored
+            if copy and now - _parse(copy.get("created_at")) >= COPY_LIFE
+        ]
     dropped = 0
-    for row_id, copy in old:
+    for row_id, owner, copy in old:
         with Session(engine) as session:
             row = session.get(ChatEnvironmentModel, row_id, with_for_update=True)
             if row is None or row.saved_copy != copy:
                 continue
             row.saved_copy = None
             session.commit()
-        snapshots.drop(copy)
+        PaidSnapshots(engine, owner, keeper).drop(copy)
         dropped += 1
     return dropped

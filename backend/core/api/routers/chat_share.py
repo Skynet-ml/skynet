@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...storage.models import (
     AgentConversationModel,
@@ -497,7 +498,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # A new owner's turn that runs before this stop closes the old box
             # and caches its own, which this stop leaves running.
             stop_chat_runner(conversation_id, previous_owner)
-            drop_snapshots(snapshots)
+            drop_snapshots(snapshots, PaidSnapshots(job_store.engine, previous_owner))
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:

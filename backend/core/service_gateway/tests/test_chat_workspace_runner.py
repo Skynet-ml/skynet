@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 from sqlalchemy.orm import Session
 
-from core.service_gateway.agents import attachment_sandbox
+from core.service_gateway.agents import attachment_sandbox, chat_workspace
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, WorkspaceStore
 from core.service_gateway.tests.chat_repo_rig import RepoChat
@@ -22,6 +23,13 @@ EDIT = (
     "cd repo && echo \"print('new')\" > app.py && chmod +x run.sh && rm docs/a.md && mkdir -p src/a && echo x > src/a/b.py"
     " && printf '\\0\\1' > logo.bin && mv win.txt moved.txt && echo skip > debug.log && ln -s app.py link"
 )
+
+PLAIN_EDIT = (
+    "mkdir -p out/deep empty .hidden && printf '\\0\\1' > out/deep/a.bin && echo 'echo ran' > run.sh && chmod +x run.sh"
+    " && ln -s run.sh link && echo 'שלום' > 'a b.txt'"
+)
+PLAIN_LOOK = "./link; cat 'a b.txt'; wc -c < out/deep/a.bin | tr -d ' '; ls -d empty .hidden; ls -d repo 2>/dev/null"
+PLAIN_FOUND = "ran\nשלום\n2\n.hidden\nempty\n"
 
 
 @pytest.fixture
@@ -292,6 +300,113 @@ def test_a_chat_without_its_repository_gets_a_sandbox_without_it(chat: RepoChat)
 
     assert "new.txt" not in chat.run("ls -R .")
     assert len(chat.open_boxes) == 1
+
+
+def test_a_chat_without_a_repository_keeps_its_files_after_the_idle_close(chat: RepoChat) -> None:
+    """Check the five minutes, the charge, and a return from the image with every file and no note."""
+    chat.runner.set_workspace(None)
+    chat.run(PLAIN_EDIT)
+
+    chat.advance(IDLE_CLOSE_SECONDS - 1)
+    assert len(chat.open_boxes) == 1
+    chat.advance(1)
+
+    assert chat.open_boxes == []
+    assert sum(chat.charges) == box_cents(IDLE_CLOSE_SECONDS)
+    result = chat.run(PLAIN_LOOK)
+    assert "ote:" not in result
+    assert PLAIN_FOUND in result
+    assert chat.boxes[1].image is not None
+    assert chat.downloads == 0
+
+
+@pytest.mark.parametrize("end", ["no image", "gone image", "lost box", "other process"])
+def test_the_saved_files_of_a_chat_without_a_repository_come_back_without_an_image(chat: RepoChat, end: str) -> None:
+    """Check that the durable files are enough: modes, links, empty folders and deletes, and no download."""
+    chat.runner.set_workspace(None)
+    chat.run("echo old > gone.txt")
+    chat.run(f"rm gone.txt && {PLAIN_EDIT}")
+    if end == "no image":
+        chat.snapshots.fails = True
+    if end in ("no image", "gone image"):
+        chat.advance(IDLE_CLOSE_SECONDS)
+        assert chat.open_boxes == []
+    if end == "gone image":
+        shutil.rmtree(chat.snapshots.root / "snap-1")
+    if end == "lost box":
+        chat.boxes[0].lost = True
+    if end == "other process":
+        chat.runner.shutdown()
+        chat.runner = chat.open_runner()
+        chat.runner.set_workspace(None)
+
+    result = chat.run(PLAIN_LOOK)
+
+    assert PLAIN_FOUND in result
+    assert chat.boxes[-1].image is None
+    assert "gone.txt" not in chat.run("ls")
+    assert chat.downloads == 0
+
+
+def test_a_chat_keeps_the_files_of_both_workspaces(chat: RepoChat) -> None:
+    """Check a selected and then a removed repository: no file crosses over, and none is lost."""
+    chat.runner.set_workspace(None)
+    chat.run("echo x > notes.txt")
+    chat.select("dev")
+
+    result = chat.run("ls . repo && echo y > repo/new.txt")
+
+    assert "notes.txt" not in result
+    assert "come back when the user removes the selected repository" in result
+    chat.runner.set_workspace(None)
+    result = chat.run("ls")
+    assert "notes.txt" in result
+    assert "repo\n" not in result
+    assert "The edits in acme/shop are saved" in result
+    chat.select("dev")
+    assert "new.txt" in chat.run("ls repo")
+
+
+def test_a_failed_save_without_a_repository_names_a_repair_that_works(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the box stays open, that the agent reads the limit, and that a removed file repairs it."""
+    monkeypatch.setattr(chat_workspace, "MAX_SAVED_FILE_BYTES", 10)
+    chat.runner.set_workspace(None)
+
+    result = chat.run("echo 'more than ten bytes' > big.txt; echo node_modules > .gitignore")
+
+    assert "Remove large files." in result
+    assert ".gitignore" not in result
+    chat.advance(IDLE_CLOSE_SECONDS)
+    assert len(chat.open_boxes) == 1
+    chat.select("dev")
+    assert "after the user removes the selected repository" in chat.run("true")
+    chat.runner.set_workspace(None)
+    assert "file changes are not saved" not in chat.run("rm big.txt .gitignore; echo ok > small.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    assert chat.open_boxes == []
+    assert "ok" in chat.run("cat small.txt")
+
+
+@pytest.mark.parametrize("kind", ["no storage", "setup"])
+def test_a_sandbox_without_saved_files_waits_longer(chat: RepoChat, kind: str) -> None:
+    """Check that the setup chat, and a server without storage, still work as before."""
+    chat.runner = chat.open_runner(storage=kind == "setup")
+    if kind == "setup":
+        chat.runner.set_repo(None, None)
+    else:
+        chat.runner.set_workspace(None)
+    chat.run("echo x > made.txt")
+
+    chat.advance(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS - 1)
+    assert len(chat.open_boxes) == 1
+    chat.advance(1)
+
+    assert chat.open_boxes == []
+    assert chat.snapshots.events == []
+    assert sum(chat.charges) == box_cents(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS)
+    assert "files that earlier commands made are not" in chat.run("true")
 
 
 def test_a_repository_above_the_size_cap_opens_no_sandbox(chat: RepoChat) -> None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -737,19 +736,17 @@ def _snapshot_usd(size_bytes: int, retained_ms: int, rate: Decimal) -> Decimal:
     return Decimal(size_bytes) / _BYTES_PER_GB * Decimal(retained_ms) / _MS_PER_HOUR * rate / _HOURS_PER_MONTH
 
 
-def chat_copy_cents(size_bytes: int | None, life: timedelta) -> Decimal:
-    """Price the storage of a chat environment's saved copy for its whole life.
+def snapshot_storage_cents(size_bytes: int, retained_ms: int) -> Decimal:
+    """Price the charged cents of one stored snapshot.
 
     Args:
-        size_bytes: The stored size, or None for the largest one.
-        life: How long the copy is stored.
+        size_bytes: Stored snapshot size.
+        retained_ms: Time the snapshot exists.
 
     Returns:
-        The charged cents.
+        The storage in charged cents.
     """
-    size = SANDBOX_SNAPSHOT_BYTES_CAP if size_bytes is None else size_bytes
-    usd = _snapshot_usd(size, int(life.total_seconds() * 1000), _SNAPSHOT_GB_MONTH_USD)
-    return ChargePolicy("sandbox").convert(usd).total
+    return ChargePolicy("sandbox").convert(_snapshot_usd(size_bytes, retained_ms, _SNAPSHOT_GB_MONTH_USD)).total
 
 
 def quote_vercel_snapshot(request: Mapping[str, Any]) -> OperationQuote:

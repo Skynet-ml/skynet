@@ -60,8 +60,10 @@ from .chat_box_environment import ChatBoxEnvironment
 from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError
 from .chat_environment import ChatEnvironment, environment_of_chat
 from .chat_environment_setup import EnvironmentSetup
+from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import (
     IDLE_CLOSE_SECONDS,
+    NO_REPOSITORY,
     REPO_FOLDER,
     BoxLostError,
     DurableCopy,
@@ -92,7 +94,8 @@ CHAT_BOX_RESOURCES = ResourceRequest(cpus=8, memory_mb=16 * 1024)
 CHAT_BOX_IMAGE: str | None = None
 # A box that is busy, or that could not save its files, is looked at again after this time.
 _IDLE_RECHECK_SECONDS = 60
-# A box without a repository loses the files that commands made when it closes, so it waits longer.
+# A box whose files are not saved (the setup chat, or a server without storage) loses what commands made, so it
+# waits longer.
 PLAIN_IDLE_CLOSE_SECONDS = 1800
 # A wallet that did not answer is asked again after this time.
 _COVER_RETRY_SECONDS = 15
@@ -357,6 +360,10 @@ _UNPAID_STOP_TEXT = (
     f"its result is unknown. Tell the user to add credit. {_BACK_TEXT}"
 )
 _UNPAID_NOTE = "Note: the wallet balance could not pay for more sandbox time, so Skynet closed the last sandbox. "
+_NO_IMAGE_NOTE = (
+    "Note: the wallet could not pay for the storage of the last sandbox, so Skynet kept only its saved files. They are "
+    "all here. Programs that earlier commands installed outside the workspace folder are not. Tell the user.\n\n"
+)
 
 # The key of a Mac workspace that an earlier app process may have left a checkout in.
 _UNKNOWN_REPO = ""
@@ -447,7 +454,7 @@ class SandboxCommandRunner(SessionTable):
             load_files: Returns the chat's files that the box does not hold.
             environment_factory: Builds a stopped box for the chat, also from a ``snapshot_id``.
             clock: The monotonic clock of the box's live time.
-            open_store: Opens the store of the chat's repository copies; None when the server has none.
+            open_store: Opens the store of the chat's workspace files; None when the server has none.
             snapshots: Keeps an image of a durable box that closes.
             hold: Makes the wallet hold of a new box, from its lifetime.
             timer: Builds the timer that looks after an open box.
@@ -480,7 +487,7 @@ class SandboxCommandRunner(SessionTable):
         self._snapshots = snapshots or VercelSnapshots()
         self._timer_factory = timer
         self._timer: threading.Timer | None = None
-        # The repository that a plain chat edits, and the open copy of it (SKY-1403).
+        # The workspace that a plain chat edits, and the open copy of it (SKY-1403). None saves no files.
         self._choice: RepoChoice | None = None
         self._copy: DurableCopy | None = None
         self._active = 0.0
@@ -679,21 +686,21 @@ class SandboxCommandRunner(SessionTable):
         self._repo.choose(key, fetch)
 
     def set_workspace(self, choice: RepoChoice | None) -> None:
-        """Choose the repository whose files the agent edits and that outlive the box.
+        """Choose the workspace whose files the agent edits and that outlive the box.
 
         Args:
             choice: The chat's repository; None when it has none.
         """
         self._repo.choose(None, None)
-        self._choice = choice
+        self._choice = choice or NO_REPOSITORY
 
     def selected_repo(self) -> RepoChoice | None:
         """Return the repository that the chat edits now.
 
         Returns:
-            The last :meth:`set_workspace` choice.
+            The last :meth:`set_workspace` choice, or None without a repository.
         """
-        return self._choice
+        return None if self._choice is NO_REPOSITORY else self._choice
 
     def save_workspace(self) -> tuple[str, ...]:
         """Save the open box's files now, for a reader of the saved state.
@@ -731,7 +738,7 @@ class SandboxCommandRunner(SessionTable):
                     # The amount is cumulative, so the next settle takes these cents too.
                     self._log_wallet(error)
                 self._billed += self._hold.take_cents()
-            billed, self._billed = self._billed, 0
+            billed, self._billed = self._billed + self._snapshots.take_cents(), 0
             return billed
 
     def close(self) -> None:
@@ -771,6 +778,11 @@ class SandboxCommandRunner(SessionTable):
             if self._closed:
                 return None
             choice = self._choice
+            if choice is not None:
+                self._store = self._store or self._open_store()
+            if choice is NO_REPOSITORY and self._store is None:
+                # Such a chat worked before its files were saved, so it still does on a server without storage.
+                choice = None
             if self._env is not None and not (
                 self._copy.matches(choice) if self._copy is not None and choice is not None else self._copy is choice
             ):
@@ -936,41 +948,56 @@ class SandboxCommandRunner(SessionTable):
         return env
 
     def _leave_box(self) -> None:
-        """Close the box because the chat selected another repository; the caller holds ``_box_lock``.
+        """Close the box because the chat uses another workspace now; the caller holds ``_box_lock``.
 
         Raises:
-            WorkspaceError: When the old repository's last changes cannot be saved.
+            WorkspaceError: When the old workspace's last changes cannot be saved.
         """
         copy = self._copy
         if copy is not None:
-            lost = ""
+            lost, back = "", "selects that repository again"
+            if not copy.saved.repository:
+                back = "removes the selected repository"
             try:
                 copy.save()
             except SaveError as error:
                 if self._clock() - self._box_started < self._lifetime:
                     raise WorkspaceError(
-                        f"The last edits in {copy.saved.repository} could not be saved, so its sandbox stays open: "
-                        f"{error} Select that repository again to repair this."
+                        f"The last edits in {copy.saved.name} could not be saved, so its sandbox stays open: "
+                        f"{error} You can repair this after the user {back}."
                     ) from error
                 lost = _unsaved_note(copy)
             except WorkspaceError:
                 # A lost box has nothing more to save, and the last command's save holds.
                 lost = _unsaved_note(copy)
             self._notice = lost + (
-                f"Note: the selected repository changed, so this is a new sandbox. The edits in {copy.saved.repository} "
-                "are saved and come back when the user selects it again.\n\n"
+                f"Note: the selected repository changed, so this is a new sandbox. The edits in {copy.saved.name} "
+                f"are saved and come back when the user {back}.\n\n"
             )
         else:
             self._notice = (
-                "Note: a repository is selected now, so this is a new sandbox. The attached files are here, but files "
-                "that earlier commands made are not.\n\n"
+                "Note: this chat uses another workspace now, so this is a new sandbox. The attached files are "
+                "here, but files that earlier commands made are not.\n\n"
             )
         env = self._detach()
         if env is not None:
             self._stop(env)
+        if copy is not None:
+            self._drop_stale(copy)
+
+    def _drop_stale(self, copy: DurableCopy) -> None:
+        """Delete the image of an earlier sandbox that no longer has the saved files.
+
+        Args:
+            copy: The saved copy.
+        """
+        try:
+            copy.drop_stale(self._snapshots)
+        except Exception as error:
+            logger.warning("An old image was not deleted for %s: %s", self._conversation_id, type(error).__name__)
 
     def _ready_copy(self, choice: RepoChoice) -> SandboxEnvironment:
-        """Open the durable box of a repository, or keep the open one; the caller holds ``_box_lock``.
+        """Open the durable box of a workspace, or keep the open one; the caller holds ``_box_lock``.
 
         Args:
             choice: The selected repository.
@@ -1033,11 +1060,11 @@ class SandboxCommandRunner(SessionTable):
         Raises:
             WorkspaceError: When the files cannot come back complete.
         """
-        self._store = self._store or self._open_store()
         if self._store is None:
             raise WorkspaceError("This server has no storage for the files of a chat, so the repository cannot open.")
         box_id = uuid4().hex
         copy = DurableCopy(self._store, choice, box_id)
+        self._drop_stale(copy)
         image = copy.saved.snapshot
         if image and image.get("state") == copy.saved.state():
             try:
@@ -1050,6 +1077,9 @@ class SandboxCommandRunner(SessionTable):
             except Exception as error:
                 logger.info("A chat sandbox image did not open for %s: %s", self._conversation_id, type(error).__name__)
                 copy.forget_snapshot(self._snapshots)
+        if not choice.repository:
+            self._fill_box(copy, lambda _env: copy.restore())
+            return
         key = (choice.repository, copy.saved.commit)
         if self._unfit is not None and self._unfit[:2] == key:
             raise WorkspaceError(self._unfit[2])
@@ -1143,7 +1173,7 @@ class SandboxCommandRunner(SessionTable):
 
         Args:
             env: The open box.
-            copy: Its saved copy; None for a box without a repository.
+            copy: Its saved copy; None for a box whose files are not saved.
 
         Returns:
             What stops the closed box, or None and the seconds until the next look.
@@ -1186,7 +1216,7 @@ class SandboxCommandRunner(SessionTable):
 
         Args:
             env: The open box.
-            copy: Its saved copy; None for a box without a repository.
+            copy: Its saved copy; None for a box whose files are not saved.
 
         Returns:
             What stops the box when the wallet cannot pay, or None when the box stays.
@@ -1247,7 +1277,12 @@ class SandboxCommandRunner(SessionTable):
                     return
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
+                    if isinstance(error, BoxHoldError):
+                        with self._box_lock:
+                            self._notice += _NO_IMAGE_NOTE
             self._stop(env)
+            if copy is not None:
+                self._drop_stale(copy)
 
         return stop
 
@@ -1529,7 +1564,7 @@ def _unsaved_note(copy: DurableCopy) -> str:
     if not copy.failure:
         return f"Note: this sandbox is new. {skipped_text(copy.skipped)}\n\n" if copy.skipped else ""
     return (
-        f"Note: the last changes in {copy.saved.repository} could not be saved before the sandbox ended: "
+        f"Note: the last changes in {copy.saved.name} could not be saved before the sandbox ended: "
         f"{copy.failure} The files are back at the last saved step. Tell the user.\n\n"
     )
 
@@ -1842,7 +1877,7 @@ def environment_setup(engine: Any, username: str, load: Callable[[], ChatEnviron
         load=load,
         factory=lambda environment: _vercel_environment("setup", allowed_hosts=environment.allowed_hosts),
         base=lambda _environment: CHAT_BOX_IMAGE or settings.vercel_sandbox_image,
-        snapshots=VercelSnapshots(),
+        snapshots=PaidSnapshots(engine, username),
         hold=partial(BoxHold, engine, username, CHAT_BOX_RESOURCES.cpus),
         lifetime=sandbox_lifetime_seconds(),
     )
@@ -1878,6 +1913,7 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
                     conversation_id,
                     load,
                     open_store=partial(workspace_store, engine, username, conversation_id),
+                    snapshots=PaidSnapshots(engine, username),
                     hold=partial(BoxHold, engine, username, CHAT_BOX_RESOURCES.cpus),
                     environment=ChatBoxEnvironment(
                         environment_setup(

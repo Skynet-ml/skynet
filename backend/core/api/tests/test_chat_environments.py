@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents import chat_storage_hold
 from ...service_gateway.agents.chat_environment import (
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
@@ -437,7 +438,7 @@ def test_the_sweeper_deletes_only_copies_whose_paid_time_is_over(
         session.commit()
     dropped: list[str] = []
     monkeypatch.setattr(
-        observability, "VercelSnapshots", lambda: SimpleNamespace(drop=lambda c: dropped.append(c["id"]))
+        chat_storage_hold, "VercelSnapshots", lambda: SimpleNamespace(drop=lambda c: dropped.append(c["id"]))
     )
     monkeypatch.setattr(observability, "settle_lost_holds", lambda *_args, **_options: 0)
     monkeypatch.setattr(observability, "VercelSessionUsageClient", lambda *_: None)

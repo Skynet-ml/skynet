@@ -20,6 +20,7 @@ from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
+from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
 from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database, fund, wallet_charges
 from core.storage.models import AgentConversationModel
@@ -266,25 +267,28 @@ class RepoChat:
                 == (params["state"], params["head"], params["base"])
             ]
 
-        def open_runner() -> SandboxCommandRunner:
-            """Make the runner of the open chat.
+        def open_runner(*, storage: bool = True) -> SandboxCommandRunner:
+            """Make the runner of the open chat, as another backend process does.
+
+            Args:
+                storage: Whether the server can save files.
 
             Returns:
                 The runner.
             """
-            store = self.store
+            store = self.store if storage else None
             return SandboxCommandRunner(
                 self.chat_id,
                 lambda _skip: (set(), []),
                 environment_factory=factory,
                 clock=lambda: self.now,
                 open_store=lambda: store,
-                snapshots=self.snapshots,
+                snapshots=PaidSnapshots(self.engine, "alice", self.snapshots),
                 hold=partial(BoxHold, self.engine, "alice", 2),
                 timer=timer,
             )
 
-        self._open_runner = open_runner
+        self.open_runner = open_runner
         self.runner = open_runner()
         monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
         monkeypatch.setattr(repo_browser.transport, "download", download)
@@ -384,7 +388,7 @@ class RepoChat:
         self.chat_id = chat_id
         self.commit = git(self.remote, "rev-parse", "dev").strip()
         self.store = WorkspaceStore(self.engine, self.objects, "alice", chat_id)
-        self.runner = self._open_runner()
+        self.runner = self.open_runner()
         self.select("dev")
 
     def select(self, ref: str, repository: str = "acme/shop", state: Any = "ok", problem: str = "") -> None:

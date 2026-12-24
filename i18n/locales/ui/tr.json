@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "Mesajlar ve iç ayrıntılar",
   "agent.copy_chat.copied": "Sohbet kopyalandı",
   "agent.workspace.none": "Proje yok",
-  "agent.workspace.cloud_cost": "Depodaki komutlar bulut sandbox'ında çalışır. Kendi anahtarlarınızla bile, kapanana kadar geçen süre cüzdan bakiyenizden düşer.",
+  "agent.workspace.cloud_cost": "Depodaki komutlar bulut sandbox'ında çalışır. Kendi anahtarlarınızla bile, kapanana kadar geçen süre cüzdan bakiyenizden düşer. Kaydedilen durumunun saklanması da en fazla 7 gün boyunca az miktarda bakiye kullanır.",
   "agent.workspace.choose_repo": "Depo seç…",
   "agent.workspace.choose_folder": "Klasör seç…",
   "agent.workspace.menu_label": "Bu sohbetin projesi",

@@ -59,6 +59,9 @@ AGENT_LEASE_COST_KIND = "agent_lease"
 ARTIFACT_KEY_PREFIX = "artifact:"
 # The creation key prefix of a chat sandbox's budget (core/service_gateway/agents/chat_box_hold.py).
 CHAT_BOX_KEY_PREFIX = "chat-box:"
+# The creation key prefix of an account's monthly budget for the images of closed chat sandboxes
+# (core/service_gateway/agents/chat_storage_hold.py).
+CHAT_STORAGE_KEY_PREFIX = "chat-storage:"
 # The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
 ARTIFACT_LEDGER_DESCRIPTION = "Artifact: AI help"
 # A context variable, not a service field: concurrent calls on one service each see only their own settles.
@@ -89,6 +92,8 @@ def _ledger_description(budget: ExecutionBudgetModel, operation: ExecutionOperat
         return ARTIFACT_LEDGER_DESCRIPTION
     if budget.creation_key.startswith(CHAT_BOX_KEY_PREFIX):
         return "Agent chat file workspace"
+    if budget.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX):
+        return "Agent chat saved sandbox storage"
     return f"Optimization {operation.phase}: {operation.cost_kind}"
 
 

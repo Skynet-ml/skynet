@@ -3823,7 +3823,7 @@
   "agent.copy_chat.internals": "پیام‌ها و جزئیات درونی",
   "agent.copy_chat.copied": "گفتگو کپی شد",
   "agent.workspace.none": "بدون پروژه",
-  "agent.workspace.cloud_cost": "فرمان‌ها در مخزن در یک سندباکس ابری اجرا می‌شوند. زمان آن تا بسته شدن از اعتبار کیف پول کم می‌شود، حتی با کلیدهای خودتان.",
+  "agent.workspace.cloud_cost": "فرمان‌ها در مخزن در یک سندباکس ابری اجرا می‌شوند. زمان آن تا بسته شدن از اعتبار کیف پول کم می‌شود، حتی با کلیدهای خودتان. نگه‌داری وضعیت ذخیره‌شدهٔ آن هم تا ۷ روز کمی اعتبار مصرف می‌کند.",
   "agent.workspace.choose_repo": "انتخاب مخزن…",
   "agent.workspace.choose_folder": "انتخاب پوشه…",
   "agent.workspace.menu_label": "پروژهٔ این گفتگو",

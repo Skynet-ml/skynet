@@ -211,7 +211,8 @@ class FolderSnapshots:
         self.root = root
         self.events: list[str] = []
         self.fails = False
-        self.size_bytes: int | None = 1_000_000_000
+        # The stored bytes that the provider reports; 0 when it reports none.
+        self.size = 0
 
     def take(self, env: Any) -> dict[str, Any]:
         """Stop a box and copy its files.
@@ -231,7 +232,7 @@ class FolderSnapshots:
         name = f"snap-{len(self.events)}"
         shutil.copytree(env.root, self.root / name, symlinks=True)
         env.stopped = True
-        return {"id": name, "builder": "box", "size_bytes": self.size_bytes}
+        return {"id": name, "builder": "box", "size": self.size}
 
     def drop(self, snapshot: Mapping[str, Any]) -> None:
         """Delete a copy.
@@ -241,6 +242,10 @@ class FolderSnapshots:
         """
         self.events.append(f"drop {snapshot['id']}")
         shutil.rmtree(self.root / snapshot["id"], ignore_errors=True)
+
+    def take_cents(self) -> int:
+        """Return 0, because this keeper charges nobody."""
+        return 0
 
 
 def chat_database(tmp_path: Path) -> Engine:

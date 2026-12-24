@@ -108,7 +108,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
-from .chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
+from .chat_repo import CHAT_FILES_PROMPT, CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
 from .chat_repo_publish import (
     PreparedChange,
     approved_change,
@@ -6463,6 +6463,8 @@ async def _drive_generalist_agent(
                 authoring_flag.prepare_pull_request = partial(
                     prepare_change, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
                 )
+            elif files_prompt:
+                files_prompt = f"{files_prompt}\n\n{CHAT_FILES_PROMPT}"
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         if publish_tools:

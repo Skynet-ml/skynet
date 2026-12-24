@@ -207,8 +207,8 @@ class BuiltSnapshot:
     ``reservation`` is the budget hold for its storage, or ``None`` for an
     unprotected box or a snapshot that another pod built. ``builder_usage``
     is the usage hold of the builder box's session, with the same ``None``
-    cases; the delete settles it before it removes the builder.
-    ``size_bytes`` is the stored size, when this process made the snapshot.
+    cases; the delete settles it before it removes the builder. ``size_bytes``
+    is the stored size that the provider charges for.
     """
 
     snapshot_id: str

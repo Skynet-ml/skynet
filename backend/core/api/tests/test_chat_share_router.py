@@ -27,8 +27,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents import chat_storage_hold
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import RepoChoice, SavedWorkspace, SupersededError, WorkspaceStore
 from ...service_gateway.agents.generalist import ASK_USER_TOOL
+from ...service_gateway.tests.chat_shell_box import FolderSnapshots, fund, open_holds, wallet_charges
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -37,6 +40,7 @@ from ...storage.models import (
     ChatMediaModel,
     ChatShareLinkModel,
     ChatWorkspaceModel,
+    ExecutionOperationModel,
     TreeObjectModel,
 )
 from ...storage.object_store import LocalObjectStore
@@ -387,7 +391,7 @@ def test_transfer_deletes_the_saved_repository_files(
     """
     dropped: list[tuple[list[dict[str, Any]], list[str]]] = []
     monkeypatch.setattr(
-        chat_share_mod, "drop_snapshots", lambda images: dropped.append((images, list(stopped_runners))), raising=False
+        chat_share_mod, "drop_snapshots", lambda images, _keeper: dropped.append((images, list(stopped_runners)))
     )
     store = _MemStore()
     chat_id = _chat(store)
@@ -421,6 +425,62 @@ def test_transfer_deletes_the_saved_repository_files(
     assert dropped == [([{"id": "snap"}], [chat_id])]
     with pytest.raises(SupersededError):
         mine.set_snapshot(saved.id, "box", {"id": "late"})
+
+
+@pytest.mark.parametrize("end", ["delete", "bulk delete", "transfer"])
+def test_the_owner_stops_paying_for_the_image_of_a_chat_that_goes(
+    end: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The image goes, its used storage is charged once to the owner who had it, and nobody else pays.
+
+    Args:
+        end: How the owner gives the chat up.
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    images = FolderSnapshots(tmp_path / "images")
+    image = images.root / "snap-1"
+    image.mkdir(parents=True)
+    monkeypatch.setattr(chat_storage_hold, "VercelSnapshots", lambda: images)
+    store = _MemStore()
+    # The image goes in a thread, which needs its own connection.
+    store._engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(store._engine)
+    store._session_factory = sessionmaker(bind=store._engine)
+    for name in ("alice", "bob"):
+        fund(store.engine, 1_000, name)
+    chat_id = _chat(store)
+    PaidSnapshots(store.engine, "alice", images)._hold("snap-1", 100_000_000_000)
+    with Session(store.engine) as session:
+        session.add(
+            ChatWorkspaceModel(
+                id="ws",
+                conversation_id=chat_id,
+                repository="acme/shop",
+                ref="dev",
+                commit="c",
+                snapshot={"id": "snap-1"},
+            )
+        )
+        session.execute(update(ExecutionOperationModel).values(dispatched_at=datetime.now(UTC) - timedelta(days=7)))
+        session.commit()
+    alice = _client(store, _ALICE)
+    if end == "delete":
+        assert alice.delete(f"/agent/conversations/{chat_id}").status_code == 204
+    elif end == "bulk delete":
+        assert alice.post("/agent/conversations/bulk-delete", json={"ids": [chat_id]}).status_code == 200
+    else:
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+        moved = alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+        assert moved.status_code == 200
+    for thread in threading.enumerate():
+        if thread.name == "chat-snapshot-delete":
+            thread.join()
+
+    assert not image.exists()
+    assert open_holds(store.engine) == 0
+    assert len(wallet_charges(store.engine)) == 1
+    assert wallet_charges(store.engine, "bob") == []
 
 
 @pytest.mark.parametrize("activity", ["working", "approval"])

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -13,10 +12,10 @@ from typing import Any
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from core.billing.budgets import BudgetService
-from core.billing.vercel_usage import chat_copy_cents
+from core.billing.vercel_usage import snapshot_storage_cents
 from core.config import settings
 from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox
@@ -32,6 +31,7 @@ from core.service_gateway.agents.chat_environment_setup import (
     SetupStoppedError,
     drop_old_copies,
 )
+from core.service_gateway.agents.chat_storage_hold import PaidSnapshots, settle_ended_storage
 from core.service_gateway.tests.chat_shell_box import (
     FolderSnapshots,
     ShellBox,
@@ -40,7 +40,7 @@ from core.service_gateway.tests.chat_shell_box import (
     open_holds,
     wallet_charges,
 )
-from core.storage.models import ChatEnvironmentModel
+from core.storage.models import ChatEnvironmentModel, ExecutionOperationModel
 
 VALUE = "s3cret value $HOME 'x'"
 
@@ -200,7 +200,7 @@ class Rig:
             "load": partial(environment_of_chat, self.engine, "alice", "chat-1"),
             "factory": lambda environment: self.open_box("setup", allowed_hosts=environment.allowed_hosts),
             "base": lambda _environment: "base",
-            "snapshots": self.snapshots,
+            "snapshots": PaidSnapshots(self.engine, "alice", self.snapshots),
             "hold": partial(BoxHold, self.engine, "alice", 8),
             "lifetime": 3600,
             "clock": lambda: self.seconds,
@@ -353,10 +353,27 @@ def test_a_test_run_replaces_a_fresh_copy(tmp_path: Path) -> None:
     assert rig.snapshots.events == ["take", "take", "drop snap-1"]
 
 
+def _age_images(rig: Rig, days: float) -> None:
+    """Let the provider store every image for some days.
+
+    Args:
+        rig: The rig.
+        days: The time.
+    """
+    then = datetime.now(UTC) - timedelta(days=days)
+    with Session(rig.engine) as session:
+        session.execute(
+            update(ExecutionOperationModel)
+            .where(ExecutionOperationModel.cost_kind == "storage")
+            .values(created_at=then, dispatched_at=then)
+        )
+        session.commit()
+
+
 def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
-    """The turn's cost holds the setup's sandbox and one charge for the copy's two days."""
+    """The wallet pays the setup's box at once, and the copy's storage for the time that it existed, each once."""
     rig = Rig(tmp_path)
-    rig.snapshots.size_bytes = 20_000_000_000
+    rig.snapshots.size = 200_000_000_000
     setup = rig.setup()
     take = rig.snapshots.take
 
@@ -375,21 +392,50 @@ def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
     rig.snapshots.take = slow  # type: ignore[method-assign]
     setup.prepare()
 
-    charges = wallet_charges(rig.engine)
-    storage = math.ceil(chat_copy_cents(20_000_000_000, COPY_LIFE))
-    assert len(charges) == 2
-    assert storage in charges
-    assert setup.take_cents() == sum(charges)
+    boxes = wallet_charges(rig.engine)
+    assert len(boxes) == 1
+    assert setup.take_cents() == sum(boxes)
     assert setup.take_cents() == 0
+    assert open_holds(rig.engine) == 1
+
+    _age_images(rig, 2)
+    assert settle_ended_storage(rig.engine) == 0, "a copy that an environment names is still stored"
+    rig.today += COPY_LIFE
+    assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 1
+    assert settle_ended_storage(rig.engine) == 0
+    storage = snapshot_storage_cents(rig.snapshots.size, int(COPY_LIFE.total_seconds() * 1000))
+    assert abs(sum(wallet_charges(rig.engine)) - sum(boxes) - storage) <= 1
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_copy_that_no_environment_names_is_settled(tmp_path: Path) -> None:
+    """A backend that stopped between the image and the row leaves no hold on the user's funds."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size = 200_000_000_000
     rig.setup().prepare()
-    assert wallet_charges(rig.engine) == charges
+    rig.edit(saved_copy=None)
+    _age_images(rig, 1)
+
+    assert settle_ended_storage(rig.engine) == 1
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_wallet_that_cannot_hold_the_storage_keeps_no_copy(tmp_path: Path) -> None:
+    """The setup stops with a clear reason, and the provider stores nothing."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size = 10**16
+
+    with pytest.raises(BoxHoldError, match="storage"):
+        rig.setup().prepare()
+
+    assert rig.row().saved_copy is None
+    assert rig.snapshots.events == ["take", "drop snap-1"]
     assert open_holds(rig.engine) == 0
 
 
 def test_a_copy_with_no_reported_size_costs_nothing(tmp_path: Path) -> None:
     """The user never pays for a guess."""
     rig = Rig(tmp_path)
-    rig.snapshots.size_bytes = None
     rig.setup().prepare()
 
     assert sum(wallet_charges(rig.engine)) == 0
@@ -595,31 +641,3 @@ def test_the_default_machine_has_claudes_size(monkeypatch: pytest.MonkeyPatch) -
         assert runner._environment._setup.hold.args[2] == 8
     finally:
         attachment_sandbox.stop_chat_runner("size-chat", "alice")
-
-
-def test_a_lost_storage_hold_is_swept_like_a_box_hold(tmp_path: Path) -> None:
-    """The storage budget has the prefix that the sweep of lost chat holds reads."""
-    rig = Rig(tmp_path)
-    keys: list[str] = []
-    create = BudgetService.create
-
-    def note(self: BudgetService, *args: Any, idempotency_key: str, **options: Any) -> Any:
-        """Keep the key of each budget.
-
-        Args:
-            *args: The budget's owner and size.
-            idempotency_key: The key.
-            **options: The other options.
-
-        Returns:
-            The budget.
-        """
-        keys.append(idempotency_key)
-        return create(self, *args, idempotency_key=idempotency_key, **options)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(BudgetService, "create", note)
-        rig.setup().prepare()
-
-    assert len(keys) == 2
-    assert {key.split(":")[0] for key in keys} == {keys[0].split(":")[0]}
