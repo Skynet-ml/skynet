@@ -481,6 +481,8 @@ class SandboxCommandRunner(SessionTable):
         self._billed = 0
         # The box that closed because the wallet could not pay; a command that ran in it names the reason.
         self._unpaid: SandboxEnvironment | None = None
+        # The open box whose network ended because the wallet refused its next step.
+        self._cut: SandboxEnvironment | None = None
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -1245,19 +1247,27 @@ class SandboxCommandRunner(SessionTable):
             return None
         if hold.network_covered:
             hold.count(env.network_use().transferred)
-        if not hold.due(self._live()):
-            return None
-        try:
-            hold.cover(self._live())
-            return None
-        except BoxUnpaidError:
-            pass
-        except Exception as error:
-            # The box keeps its files, and the user pays only for time that the wallet confirms.
-            self._log_wallet(error)
-            return None
-        finally:
-            self._billed += hold.take_cents()
+        if self._cut is not env:
+            if not hold.due(self._live()):
+                return None
+            try:
+                hold.cover(self._live())
+                return None
+            except BoxUnpaidError:
+                pass
+            except Exception as error:
+                # The box keeps its files, and the user pays only for time that the wallet confirms.
+                self._log_wallet(error)
+                return None
+            finally:
+                self._billed += hold.take_cents()
+            if hold.network_covered:
+                # The provider enforces this. A save takes time, and no more unpaid bytes may move meanwhile.
+                self._cut = env
+                try:
+                    sync_bridge.run(env.disable_network)
+                except Exception as error:
+                    logger.warning("The network of an unpaid chat sandbox stays on: %s", type(error).__name__)
         kept, lost = copy is not None and not self._futures, ""
         if copy is not None:
             try:

@@ -77,6 +77,28 @@ def _hold(engine: Engine, username: str = "alice") -> BoxHold:
     return hold
 
 
+def _hold_other(engine: Engine, cents: int) -> None:
+    """Hold funds of ``alice`` for other work.
+
+    Args:
+        engine: The database.
+        cents: The funds.
+    """
+    service = BudgetService(engine=engine)
+    budget = service.create("alice", cents, idempotency_key="other", uncapped=True)
+    service.reserve(
+        budget.id,
+        "alice",
+        operation_key="other",
+        generation=budget.generation,
+        phase="setup",
+        cost_kind="model",
+        request_fingerprint="other",
+        price_snapshot={"version": "test"},
+        max_cents=cents,
+    )
+
+
 def _balance(engine: Engine) -> int:
     """Read the balance of ``alice``.
 
@@ -199,20 +221,6 @@ def test_the_transfer_is_funded_in_steps(engine: Engine) -> None:
     assert funded == [2 * GB, 2 * GB, 7 * GB // 2, 5 * GB]
     hold.end(10)
     assert sum(wallet_charges(engine)) == box_cents(10, transferred=3 * GB)
-
-
-@pytest.mark.parametrize(("cents", "paid"), [(1000, 9 * GB), (60, 2 * GB)])
-def test_a_burst_above_the_funds_is_paid_when_the_wallet_can(tmp_path: Path, cents: int, paid: int) -> None:
-    """Check the end of a box that moved more than its hold between two looks."""
-    engine = chat_database(tmp_path)
-    fund(engine, cents)
-    hold = BoxHold(engine, "alice", 2, LIFETIME)
-    hold.open(network=True)
-    hold.count(9 * GB)
-    hold.end(10)
-
-    assert sum(wallet_charges(engine)) == box_cents(10, transferred=paid)
-    assert open_holds(engine) == 0
 
 
 @pytest.fixture
@@ -339,6 +347,89 @@ def test_a_hold_whose_box_cannot_be_marked_is_released(engine: Engine, monkeypat
 
     assert open_holds(engine) == 0
     assert wallet_charges(engine) == []
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+@pytest.mark.parametrize(("cents", "other"), [(1000, 0), (60, 0), (100, 30), (70, 30)])
+def test_an_overrun_is_paid_as_far_as_the_wallet_can(
+    database: str, cents: int, other: int, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user pays the real use down to an empty wallet, and never with funds that other work holds."""
+    engine = request.getfixturevalue(database)
+    fund(engine, cents)
+    if other:
+        _hold_other(engine, other)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.count(9 * GB)
+    settle, lost = BudgetService.settle, []
+
+    def settle_once_lost(self: BudgetService, *args: Any, **kwargs: Any) -> Any:
+        """Lose the answer of the first settle.
+
+        Raises:
+            ConnectionError: At the first call, after its commit.
+        """
+        result = settle(self, *args, **kwargs)
+        if not lost:
+            lost.append(True)
+            raise ConnectionError("no answer")
+        return result
+
+    monkeypatch.setattr(BudgetService, "settle", settle_once_lost)
+    with pytest.raises(ConnectionError):
+        hold.end(10)
+    hold.end(10)
+
+    paid = min(box_cents(10, transferred=9 * GB), cents - other)
+    assert sum(wallet_charges(engine)) == paid
+    assert _balance(engine) == cents - paid
+    assert open_holds(engine) == bool(other)
+
+
+def test_an_overrun_uses_the_funds_of_the_unused_time(engine: Engine) -> None:
+    """With an empty wallet, the whole hold pays for the real use before Skynet does."""
+    held = box_cents(HOLD_SECONDS, transferred=2 * GB)
+    fund(engine, held)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.count(9 * GB)
+    hold.end(10)
+
+    assert box_cents(10, transferred=2 * GB) < held
+    assert sum(wallet_charges(engine)) == held
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_refused_step_of_transfer_cuts_the_network_before_the_save(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """A slow or a failed save moves no more unpaid bytes, also when credit comes back meanwhile."""
+    take = BoxHold.open
+    monkeypatch.setattr(BoxHold, "open", lambda self, **_: take(self, network=True))
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    _serve(chat)
+    save, seen = DurableCopy.save, []
+    box = chat.boxes[0]
+    (box.root / "repo/late.txt").write_text("late\n")
+
+    def watched(copy: DurableCopy) -> Any:
+        """Note whether the box has a network during the save."""
+        seen.append(box.cut)
+        return save(copy)
+
+    monkeypatch.setattr(DurableCopy, "save", watched)
+    box.transferred = 3 * GB // 2
+    chat.objects.down = fails
+    chat.runner._on_timer()
+
+    assert seen == [True]
+    assert box.stopped is not fails
+    if fails:
+        fund(chat.engine, 1000)
+        chat.objects.down = False
+        chat.runner._on_timer()
+        assert box.stopped
 
 
 @pytest.mark.parametrize("database", ["engine", "postgres"])

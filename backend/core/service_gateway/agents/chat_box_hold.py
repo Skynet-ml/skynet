@@ -83,12 +83,14 @@ class BoxHold:
         # The transfer that the wallet covers now, in bytes; 0 for a box with no network.
         self.network_covered = 0
         self._transferred = 0
+        # The most that the hold can pay, in cents.
+        self._bound = Decimal(0)
         # The whole cents that left the wallet for this box, and the part that take_cents() gave out.
         self._billed = 0
         self._taken = 0
 
     def _cents(self, seconds: float) -> Decimal:
-        """Price live time.
+        """Price the use so far.
 
         Args:
             seconds: The box's live time.
@@ -97,7 +99,9 @@ class BoxHold:
             The exact cents, never above what the hold covers.
         """
         live = min(seconds, self.covered)
-        return Decimal(0) if live <= 0 else self._price(live, min(self._transferred, self.network_covered))
+        if live <= 0:
+            return Decimal(0)
+        return min(self._price(live, self._transferred if self.network_covered else 0), self._bound)
 
     def _price(self, seconds: float, transferred: int) -> Decimal:
         """Price live time and transfer at the rates of a run's box.
@@ -185,6 +189,7 @@ class BoxHold:
             logger.warning("No wallet hold for a chat sandbox: %s", type(error).__name__)
             raise BoxHoldError("The wallet did not answer, so no sandbox opened. Try again later.") from error
         self.covered = first
+        self._bound = operation.max_cents
 
     def take_cents(self) -> int:
         """Take the whole cents that left the wallet since the last call.
@@ -259,29 +264,31 @@ class BoxHold:
             raise BoxUnpaidError(UNPAID_TEXT) from error
         self._extend(until, network)
 
-    def _extend(self, until: float, network: int) -> None:
+    def _extend(self, until: float, network: int, *, up_to_funds: bool = False) -> None:
         """Grow the hold.
 
         Args:
             until: The live seconds to cover.
             network: The transfer to cover, in bytes.
+            up_to_funds: Hold only what the balance can pay, for use that already happened.
 
         Raises:
             BoxUnpaidError: When the balance cannot pay for it.
         """
         bound = self._price(until, network)
         try:
-            self._service.extend_coverage(
+            operation = self._service.extend_coverage(
                 self._operation_id,
                 self._username,
                 evidence_key=f"cover:{int(until * 1000)}:{network}",
                 max_cents=bound,
                 max_wallet_cents=bound,
                 evidence={"seconds": int(until), "transfer": network},
+                up_to_funds=up_to_funds,
             )
         except (BudgetInsufficientError, BudgetInFlightError, BudgetFundingLostError, BudgetConflictError) as error:
             raise BoxUnpaidError(UNPAID_TEXT) from error
-        self.covered, self.network_covered = until, network
+        self.covered, self.network_covered, self._bound = until, network, operation.max_cents
 
     def end(self, seconds: float) -> None:
         """Pay the use and release the rest; a second call repeats the first one.
@@ -291,9 +298,10 @@ class BoxHold:
         """
         if self._end is None:
             if seconds > 0 and self.overrun() and self._live():
-                # The box moved more than its funds cover between two looks. Skynet pays what the wallet cannot.
+                # The box moved more than its funds cover between two looks. The user pays as far as the
+                # balance goes, and Skynet pays the rest.
                 with contextlib.suppress(BoxUnpaidError):
-                    self._extend(self.covered, self._transferred)
+                    self._extend(self.covered, self._transferred, up_to_funds=True)
             # A retry sends the same amount, so an answer that was lost cannot make a second charge.
             self._end = self._cents(seconds)
         if self._live():

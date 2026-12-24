@@ -83,6 +83,7 @@ class ShellBox:
         # The transfer that the provider counts so far, and the part that it reports only after the stop.
         self.transferred = 0
         self.late = 0
+        self.cut = False
 
     def network_use(self) -> NetworkUse:
         """Return the provider's count of the transfer."""
@@ -90,6 +91,10 @@ class ShellBox:
 
     async def read_network_use(self) -> None:
         """Do nothing, because the count is always current here."""
+
+    async def disable_network(self) -> None:
+        """Note that the box has no network now."""
+        self.cut = True
 
     def _check(self) -> None:
         """Fail like a provider when the box is gone.

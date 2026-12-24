@@ -418,6 +418,23 @@ def _admit(
         raise AccountFundsError("The account cannot fund the next operation.")
 
 
+def _free_units(session: Session, wallet: BillingCustomerModel, budget: ExecutionBudgetModel, username: str) -> int:
+    """Count the wallet units that a budget can still add to its coverage.
+
+    Args:
+        session: Transaction holding the account and budget locks.
+        wallet: Locked account wallet.
+        budget: Locked execution budget.
+        username: Authenticated owner.
+
+    Returns:
+        The largest charge that the funds check of :func:`_admit` accepts; 0 or less when it accepts none.
+    """
+    free = int(wallet.balance_cents) + int(wallet.grant_remaining or 0) - account_committed_cents(session, username)
+    covered = budget.wallet_settled_units + budget.wallet_reserved_units
+    return (free + budget.billed_cents + budget_wallet_hold(budget)) * CENT_SCALE - covered
+
+
 def _admission(
     request_fingerprint: str,
     prices: Mapping[str, Any],
@@ -1552,6 +1569,7 @@ class BudgetService:
         evidence: Mapping[str, Any],
         keep_cents: int = 0,
         keep_funds: bool = True,
+        up_to_funds: bool = False,
     ) -> OperationSnapshot:
         """Grow a running sandbox's coverage before the provider is asked to keep it alive longer.
 
@@ -1572,6 +1590,9 @@ class BudgetService:
                 (continuous-plan cycles, or accounts that turn off wallet setup billing) keeps them,
                 for the run's first lease (SKY-923).
             keep_funds: Whether ``keep_cents`` also applies to the account's funds.
+            up_to_funds: Grow only as far as the account's free funds go, for use that already happened.
+                The operation's ``max_cents`` then tells the coverage, and an account with no free funds
+                still refuses.
 
         Returns:
             The operation with its grown coverage and the budget totals.
@@ -1609,6 +1630,12 @@ class BudgetService:
                 raise BudgetConflictError("This budget is not admitting new work.")
             if scope <= operation.max_units or charge < operation.max_wallet_units:
                 raise BudgetConflictError("A coverage extension must grow the operation's bound.")
+            if up_to_funds:
+                # Under the wallet's lock, so no other work can take the same funds between the look and the hold.
+                room = _free_units(session, wallet, budget, username)
+                if room > 0:
+                    cut = max(charge - operation.max_wallet_units - room, 0)
+                    scope, charge = scope - cut, charge - cut
             _admit(
                 session,
                 wallet,

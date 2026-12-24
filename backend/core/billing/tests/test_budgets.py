@@ -948,6 +948,32 @@ def test_kept_room_refuses_a_coverage_extension_into_it(engine: Engine) -> None:
     assert service.get(budget.id, "alice").reserved_cents == 10
 
 
+def test_coverage_can_grow_as_far_as_the_free_funds(engine: Engine) -> None:
+    """Take what other work leaves free in one step, repeat the same answer, and refuse when nothing is free."""
+    service = BudgetService(engine=engine)
+    free = _balance(engine) - 10
+    other = service.create("alice", 10, idempotency_key="other", uncapped=True)
+    _reserve(service, other.id, "other", max_cents=10)
+    budget = service.create("alice", 1, idempotency_key="box", uncapped=True)
+    box = _reserve(service, budget.id, "box", cost_kind="sandbox", max_cents="1.5")
+    service.mark_dispatched(box.id, "alice", "session-one")
+    much: dict[str, Any] = {"max_cents": free + 50, "max_wallet_cents": free + 50, "evidence": {}}
+    with pytest.raises(AccountFundsError):
+        service.extend_coverage(box.id, "alice", evidence_key="whole", **much)
+
+    grown = [
+        service.extend_coverage(box.id, "alice", evidence_key="part", up_to_funds=True, **much).max_cents
+        for _ in range(2)
+    ]
+
+    assert grown == [free, free]
+    assert service.get(budget.id, "alice").reserved_cents == free
+    with pytest.raises(BudgetInFlightError):
+        service.extend_coverage(box.id, "alice", evidence_key="none", up_to_funds=True, **much)
+    service.settle(box.id, "alice", evidence_key="end", actual_cents=free, actual_wallet_cents=free, evidence={})
+    assert _balance(engine) == 10
+
+
 def test_capped_reservation_keeps_one_lease_of_the_account_funds(engine: Engine) -> None:
     """Refuse a setup_in_total hold that would leave the balance below the kept room (SKY-923)."""
     service = BudgetService(engine=engine)
