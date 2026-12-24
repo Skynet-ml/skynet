@@ -9,10 +9,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 
+from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
-from core.connectors.github_publish import PublishedChange
 from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
@@ -151,7 +152,10 @@ class RepoChat:
             capture_output=True,
             check=True,
         ).stdout
+        # The pull requests as GitHub returns them; a test closes one with its ``state``.
         self.pulls: list[dict[str, Any]] = []
+        # GitHub's answer while its pull request endpoint fails.
+        self.pulls_down = False
         self.tokens: list[str] = []
         self.boxes: list[ShellBox] = []
         self.objects = SwitchedStore(tmp_path / "objects")
@@ -209,14 +213,51 @@ class RepoChat:
             self.tokens.append(username)
             return TOKEN
 
-        def pull(_token: str, repository: str, **fields: Any) -> PublishedChange:
-            """Record the pull request.
+        def request(method: str, url: str, *, json: dict[str, Any], **_: Any) -> httpx.Response:
+            """Open a pull request as GitHub does.
+
+            Args:
+                method: The HTTP method.
+                url: The endpoint.
+                json: The pull request's fields.
 
             Returns:
-                The pull request.
+                GitHub's response.
+
+            Raises:
+                DomainError: During an outage, or when the head has no commit that the base lacks.
             """
-            self.pulls.append({"repository": repository, **fields})
-            return PublishedChange(branch=fields["head"], url="https://github.test/pull/7", number=7, draft=True)
+            assert (method, url) == ("POST", "https://api.github.com/repos/acme/shop/pulls")
+            status = 500 if self.pulls_down else 0
+            if not status and not git(self.remote, "rev-list", f"{json['base']}..{json['head']}"):
+                status = 422
+            if status:
+                raise DomainError("connectors.provider_error", status=502, provider="GitHub", status_code=status)
+            number = len(self.pulls) + 1
+            pull = {**json, "number": number, "state": "open", "html_url": f"https://github.test/pull/{number}"}
+            self.pulls.append(pull)
+            return httpx.Response(201, json=pull)
+
+        def get_json(url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
+            """Answer the repository and the list of pull requests as GitHub does.
+
+            Args:
+                url: The endpoint.
+                params: The list's filters.
+
+            Returns:
+                GitHub's answer.
+            """
+            if params is None:
+                assert url == "https://api.github.com/repos/acme/shop"
+                return {"default_branch": "dev"}
+            assert url == "https://api.github.com/repos/acme/shop/pulls"
+            return [
+                pull
+                for pull in self.pulls
+                if (pull["state"], f"acme:{pull['head']}", pull["base"])
+                == (params["state"], params["head"], params["base"])
+            ]
 
         self.runner = SandboxCommandRunner(
             "chat-1",
@@ -244,7 +285,8 @@ class RepoChat:
         monkeypatch.setattr(
             repo_browser, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri())
         )
-        monkeypatch.setattr(chat_repo_publish, "open_pull_request", pull)
+        monkeypatch.setattr(github_publish, "request", request)
+        monkeypatch.setattr(github_publish, "get_json", get_json)
         self.select("dev")
 
     def select(self, ref: str, repository: str = "acme/shop", state: Any = "ok", problem: str = "") -> None:

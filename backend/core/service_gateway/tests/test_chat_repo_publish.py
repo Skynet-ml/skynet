@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 import regex
 
-from core.connectors import github_publish
 from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo_publish, repo_browser
 from core.service_gateway.agents.chat_repo_publish import (
@@ -82,17 +81,11 @@ def test_an_approved_edit_reaches_a_new_branch_and_a_draft_pull_request(chat: Re
     result = chat.send(change)
 
     assert result == {
-        "url": "https://github.test/pull/7", "number": 7, "branch": change.branch, "base": "dev", "draft": True,
+        "url": "https://github.test/pull/1", "number": 1, "branch": change.branch, "base": "dev", "draft": True,
     }  # fmt: skip
-    assert chat.pulls == [
-        {
-            "repository": "acme/shop",
-            "head": change.branch,
-            "base_branch": "dev",
-            "title": "Fix the app",
-            "body": "Why",
-        }
-    ]
+    [pull] = chat.pulls
+    sent = {key: pull[key] for key in ("head", "base", "title", "body", "draft")}
+    assert sent == {"head": change.branch, "base": "dev", "title": "Fix the app", "body": "Why", "draft": True}
     assert sorted(chat.branches()) == ["dev", change.branch]
     assert git(chat.remote, "rev-parse", "dev").strip() == chat.commit
     shown = partial(git, chat.remote, "show")
@@ -194,12 +187,12 @@ def test_the_card_shows_the_text_diff_and_the_mode_changes(chat: RepoChat) -> No
 def test_the_card_shows_the_title_and_the_body_that_go_to_github(chat: RepoChat) -> None:
     """Hidden characters and other line ends show as codes, and each text is a field of its own."""
     chat.run("echo x > repo/new.txt")
-    title, body = "Fix\u200b the \u202eapp", "ok\u200b\u202e<!-- hid -->\n\n\tdiff\r\v\f\x85\u2028\u2029x"
+    title, body = "Fix\u200b the \u202eapp", "ok\u200b\u202e<!-- hid -->\n\n\tdiff\r\u2028\u2029x"
 
     change = chat.prepare(title=title, body=body)
 
     assert change.card["title"] == "Fix\\u200b the \\u202eapp"
-    assert change.card["body"] == ("ok\\u200b\\u202e<!-- hid -->\n\n\tdiff\u240d\\u000b\\u000c\\u0085\\u2028\\u2029x")
+    assert change.card["body"] == ("ok\\u200b\\u202e<!-- hid -->\n\n\tdiff\u240d\\u2028\\u2029x")
     assert _files(change) == {"new.txt": ("A", "+1 -0")}
     assert "Fix" not in change.card["diff"]
     assert (change.title, change.body) == (title, body)
@@ -533,9 +526,8 @@ def test_a_change_that_does_not_apply_is_told_in_the_words_of_a_chat(chat: RepoC
     assert chat.branches() == ["dev"]
 
 
-def test_the_default_branch_is_the_base_when_none_is_selected(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_default_branch_is_the_base_when_none_is_selected(chat: RepoChat) -> None:
     """Check that the pull request goes into the default branch, and the push never does."""
-    monkeypatch.setattr(github_publish, "get_json", lambda *_a, **_k: {"default_branch": "dev"})
     chat.select("")
     chat.run("echo x > repo/new.txt")
 
@@ -551,6 +543,117 @@ def test_a_bad_title_is_refused(chat: RepoChat, title: str) -> None:
     chat.run("echo x > repo/new.txt")
     with pytest.raises(ChangeRefusedError, match="title"):
         chat.prepare(title=title)
+
+
+@pytest.mark.parametrize("char", ["\0", "\x1b", "\ud800"], ids=["nul", "escape", "surrogate"])
+@pytest.mark.parametrize("field", ["title", "body"])
+def test_text_that_git_or_github_cannot_take_gets_no_card(chat: RepoChat, field: str, char: str) -> None:
+    """The user must not approve a title or body that then fails or arrives changed (WC-d-2)."""
+    chat.run("echo x > repo/new.txt")
+    with pytest.raises(ChangeRefusedError, match=f"The {field} holds a control character"):
+        chat.prepare(**{field: f"a{char}b"})
+
+
+def test_a_title_that_nobody_can_see_gets_no_card(chat: RepoChat) -> None:
+    """A title of invisible characters only is no title."""
+    chat.run("echo x > repo/new.txt")
+    with pytest.raises(ChangeRefusedError, match="title"):
+        chat.prepare(title="\u200b\u2060")
+
+
+def test_a_base_that_is_not_a_branch_gets_no_card(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub finds a commit for a tag too, but it opens no pull request into one (WC-d-2)."""
+    chat.run("echo x > repo/new.txt")
+
+    def resolve(_token: str, _repository: str, ref: str) -> str:
+        """Know ``dev`` only as a tag.
+
+        Args:
+            ref: The commit reference.
+
+        Returns:
+            The commit.
+
+        Raises:
+            RepoFetchError: For the branch.
+        """
+        if ref == "heads/dev":
+            raise RepoFetchError("GitHub could not find acme/shop at 'heads/dev'.")
+        return chat.commit
+
+    monkeypatch.setattr(chat_repo_publish, "resolve_commit", resolve)
+    with pytest.raises(ChangeRefusedError, match="heads/dev"):
+        chat.prepare()
+
+
+@pytest.mark.parametrize("edits", ["same edits", "other edits"])
+@pytest.mark.parametrize(
+    "text",
+    [{}, {"title": "Second title"}, {"body": "Second body"}, {"title": "Second title", "body": "Second body"}],
+    ids=["same text", "other title", "other body", "other title and body"],
+)
+@pytest.mark.parametrize(
+    "state", ["absent", "branch only", "open", "closed", "closed, no branch", "merged", "squashed, no branch"]
+)
+def test_github_gets_what_the_card_showed(chat: RepoChat, state: str, text: dict[str, str], edits: str) -> None:
+    """After an earlier call in each state, an approved card arrives whole, or no card opens (WC-d-1)."""
+    chat.run("echo one > repo/new.txt")
+    if state != "absent":
+        chat.pulls_down = state == "branch only"
+        first = chat.prepare()
+        sent = chat.send(first)
+        assert ("error" in sent) == chat.pulls_down
+        chat.pulls_down = False
+        if state not in ("branch only", "open"):
+            chat.pulls[0]["state"] = "closed"
+        tree = f"{first.branch}^{{tree}}"
+        parents = {"merged": ["-p", "dev", "-p", first.branch], "squashed, no branch": ["-p", "dev"]}.get(state)
+        if parents:
+            merge = git(chat.remote, "commit-tree", tree, *parents, "-m", "Merge").strip()
+            git(chat.remote, "update-ref", "refs/heads/dev", merge)
+        if state.endswith("no branch"):
+            git(chat.remote, "update-ref", "-d", f"refs/heads/{first.branch}")
+    if edits == "other edits":
+        chat.run("echo two > repo/new.txt")
+    pulls = [dict(pull) for pull in chat.pulls]
+    refs = set(git(chat.remote, "show-ref", "--heads").splitlines())
+    repeated = not text and edits == "same edits"
+
+    if repeated and state == "open":
+        with pytest.raises(ChangeRefusedError, match=r"already in the open pull request https://github\.test/pull/1"):
+            chat.prepare()
+        assert chat.pulls == pulls
+        return
+    change = chat.prepare(**text)
+    result = chat.send(change)
+
+    # No branch moves, and no earlier pull request changes.
+    assert refs <= set(git(chat.remote, "show-ref", "--heads").splitlines())
+    assert chat.pulls[: len(pulls)] == pulls
+    if repeated and state == "merged":
+        assert result["error"].startswith("GitHub refused to open the pull request.")
+        assert len(chat.pulls) == len(pulls)
+        return
+    assert len(chat.pulls) == len(pulls) + 1
+    pull = chat.pulls[-1]
+    assert (result["url"], result["branch"]) == (pull["html_url"], change.card["branch"])
+    assert [pull[key] for key in ("title", "body", "head", "base")] == [
+        change.card[key] for key in ("title", "body", "branch", "base")
+    ]
+    assert (pull["title"], pull["body"]) == (text.get("title", "Fix the app"), text.get("body", "Why"))
+    assert git(chat.remote, "log", "-1", "--format=%B", change.branch).strip() == change.card["title"]
+    content = "one\n" if edits == "same edits" else "two\n"
+    assert git(chat.remote, "show", f"{change.branch}:new.txt") == content
+
+
+def test_one_card_approved_twice_opens_one_pull_request(chat: RepoChat) -> None:
+    """Two calls with the same change can both pass the check before the first one is sent."""
+    chat.run("echo x > repo/new.txt")
+    change = chat.prepare()
+
+    assert chat.send(change) == chat.send(change)
+
+    assert len(chat.pulls) == 1
 
 
 def test_an_unknown_failure_is_a_clear_refusal() -> None:

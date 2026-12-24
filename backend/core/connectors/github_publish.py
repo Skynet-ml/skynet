@@ -452,6 +452,34 @@ def _apply(workdir: Path, patch: str, version_id: str) -> None:
         raise RepoPublishError(f"Version {version_id} does not apply to the commit the run started from.")
 
 
+def find_open_pull_request(
+    token: str, repository: str, *, head: str, base_branch: str | None
+) -> PublishedChange | None:
+    """Look up the open pull request of a branch.
+
+    Args:
+        token: GitHub token with ``repo`` scope.
+        repository: ``owner/name``.
+        head: The pushed branch.
+        base_branch: Branch it merges into; ``None`` accepts every one.
+
+    Returns:
+        The pull request, or ``None`` when no open one exists.
+
+    Raises:
+        RepoPublishError: When GitHub refuses the request.
+    """
+    params = {"head": f"{repository.split('/', 1)[0]}:{head}", "state": "open"}
+    if base_branch:
+        params["base"] = base_branch
+    url = f"{API_URL}/repos/{repository}/pulls"
+    try:
+        open_ones = get_json(url, provider=PROVIDER, headers=_headers(token), params=params)
+    except DomainError as error:
+        raise RepoPublishError("GitHub refused to list the open pull requests.") from error
+    return _published(head, open_ones[0]) if open_ones else None
+
+
 def open_pull_request(
     token: str,
     repository: str,
@@ -500,20 +528,12 @@ def open_pull_request(
             ),
         )
         return PublishedChange(**found)
-    url = f"{API_URL}/repos/{repository}/pulls"
-    owner = repository.split("/", 1)[0]
-    params = {"head": f"{owner}:{head}", "state": "open"}
-    if base_branch:
-        params["base"] = base_branch
-    try:
-        open_ones = get_json(url, provider=PROVIDER, headers=_headers(token), params=params)
-    except DomainError as error:
-        raise RepoPublishError("GitHub refused to list the open pull requests.") from error
-    if open_ones:
-        return _published(head, open_ones[0])
+    if (found := find_open_pull_request(token, repository, head=head, base_branch=base_branch)) is not None:
+        return found
     if hardening is not None:
         body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
     try:
+        url = f"{API_URL}/repos/{repository}/pulls"
         fields = {"title": title, "head": head, "base": target_branch(token, repository, base_branch), "body": body}
         response = request("POST", url, provider=PROVIDER, headers=_headers(token), json={**fields, "draft": True})
     except DomainError as error:

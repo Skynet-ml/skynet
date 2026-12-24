@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import logging
 import os
 import posixpath
@@ -35,6 +36,7 @@ import dspy
 from ...connectors.github_publish import (
     PatchConflictError,
     RepoPublishError,
+    find_open_pull_request,
     open_pull_request,
     push_version,
     target_branch,
@@ -631,9 +633,13 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
     """
     title = " ".join(str(arguments.get("title") or "").split())
     body = str(arguments.get("body") or "").strip()
-    if not title or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
+    for field, text in (("title", title), ("body", body)):
+        # Git and GitHub refuse or change these, and that would show only after the approval.
+        if any(char not in "\n\r\t" and unicodedata.category(char) in ("Cc", "Cs") for char in text):
+            raise ChangeRefusedError(f"The {field} holds a control character or a broken one. Write it again without.")
+    if all(_unseen(char) for char in title) or len(title) > MAX_TITLE_CHARS or len(body) > MAX_BODY_CHARS:
         raise ChangeRefusedError(
-            f"Give a title of at most {MAX_TITLE_CHARS} characters and a body of at most {MAX_BODY_CHARS}."
+            f"Give a readable title of at most {MAX_TITLE_CHARS} characters and a body of at most {MAX_BODY_CHARS}."
         )
     runner = held_chat_runner(conversation_id)
     choice = runner.selected_repo() if isinstance(runner, SandboxCommandRunner) else None
@@ -654,14 +660,22 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         branch = None if re.fullmatch(REPO_COMMIT_PATTERN, checkout.ref) else checkout.ref or None
         base = target_branch(token, checkout.repository, branch)
         # The branch can be gone since the copy, and GitHub refuses a pull request into it only after the push.
-        resolve_commit(token, checkout.repository, base)
+        # The prefix leaves out a tag or commit of this name, which GitHub refuses in the same way.
+        resolve_commit(token, checkout.repository, f"heads/{base}")
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
         gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit)
         patch, shown = _compare(store, checkout, archive, gaps)
-    except (RepoFetchError, RepoCheckoutError) as error:
+        # The text is part of the name: a branch keeps its first commit message and an open pull request its first
+        # text, so another title or body needs a branch of its own to arrive as the card shows it.
+        content = json.dumps([checkout.commit, patch, title, body])
+        head = f"skynet/chat-{hashlib.sha256(content.encode()).hexdigest()[:12]}"
+        opened = find_open_pull_request(token, checkout.repository, head=head, base_branch=base)
+    except (RepoFetchError, RepoCheckoutError, RepoPublishError) as error:
         raise ChangeRefusedError(str(error)) from error
-    digest = hashlib.sha256(f"{checkout.commit}\n{patch}".encode()).hexdigest()[:12]
-    head = f"skynet/chat-{digest}"
+    if opened is not None:
+        raise ChangeRefusedError(
+            f"These edits with this title and body are already in the open pull request {opened.url}."
+        )
     return PreparedChange(
         repository=checkout.repository,
         commit=checkout.commit,
@@ -770,7 +784,8 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         desc=(
             f"Send every change in {REPO_FOLDER}/ to GitHub as a new branch and a draft pull request into the "
             "selected branch. The user sees the changed files and must approve first. Files that .gitignore names "
-            "stay out. A later call sends all edits again, as a new pull request. Returns {url, number, branch, "
+            "stay out. A later call with other edits, or with another title or body, sends all edits as "
+            "a new pull request. The earlier one stays open, so tell the user. Returns {url, number, branch, "
             "base, draft}, or {error}."
         ),
         arg_desc={
