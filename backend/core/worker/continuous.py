@@ -1639,7 +1639,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             plan, cycle = _locked_check(session, cycle_id)
             if cycle is None:
                 continue
-            given_up = _is_given_up(cycle)
+            given_up, first_try = _is_given_up(cycle), _is_queued(cycle)
             record = _start_record(session, cycle)
             token = take_lease(
                 session,
@@ -1665,8 +1665,8 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
                     _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
             else:
                 cycle.detail_params = {**(cycle.detail_params or {}), "attempts": attempts}
-                if record is not None:
-                    # Its run starts now, so the hourly limit counts it in this hour.
+                if record is not None and not first_try:
+                    # Its run starts now, so the hourly limit counts it in this hour. A click that waited keeps its time.
                     record.created_at = now
                 taken.append((cycle_id, token))
     return taken

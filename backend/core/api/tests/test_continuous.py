@@ -1495,12 +1495,15 @@ def test_pending_setup_usage_retries_the_same_check(env: _Env, monkeypatch: pyte
     assert cycle.detail_params["attempts"] == 0
 
     monkeypatch.setattr(continuous, "submit_repo_payload", submit)
-    env.sweep(now + continuous.CYCLE_LEASE + timedelta(seconds=1))
+    again = now + continuous.CYCLE_LEASE + timedelta(seconds=1)
+    env.sweep(again)
     [retried] = env.cycles()
     assert retried.id == cycle.id
     assert retried.status == "optimizing"
     assert retried.execution_budget_id == cycle.execution_budget_id
     assert env.count(ExecutionBudgetModel) == budgets_before + 1
+    # The run starts at the retry, so the hourly limit counts it from then.
+    assert _starts(env) == [("schedule", again)]
 
 
 def test_a_pending_retry_after_a_catalog_change_keeps_its_first_models_and_budget(
