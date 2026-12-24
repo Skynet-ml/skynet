@@ -1,4 +1,6 @@
 import type { AgentToolCall } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { scriptCallIds } from "./code-run.ts";
 
 /**
  * Tool rows the panel shows while the model still writes the call.
@@ -6,7 +8,7 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
  * A tool's `tool_start` arrives only when the tool runs, after the whole model
  * call ends; a slow model (a local CLI subscription) leaves the chat silent
  * until then. A `tool_pending` event adds a row at once; the matching
- * `tool_start` takes that row over. Kept free of runtime imports so the
+ * `tool_start` takes that row over. Runtime imports use a `.ts` path, so the
  * unit-test runner can load it.
  */
 const PENDING_ID_PREFIX = "pending:";
@@ -89,8 +91,10 @@ export function errorCause(code: string | undefined): LiveTurnCause {
  * header counting. Each row gets the state and reason that the backend saves for the same
  * cause (`background_end` and `_end_cut_call`), so a reload shows the same.
  * Work that its CLI runs only during the reply ends with it.
+ * A script and its calls did not fail: they end as stopped.
  */
 export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCause, now: number): AgentToolCall[] {
+  const scripts = scriptCallIds(calls);
   return dropPendingToolCalls(calls).map((row) => {
     if (row.status !== "running") {
       if (row.payload?.background !== true || row.payload.stoppable !== false || row.payload.backgroundEnd) return row;
@@ -100,6 +104,9 @@ export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCau
     }
     const subagent = row.payload?.kind === "subagent";
     const command = row.payload?.kind === "command" || row.tool === "exec_command";
+    if (scripts.has(row.id) && !(subagent || command)) {
+      return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
+    }
     if (cause === "failed" || !(subagent || command)) return { ...row, status: "error", endedAt: now };
     const end =
       cause === "stopped"

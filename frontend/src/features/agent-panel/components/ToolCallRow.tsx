@@ -321,6 +321,9 @@ export function ToolCallRow({
               )}
             </span>
           )}
+          {payload.stopped === true && !isSubagent && !work && (
+            <span className="shrink-0 opacity-70">{msg("agent.subagents.status.stopped")}</span>
+          )}
         </>
       }
       // The row starts closed, so the live text shows below its line, as the Codex running cell does.
@@ -453,7 +456,7 @@ export function formatElapsed(ms: number): string {
 }
 
 /** A call's elapsed time, ticking each second while it runs; null for no call. */
-function useElapsedMs(call: AgentToolCall | null): number | null {
+export function useElapsedMs(call: AgentToolCall | null): number | null {
   const running = call?.status === "running";
   const [now, setNow] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -466,7 +469,7 @@ function useElapsedMs(call: AgentToolCall | null): number | null {
   return end === null ? null : end - call.startedAt;
 }
 
-function ResultBody({ result, isError }: { result: unknown; isError: boolean }) {
+export function ResultBody({ result, isError }: { result: unknown; isError: boolean }) {
   if (typeof result === "string") {
     const trimmed = result.trim();
     if (!trimmed) {

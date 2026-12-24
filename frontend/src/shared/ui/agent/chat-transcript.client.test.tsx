@@ -111,6 +111,44 @@ void describe("ChatTranscript subagent calls", () => {
   });
 });
 
+void describe("ChatTranscript scripts", () => {
+  void it("keeps a failed script after a later one worked, and hides the calls inside it", () => {
+    const code = (id: string, status: AgentToolCall["status"], payload = {}): AgentToolCall => ({
+      id,
+      tool: "run_code",
+      reason: "",
+      startedAt: 0,
+      endedAt: 1,
+      status,
+      payload: { kind: "code", ...payload },
+    });
+    const html = renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Go" },
+          {
+            role: "assistant",
+            content: "Done.",
+            toolCalls: [
+              code("run-1", "error"),
+              code("in-1", "done", { parentId: "run-1" }),
+              code("run-2", "done"),
+            ],
+          },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+      />,
+    );
+    assert.deepEqual(
+      [...html.matchAll(/data-call="([^"]*)"/g)].map((m) => m[1]),
+      ["run-1", "run-2"],
+    );
+  });
+});
+
 void describe("ChatTranscript to-do calls", () => {
   const call = (id: string, tool: string): AgentToolCall => ({
     id,

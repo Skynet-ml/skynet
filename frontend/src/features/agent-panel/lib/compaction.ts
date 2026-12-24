@@ -1,22 +1,78 @@
 // The chat history a turn sends, and the compaction entries that shorten it.
-// Only type imports here, so `node --test` loads the file as it is.
+// Only type imports and `.ts` paths here, so `node --test` loads the file as it is.
 //
 // The backend condenses older messages into a summary when a chat nears the
 // model's context window (Pi's compaction rules). The summary is stored on
 // the first message it kept; every later turn sends the history from that
 // message on, plus the summary.
 
-import type { AgentMessage, ChatCompaction } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentToolCall, ChatCompaction } from "@/shared/ui/agent/types";
 import type { ChatTurn } from "./types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { isCodeRun } from "./code-run.ts";
+
+const hasResult = (c: AgentToolCall) => {
+  const result = c.payload?.result;
+  return result !== undefined && result !== null && result !== "";
+};
+
+// The row does not say what cut a call off: the user stopped the turn or one subagent, or the
+// connection was lost. The words are true for each of them. The model must not read such a call
+// as done, nor as a call that did nothing.
+const CUT_OFF = "This call was cut off before it ended. It may have taken effect: check first.";
+
+// Only a script's first calls of each kind have a row.
+const cutOffScript = (c: AgentToolCall) =>
+  `This script${c.payload?.parentId ? " of a subagent" : ""} was cut off before it ended. ` +
+  "It can have made more calls than the ones listed before it. " +
+  "Check what it changed before you repeat a change.";
+
+/** The rows in order, but each cut-off script directly after the last call that ran inside it. */
+function cutScriptsAfterTheirCalls(
+  rows: readonly AgentToolCall[],
+  cutScript: (c: AgentToolCall) => boolean,
+): AgentToolCall[] {
+  const index = new Map<unknown, number>(rows.map((c, i) => [c.id, i]));
+  const last = rows.map((_, i) => i);
+  // A row comes after its parent, so from the end each row already knows its own last call.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const parent = index.get(rows[i]!.payload?.parentId);
+    if (parent !== undefined) last[parent] = Math.max(last[parent]!, last[i]!);
+  }
+  return rows
+    .map((c, i) => ({ c, i, at: cutScript(c) ? last[i]! : i }))
+    .sort((a, b) => a.at - b.at || b.i - a.i)
+    .map(({ c }) => c);
+}
 
 function historyToolCalls(m: AgentMessage): ChatTurn["tool_calls"] {
-  const calls = (m.toolCalls ?? []).filter((c) => c.tool !== "submit" && c.status !== "running");
+  // The model saw only a script's output, never the results of the calls inside it. A script
+  // that a stop cut off gave no output, so its own calls tell what it did, as far as they have rows.
+  const scripts = new Set<unknown>(
+    (m.toolCalls ?? []).filter((c) => isCodeRun(c) && hasResult(c)).map((c) => c.id),
+  );
+  const cutScript = (c: AgentToolCall) => isCodeRun(c) && !hasResult(c);
+  // The text of a cut-off script stands after its calls, because the backend clears the oldest
+  // results first in a long chat. Calls that ran later stay after it.
+  const calls = cutScriptsAfterTheirCalls(m.toolCalls ?? [], cutScript).filter(
+    (c) =>
+      c.tool !== "submit" &&
+      c.status !== "running" &&
+      !scripts.has(c.payload?.parentId),
+  );
   if (m.role !== "assistant" || calls.length === 0) return undefined;
   return calls.map((c) => {
-    const result = c.payload?.result;
+    // One status for each way it was cut off, as the saved row has it.
+    if (cutScript(c)) {
+      return { tool: c.tool, status: "done", result: JSON.stringify(cutOffScript(c)) };
+    }
+    // Only a stop ends a failed call, or a call inside a script, with no result at all.
+    const cutOff =
+      c.payload?.result === undefined && (c.status === "error" || c.payload?.stopped === true);
+    const result = cutOff ? CUT_OFF : c.payload?.result;
     return {
       tool: c.tool,
-      status: c.status === "error" ? "error" : "done",
+      status: c.status === "error" || cutOff ? "error" : "done",
       ...(result === undefined
         ? {}
         : // Sent in full: the backend clears old results itself, near the window.
@@ -42,7 +98,9 @@ export interface ChatWindow {
 
 /**
  * The history a turn sends: the messages from the latest compaction on,
- * without empty ones, and that compaction's summary.
+ * without empty ones, and that compaction's summary. A reply that a stop cut
+ * off before its text still counts when it ran tools: the next turn must know
+ * what they did.
  */
 export function chatWindow(history: readonly AgentMessage[]): ChatWindow {
   const start = Math.max(0, latestCompactionIndex(history));
@@ -50,8 +108,9 @@ export function chatWindow(history: readonly AgentMessage[]): ChatWindow {
   const indices: number[] = [];
   history.forEach((m, i) => {
     const media = m.role === "user" ? (m.media ?? []) : [];
-    if (i < start || (m.content.trim().length === 0 && media.length === 0)) return;
+    if (i < start) return;
     const toolCalls = historyToolCalls(m);
+    if (m.content.trim().length === 0 && media.length === 0 && !toolCalls) return;
     turns.push({
       role: m.role,
       content: m.content,
@@ -87,7 +146,10 @@ export function compactionSnippets(
   each = 3,
 ): string[] {
   const turns = chatWindow(history).turns;
-  const texts = turns.slice(0, summarizedTurns ?? turns.length).map((t) => t.content);
+  const texts = turns
+    .slice(0, summarizedTurns ?? turns.length)
+    .map((t) => t.content)
+    .filter((text) => text.trim());
   const picked = texts.length <= each * 2 ? texts : [...texts.slice(0, each), ...texts.slice(-each)];
   return picked.map(snippetOf);
 }

@@ -132,6 +132,7 @@ import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
+import { isCodeRun } from "../lib/code-run";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -252,10 +253,12 @@ import {
 import { EditedFilesCard } from "./EditedFilesCard";
 import { LibraryDatasetCard, type ConfirmedLibraryDataset } from "./LibraryDatasetCard";
 import { PresenceStrip } from "./PresenceStrip";
+import { CallRow } from "./CodeRunRow";
 import { ToolCallRow, formatElapsed } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
+import { noteText } from "./WizardNoteCard";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
 import {
   parseAgentNavigation,
@@ -276,6 +279,7 @@ const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
 const REQUEST_DATASET_TOOL = "request_user_dataset_datasets_request_upload_post";
 const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
+const NOTE_TOOL = "remember_for_later";
 
 // Tools that keep their own interactive card instead of folding into the
 // turn's activity line as a plain step.
@@ -1603,8 +1607,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [shellLister, agent.messages],
   );
   const shellsByCall = React.useMemo(() => new Map(shellItems.map((s) => [s.id, s])), [shellItems]);
-  const renderCall = React.useCallback(
+  // Every call is a step in the turn's activity group except the ones the
+  // user acts on: the request cards and the submit summary, which links to the
+  // new run. A wizard write is a step row that opens to its old and new values,
+  // except a finished write that changed nothing, which renders nothing.
+  const isPlainStep = React.useCallback(
     (call: AgentToolCall) => {
+      if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
+      // An artifact's card stands apart, so the user can open it from the chat.
+      if (isArtifactTool(call.tool)) return false;
+      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
+      if (call.tool === "start_optimization") return !isSetupCardCall(call);
+      if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
+      return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
+    },
+    [writeBefore],
+  );
+  // A card that a script made is for the user as much as any other card.
+  const isScriptCard = React.useCallback(
+    (call: AgentToolCall) => !isWizardWrite(call.tool) && !isPlainStep(call),
+    [isPlainStep],
+  );
+  const renderCall = React.useCallback(
+    function draw(call: AgentToolCall): React.ReactNode {
       // The turn's last write of an artifact shows its one card.
       if (replacedArtifacts.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
@@ -1644,26 +1669,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (call.tool === ASK_USER_TOOL) return null;
       // A finished setup write with nothing to show renders nothing, so the turn drops it.
       if (isWizardWrite(call.tool) && !isWizardWriteStep(call, writeBefore?.[call.id])) return null;
+      // The same for a finished note, so a script does not count a row that nobody sees.
+      if (call.tool === NOTE_TOOL && call.status !== "running" && !noteText(call)) return null;
       const renderer = getToolRenderer(call.tool);
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
       }
-      const row = (c: AgentToolCall): React.ReactNode => (
-        <ToolCallRow
-          key={c.id}
-          call={c}
-          summary={getToolRenderer(c.tool)?.summary?.(c) ?? null}
-          awaitingApproval={pendingApprovalIds.has(c.id)}
-          nested={subagentCalls.get(c.id)?.map((child) => row(child))}
-          subagentCalls={subagentCalls.get(c.id)}
-          shell={shellsByCall.get(c.id)}
-          onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
-          onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
+      return (
+        <CallRow
+          key={call.id}
+          call={call}
+          childCalls={subagentCalls}
+          pendingApprovalIds={pendingApprovalIds}
+          summaryOf={(c) => getToolRenderer(c.tool)?.summary?.(c) ?? null}
+          shellOf={(c) => shellsByCall.get(c.id)}
+          onStopOf={(c) => (subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined)}
+          onOpenOf={(c) => (c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined)}
+          renderScriptCall={draw}
+          stands={(c) => !["read", "search", "check"].includes(getToolKind(c.tool))}
+          isCard={isScriptCard}
         />
       );
-      return row(call);
     },
     [
+      isScriptCard,
       pendingApprovalIds,
       replacedArtifacts,
       shellsByCall,
@@ -1740,21 +1769,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 
-  // Every call is a step in the turn's activity group except the ones the
-  // user acts on: the request cards and the submit summary, which links to the
-  // new run. A wizard write is a step row that opens to its old and new values,
-  // except a finished write that changed nothing, which renders nothing.
+  // A script with a card in it stands apart with that card, so the group cannot fold it away.
   const isStepCall = React.useCallback(
-    (call: AgentToolCall) => {
-      if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
-      // An artifact's card stands apart, so the user can open it from the chat.
-      if (isArtifactTool(call.tool)) return false;
-      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
-      if (call.tool === "start_optimization") return !isSetupCardCall(call);
-      if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
-      return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
-    },
-    [writeBefore],
+    (call: AgentToolCall) =>
+      isPlainStep(call) && !(isCodeRun(call) && subagentCalls.get(call.id)?.some(isScriptCard)),
+    [isPlainStep, isScriptCard, subagentCalls],
   );
   const stepKind = React.useCallback((call: AgentToolCall) => getToolKind(call.tool), []);
   const stepLabel = React.useCallback(

@@ -33,7 +33,7 @@ export default async function (pi: ExtensionAPI) {
       label: spec.name,
       description: spec.description,
       parameters: Type.Unsafe(spec.parameters),
-      // The backend runs one call at a time, except for a concurrent tool (SKY-1348). Pi runs a
+      // The backend runs one call at a time, except for a read-only tool or a subagent (SKY-1348). Pi runs a
       // reply's calls at the same time only when every one of them is concurrent.
       executionMode: spec.concurrent ? "parallel" : "sequential",
       async execute(_toolCallId, params) {

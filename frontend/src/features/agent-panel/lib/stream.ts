@@ -52,6 +52,8 @@ export interface GeneralistAgentRequest {
   fast_mode?: boolean;
   /** Ultrafast tier on an OpenRouter model that has it; it wins over fast mode. */
   ultrafast_mode?: boolean;
+  /** Let the model call its tools from a script; a CLI host turns on its own code mode instead, if it has one. */
+  code_mode?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;
@@ -445,7 +447,7 @@ export async function stopTurn(steerKey: string, source: ApiSource = "local"): P
 /** The composer options a draft's CLI starts with; they must match the first turn's. */
 export type CliPrewarmRequest = Pick<
   GeneralistAgentRequest,
-  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode"
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode" | "code_mode"
 > & { model: string };
 
 /**

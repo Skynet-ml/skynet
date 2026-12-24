@@ -170,7 +170,7 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
       <span className="min-w-0">
         {recovered && <span className="me-1.5 font-medium">{msg("agent.cli.notice_recovered")}</span>}
         <span dir="auto" className={cn(notice.level !== "info" && !recovered && "font-medium")}>
-          {notice.message}
+          {notice.kind === "code" ? msg("agent.code_run.unavailable") : notice.message}
         </span>
         {!recovered && notice.retryInS !== null && notice.retryInS > 0 && (
           <span className="ms-1.5 text-muted-foreground/80">

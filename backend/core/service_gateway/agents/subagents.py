@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
+from .code_mode import CodeMode
 from .host_shell import USE_FOLDER_TOOL
 from .local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION
 from .pi_bridge import joined_turn_stop, own_turn_stop, turn_stopped
@@ -1097,7 +1098,8 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
         """
         parent = _PARENT_CALL.get()
         if parent and event.get("event") in _NESTED_EVENTS and isinstance(event.get("data"), dict):
-            event = {**event, "data": {**event["data"], "parent_id": parent}}
+            # A row that already has a parent belongs to a code-mode script of the subagent.
+            event = {**event, "data": {"parent_id": parent, **event["data"]}}
         emit(event)
 
     return tagged
@@ -1280,6 +1282,7 @@ def subagent_tool(
     run_cli: CliRunner | None = None,
     runs: SubagentRuns | None = None,
     plan: PlanLimits | None = None,
+    code_mode: Callable[[Callable[[dict[str, Any]], None]], CodeMode] | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -1304,6 +1307,8 @@ def subagent_tool(
         runs: The turn's subagents, shared with the ``subagent_tasks`` tool. The turn must
             settle and close it. ``None`` keeps them only here.
         plan: The limits of a chat in plan mode; ``None`` for a chat that may make changes.
+        code_mode: Builds the ``run_code`` tool of one subagent, with its own variables, from
+            the emitter of its rows. ``None`` when the chat has code mode off.
 
     Returns:
         The tool.
@@ -1458,6 +1463,15 @@ def subagent_tool(
         Returns:
             The subagent's report.
         """
+
+        def child_emit(event: dict[str, Any]) -> None:
+            """Send an event of the subagent's scripts under the subagent's row.
+
+            Args:
+                event: The stream event.
+            """
+            emit({**event, "data": {"parent_id": call_id, **event["data"]}})
+
         lm = build_lm(config)
         if before_call is not None:
             _check_before_each_call(lm, before_call)
@@ -1476,6 +1490,7 @@ def subagent_tool(
             input_field="task",
             binary=binary,
             emit=transcript_of(call_id, native_rows=False),
+            code_mode=code_mode(child_emit) if code_mode is not None else None,
         )
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
 

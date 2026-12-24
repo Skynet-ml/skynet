@@ -17,6 +17,7 @@ const stubs: Record<string, string> = {
     "export const hostCliTurnModel = (pick) => pick;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
+    "export const readPref = () => false;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",

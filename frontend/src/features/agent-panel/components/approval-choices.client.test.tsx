@@ -435,3 +435,53 @@ void test("Escape sends nothing when the CLI offers no decline", async () => {
   assert.deepEqual(calls, []);
   await React.act(async () => root.unmount());
 });
+
+void test("a yes with a note is the last answer, and only when the note reaches the agent", async () => {
+  const optionsOf = (root: Element) =>
+    [...root.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const plain = await mount({ chat_rule: true });
+  assert.ok(!optionsOf(plain.container).includes("comment"));
+  await React.act(async () => plain.root.unmount());
+
+  const { container, calls, root } = await mount({ chat_rule: true, comment: true });
+  assert.deepEqual(optionsOf(container), ["once", "conversation", "decline", "comment"]);
+  await press(container, "4");
+  const input = container.querySelector("input");
+  assert.ok(input, container.innerHTML);
+  assert.equal(input.getAttribute("aria-label"), "Note for the agent");
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await React.act(async () => {
+    setValue?.call(input, " Keep a copy ");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  const form = container.querySelector("form");
+  assert.ok(form);
+  await React.act(async () => {
+    form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(calls, [[true, { note: "Keep a copy" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a script that waits for approval shows its purpose and its whole code, with no click", async () => {
+  const code = 'await delete_job({ id: "j1" });\nreturn 1;';
+  for (const extra of [{}, { auto_review: { denied: true } }]) {
+    const { container, root } = await mount({
+      tool: "run_code",
+      arguments: { description: "Delete one job", code },
+      ...extra,
+    });
+    const text = container.textContent ?? "";
+    assert.match(text, /Run code/);
+    assert.doesNotMatch(text, /Ran code/);
+    assert.match(text, /Delete one job/);
+    const shown = container.querySelector('[data-testid="approval-detail"]');
+    assert.equal(shown?.textContent, code);
+    assert.equal(shown?.getAttribute("dir"), "ltr");
+    assert.equal(text.split("Delete one job").length, 2, "the purpose shows once");
+    await React.act(async () => root.unmount());
+  }
+});

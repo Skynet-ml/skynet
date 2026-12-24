@@ -128,6 +128,12 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
 
+test("a script has its own words in the running and the done form", () => {
+  assert.equal(getToolLabel("run_code", "running"), "agent.code_run.running");
+  assert.equal(getToolLabel("run_code", "done"), "agent.code_run.done");
+  assert.equal(getToolMeta("run_code").icon, "FileJs");
+});
+
 test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
   assert.equal(getToolTitle("mcp__github__create_issue"), "create issue");
   assert.equal(getToolTitle("tavily__tavily_search"), "tavily search");

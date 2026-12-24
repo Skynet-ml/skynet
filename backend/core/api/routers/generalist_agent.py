@@ -155,6 +155,8 @@ from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_sub
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
+from ...storage.artifacts import make_storable
+from ...storage.code_state import CodeState, fold_calls, mark_rewound, restore_lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
@@ -356,6 +358,14 @@ class GeneralistAgentRequest(BaseModel):
             "'ask', 'auto_safe' and 'yolo' read as 'supervised', 'auto' and 'full_access'."
         ),
     )
+    code_mode: bool = Field(
+        default=False,
+        description=(
+            "Whether the model may call its tools from a script, so only the script's output enters "
+            "the context. It applies to managed and own-key models, and to subagents on such a model, also in "
+            "a host CLI chat. A host CLI model and a setup screen ignore it."
+        ),
+    )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
         max_length=CHAT_RULES_MAX_TOOLS,
@@ -550,7 +560,7 @@ class ConfirmApprovalRequest(BaseModel):
     note: str | None = Field(
         default=None,
         max_length=DECLINE_NOTE_MAX_CHARS,
-        description="With a decline: what the agent should do instead. The agent reads it as user text.",
+        description="What the user wrote with the decision. The agent reads it as user text.",
     )
 
 
@@ -976,6 +986,9 @@ def _turn_owner(
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
         claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
+        if not claim.overlaps:
+            # The new turn's own calls must never look like the ones of a turn that died.
+            restore_lost_calls(session, conversation_id)
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
@@ -1304,6 +1317,25 @@ def _ensure_conversation(
         bind_workspace(row, workspace)
         session.add(row)
         return new_id, title
+
+
+def _chat_code_mode(session: Session, conversation_id: str, wanted: bool) -> bool:
+    """Return whether a chat runs in code mode, and fix it at the chat's first message.
+
+    Args:
+        session: The open session; the caller commits it.
+        conversation_id: The chat.
+        wanted: What the message asks for. It counts only for a chat with no mode yet.
+
+    Returns:
+        The chat's mode.
+    """
+    row = session.get(AgentConversationModel, conversation_id)
+    if row is None:
+        return wanted
+    if row.code_mode is None:
+        row.code_mode = wanted
+    return bool(row.code_mode)
 
 
 def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) -> bool:
@@ -1824,7 +1856,7 @@ def _persist_assistant_turn(
             conversation_id=conversation_id,
             role="assistant",
             content=content,
-            tool_calls=tool_calls or None,
+            tool_calls=fold_calls(session, conversation_id, tool_calls) or None,
             model=model,
             wizard_state_before=wizard_state_before,
             wizard_state_after=wizard_state_after,
@@ -2508,8 +2540,13 @@ async def _wrap_with_persistence(
             if cut_off:
                 # In this thread, because a cancelled turn cannot wait for a second one.
                 cause, ended_at = _end_cause(), int(datetime.now(UTC).timestamp() * 1000)
+                scripts: set[str] = set()
                 for call in ordered_tools:
-                    _end_cut_call(call, "stopped" if call["id"] in stopped else cause, ended_at, known)
+                    payload = call.get("payload") or {}
+                    if payload.get("kind") == "code" or payload.get("parentId") in scripts:
+                        scripts.add(call["id"])
+                    end = "stopped" if call["id"] in stopped else cause
+                    _end_cut_call(call, end, ended_at, known, in_script=call["id"] in scripts)
             try:
                 saved_message_id = _store_reply()
             except Exception:
@@ -2580,7 +2617,9 @@ async def _wrap_with_persistence(
         if tracking:
             beat_task = asyncio.create_task(_beat())
         waiting_cards: set[tuple[bool, Any]] = set()
-        async for event in source:
+        async for raw_event in source:
+            # The browser stream and the stored turn cannot hold a NUL or a lone surrogate.
+            event = make_storable(raw_event)
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)
@@ -2832,18 +2871,27 @@ async def _wrap_with_persistence(
             await _settle()
 
 
-def _end_cut_call(call: dict[str, Any], cause: TurnCause, ended_at: int, known: Collection[str] = ()) -> None:
+def _end_cut_call(
+    call: dict[str, Any],
+    cause: TurnCause,
+    ended_at: int,
+    known: Collection[str] = (),
+    in_script: bool = False,
+) -> None:
     """Give a call that was open at the end of its turn the state and reason that the turn's cause means.
 
     A call the close cut off never ends. Stored as running, a wizard write
     locked the reloaded wizard's fields for good. A subagent and a command
     also say whether the user stopped them or Skynet stopped watching them.
+    A script and its other calls did not fail: they end as stopped, as in the
+    live panel.
 
     Args:
         call: The stored call; changed in place. One that has its own end keeps it.
         cause: Why the turn ended.
         ended_at: The end time in epoch ms.
         known: The calls whose background work still runs, or has an end that waits for this reply.
+        in_script: Whether the call is a script of code mode or ran inside one.
     """
     payload = call.get("payload") or {}
     state, reason = background_end(cause)
@@ -2864,6 +2912,10 @@ def _end_cut_call(call: dict[str, Any], cause: TurnCause, ended_at: int, known: 
         call.update(lost_calls([call], reason)[0])
         return
     call["endedAt"] = ended_at
+    if in_script and not (subagent or command):
+        call["status"] = "done"
+        call["payload"] = {**payload, "stopped": True}
+        return
     if state == "failed" or not (subagent or command):
         call["status"] = "error"
         return
@@ -3029,7 +3081,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes``, ``exitCode``, ``background`` and ``stoppable`` when the event has them.
+        ``changes``, ``exitCode``, ``background``, ``stoppable`` and a script's ``outcome`` when the event
+        has them.
     """
     fields: dict[str, Any] = {}
     changes = [
@@ -3051,6 +3104,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         fields["background"] = True
     if data.get("stoppable") is False:
         fields["stoppable"] = False
+    if isinstance(data.get("outcome"), dict):
+        fields["outcome"] = data["outcome"]
     return fields
 
 
@@ -4315,6 +4370,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         session=session,
                         workspace=req.workspace,
                     )
+                    if not is_host_cli_model(req.model):
+                        req.code_mode = _chat_code_mode(session, cid, req.code_mode)
                     carried = None
                     # The discard deletes the rows, so the steers are read first.
                     steers = (
@@ -4356,6 +4413,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         )
                     keep = None
                     if _rewinds(req):
+                        # Also when no stored turn matched: the client cut the history that the model reads.
+                        mark_rewound(session, cid)
                         # T3 counts provider turns: the CLI drops what came after the last kept
                         # turn's own session index, not one turn per shown user message.
                         kept = (
@@ -4796,6 +4855,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_state=context_state,
                 turn_context=turn_context,
                 subagents=subagents,
+                code_mode=req.code_mode,
+                # An editor's turn is stored in the owner's chat too, so its changes have the same record.
+                code_journal=CodeState(engine, conversation_id, owner)
+                if engine is not None and conversation_id and user_message_id is not None
+                else None,
                 model_tags=model_tags,
                 custom_instructions=custom_instructions,
             ):
@@ -5097,7 +5161,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 persisted for the replica that owns the stream to pick up.
         """
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
-        post_approval_choice(current_user.username, req.call_id, req.scope, req.note if not req.approved else None)
+        post_approval_choice(current_user.username, req.call_id, req.scope, req.note)
         resolved = get_approval_registry().resolve_or_persist(
             approval_key(req.call_id, current_user.username), req.approved
         )

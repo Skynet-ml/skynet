@@ -134,6 +134,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.chat.size",
       "settings.chat.steps",
       "settings.chat.thinking",
+      "settings.agent.code_mode.label",
       "settings.chat.file_links",
       "settings.chat.inline_code",
       "settings.chat.instructions",

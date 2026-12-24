@@ -93,6 +93,7 @@ const { DEFAULT_DEVICE_PREFS, readDevicePrefs, setDevicePrefs } = await import(
   "@/shared/lib/device-prefs"
 );
 const { HotkeysCard } = await import("@/features/agent-panel/components/HotkeysCard");
+const { UserPrefsProvider } = await import("../hooks/use-user-prefs");
 const { ChatTab } = await import("./ChatTab");
 
 const roots: Array<() => Promise<void>> = [];
@@ -115,7 +116,9 @@ async function mount(node: React.ReactElement) {
         session={{ user: { email: "fixture@example.test" }, expires: "2099-01-01" }}
         refetchOnWindowFocus={false}
       >
-        <TooltipProvider>{node}</TooltipProvider>
+        <UserPrefsProvider>
+          <TooltipProvider>{node}</TooltipProvider>
+        </UserPrefsProvider>
       </SessionProvider>,
     ),
   );
@@ -198,6 +201,15 @@ void test("the switches save at once and follow a change from another window", a
   });
   assert.equal(suggestions.getAttribute("aria-checked"), "true");
   assert.equal(rowSwitch(tab, "settings.chat.thinking").getAttribute("aria-checked"), "true");
+});
+
+void test("the code mode switch is in the Chat tab, off by default, on the web and in the Mac app", async () => {
+  for (const localMode of [false, true]) {
+    env.localMode = localMode;
+    const tab = await mount(<ChatTab />);
+    const codeMode = rowSwitch(tab, "settings.agent.code_mode.label");
+    assert.equal(codeMode?.getAttribute("aria-checked"), "false");
+  }
 });
 
 void test("file links open in the panel and a double-click selects a word until the user changes them", async () => {

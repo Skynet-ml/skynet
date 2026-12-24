@@ -38,12 +38,14 @@ import hashlib
 import inspect
 import json
 import logging
+import posixpath
 import re
 import shutil
 import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -81,6 +83,7 @@ from ...models import ModelConfig
 from ...models.blackbox import LOCAL_REPO_PROVIDER
 from ...models.unified import MIN_PAIRS_FOR_HELD_OUT
 from ...storage.artifacts import ArtifactJobStore, ArtifactStore
+from ...storage.code_state import CodeState
 from ...storage.models import AgentApprovalModel
 from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
@@ -92,7 +95,13 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .approval_choices import declined_result, take_approval_choice
+from .approval_choices import (
+    NOBODY_ANSWERED,
+    approval_comments,
+    approved_comment,
+    declined_result,
+    take_approval_choice,
+)
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
     EXEC_COMMAND_TOOL,
@@ -108,8 +117,8 @@ from .attachment_sandbox import (
 )
 from .auto_review import AutoReviewer
 from .background_calls import command_end_saver, command_notices_block, command_tables
+from .browser_tools import BROWSER_TOOLS, browser_needs_approval, browser_tools, read_control
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
-from .browser_tools import browser_needs_approval, browser_tools, read_control
 from .cli_turn import (
     CLI_SESSION_FILE,
     CliTurnSettings,
@@ -121,8 +130,9 @@ from .cli_turn import (
     run_host_cli_turn,
 )
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
+from .code_mode import EVERYTHING, RUN_CODE_TOOL, CallJournal, CodeMode, observe_calls, one_decision
 from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
-from .computer_tools import computer_available, computer_needs_approval, computer_tools
+from .computer_tools import COMPUTER_TOOLS, computer_available, computer_needs_approval, computer_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .deferred_tools import SEARCH_TOOL
@@ -470,6 +480,8 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         "launch_optimization",
         # Each save reads a different secret, so each one asks on its own.
         SAVE_SECRET_FROM_COMMAND_TOOL,
+        # The user decides on one script; the next one can do something else.
+        RUN_CODE_TOOL,
         # Each delete or host change names a different secret, so each one asks on its own.
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
@@ -520,6 +532,8 @@ class ApprovalRegistry:
         self._blocking_pending: dict[str, tuple[threading.Event, bool | None]] = {}
         self._lock = threading.RLock()
         self._engine = None
+        # The waits whose time ended. Their ``False`` is no answer of the user.
+        self.expired: weakref.WeakSet[asyncio.Future[bool]] = weakref.WeakSet()
 
     def bind_engine(self, engine: Any) -> None:
         """Attach the app database engine that backs cross-replica handoff.
@@ -694,7 +708,7 @@ class ApprovalRegistry:
             fut: The future returned by :meth:`register` for this call.
 
         Returns:
-            The user's decision, or False on expiry.
+            The user's decision, or False on expiry, which also puts ``fut`` in :attr:`expired`.
         """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + APPROVAL_TIMEOUT_SECONDS
@@ -702,6 +716,7 @@ class ApprovalRegistry:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 self.cancel(call_id)
+                self.expired.add(fut)
                 return False
             try:
                 # shield(): a poll-interval timeout must not cancel the shared
@@ -1361,6 +1376,81 @@ class _ApprovalGatedTool:
                 future.cancel()
                 raise RuntimeError(f"The agent turn stopped before {self._tool_name} finished")
 
+    async def _ask_user(self, call_id: str, arguments: dict[str, Any], *, denied: bool) -> tuple[bool, str]:
+        """Show the approval card and wait for the user's decision.
+
+        Args:
+            call_id: The call's id.
+            arguments: What the card shows, with every host that a saved secret goes to.
+            denied: Whether the auto-review denied the call.
+
+        Returns:
+            Whether the user approved, and if not, the result that the agent reads.
+
+        Raises:
+            asyncio.CancelledError: If the turn or the script stops first.
+        """
+        async with one_decision():
+            if self._tool_name in self._authoring_flag.chat_allowed and self._rule_allowed():
+                # The user allowed the tool for this chat while this call waited for its turn to ask.
+                return True, ""
+            pending_key = approval_key(call_id, self._approval_owner)
+            fut = self._registry.register(pending_key)
+            pending: dict[str, Any] = {
+                "id": call_id,
+                "tool": self._tool_name,
+                "arguments": arguments,
+                "chat_rule": self._rule_allowed(),
+            }
+            if denied:
+                pending["auto_review"] = {"denied": True}
+            comments = approval_comments.get()
+            if comments is not None:
+                pending["comment"] = True
+            self._emit({"event": "pending_approval", "data": pending})
+            try:
+                # Bounded wait racing the local future against the durable
+                # store — see ApprovalRegistry.wait_for_decision.
+                approved = await self._registry.wait_for_decision(pending_key, fut)
+            except asyncio.CancelledError:
+                self._registry.cancel(pending_key)
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {
+                            "id": call_id,
+                            "tool": self._tool_name,
+                            "status": "error",
+                            "result": "cancelled",
+                        },
+                    }
+                )
+                raise
+            choice = await asyncio.to_thread(take_approval_choice, self._approval_owner, call_id)
+            scope = "conversation" if approved and choice.scope == "conversation" else "once"
+            if scope == "conversation" and self._rule_allowed():
+                self._authoring_flag.chat_allowed.add(self._tool_name)
+            else:
+                scope = "once"
+            note = choice.note if not approved or comments is not None else ""
+            if approved and note and comments is not None:
+                comments.append(approved_comment(self._tool_name, note))
+            resolved: dict[str, Any] = {
+                "id": call_id,
+                "tool": self._tool_name,
+                "approved": approved,
+                "scope": scope,
+            }
+            if note:
+                resolved["note"] = note
+            if denied:
+                resolved["auto_review_denied"] = True
+            expired = fut in self._registry.expired
+            if expired:
+                resolved["expired"] = True
+            self._emit({"event": "approval_resolved", "data": resolved})
+            return approved, "" if approved else NOBODY_ANSWERED if expired else declined_result(note)
+
     async def _async_body(self, *args: Any, **kwargs: Any) -> Any:
         """Run the wrapped tool, emitting approval and lifecycle events.
 
@@ -1486,7 +1576,6 @@ class _ApprovalGatedTool:
                     }
                 )
                 return problem
-            pending_key = approval_key(call_id, self._approval_owner)
             # An injected policy must not be able to wave a protected
             # settings action through.
             save_hosts = await self._secret_save_hosts(kwargs)
@@ -1544,58 +1633,14 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             if gated:
-                fut = self._registry.register(pending_key)
-                pending: dict[str, Any] = {
-                    "id": call_id,
-                    "tool": self._tool_name,
-                    # The card shows every host that the saved value goes to, not only the new one.
-                    "arguments": {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs,
-                    "chat_rule": self._rule_allowed(),
-                }
-                if denied:
-                    pending["auto_review"] = {"denied": True}
-                self._emit({"event": "pending_approval", "data": pending})
-                try:
-                    # Bounded wait racing the local future against the durable
-                    # store — see ApprovalRegistry.wait_for_decision.
-                    approved = await self._registry.wait_for_decision(pending_key, fut)
-                except asyncio.CancelledError:
-                    self._registry.cancel(pending_key)
-                    self._emit(
-                        {
-                            "event": "tool_end",
-                            "data": {
-                                "id": call_id,
-                                "tool": self._tool_name,
-                                "status": "error",
-                                "result": "cancelled",
-                            },
-                        }
-                    )
-                    raise
-                choice = await asyncio.to_thread(take_approval_choice, self._approval_owner, call_id)
-                scope = "conversation" if approved and choice.scope == "conversation" else "once"
-                if scope == "conversation" and self._rule_allowed():
-                    self._authoring_flag.chat_allowed.add(self._tool_name)
-                else:
-                    scope = "once"
-                note = "" if approved else choice.note
-                resolved: dict[str, Any] = {
-                    "id": call_id,
-                    "tool": self._tool_name,
-                    "approved": approved,
-                    "scope": scope,
-                }
-                if note:
-                    resolved["note"] = note
-                if denied:
-                    resolved["auto_review_denied"] = True
-                self._emit({"event": "approval_resolved", "data": resolved})
+                approved, refusal = await self._ask_user(
+                    call_id, {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs, denied=denied
+                )
                 if not approved:
                     declined: Any = (
                         secret_request_result(str(kwargs.get("name")), saved=False)
                         if self._tool_name == SECRET_REQUEST_TOOL
-                        else declined_result(note)
+                        else refusal
                     )
                     self._emit(
                         {
@@ -5014,6 +5059,64 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
+# Tools that the model calls itself, never from a code-mode script (SKY-1390).
+# * ``ask_user`` and the dataset requests: the answer is the user's next message, after the script.
+# * ``use_folder``: the turn must end after it, because the chat moves with the next turn.
+# * The browser and the screen: the model must see each step before it picks the next.
+_NO_SCRIPT_TOOLS = (
+    frozenset(
+        {
+            "submit",
+            ASK_USER_TOOL,
+            USE_FOLDER_TOOL,
+            "request_user_dataset_datasets_request_upload_post",
+            "request_user_dataset_from_library",
+            "request_access",
+            "request_full_control",
+            "read_clipboard",
+            "write_clipboard",
+        }
+    )
+    | BROWSER_TOOLS
+    | COMPUTER_TOOLS
+)
+# Calls of a script overlap, so those that read and then change the same part of the turn wait for each other.
+_WIZARD_CHANGE_TOOLS = _WIZARD_PATCH_TOOLS | {
+    "update_wizard_state",
+    WRITE_FILE_TOOL,
+    EDIT_FILE_TOOL,
+    GITHUB_CREATE_REPO_TOOL,
+    "start_optimization",
+    "launch_optimization",
+    REQUEST_FOLDER_TOOL,
+    SECRET_REQUEST_TOOL,
+    SHARE_PLAN_TOOL,
+    TODO_WRITE_TOOL,
+}
+
+
+def _script_resource(name: str, args: dict[str, Any]) -> str | None:
+    """Name what a script's call changes that another call could change at the same time.
+
+    Args:
+        name: The tool.
+        args: Its arguments.
+
+    Returns:
+        A name that such calls share, ``EVERYTHING`` for a call that must run alone, or ``None``.
+    """
+    if name == SET_ENVIRONMENT_TOOL:
+        # The other tools read the folder or repository that it replaces.
+        return EVERYTHING
+    if name in _WIZARD_CHANGE_TOOLS:
+        return "wizard"
+    if name in (WRITE_SCRATCH_TOOL, EDIT_SCRATCH_TOOL):
+        return f"scratch:{posixpath.normpath(str(args.get('path')))}"
+    if name in ("update_artifact", "rewrite_artifact"):
+        return f"artifact:{args.get('artifact_id')}"
+    return None
+
+
 # Skynet's own tools that only read. A subagent of a chat in plan mode gets these and the read-only routes, so a
 # new tool stays out until it is listed here. Connector tools stay out: their servers' hints are not kept.
 _PLAN_READ_TOOLS = frozenset(
@@ -6112,6 +6215,8 @@ async def _drive_generalist_agent(
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
     byok: bool = False,
+    code_mode: bool = False,
+    code_journal: CallJournal | None = None,
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
 ) -> str:
@@ -6169,6 +6274,10 @@ async def _drive_generalist_agent(
         subagent_lm: Builds a subagent's metered LM from its routed config.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
+        code_mode: Whether the model may call its tools from a script. A
+            host CLI turns on its own code mode instead, where Skynet knows
+            how; its subagents on other models follow the value.
+        code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
         custom_instructions: What the user wrote for every chat; a wizard
@@ -6629,6 +6738,62 @@ async def _drive_generalist_agent(
             await mark()
             return report
 
+        async def review_script(run: str, description: str, code: str) -> str:
+            """Let Auto check a whole script before it runs; each of its calls still gets its own check.
+
+            Args:
+                run: The id of the script's row.
+                description: What the script does.
+                code: Its code.
+
+            Returns:
+                Why the script may not run, or an empty text.
+            """
+            if authoring_flag.auto_review is None:
+                return ""
+            arguments = {"description": description, "code": code}
+            verdict = await authoring_flag.auto_review.review(RUN_CODE_TOOL, arguments)
+            if verdict is not None and verdict.allowed:
+                return ""
+            if authoring_flag.away:
+                return USER_AWAY
+            gate = _ApprovalGatedTool(
+                original=lambda: None,
+                tool_name=RUN_CODE_TOOL,
+                trust_mode=trust_mode,
+                registry=registry,
+                # The script ends its own row.
+                emit=lambda event: None if event["event"] == "tool_end" else emit(event),
+                outer_loop=outer_loop,
+                authoring_flag=authoring_flag,
+                approval_owner=approval_owner,
+            )
+            decision = gate._ask_user(run, arguments, denied=verdict is not None)
+            # The approval registry belongs to the turn's loop, and a script's steps run on another one.
+            _, refused = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
+            return refused
+
+        def script_tool(script_emit: Callable[[dict], None], store: CodeState | None = None) -> CodeMode:
+            """Build the ``run_code`` tool of the chat or of one subagent.
+
+            Args:
+                script_emit: Sends one stream event of its scripts.
+                store: Keeps the variables between turns, or ``None``.
+
+            Returns:
+                The tool.
+            """
+            return CodeMode(
+                script_emit,
+                _NO_SCRIPT_TOOLS,
+                connectors={tool.name for tool in account_connectors.tools if tool.name},
+                resource=_script_resource,
+                review=review_script,
+                store=store,
+                journal=code_journal,
+                local=settings.local_mode,
+            )
+
         has_subagents = subagents is not None and subagent_lm is not None and screen is None
         runs = SubagentRuns(emit)
         if subagents is not None and subagent_lm is not None and has_subagents:
@@ -6649,6 +6814,7 @@ async def _drive_generalist_agent(
                     run_cli=run_cli_subagent if settings.local_mode else None,
                     runs=runs,
                     plan=PlanLimits(can_plan, plan_reads) if planning else None,
+                    code_mode=script_tool if code_mode else None,
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.
@@ -6693,7 +6859,7 @@ async def _drive_generalist_agent(
             {
                 "event": "turn_metadata",
                 "data": {
-                    "allowed_tools": sorted(t.name for t in dspy_tools),
+                    "allowed_tools": sorted(str(t.name) for t in dspy_tools),
                     "tool_schema_hashes": {tool.name: hash_tool_schema(tool) for tool in dspy_tools},
                 },
             }
@@ -6846,6 +7012,15 @@ async def _drive_generalist_agent(
                         binary=settings.pi_binary,
                         pending_skip=_PENDING_SKIP,
                         steer_inbox=inbox,
+                        # A setup screen has a few tools and needs none of this.
+                        code_mode=script_tool(
+                            emit,
+                            CodeState(feedback_target.engine, feedback_target.conversation_id, feedback_target.username)
+                            if feedback_target
+                            else None,
+                        )
+                        if code_mode and screen is None
+                        else None,
                     )
                 finally:
                     PI_CONTEXT_WINDOW.reset(window_token)
@@ -7122,6 +7297,8 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     subagents: SubagentRouting | None = None,
+    code_mode: bool = False,
+    code_journal: CallJournal | None = None,
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
@@ -7208,6 +7385,11 @@ async def run_generalist_agent(
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
             ``None`` for no ``subagent`` tool.
+        code_mode: Whether the model may call its tools from a script. A
+            host CLI turns on its own code mode instead, where Skynet knows
+            how. A subagent on another model follows it, also when a host CLI
+            leads the chat. A setup screen ignores it.
+        code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
         custom_instructions: What the user wrote for every chat, or ``""``.
@@ -7238,7 +7420,7 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue))
+    emit: Callable[[dict], None] = observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
@@ -7300,6 +7482,8 @@ async def run_generalist_agent(
             model_tags=model_tags,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            code_mode=code_mode,
+            code_journal=code_journal,
             custom_instructions=custom_instructions,
         )
     )

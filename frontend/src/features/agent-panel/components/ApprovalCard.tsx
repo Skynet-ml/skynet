@@ -9,11 +9,12 @@ import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons"
 
 import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
+import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
-import { getToolMeta } from "../lib/tool-meta";
+import { approvalTitle, getToolMeta } from "../lib/tool-meta";
 import type { ApprovalChoice, ApprovalKind, ApprovalOffer, PendingApprovalPayload } from "../lib/types";
 
 interface ApprovalCardProps {
@@ -104,7 +105,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
+  const entries: Array<[string, unknown]> = withoutScript(payload).filter(
     ([key]) => key !== detailKey && !(shownReason && key === "reason"),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
@@ -112,12 +113,13 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   return (
     <ApprovalShell
       icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
-      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : meta.title)}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : approvalTitle(payload.tool))}
       entries={entries}
       styles={SEVERITY_STYLES[severity]}
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
+      <ScriptRequest payload={payload} />
       {payload.detail &&
         (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
@@ -160,6 +162,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
         onCancel={payload.kind ? onCancel : undefined}
         // The CLI takes only the decision, so a note would reach no one.
         declineNote={!payload.kind}
+        comment={payload.comment === true}
         offered={payload.options?.map((offer) => OFFER_ROWS[offer])}
       />
     </ApprovalShell>

@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -459,7 +460,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.transfer_busy", status=409)
             previous_owner = row.username
             row.username = new_owner
-            # The binding, the tabs and the scratch files are the old owner's
+            # The binding, the tabs, the scratch files and the script state are the old owner's
             # environment; the new owner's next turn must not load them.
             row.repo_provider = None
             row.repository = None
@@ -469,6 +470,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.execute(
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
+            session.execute(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == conversation_id))
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)

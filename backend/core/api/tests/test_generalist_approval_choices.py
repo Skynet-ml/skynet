@@ -385,17 +385,27 @@ async def test_a_decline_note_reaches_the_agent_bounded_and_clean() -> None:
     assert end["result"] == result
 
 
-async def test_an_approval_drops_the_note() -> None:
-    """A note sent with an approval does not reach the agent."""
+@pytest.mark.parametrize("collected", [False, True])
+async def test_an_approval_comment_needs_a_caller_that_passes_it_on(collected: bool) -> None:
+    """The card offers a comment, and the chat shows it, only when the model will get it.
+
+    Args:
+        collected: Whether the caller of the tool collects comments.
+    """
+    comments: list[str] | None = [] if collected else None
+    approval_choices.approval_comments.set(comments)
     events: list[dict[str, Any]] = []
     registry = ApprovalRegistry()
     flag = _TurnAuthoringFlag()
     call = asyncio.create_task(_wrap("delete_job_optimizations", events, registry, flag).func._async_body())
     pending = await _pending(events)
-    post_approval_choice("alice", pending["id"], "once", "ignored")
+    assert pending.get("comment", False) is collected
+    post_approval_choice("alice", pending["id"], "once", "keep a copy")
     registry.resolve(approval_key(pending["id"], "alice"), True)
     assert await call == "ran"
-    assert "note" not in _resolved(events)[-1]
+    assert _resolved(events)[-1].get("note") == ("keep a copy" if collected else None)
+    if collected:
+        assert comments == ['The user allowed delete_job_optimizations and wrote: "keep a copy"']
 
 
 def test_the_extras_cross_replicas_through_the_database(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ const stubs: Record<string, string> = {
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
+    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
@@ -45,7 +46,7 @@ const stubs: Record<string, string> = {
     " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
     "export const stopTurn = async (...args) => {" +
     " (globalThis.turnStops ??= []).push(args); await globalThis.turnStopGate; };" +
-    "export const prewarmHostCli = async () => {};",
+    "export const prewarmHostCli = async (body) => { (globalThis.prewarmed ??= []).push(body); };",
   "../lib/conversation-api":
     "export const loadConversation = async () => ({ detail: globalThis.savedDetail ?? null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
@@ -161,6 +162,39 @@ test("an error after done leaves the next turn untouched", async () => {
     assert.equal(calls[1]!.handlers.signal.aborted, true);
   } finally {
     await unmount();
+  }
+});
+
+test("a turn asks for code mode only while the setting is on", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.code_mode, undefined);
+    await act(() => calls[0]!.handlers.onDone!(done));
+    Object.assign(globalThis, { codeMode: true });
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.code_mode, true);
+  } finally {
+    Object.assign(globalThis, { codeMode: false });
+    await unmount();
+  }
+});
+
+test("a prewarmed CLI gets code mode only while the setting is on, as its first turn does", async () => {
+  const g = globalThis as { prewarmed?: Record<string, unknown>[] };
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
+  try {
+    for (const codeMode of [false, true]) {
+      g.prewarmed = [];
+      Object.assign(globalThis, { codeMode });
+      const { act, unmount } = await mount();
+      await act(() => {});
+      await unmount();
+      assert.deepEqual(g.prewarmed.map((body) => body.code_mode), [codeMode || undefined]);
+    }
+  } finally {
+    Object.assign(globalThis, { codeMode: false, cliCaps: null, cliModel: null });
+    delete g.prewarmed;
   }
 });
 
@@ -1761,6 +1795,45 @@ test("a reload leaves a failed turn on view with its error", async () => {
     assert.equal(taken, false);
     assert.ok(agent().error);
     assert.deepEqual(texts(agent()).slice(0, 3), ["one", "hi", "two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the outcome of a script reaches its row before a reload", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    const outcome = { state: "time", calls: 3, output: ["one"] };
+    await act(() => h.onToolStart!({ id: "r1", tool: "run_code", arguments: { code: "1" } } as never));
+    await act(() => h.onToolEnd!({ id: "r1", tool: "run_code", status: "error", result: "x", outcome } as never));
+    const row = agent().messages.at(-1)!.toolCalls!.find((call) => call.id === "r1")!;
+    assert.deepEqual(row.payload!.outcome, outcome);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a lost connection ends a script and its calls as stopped, and another call as failed", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("go"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onToolStart!({ id: "direct", tool: "read_file", arguments: {} } as never));
+    await act(() => h.onToolStart!({ id: "code", tool: "run_code", arguments: {}, kind: "code" } as never));
+    await act(() =>
+      h.onToolStart!({ id: "nested", tool: "send_mail", arguments: {}, parentId: "code" } as never),
+    );
+    await act(() => h.onError!("socket closed"));
+    assert.deepEqual(
+      agent().messages.at(-1)!.toolCalls!.map((c) => [c.id, c.status, c.payload?.stopped === true]),
+      [
+        ["direct", "error", false],
+        ["code", "done", true],
+        ["nested", "done", true],
+      ],
+    );
   } finally {
     await unmount();
   }

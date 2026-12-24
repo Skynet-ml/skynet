@@ -4,14 +4,17 @@ Pi (``@earendil-works/pi-coding-agent``, pinned in
 ``sandbox-runtime/package.json`` and on the API image's ``PATH``) runs the
 agent loop: it streams the model's reply, parses its tool calls, runs the
 tools and calls the model again. Skynet keeps everything that touches money,
-users or data. A per-turn loopback server answers Pi on two channels:
+users or data. A per-turn loopback server answers Pi on three channels:
 
 * ``POST /v1/chat/completions``: Pi's model endpoint. The turn's handler
   calls Skynet's own metered LM, so budgets, BYOK routing and usage
   metering stay as they are, and relays the chunks to Pi.
-* ``GET /tools`` and ``POST /call``: the only extension Pi may load
+* ``GET /tools`` and ``POST /call``: Skynet's tool extension
   (:data:`TOOL_BRIDGE_EXTENSION`) registers the turn's tools from the first
   and sends each call to the second, where the backend runs it.
+* ``POST /code``: with code mode on, a second extension
+  (:data:`CODE_MODE_EXTENSION`) runs the model's scripts and sends their
+  tool calls here (:mod:`.code_mode`). Pi loads no other extension.
 
 Pi starts with its built-in tools, discovered extensions, skills, prompt
 templates, context files and network features off, so it reaches nothing
@@ -34,7 +37,7 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Generator, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -55,10 +58,13 @@ from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 logger = logging.getLogger(__name__)
 
 TOOL_BRIDGE_EXTENSION = "skynet-tool-bridge"
+CODE_MODE_EXTENSION = "skynet-code-mode"
 _EXTENSION_DIR = Path(__file__).with_name("pi_extensions")
 # Pi loads only what these maps name. ``-ne`` and ``-ns`` turn off Pi's own
 # discovery, so an extension or skill reaches a turn only through this list.
-ALLOWED_EXTENSIONS: Mapping[str, Path] = {TOOL_BRIDGE_EXTENSION: _EXTENSION_DIR / f"{TOOL_BRIDGE_EXTENSION}.ts"}
+ALLOWED_EXTENSIONS: Mapping[str, Path] = {
+    name: _EXTENSION_DIR / f"{name}.ts" for name in (TOOL_BRIDGE_EXTENSION, CODE_MODE_EXTENSION)
+}
 ALLOWED_SKILLS: Mapping[str, Path] = {}
 
 PI_PROVIDER = "skynet"
@@ -75,6 +81,8 @@ _PI_SETTINGS = {
     "quietStartup": True,
 }
 _STDOUT_LIMIT = 64 * 1024 * 1024
+# One step of a script carries at most 8 MiB of text and the saved machine, 8 MiB before base64.
+MAX_CODE_BODY_BYTES = 32 * 1024 * 1024
 _KEEPALIVE_SECONDS = 15.0
 # A model call that ignores its cancel must not hold the dropped stream's cleanup open.
 _CANCEL_WAIT_SECONDS = 5.0
@@ -360,11 +368,12 @@ class _BridgeApp:
         self.failed = asyncio.Event()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
-        self._tool_tasks: set[asyncio.Future[ToolOutcome]] = set()
+        self._tool_tasks: set[asyncio.Future[Any]] = set()
         self.app = Starlette(
             routes=[
                 Route("/tools", self._tools, methods=["GET"]),
                 Route("/call", self._call, methods=["POST"]),
+                Route("/code", self._code, methods=["POST"]),
                 Route("/v1/chat/completions", self._complete, methods=["POST"]),
             ]
         )
@@ -421,12 +430,103 @@ class _BridgeApp:
         body = await request.json()
         name = str(body.get("tool") or "")
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
-        task = asyncio.ensure_future(self._run_tool(name, args))
+
+        async def reply() -> dict[str, Any]:
+            """Run the call and shape its reply.
+
+            Returns:
+                The JSON body.
+            """
+            outcome = await self._run_tool(name, args)
+            if outcome.is_error:
+                return {"ok": False, "error": outcome.text}
+            body: dict[str, Any] = {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
+            if outcome.images:
+                body["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
+            return body
+
+        def failed(error: Exception) -> dict[str, Any]:
+            """End the turn on the call's failure.
+
+            Args:
+                error: Why the call failed.
+
+            Returns:
+                The JSON body.
+            """
+            self._fail(error)
+            return {"ok": False, "error": f"Execution error in {name}: {error}"}
+
+        return self._answer(reply(), failed)
+
+    async def _code(self, request: Request) -> Response:
+        """Run one step of a code-mode script (:mod:`.code_mode`).
+
+        A failed step is the script's error and never ends the turn: the
+        model can go on with its normal tools.
+
+        Args:
+            request: The incoming request with ``{step, ...}``.
+
+        Returns:
+            A streamed JSON body with ``ok``, 413 for a body past the limit, 404 when the turn has
+            no code mode, or 401.
+        """
+        if not self._authorized(request):
+            return Response(status_code=401)
+        code_step = getattr(self._handlers, "code_step", None)
+        if code_step is None:
+            return Response(status_code=404)
+        # The code of a script fills these bodies, so none is read whole before its size is known.
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_CODE_BODY_BYTES:
+                error = f"The script sent too much data at once. The limit is {MAX_CODE_BODY_BYTES >> 20} MiB."
+                return JSONResponse({"ok": False, "error": error}, status_code=413)
+        body = json.loads(raw)
+
+        async def reply() -> dict[str, Any]:
+            """Run the step.
+
+            Returns:
+                The JSON body.
+            """
+            self._enter_turn()
+            return await code_step(body)
+
+        def failed(error: Exception) -> dict[str, Any]:
+            """Give the script its step's failure.
+
+            Args:
+                error: Why the step failed.
+
+            Returns:
+                The JSON body.
+            """
+            logger.warning("A code-mode step failed", exc_info=error)
+            return {"ok": False, "error": f"The step failed: {error}"}
+
+        return self._answer(reply(), failed)
+
+    def _answer(
+        self, work: Coroutine[Any, Any, dict[str, Any]], failed: Callable[[Exception], dict[str, Any]]
+    ) -> Response:
+        """Run a handler's work, sending whitespace while it runs.
+
+        Args:
+            work: Makes the JSON body.
+            failed: Makes the JSON body when ``work`` fails and the client still reads the stream.
+
+        Returns:
+            The streamed JSON body.
+        """
+        task = asyncio.ensure_future(work)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
 
         async def stream() -> AsyncIterator[bytes]:
-            """Yield keepalive whitespace, then the call's JSON reply.
+            """Yield keepalive whitespace, then the JSON body.
 
             Yields:
                 Body bytes.
@@ -440,23 +540,20 @@ class _BridgeApp:
                 # The server dropped the stream, so nobody reads the call's failure.
                 task.add_done_callback(partial(log_failure, level=logging.WARNING))
                 raise
-            reply: dict[str, Any]
             try:
-                outcome = task.result()
+                reply = task.result()
             except Exception as error:
-                self._fail(error)
-                reply = {"ok": False, "error": f"Execution error in {name}: {error}"}
-            else:
-                reply = (
-                    {"ok": False, "error": outcome.text}
-                    if outcome.is_error
-                    else {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
-                )
-                if outcome.images and not outcome.is_error:
-                    reply["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
-            yield json.dumps(reply, ensure_ascii=False).encode()
+                reply = failed(error)
+            # ASCII, because a script or a tool can give a lone surrogate, which UTF-8 cannot encode.
+            yield json.dumps(reply).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
+
+    def _enter_turn(self) -> None:
+        """Put the turn's stop signals in the context of the task that runs a tool."""
+        _TURN_STOP.set(self._stops)
+        # A nested turn in this tool must not take this turn's window; its own caller sets one.
+        PI_CONTEXT_WINDOW.set(None)
 
     async def _run_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         """Run one tool call with the turn's stop signals in its context.
@@ -468,9 +565,7 @@ class _BridgeApp:
         Returns:
             The handler's outcome.
         """
-        _TURN_STOP.set(self._stops)
-        # A nested turn in this tool must not take this turn's window; its own caller sets one.
-        PI_CONTEXT_WINDOW.set(None)
+        self._enter_turn()
         return await self._handlers.call_tool(name, args)
 
     def _stopped(self) -> bool:
@@ -901,6 +996,8 @@ async def run_pi_turn(
             try:
                 await _drive(pi, app, translator, prompt)
             finally:
+                # Pi gets a grace period to exit, and a script must not call more tools in it.
+                app.stop.set()
                 await pi.stop()
     if app.failure is not None:
         raise app.failure
@@ -954,6 +1051,7 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
 __all__ = [
     "ALLOWED_EXTENSIONS",
     "ALLOWED_SKILLS",
+    "CODE_MODE_EXTENSION",
     "TOOL_BRIDGE_EXTENSION",
     "PiBridgeError",
     "PiEventTranslator",

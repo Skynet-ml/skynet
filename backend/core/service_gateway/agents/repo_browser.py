@@ -26,8 +26,10 @@ import logging
 import os
 import re
 import tarfile
+import threading
 import zlib
 from collections.abc import Callable, Collection
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import quote
@@ -60,6 +62,9 @@ FILE_LINES = 400
 # A part holds FILE_LINES lines and FILE_BYTES bytes; the parts reach this many bytes of one file.
 FILE_SCAN_BYTES = 400_000
 READS_PER_TURN = 10
+# Set while a code-mode script runs the read. Its text goes to the script and not to the model, so it does not use up
+# the reads above, and "already read" would be false for the model. A script has its own limit of calls.
+script_reads: ContextVar[bool] = ContextVar("repo_script_reads", default=False)
 KEY_FILE_BYTES = 6_000
 # The run's 200 MB cap is on the gzip pack, so the raw files the agent hashes may sum far above it.
 LOCAL_FOLDER_READ_BYTES = 1024 * 1024 * 1024
@@ -265,6 +270,8 @@ class RepoBrowser:
         self._nodes = _build_nodes(entries)
         self._files = {str(e.get("path")) for e in entries if e.get("type") == "file"}
         self._reads = 0
+        # One reply can read several files at the same time, each in its own thread.
+        self._reads_lock = threading.Lock()
         self._key_files: list[tuple[str, str]] = []
         self._hidden: set[str] = set()
         # The tree before the first hide, so a path the draft stops deleting comes back.
@@ -366,9 +373,10 @@ class RepoBrowser:
             The observation, or ``{"error": ...}`` for the read limit or a failed read.
         """
         try:
-            if self._reads >= READS_PER_TURN:
-                return {"error": "Read limit for this turn reached. Work with what you have read, or ask the user."}
-            self._reads += 1
+            with self._reads_lock:
+                if self._reads >= READS_PER_TURN and not script_reads.get():
+                    return {"error": "Read limit for this turn reached. Work with what you have read, or ask the user."}
+                self._reads += not script_reads.get()
             return run()
         except Exception as exc:  # a failed read is an observation, not a failed turn
             logger.info("Repository read failed for %s: %s", self.repository, exc)
@@ -518,7 +526,7 @@ class RepoBrowser:
         clean = path.strip().strip("/")
         first = max(start_line, 1)
         count = FILE_LINES if limit is None else min(max(limit, 1), FILE_LINES)
-        if (clean, first, count) in self._shown and clean in self._files:
+        if not script_reads.get() and (clean, first, count) in self._shown and clean in self._files:
             part = clean if first == 1 else f"{clean} from line {first}"
             return {"note": f"{part} was already read in this turn. Use the text from that read."}
 
@@ -570,7 +578,8 @@ class RepoBrowser:
                 body += f"\n... (file cut here; {shown}; the rest is past the read size limit)"
             if clean not in self.files_read:
                 self.files_read.append(clean)
-            self._shown.add((clean, first, count))
+            if not script_reads.get():
+                self._shown.add((clean, first, count))
             return body
 
         return self._tool(run)

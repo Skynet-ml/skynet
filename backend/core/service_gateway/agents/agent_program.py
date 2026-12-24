@@ -224,6 +224,7 @@ def history_from_turns(
     a third element, the trace of the tool calls it made, each a
     ``{tool, status, result}`` dict (``args`` optional); those are replayed
     one call per loop step ahead of the ``submit``, as the loop records them.
+    A turn with a trace and no text gets no ``submit``.
 
     Args:
         turns: Earlier turns, oldest first, with roles ``"user"`` and ``"assistant"``.
@@ -249,6 +250,9 @@ def history_from_turns(
                 call.get("result") or "", call.get("status") == "error",
             )})  # fmt: skip
             pending = {}
+        # A reply that a stop cut off after its tool calls has no text; an empty ``submit`` would teach the model one.
+        if trace and not text:
+            continue
         submit = _replayed_call(f"turn_{index}", SUBMIT_TOOL, {output_field: text}, _DELIVERED, False)
         messages.append({**pending, "tool_calls": submit})
         pending = {}

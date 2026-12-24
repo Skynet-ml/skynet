@@ -588,7 +588,9 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
         The prompt text.
     """
     parts = []
-    if turns := "\n\n".join(f"{turn['role']}: {turn.get('content') or ''}" for turn in history):
+    # A stopped reply can hold only tool calls, which no CLI gets.
+    spoken = [turn for turn in history if turn.get("content") or turn["role"] != "assistant"]
+    if turns := "\n\n".join(f"{turn['role']}: {turn.get('content') or ''}" for turn in spoken):
         parts.append(f"<conversation>\n{turns}\n</conversation>")
     parts += [f"<{name}>\n{value}\n</{name}>" for name, value in fields.items()]
     return "\n\n".join(parts)

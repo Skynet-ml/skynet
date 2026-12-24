@@ -44,6 +44,7 @@ import { Textarea } from "@/shared/ui/primitives/textarea";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
+import { CodeModeSetting } from "./CodeModeSetting";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
 // The server refuses a longer text; AGENT_INSTRUCTIONS_MAX in agent_instructions.py.
@@ -305,6 +306,10 @@ export function ChatTab() {
           checked={prefs.selectInlineCode}
           onChange={(selectInlineCode) => setDevicePrefs({ selectInlineCode })}
         />
+      </section>
+
+      <section className="border-t border-border/40">
+        <CodeModeSetting />
       </section>
 
       <InstructionsSection key={owner} owner={owner} />

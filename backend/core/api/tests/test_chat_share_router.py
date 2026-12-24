@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -200,12 +201,16 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
     chat_id = _chat(store)
     alice, carol = _client(store, _ALICE), _client(store, _CAROL)
     token = _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
+        session.commit()
     resp = carol.post(f"/agent/share/{token}/fork")
     assert resp.status_code == 200, resp.text
     fork_id = resp.json()["id"]
     assert fork_id != chat_id
     assert resp.json()["workspace"] is None
     with Session(store.engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == [chat_id]
         row = session.get(AgentConversationModel, fork_id)
         assert row is not None
         assert row.username == "carol"
@@ -319,7 +324,7 @@ def test_transfer_moves_ownership() -> None:
 
 
 def test_transfer_drops_the_old_owner_environment() -> None:
-    """Transfer clears the binding and the pane tabs, and deletes the scratch files."""
+    """Transfer clears the binding and the pane tabs, and deletes the scratch files and the script state."""
     store = _MemStore()
     chat_id = _chat(store)
     with Session(store.engine) as session:
@@ -328,6 +333,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
         row.repo_path = "/Users/alice/private"
         row.repo_branch = "dev"
         row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
+        session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
         session.commit()
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
@@ -346,6 +352,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
         ).all()
         assert paths == []
+        assert session.scalars(select(AgentCodeStateModel.name)).all() == []
     body = bob.get(f"/agent/conversations/{chat_id}").json()
     assert body["workspace"] is None
     assert body["pane_tabs"] is None

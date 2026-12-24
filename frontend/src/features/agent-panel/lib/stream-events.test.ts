@@ -121,6 +121,14 @@ test("tool events carry their fields and default the missing ones", () => {
   ]);
 });
 
+test("a script's end carries its outcome for the row", () => {
+  const outcome = { state: "declined" };
+  assert.deepEqual(
+    dispatch([["tool_end", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]]),
+    [["toolEnd", { id: "s", tool: "run_code", status: "error", result: "x", outcome }]],
+  );
+});
+
 test("server-worded status lines never reach the panel", () => {
   assert.deepEqual(dispatch([["status_patch", { chunk: "הסוכן מפעיל כלי…" }]]), []);
 });
@@ -165,6 +173,20 @@ test("a CLI approval passes its kind, title and detail; an unknown kind drops", 
     [
       ["pendingApproval", native],
       ["pendingApproval", { id: "c4", tool: "x", arguments: {} }],
+    ],
+  );
+});
+
+test("an approval says whether a note with a yes reaches the agent", () => {
+  const call = { id: "c5", tool: "run_code", arguments: {} };
+  assert.deepEqual(
+    dispatch([
+      ["pending_approval", { ...call, comment: true }],
+      ["pending_approval", { ...call, comment: "yes" }],
+    ]),
+    [
+      ["pendingApproval", { ...call, comment: true }],
+      ["pendingApproval", call],
     ],
   );
 });

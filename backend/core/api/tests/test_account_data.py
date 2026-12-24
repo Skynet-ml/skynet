@@ -48,6 +48,7 @@ from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_stop
 from ...storage import tree_purge
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentStepModel,
@@ -401,6 +402,24 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
     assert resp.status_code == 200
     with Session(harness.engine) as session:
         assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
+
+
+def test_delete_removes_the_script_state_of_the_account(harness: SimpleNamespace) -> None:
+    """Deletion removes what the scripts of the account's chats left, and keeps another account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for username, chat in ((_EMAIL, "chat-1"), (_OTHER, "chat-other")):
+            session.add(AgentConversationModel(id=chat, username=username, title="t"))
+            session.add(AgentCodeStateModel(conversation_id=chat, name="", key="k", data=b"x"))
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == ["chat-other"]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:
