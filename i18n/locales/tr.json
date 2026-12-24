@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "Skynet bu sohbetin hangi {cli} hesabını kullandığını okuyamıyor. Sohbetin hesap dosyası bozuk veya kilitli. Model menüsünden bir hesap seçin.",
     "agent.cli.accounts_unreadable": "Skynet kayıtlı CLI hesapları listesini okuyamıyor, bu yüzden {cli} başlatılmadı. Skynet veri klasöründeki accounts.json dosyası bozuk veya kilitli. Skynet dosyayı değiştirmedi.",
     "agent.conversation.fork_accounts": "Skynet bu sohbetin CLI hesaplarını kopyalayamadığı için kopyayı oluşturmadı. Bu sohbetin model menüsünden bir hesap seçin, bir mesaj gönderin ve tekrar deneyin.",
+    "agent.cli.sign_in_unfinished": "{cli} oturum açma işlemi tamamlanmadı. Oturum açmak için mesajı yeniden gönderin.",
     "agent.cli.updating": "{cli} şu anda güncelleniyor. Güncelleme bitince mesajı yeniden gönderin.",
     "agent.media.changed": "Sohbet kaydedilirken bir dosya değişti. Yeniden deneyin.",
     "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",

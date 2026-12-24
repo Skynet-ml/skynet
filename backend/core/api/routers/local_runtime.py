@@ -20,7 +20,7 @@ from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
 from ...local import git_access, host_login
-from ...local.chat_providers import registry
+from ...local.chat_providers import antigravity_sign_in, registry
 from ...local.cli_accounts import FIRST, AccountError, find, folder_env
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
@@ -153,6 +153,20 @@ def create_local_runtime_router() -> APIRouter:
             codex_account, claude_account, provider, user_asked=provider is not None
         )
         return {"models": models, "signed_out": signed_out}
+
+    @router.delete(
+        "/local/host-cli/antigravity/listing",
+        status_code=204,
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def cancel_antigravity_listing(user: AuthenticatedUserDep) -> None:
+        """Stop the sign-in that the user's pick of Antigravity started, with its CLI.
+
+        Args:
+            user: The signed-in local user.
+        """
+        await antigravity_sign_in.SIGN_IN.cancel()
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:

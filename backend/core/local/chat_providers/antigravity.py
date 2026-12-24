@@ -19,6 +19,7 @@ the unmodified CLI keeps using the user's own keyring sign-in.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -29,8 +30,11 @@ from pathlib import Path
 from typing import Any
 
 from core.config import settings
+from core.local.chat_providers import antigravity_sign_in
 from core.local.chat_providers.acp import (
+    AUTH_REQUIRED,
     AcpChatProvider,
+    AcpError,
     AcpProviderFactory,
     Disposition,
     InputForm,
@@ -54,6 +58,10 @@ from core.local.chat_providers.base import (
 logger = logging.getLogger(__name__)
 
 _APP_DATA_DIR = "antigravity-acp"
+_REQUEST_SECONDS = 60.0
+# The user signs in inside these requests; ten minutes is also the limit of the sign-ins under Settings.
+_SIGN_IN_SECONDS = 600.0
+_OPENING = frozenset({"initialize", "authenticate", "session/new"})
 # T3 ANTIGRAVITY_LINKED_CONFIG_ENTRIES: what the private profile borrows from ~/.gemini.
 _LINKED_DIRECTORIES = ("config/skills", "antigravity-cli/skills", "config/rules")
 _SESSION_MODES = {
@@ -385,6 +393,8 @@ class AntigravityChatProvider(AcpChatProvider):
     # T3 AntigravityAdapter: agy takes HTTP MCP entries without advertising mcpCapabilities.http.
     accepts_unadvertised_http_mcp = True
     auth_method = "oauth-personal"
+    opening_seconds = _SIGN_IN_SECONDS
+    reopens = True
 
     def __init__(self, binary: str | None = None) -> None:
         """Prepare the session.
@@ -440,6 +450,69 @@ class AntigravityChatProvider(AcpChatProvider):
         """
         self._mcp_name = mcp.name
         return super()._mcp_servers(mcp)
+
+    async def _open_session(self, config: SessionConfig) -> None:
+        """Open the session, but start agy for a subagent only with proof of a sign-in.
+
+        A user's own message may start agy signed out: the user then signs in.
+
+        Args:
+            config: The session config.
+
+        Raises:
+            AcpError: When agy must not start, or the session does not open.
+        """
+        sign_in = antigravity_sign_in.SIGN_IN
+        if not config.subagent:
+            await super()._open_session(config)
+            return
+        self.opening_seconds = AcpChatProvider.opening_seconds
+        async with sign_in.subagent_start:
+            if not sign_in.proven:
+                raise AcpError(
+                    "Skynet did not start it, because it does not know that Antigravity is signed in. Use another "
+                    "model. The user can pick an Antigravity model in the model menu to sign in"
+                )
+            await super()._open_session(config)
+
+    async def _request(self, method: str, params: dict[str, Any], wait: float | None = _REQUEST_SECONDS) -> Any:
+        """Send a request, and note what its answer shows about the sign-in.
+
+        Args:
+            method: The method.
+            params: The params.
+            wait: Seconds to wait, or ``None`` for no limit.
+
+        Returns:
+            The result.
+
+        Raises:
+            AcpError: As the base class does.
+        """
+        sign_in = antigravity_sign_in.SIGN_IN
+        try:
+            result = await super()._request(method, params, wait)
+        except AcpError as exc:
+            if exc.code == AUTH_REQUIRED:
+                sign_in.lost(signed_out=True)
+            # A resume that agy itself refuses only says that the old session is gone.
+            elif method in _OPENING or (method == "session/resume" and exc.code is None):
+                sign_in.lost(signed_out=False)
+            raise
+        except asyncio.CancelledError:
+            if method in _OPENING:
+                sign_in.lost(signed_out=False)
+            raise
+        if method in ("session/new", "session/resume"):
+            sign_in.opened()
+        return result
+
+    async def interrupt(self) -> None:
+        """Interrupt the turn, and end agy at once while it still opens, as a sign-in can wait for minutes."""
+        opening = not self._interrupting and not self._prompting
+        await super().interrupt()
+        if opening:
+            await self.close()
 
     def session_meta(self, config: SessionConfig) -> dict[str, Any] | None:
         """Append the system prompt when agy advertises it (T3 ``antigravitySessionMeta``).

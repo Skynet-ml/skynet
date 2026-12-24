@@ -71,7 +71,7 @@ from ...async_tasks import log_failure
 from ...config import settings
 from ...exceptions import ServiceError
 from ...local import cli_accounts, cli_busy
-from ...local.chat_providers import registry
+from ...local.chat_providers import antigravity_sign_in, registry
 from ...local.chat_providers.base import (
     ROLLBACK_CAPABILITIES,
     ApprovalDecision,
@@ -2276,6 +2276,13 @@ async def run_host_cli_turn(
         # After the update check: a CLI can be missing for a moment while its updater replaces it.
         if not await asyncio.to_thread(factory.available):
             raise ServiceError(f"{factory.label} is not installed on this Mac.")
+        by_agent = turn_settings is not None and turn_settings.subagent
+        if factory.provider_id == "antigravity" and not by_agent and not await antigravity_sign_in.SIGN_IN.joined():
+            raise ServiceError(
+                f"The {factory.label} sign-in did not finish. Send the message again to sign in.",
+                code="agent.cli.sign_in_unfinished",
+                params={"cli": factory.label},
+            )
         await held.enter_async_context(chat_lock(state_file))
         if state_file is not None:
             running = str(state_file)
@@ -2603,6 +2610,7 @@ async def _run_host_cli_turn(
         async with _serve(server) as url:
             # A session that cannot be resumed gives way to a new one; it gets the whole history.
             # A wake turn only streams the kept CLI's own turn; a new session has nothing to stream.
+            provider: ChatProvider | None = None
             for resume in (resume_id,) if turn.wake else (resume_id, None) if resume_id else (None,):
                 # A resumed session already holds the earlier turns.
                 prompt = turn_prompt([] if resume else history, fields)
@@ -2636,15 +2644,19 @@ async def _run_host_cli_turn(
                     keep_alive=keep_alive and state_file is not None,
                     login_generation=generation,
                     wake=turn.wake,
+                    subagent=turn.subagent,
                     on_wake=turn.on_wake if state_file is not None else None,
                     on_background_end=turn.on_background_end if state_file is not None else None,
                 )
-                provider = factory.create()
+                # A CLI whose start can ask for a sign-in opens the new session in the process that runs.
+                provider = provider or factory.create()
                 trace = _SessionTrace()
                 running = _RunningCli(asyncio.get_running_loop(), provider, helper=_is_helper(state_file))
                 if conversation_id is not None and not _add_running_cli(conversation_id, running):
                     deleted = True
+                    await provider.close()
                     break
+                reopen = False
                 try:
                     reply, completed = await _stream_turn(
                         provider,
@@ -2664,6 +2676,8 @@ async def _run_host_cli_turn(
                         limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
                         trace=trace,
                     )
+                    failed = completed is not None and completed.resume_failed and not turn.wake
+                    reopen = failed and getattr(provider, "reopens", False)
                 except asyncio.CancelledError:
                     await asyncio.shield(asyncio.to_thread(write_early_end, resume, True))
                     raise
@@ -2676,7 +2690,9 @@ async def _run_host_cli_turn(
                     # A stop must still end the CLI's process group.
                     if completed is not None and completed.resume_id:
                         kept.append(completed.resume_id)
-                    await asyncio.shield(_close_cli(provider, conversation_id, kept))
+                    if not reopen:
+                        await asyncio.shield(_close_cli(provider, conversation_id, kept))
+                        provider = None
                 resumed = resume is not None
                 if completed is None or not completed.resume_failed or turn.wake:
                     break

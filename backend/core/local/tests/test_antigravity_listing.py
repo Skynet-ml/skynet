@@ -19,13 +19,16 @@ from core.api.routers import generalist_agent
 from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
+from core.exceptions import ServiceError
 from core.local import cli_accounts
-from core.local.chat_providers import antigravity, codex, registry
-from core.local.chat_providers.base import ProviderModel
+from core.local.chat_providers import antigravity, antigravity_sign_in, codex, registry
+from core.local.chat_providers.base import ChatMode, ProviderModel
 from core.models import ModelConfig
+from core.service_gateway.agents.cli_turn import CliTurnSettings, run_host_cli_turn
+from core.service_gateway.tests.test_cli_turn_accounts import _never, _program
 
 _AGY = """#!{python}
-import json, pathlib, sys
+import json, pathlib, sys, time
 here = pathlib.Path({folder!r})
 with (here / "starts").open("a") as log:
     log.write("x")
@@ -39,12 +42,24 @@ for line in sys.stdin:
     if "id" not in message:
         continue
     answer = {{"jsonrpc": "2.0", "id": message["id"]}}
+    if message["method"] == "authenticate" and state == "slow":
+        while not (here / "signed").exists():
+            time.sleep(0.02)
+        state = (here / "signed").read_text()
+        if state == "broken":
+            sys.exit(1)
     if message["method"] == "authenticate" and state == "signed_out":
         answer["error"] = {{"code": -32000, "message": "Authentication required"}}
     elif message["method"] == "initialize":
-        answer["result"] = {{"protocolVersion": 1, "agentCapabilities": {{}}, "authMethods": []}}
+        answer["result"] = {{"protocolVersion": 1, "agentCapabilities": {{"sessionCapabilities": {{"resume": {{}}}}}}, "authMethods": []}}
     elif message["method"] == "session/new":
         answer["result"] = {{"sessionId": "s", "configOptions": options}}
+    elif message["method"] == "session/resume" and state == "session_gone":
+        answer["error"] = {{"code": -32602, "message": "No such session"}}
+    elif message["method"] == "session/resume" and state == "resume_signed_out":
+        answer["error"] = {{"code": -32000, "message": "Authentication required"}}
+    elif message["method"] == "session/prompt":
+        answer["result"] = {{"stopReason": "end_turn"}}
     else:
         answer["result"] = {{}}
     print(json.dumps(answer), flush=True)
@@ -69,9 +84,29 @@ class _Clis:
         """Set how ``agy`` answers.
 
         Args:
-            state: ``signed_in``, ``signed_out`` or ``broken``.
+            state: What ``_AGY`` reads: ``slow`` signs in only after :meth:`finish_sign_in`.
         """
         (self.folder / "state").write_text(state)
+
+    def finish_sign_in(self, state: str = "signed_in") -> None:
+        """End the wait of a slow sign-in.
+
+        Args:
+            state: How it ends: ``signed_in``, ``signed_out`` or ``broken``.
+        """
+        part = self.folder / "signed.part"
+        part.write_text(state)
+        part.rename(self.folder / "signed")
+
+    async def started(self, count: int) -> None:
+        """Wait until ``agy`` started this many times.
+
+        Args:
+            count: The number of starts.
+        """
+        async with asyncio.timeout(10):
+            while self.starts < count:  # noqa: ASYNC110
+                await asyncio.sleep(0.02)
 
     @property
     def starts(self) -> int:
@@ -121,8 +156,8 @@ def clis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Clis:
     monkeypatch.setattr(codex.PROVIDER, "available", lambda: True)
     monkeypatch.setattr(codex.PROVIDER, "list_models", fakes.list_codex)
     monkeypatch.setattr(codex.PROVIDER, "list_account_models", fakes.list_codex)
-    for name, empty in (("_antigravity_models", []), ("_antigravity_listing", None), ("_codex_rows", {})):
-        monkeypatch.setattr(registry, name, empty, raising=False)
+    monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
+    monkeypatch.setattr(registry, "_codex_rows", {})
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", None)
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
     monkeypatch.setattr(local_model_menu, "key_and_managed_models", lambda _engine, _user: [])
@@ -282,3 +317,196 @@ async def test_a_failed_codex_list_keeps_the_models_and_does_not_repeat(clis: _C
     clis.codex_answers = False
     await _menu("?provider=codex-cli")
     assert [row["value"] for row in await registry.tagged_rows("codex-cli")] == ["codex-cli/main"]
+
+
+async def _send(folder: Path, *, by_agent: bool = False, events: list[Any] | None = None) -> str:
+    """Send one message to a chat on Antigravity.
+
+    Args:
+        folder: The chat's folder.
+        by_agent: Whether a subagent runs the turn.
+        events: Receives the emitted events, or ``None``.
+
+    Returns:
+        The reply.
+    """
+    return await run_host_cli_turn(
+        _program(),
+        model="antigravity/pro",
+        cwd=folder,
+        mode=ChatMode.SUPERVISED,
+        system_prompt="Be brief.",
+        history=[],
+        fields={"wizard_state": "{}", "user_message": "hi"},
+        state_file=folder / "cli-session.json",
+        emit=(events if events is not None else []).append,
+        approve=_never,
+        turn_settings=CliTurnSettings(subagent=by_agent),
+        keep_alive=False,
+    )
+
+
+async def _signed_out_elsewhere(clis: _Clis) -> None:
+    """Sign in, then sign out with no sign of it in Skynet.
+
+    Args:
+        clis: The fake CLIs.
+    """
+    clis.sign("signed_in")
+    await _menu("?provider=antigravity")
+    assert "antigravity/pro" in await _subagent_call()
+    clis.sign("signed_out")
+
+
+async def test_a_slow_sign_in_is_not_cut_and_a_send_waits_for_it(
+    clis: _Clis, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing outlives the limit of the other CLIs, and a message sent meanwhile opens no second sign-in.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+        monkeypatch: Shortens the limit.
+    """
+    monkeypatch.setattr(registry, "_LIST_TIMEOUT_SECONDS", 0.1)
+    clis.sign("slow")
+    pick = asyncio.create_task(_menu("?provider=antigravity"))
+    await clis.started(1)
+    send = asyncio.create_task(_send(tmp_path))
+    await asyncio.sleep(0.5)
+    assert (clis.starts, pick.done(), send.done()) == (1, False, False)
+    clis.finish_sign_in()
+    assert await pick == (["antigravity/default", "antigravity/pro"], [])
+    await send
+    # The listing, then the message's own session, which finds somebody signed in.
+    assert clis.starts == 2
+
+
+@pytest.mark.parametrize("end", ["cancel", "signed_out", "broken"])
+async def test_a_send_after_an_unfinished_sign_in_starts_nothing(clis: _Clis, tmp_path: Path, end: str) -> None:
+    """The user can stop the sign-in, and the message that waited for it asks to be sent again.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+        end: How the sign-in ends.
+    """
+    clis.sign("slow")
+    pick = asyncio.create_task(_menu("?provider=antigravity"))
+    await clis.started(1)
+    send = asyncio.create_task(_send(tmp_path))
+    await asyncio.sleep(0.3)
+    if end != "cancel":
+        clis.finish_sign_in(end)
+    else:
+        app = FastAPI()
+        app.include_router(create_local_runtime_router())
+        bypass_auth(app)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.delete("/local/host-cli/antigravity/listing")).status_code == 204
+    with pytest.raises(ServiceError) as refused:
+        await send
+    assert refused.value.code == "agent.cli.sign_in_unfinished"
+    assert (await pick)[0] == ["antigravity/default"]
+    assert clis.starts == 1
+    # The next message is a new user action.
+    clis.sign("signed_in")
+    await _send(tmp_path)
+    assert clis.starts == 2
+
+
+@pytest.mark.parametrize("state", ["signed_out", "broken"])
+async def test_the_first_failed_subagent_ends_antigravity_for_the_others(
+    clis: _Clis, tmp_path: Path, state: str
+) -> None:
+    """After a sign-out outside Skynet, subagents that run together start ``agy`` once, and later ones never.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: Holds the subagents' folders.
+        state: How ``agy`` fails.
+    """
+    await _signed_out_elsewhere(clis)
+    clis.sign(state)
+    folders = [tmp_path / name for name in ("a", "b", "c")]
+    for folder in folders:
+        folder.mkdir()
+    results = await asyncio.gather(*(_send(folder, by_agent=True) for folder in folders), return_exceptions=True)
+    assert all(isinstance(result, ServiceError) for result in results)
+    assert clis.starts == 2
+    assert "antigravity/pro" not in await _subagent_call()
+    with pytest.raises(ServiceError, match="does not know that Antigravity is signed in"):
+        await _send(folders[0], by_agent=True)
+    assert clis.starts == 2
+
+
+async def test_a_sign_out_that_a_turn_meets_leaves_no_cached_antigravity(clis: _Clis, tmp_path: Path) -> None:
+    """A user's turn that needs a sign-in drops the models from the subagents, also from the cached list.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+    """
+    await _signed_out_elsewhere(clis)
+    assert "antigravity/pro" in await _turn()
+    with pytest.raises(ServiceError):
+        await _send(tmp_path)
+    assert "antigravity/pro" not in await _turn()
+    assert "antigravity/pro" not in await _turn("antigravity/pro")
+    assert (await _menu())[1] == ["antigravity"]
+    assert clis.starts == 2
+
+
+@pytest.mark.parametrize(("state", "answers"), [("session_gone", True), ("resume_signed_out", False)])
+async def test_a_session_that_cannot_resume_starts_no_second_process(
+    clis: _Clis, tmp_path: Path, state: str, answers: bool
+) -> None:
+    """One message starts ``agy`` once, also when its old session is gone or it asks for a sign-in.
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+        state: How ``agy`` answers the resume.
+        answers: Whether the message then runs in a new session.
+    """
+    clis.sign("signed_in")
+    await _send(tmp_path)
+    clis.sign(state)
+    if answers:
+        await _send(tmp_path)
+    else:
+        with pytest.raises(ServiceError):
+            await _send(tmp_path)
+    assert clis.starts == 2
+
+
+async def test_a_deleted_chat_ends_the_sign_in_of_its_message(clis: _Clis) -> None:
+    """An interrupt during the sign-in ends ``agy``, not only its prompt.
+
+    Args:
+        clis: The fake CLIs.
+    """
+    clis.sign("slow")
+    provider = antigravity.PROVIDER.create()
+    listing = asyncio.create_task(provider.list_models())
+    await clis.started(1)
+    await provider.interrupt()
+    assert await asyncio.wait_for(listing, 5) == []
+
+
+async def test_a_turn_gets_no_codex_models_of_another_account(clis: _Clis) -> None:
+    """The cached list is of the default account; a chat on another account gets only what is known for that one.
+
+    Args:
+        clis: The fake CLIs.
+    """
+    work = cli_accounts.add("codex-cli", "Work").id
+    await _turn()
+    await _warmed()
+    engine = cast(Any, object())
+    menu = local_model_menu.local_menu_models
+    assert [row.value for row in await menu(engine, "u", fresh_cli=False)] == ["codex-cli/main"]
+    assert await menu(engine, "u", fresh_cli=False, codex_account=work) == []
+    await _menu(f"?provider=codex-cli&codex_account={work}")
+    rows = await menu(engine, "u", fresh_cli=False, codex_account=work)
+    assert [row.value for row in rows] == [f"codex-cli/{work}"]

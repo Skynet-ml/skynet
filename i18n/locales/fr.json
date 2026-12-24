@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "Skynet ne peut pas lire quel compte {cli} cette conversation utilise. Le fichier des comptes de la conversation est endommagé ou verrouillé. Choisissez un compte dans le menu des modèles.",
     "agent.cli.accounts_unreadable": "Skynet ne peut pas lire la liste enregistrée des comptes CLI, donc {cli} n'a pas démarré. Le fichier accounts.json du dossier de données de Skynet est endommagé ou verrouillé. Skynet ne l'a pas modifié.",
     "agent.conversation.fork_accounts": "Skynet n'a pas créé la copie, car il ne peut pas copier les comptes CLI de cette conversation. Choisissez un compte dans le menu des modèles de cette conversation, envoyez un message, puis réessayez.",
+    "agent.cli.sign_in_unfinished": "La connexion à {cli} n'est pas terminée. Renvoyez le message pour vous connecter.",
     "agent.cli.updating": "{cli} est en cours de mise à jour. Renvoyez le message quand la mise à jour est terminée.",
     "agent.media.changed": "Un fichier a changé pendant l'enregistrement du chat. Réessayez.",
     "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",

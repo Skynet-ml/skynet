@@ -301,7 +301,7 @@ async def test_the_local_menu_lists_the_host_clis_first_then_the_keys_then_manag
     ]
 
 
-_CLI_ROW = {"value": "codex-cli/gpt-5", "label": "GPT-5", "provider": "codex-cli", "reasoning_efforts": ["low"]}
+_CLI_ROW = {"value": "claude-code/sonnet", "label": "Sonnet", "provider": "claude-code", "reasoning_efforts": ["low"]}
 
 
 async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
@@ -339,7 +339,7 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     await asyncio.sleep(0)
 
     assert calls == [1]
-    assert not [row for row in [*first, *second] if row.value == "codex-cli/gpt-5"]
+    assert not [row for row in [*first, *second] if row.value == "claude-code/sonnet"]
 
     release.set()
     warmup = local_model_menu._cli_warmup
@@ -347,7 +347,7 @@ async def test_the_first_turn_start_lists_the_clis_once_in_the_background(
     await warmup
     after = await local_model_menu.local_menu_models(engine, "u", fresh_cli=False)
 
-    assert [row.value for row in after][:1] == ["codex-cli/gpt-5"]
+    assert [row.value for row in after][:1] == ["claude-code/sonnet"]
     assert calls == [1]
 
 

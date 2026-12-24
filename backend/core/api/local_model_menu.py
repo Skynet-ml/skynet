@@ -216,7 +216,7 @@ async def local_menu_models(
         rows = await _list_host_clis(codex_account)
     else:
         _warm_cli_rows()
-        rows = _last_cli_rows or []
+        rows = await registry.known_rows(_last_cli_rows or [], codex_account)
         listed = {row["value"] for row in rows} if tagged else set()
         missed = {tag.partition("/")[0] for tag in tagged if tag not in listed}
         for provider in _LISTED_APART:

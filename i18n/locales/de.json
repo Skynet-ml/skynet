@@ -209,6 +209,7 @@
     "agent.cli.account_choice_unreadable": "Skynet kann nicht lesen, welches {cli}-Konto dieser Chat verwendet. Die Kontodatei des Chats ist beschädigt oder gesperrt. Wählen Sie im Modellmenü ein Konto.",
     "agent.cli.accounts_unreadable": "Skynet kann die gespeicherte Liste der CLI-Konten nicht lesen, daher wurde {cli} nicht gestartet. Die Datei accounts.json im Datenordner von Skynet ist beschädigt oder gesperrt. Skynet hat sie nicht geändert.",
     "agent.conversation.fork_accounts": "Skynet hat die Kopie nicht erstellt, weil die CLI-Konten dieses Chats nicht kopiert werden können. Wählen Sie im Modellmenü dieses Chats ein Konto, senden Sie eine Nachricht und versuchen Sie es erneut.",
+    "agent.cli.sign_in_unfinished": "Die Anmeldung bei {cli} wurde nicht abgeschlossen. Sende die Nachricht erneut, um dich anzumelden.",
     "agent.cli.updating": "{cli} wird gerade aktualisiert. Sende die Nachricht erneut, wenn das Update fertig ist.",
     "agent.media.changed": "Eine Datei hat sich beim Speichern des Chats geändert. Versuchen Sie es erneut.",
     "agent.steer_pending_full": "Das Limit ausstehender Nachrichten ist erreicht. Stelle diese Nachricht stattdessen in die Warteschlange.",

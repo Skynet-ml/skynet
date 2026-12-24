@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import settings
-from core.local.chat_providers import acp_registry, provider_choices
+from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
 from core.local.cli_accounts import FIRST, AccountError, choose, listing_env
 
@@ -41,10 +41,6 @@ _ANTIGRAVITY = "antigravity"
 # A listing starts ``agy acp``, which opens a browser sign-in when it is signed out. So only a user action
 # starts it, and until then the menu has this one row, which runs the CLI's own default model.
 _ANTIGRAVITY_DEFAULT = ProviderModel("default", "Default")
-# What Antigravity answered to the last user action that listed it.
-_antigravity_models: list[ProviderModel] = []
-# The listing that runs now, so two picks open one sign-in.
-_antigravity_listing: asyncio.Task[list[ProviderModel]] | None = None
 # The last Codex rows of each account, by account id.
 _codex_rows: dict[str, list[dict[str, Any]]] = {}
 
@@ -153,19 +149,11 @@ async def _list_antigravity(provider: ProviderFactory, user_asked: bool) -> list
     Returns:
         The default row, then the models of the last listing that answered; signed out when it said so.
     """
-    global _antigravity_listing, _antigravity_models
+    sign_in = antigravity_sign_in.SIGN_IN
     if user_asked:
-        if _antigravity_listing is None or _antigravity_listing.done():
-            _antigravity_listing = asyncio.create_task(asyncio.wait_for(provider.list_models(), _LIST_TIMEOUT_SECONDS))
-        try:
-            models = await asyncio.shield(_antigravity_listing)
-        except Exception:
-            logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
-            models = []
-        # A plain empty answer is a failure, which must not lose the models.
-        if models or isinstance(models, SignedOutModels):
-            _antigravity_models = models
-    known = _antigravity_models
+        # No list limit: the user can be in the middle of the sign-in, and can stop it.
+        await sign_in.list_models(provider.list_models)
+    known = sign_in.models
     rows = [_ANTIGRAVITY_DEFAULT, *(model for model in known if model.id != _ANTIGRAVITY_DEFAULT.id)]
     return SignedOutModels(rows) if isinstance(known, SignedOutModels) else rows
 
@@ -286,8 +274,8 @@ async def host_cli_listing(
     return [row for rows, _ in groups for row in rows], signed_out
 
 
-def _runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Leave out Antigravity until it gave its models, so no agent opens its sign-in.
+def runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Leave out Antigravity without proof of its sign-in, so no agent opens that sign-in.
 
     Args:
         rows: Rows of :func:`host_cli_listing`.
@@ -295,9 +283,25 @@ def _runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Returns:
         The rows that an agent may use.
     """
-    if _antigravity_models:
+    if antigravity_sign_in.SIGN_IN.proven:
         return rows
     return [row for row in rows if row["provider"] != _ANTIGRAVITY]
+
+
+async def known_rows(rows: list[dict[str, Any]], codex_account: str | None) -> list[dict[str, Any]]:
+    """Keep the rows of an earlier listing that a chat can run now, and start no CLI.
+
+    Args:
+        rows: Rows of an earlier listing, which can be of another Codex account.
+        codex_account: The chat's Codex account, or ``None`` for the default.
+
+    Returns:
+        The rows, with only the Codex rows that are known for the chat's account.
+    """
+    if any(row["provider"] == _CODEX for row in rows):
+        own = _codex_rows.get(await asyncio.to_thread(_codex_key, codex_account), [])
+        rows = [*own, *(row for row in rows if row["provider"] != _CODEX)]
+    return runnable(rows)
 
 
 async def tagged_rows(provider_id: str, codex_account: str | None = None) -> list[dict[str, Any]]:
@@ -315,7 +319,7 @@ async def tagged_rows(provider_id: str, codex_account: str | None = None) -> lis
         if rows is not None:
             return rows
     rows, _ = await host_cli_listing(codex_account, provider_id=provider_id)
-    return _runnable(rows)
+    return runnable(rows)
 
 
 async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
@@ -328,7 +332,7 @@ async def host_cli_models(codex_account: str | None = None) -> list[dict[str, An
         The rows.
     """
     rows, _ = await host_cli_listing(codex_account)
-    return _runnable(rows)
+    return runnable(rows)
 
 
 def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> dict[str, Any]:

@@ -104,6 +104,7 @@
     "agent.cli.account_choice_unreadable": "Skynet cannot read which {cli} account this chat uses. The chat's account file is damaged or locked. Choose an account in the model menu.",
     "agent.cli.accounts_unreadable": "Skynet cannot read its saved list of CLI accounts, so {cli} did not start. The file accounts.json in Skynet's data folder is damaged or locked. Skynet did not change it.",
     "agent.conversation.fork_accounts": "Skynet did not make the copy, because it cannot copy this chat's CLI accounts. Choose an account in the model menu of this chat and send a message, then try again.",
+    "agent.cli.sign_in_unfinished": "The {cli} sign-in did not finish. Send the message again to sign in.",
     "agent.cli.updating": "{cli} is updating now. Send the message again when the update ends.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",

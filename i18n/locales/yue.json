@@ -184,6 +184,7 @@
     "agent.cli.account_choice_unreadable": "Skynet 讀取唔到呢個對話用緊邊個 {cli} 帳戶。對話嘅帳戶檔案損壞咗或者被鎖定。請喺模型選單揀一個帳戶。",
     "agent.cli.accounts_unreadable": "Skynet 讀取唔到已儲存嘅 CLI 帳戶清單，所以 {cli} 冇啟動。Skynet 資料資料夾入面嘅 accounts.json 損壞咗或者被鎖定。Skynet 冇改過佢。",
     "agent.conversation.fork_accounts": "Skynet 冇建立副本，因為複製唔到呢個對話嘅 CLI 帳戶。請喺呢個對話嘅模型選單揀一個帳戶，傳送一個訊息，然後再試一次。",
+    "agent.cli.sign_in_unfinished": "{cli} 登入未完成。請再傳送一次訊息嚟登入。",
     "agent.cli.updating": "{cli} 正在更新。等更新完咗，再傳送一次訊息。",
     "agent.media.changed": "儲存對話嗰陣有個檔案變咗。請再試一次。",
     "agent.steer_pending_full": "待處理訊息已達上限。請將呢條訊息加入佇列。",
