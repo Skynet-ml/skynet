@@ -84,6 +84,8 @@ _LIST_BYTES = 64 * 1024 * 1024
 # Files and folders that one listing may name: a commit at its limit, and four times as many ignored files. A path
 # can take a few bytes, so without this the size limit above would let millions of them into memory.
 _MAX_ROWS = 5 * MAX_TREE_MEMBERS
+# Linux takes no longer path in one call. The size limit above would let one path become millions of parts.
+_MAX_PATH_BYTES = 4096
 # A file can grow between the listing and the read.
 _GROWTH_BYTES = 8 * 1024 * 1024
 _PACK_READ_BYTES = 16 * 1024 * 1024
@@ -262,6 +264,8 @@ def _workspace_path(raw: bytes) -> str:
     Raises:
         SaveError: When the path cannot be saved.
     """
+    if len(raw) > _MAX_PATH_BYTES:
+        raise SaveError(f"a path is longer than {_MAX_PATH_BYTES} bytes: {raw[:200]!r}.")
     try:
         path = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -363,6 +367,50 @@ def _read_out(env: SandboxEnvironment, producer: str, limit: int) -> bytes:
     return bytes(data)
 
 
+def _parse_listing(data: bytes, digest: str) -> _Listing:
+    """Check a whole listing, so the code after it can trust its shape and its size.
+
+    Args:
+        data: The folders, an empty name, and a row for each file.
+        digest: The digest that the sandbox gave for them.
+
+    Returns:
+        The listing. The folders above each path are in it, so the row limit counts them too.
+
+    Raises:
+        SaveError: When a name cannot be saved, or there are too many of them.
+        _MovedError: When the rows do not fit the digest, or are not one tree.
+    """
+    if data.count(b"\0") > _MAX_ROWS:
+        raise SaveError(f"the sandbox holds more than {_MAX_ROWS} files and folders. Delete some of them.")
+    folders, _, rows = data.partition(b"\0\0")
+    check = hashlib.sha256(folders + b"\0")
+    check.update(rows)
+    if check.hexdigest() != digest:
+        raise _MovedError
+    files: dict[str, _Listed] = {}
+    for row in rows.split(b"\0"):
+        if not row:
+            continue
+        fields = row.split(b"|", 4)
+        if len(fields) != 5:
+            raise _MovedError
+        meta = row[: len(row) - len(fields[4])].decode("ascii", "replace")
+        try:
+            mode, size = int(fields[0], 16), int(fields[1])
+        except ValueError as error:
+            raise _MovedError from error
+        kind = "symlink" if mode & 0o170000 == 0o120000 else "exec" if mode & 0o100 else "file"
+        files[_workspace_path(fields[4])] = _Listed(meta, kind, max(size, 0))
+    dirs = {_workspace_path(raw) for raw in folders.split(b"\0") if raw and raw != b"."}
+    # A folder can also appear between the two parts of an honest listing. The next try sees it in both.
+    if not dirs.isdisjoint(files) or any(
+        parent and parent not in dirs for path in (*files, *dirs) for parent in (path.rpartition("/")[0],)
+    ):
+        raise _MovedError
+    return _Listing(digest, files, dirs)
+
+
 def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing, set[str]]:
     """List the workspace's files, and the commands that still run in the background.
 
@@ -386,27 +434,7 @@ def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing
     if known is not None and known.digest == found[1]:
         return known, alive
     data = _read_out(env, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES)
-    if data.count(b"\0") > _MAX_ROWS:
-        raise SaveError(f"the sandbox holds more than {_MAX_ROWS} files and folders. Delete some of them.")
-    folders, _, rows = data.partition(b"\0\0")
-    if folders.startswith(b"\0"):
-        raise _MovedError
-    files: dict[str, _Listed] = {}
-    for row in rows.split(b"\0"):
-        if not row:
-            continue
-        fields = row.split(b"|", 4)
-        if len(fields) != 5:
-            raise _MovedError
-        meta = row[: len(row) - len(fields[4])].decode("ascii", "replace")
-        try:
-            mode, size = int(fields[0], 16), int(fields[1])
-        except ValueError as error:
-            raise _MovedError from error
-        kind = "symlink" if mode & 0o170000 == 0o120000 else "exec" if mode & 0o100 else "file"
-        files[_workspace_path(fields[4])] = _Listed(meta, kind, max(size, 0))
-    dirs = {_workspace_path(raw) for raw in folders.split(b"\0") if raw and raw != b"."}
-    return _Listing(found[1], files, dirs), alive
+    return _parse_listing(data, found[1]), alive
 
 
 def _batches(files: Mapping[str, int]) -> Iterator[list[str]]:
@@ -1283,6 +1311,9 @@ class DurableCopy:
 
         Returns:
             The highest folders and files that hold only new, ignored files and folders.
+
+        Raises:
+            _MovedError: When git names more files than it was asked about.
         """
         prefix = f"{REPO_FOLDER}/"
         empty = listing.dirs - _ancestors([*listing.files, *listing.dirs])
@@ -1301,6 +1332,8 @@ class DurableCopy:
             f" && {git} check-ignore -z --stdin --no-index < $S/new",
             _LIST_BYTES,
         )
+        if found.count(b"\0") > len(new):
+            raise _MovedError
         names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
         ignored = {path for path in new if path.removeprefix(prefix) in names}
         stays = [path for path in (*listing.files, *empty) if path not in ignored]

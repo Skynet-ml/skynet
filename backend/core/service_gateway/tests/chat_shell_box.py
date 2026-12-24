@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
@@ -22,10 +24,15 @@ from core.storage.models import (
     JobEmbeddingModel,
 )
 
+_TAG = re.compile(r"SKYNET_COMMAND_ID=([0-9a-f]{32})")
 # The sandbox has GNU stat. This gives its output on a Mac too.
 _STAT = """#!/bin/bash
 /usr/bin/stat --version > /dev/null 2>&1 && exec /usr/bin/stat "$@"
 shift 2
+case "$*" in *$'\\n'*)
+  for name; do /usr/bin/stat -f '%Xp|%z|%Fc|%i|' "$name" | tr -d '\\n'; printf '%s\\0' "$name"; done
+  exit ;;
+esac
 /usr/bin/stat -f '%Xp|%z|%Fc|%i|%N' "$@" | tr '\\n' '\\0'
 """
 
@@ -48,6 +55,8 @@ class ShellBox:
         self.lost = False
         # Loses the sandbox after a command with this text did its work.
         self.dies_after = ""
+        # A command with this text leaves a background process.
+        self.serves_after = ""
         # Replaces the bytes of a read file, as a hostile box can.
         self.forge: Callable[[str, bytes], bytes] | None = None
         self.proc = root.parent / f"{root.name}-proc"
@@ -131,7 +140,7 @@ class ShellBox:
         """
         self._check()
         self.seen.append(command)
-        done = await asyncio.to_thread(
+        run = partial(
             subprocess.run,
             ["bash", "-c", command.replace("/proc/", f"{self.proc}/")],
             cwd=self.root,
@@ -139,8 +148,11 @@ class ShellBox:
             check=False,
             env={"PATH": self.path, "COPYFILE_DISABLE": "1", "LC_ALL": "C", "HOME": str(self.root.parent)},
         )
+        done = cast("subprocess.CompletedProcess[bytes]", await asyncio.to_thread(run))
         stdout, stderr = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
         self.seen.append(stdout + stderr)
+        if self.serves_after and self.serves_after in command and (tag := _TAG.search(command)):
+            self.keep_alive(tag[1])
         if self.dies_after and self.dies_after in command:
             self.lost = True
         self._check()

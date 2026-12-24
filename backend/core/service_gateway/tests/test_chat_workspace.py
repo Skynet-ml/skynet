@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import os
 import shutil
 from collections.abc import Callable
@@ -15,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from core.sandbox import sync_bridge
+from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import chat_workspace
 from core.service_gateway.agents.chat_workspace import (
     BoxLostError,
@@ -580,6 +583,123 @@ def test_a_forged_answer_is_refused(rig: Rig, forge: Callable[[bytes], bytes]) -
     with pytest.raises(SaveError):
         copy.save()
     assert rig.row().tree_id is None
+
+
+def _forge_list(box: ShellBox, folders: list[bytes], files: list[bytes], digest: str | None = None) -> None:
+    """Make a box answer with a list of its own choice, and with the digest that fits it.
+
+    Args:
+        box: The box.
+        folders: The folder names, as ``find`` prints them.
+        files: The file names.
+        digest: Another digest to claim.
+    """
+    names = b"".join(name + b"\0" for name in [b".", *folders])
+    rows = b"".join(b"81a4|1|1.0|7|" + name + b"\0" for name in files)
+    claimed = digest or hashlib.sha256(names + rows).hexdigest()
+    run = box.exec
+
+    async def execute(command: str, **options: Any) -> ExecResult:
+        """Replace the digest line of a listing.
+
+        Args:
+            command: The command.
+            **options: The call's options.
+
+        Returns:
+            The result.
+        """
+        result = await run(command, **options)
+        if command == chat_workspace._LIST_SCRIPT:
+            return ExecResult(stdout=f"list {claimed}\n", stderr="", exit_code=0)
+        return result
+
+    box.exec = execute  # type: ignore[method-assign]
+    box.forge = lambda _path, _data: gzip.compress(names + b"\0" + rows)
+
+
+@pytest.mark.parametrize(
+    ("folders", "files"),
+    [
+        ([], [b"./repo/" + b"/".join([b"d"] * 200) + b"/file"]),
+        ([b"./repo", b"./repo/" + b"/".join([b"d"] * 200)], []),
+        ([b"./repo"], [b"./repo", b"./repo/file"]),
+    ],
+    ids=["file without its folders", "folder without its folders", "file that is a folder"],
+)
+def test_a_list_that_is_no_tree_is_refused(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, folders: list[bytes], files: list[bytes]
+) -> None:
+    """A few deep paths cannot make the backend build folders that the row limit did not count.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Fails when the backend builds the folders above a path.
+        folders: The forged folders.
+        files: The forged files.
+    """
+    box, copy = rig.open()
+    _forge_list(box, folders, files)
+    monkeypatch.setattr(chat_workspace, "_ancestors", lambda _paths: pytest.fail("implied folders were built"))
+    with pytest.raises(SaveError, match="changed all the time"):
+        copy.save()
+    assert rig.row().tree_id is None
+
+
+def test_a_list_must_match_its_digest(rig: Rig) -> None:
+    """The digest skips the next read, so it must belong to the rows that came.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    _forge_list(box, [b"./repo"], [], "0" * 64)
+    with pytest.raises(SaveError, match="changed all the time"):
+        copy.save()
+    assert rig.row().tree_id is None
+
+
+def test_a_very_long_path_is_refused_before_it_is_split(rig: Rig) -> None:
+    """One path of the whole list size would become millions of parts.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    _forge_list(box, [b"./repo"], [b"./repo/" + b"n" * 5000])
+    with pytest.raises(SaveError, match="longer than 4096 bytes"):
+        copy.save()
+
+
+def test_git_cannot_name_more_files_than_it_was_asked_about(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer about ignored files is untrusted too, and is counted before it is split.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit, so the save asks git.
+    """
+    monkeypatch.setattr(chat_workspace, "MAX_SAVED_FILES", 1)
+    box, copy = rig.open()
+    for name in ("a", "b", "c"):
+        (box.root / f"repo/{name}").write_text("x")
+    read = chat_workspace._read_out
+
+    def forged(env: Any, producer: str, limit: int) -> bytes:
+        """Answer the question about ignored files with too many names.
+
+        Args:
+            env: The box.
+            producer: The command.
+            limit: The size limit.
+
+        Returns:
+            The bytes.
+        """
+        return b"x\0" * 50 if "check-ignore" in producer else read(env, producer, limit)
+
+    monkeypatch.setattr(chat_workspace, "_read_out", forged)
+    with pytest.raises(SaveError, match="changed all the time"):
+        copy.save()
 
 
 def test_a_missing_object_stops_the_restore(rig: Rig) -> None:
