@@ -1358,13 +1358,16 @@ def test_git_that_writes_too_large_a_file_stops(tmp_path: Path, monkeypatch: pyt
     """The process that writes the pack is a child of git fetch, so the limit must reach it."""
     names = {f"{hashlib.sha256(str(index).encode()).hexdigest()}/f": "x" for index in range(400)}
     repository, commit = _repository(tmp_path / "app", names)
-    before = set(Path(tempfile.gettempdir()).glob("app-*"))
+    # Tests in another process use the common folder at the same time.
+    own = tmp_path / "temporary"
+    own.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(own))
     assert len(github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())) == 400
 
     monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 8 * 1024)
     with pytest.raises(RepoTooLargeError, match="more memory or disk"):
         github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
-    assert set(Path(tempfile.gettempdir()).glob("app-*")) <= before
+    assert not list(own.iterdir())
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Only Linux enforces an address space limit.")
