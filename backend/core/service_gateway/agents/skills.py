@@ -37,9 +37,16 @@ MAX_DESCRIPTION_CHARS = 1536
 # Claude Code keeps the whole listing near this many characters.
 LISTING_BUDGET_CHARS = 8000
 FALLBACK_DESCRIPTION_CHARS = 100
+# Skill text can come from a repository or an upload, so reading it needs bounds.
+MAX_FRONTMATTER_CHARS = 64_000
+MAX_FRONTMATTER_DEPTH = 32
+MAX_ARGUMENT_NAMES = 100
+MAX_FILLED_CHARS = 4_000_000
 LISTING_HEADER = "The following skills are available for use with the Skill tool:"
 _PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+# The first line takes no newline in its spaces: with one, a file of blank lines takes quadratic time.
+_FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+_UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -75,6 +82,46 @@ class Skill:
     def base_dir(self) -> Path:
         """Return the folder that holds the skill."""
         return self.path.parent
+
+
+class _FrontmatterLoader(yaml.SafeLoader):
+    """Load frontmatter with no aliases and little nesting.
+
+    A few hundred bytes of nested aliases or merge keys grow to gigabytes, and
+    deep nesting ends in a ``RecursionError``.
+    """
+
+    def __init__(self, stream: str) -> None:
+        """Start at the top level.
+
+        Args:
+            stream: The YAML text.
+        """
+        super().__init__(stream)
+        self._depth = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        """Compose one node, unless it is an alias or too deep.
+
+        Args:
+            parent: The node that holds it.
+            index: Its place in the parent.
+
+        Returns:
+            The node.
+
+        Raises:
+            yaml.YAMLError: The node is an alias or is nested too deep.
+        """
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("Frontmatter aliases are not supported.")
+        if self._depth >= MAX_FRONTMATTER_DEPTH:
+            raise yaml.YAMLError("The frontmatter is nested too deep.")
+        self._depth += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
 
 
 @dataclass
@@ -137,11 +184,14 @@ def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     match = _FRONTMATTER_RE.match(text)
     if match is None:
         return {}, text
-    try:
-        fields = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
-        fields = None
+    fields = None
+    if len(match.group(1)) <= MAX_FRONTMATTER_CHARS:
+        try:
+            fields = yaml.load(match.group(1), Loader=_FrontmatterLoader)
+        except (yaml.YAMLError, ValueError, OverflowError):
+            # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
+            # An impossible date or a very long number raises a plain ValueError.
+            fields = None
     return (fields if isinstance(fields, dict) else {}), text[match.end() :]
 
 
@@ -168,13 +218,13 @@ def _argument_names(value: Any) -> tuple[str, ...]:
         value: A list of names, a list of ``{name}`` dicts, or a space-separated string.
 
     Returns:
-        The argument names in order.
+        The argument names in order, at most ``MAX_ARGUMENT_NAMES``.
     """
     if isinstance(value, str):
-        return tuple(value.split())
+        return tuple(value.split()[:MAX_ARGUMENT_NAMES])
     if isinstance(value, list):
         names = [item.get("name") if isinstance(item, dict) else item for item in value]
-        return tuple(str(name) for name in names if name)
+        return tuple(str(name) for name in names if name)[:MAX_ARGUMENT_NAMES]
     return ()
 
 
@@ -198,10 +248,27 @@ def _load_skill(name: str, path: Path, overrides: Mapping[str, Any]) -> Skill | 
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    return parse_skill(name, path, text, override)
+
+
+def parse_skill(name: str, path: Path, text: str, override: Any = None) -> Skill:
+    """Read the text of one skill file.
+
+    Args:
+        name: The invoke name.
+        path: Where the file is, on this machine or in the chat's sandbox.
+        text: The file text.
+        override: Its ``skillOverrides`` value.
+
+    Returns:
+        The skill.
+    """
     fields, body = _split_frontmatter(text)
     description = str(fields.get("description") or "").strip() or _fallback_description(body)
     if when := str(fields.get("when_to_use") or "").strip():
         description = f"{description} - {when}" if description else when
+    # A YAML escape can write a NUL or half a character, which no request or table can hold.
+    description = _UNSTORABLE_RE.sub("", description)
     return Skill(
         name=name,
         description=description,
@@ -627,18 +694,29 @@ def _fill_arguments(body: str, args: str, names: tuple[str, ...]) -> str:
         The body with ``$ARGUMENTS``, ``$ARGUMENTS[n]``, ``$n`` and ``$<name>`` filled in, or
         with ``ARGUMENTS: <args>`` appended when it has no placeholder.
     """
+    if body.count("$") * len(args) > MAX_FILLED_CHARS:
+        return f"{body}\nARGUMENTS: {args}"
     parts = args.split()
-    filled = re.sub(
-        r"\$ARGUMENTS\[(\d+)\]",
-        lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "",
-        body,
-    )
-    filled = filled.replace("$ARGUMENTS", args)
-    filled = re.sub(
-        r"\$(\d+)\b", lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "", filled
-    )
-    for index, name in enumerate(names):
-        filled = re.sub(rf"\${re.escape(name)}\b", parts[index] if index < len(parts) else "", filled)
+    named = {name: str(index) for index, name in reversed(list(enumerate(names)))}
+
+    def fill(match: re.Match[str]) -> str:
+        """Give the text for one placeholder.
+
+        Args:
+            match: The placeholder.
+
+        Returns:
+            Its argument, or an empty string when the call has none.
+        """
+        if match.group() == "$ARGUMENTS":
+            return args
+        index = match.group("index") or match.group("number") or named[match.group("name")]
+        return parts[int(index)] if len(index) < 9 and int(index) < len(parts) else ""
+
+    # One pass: text from an argument is never read as a placeholder again.
+    choices = "|".join(re.escape(name) for name in sorted(named, key=len, reverse=True)) or r"(?!)"
+    pattern = rf"\$ARGUMENTS\[(?P<index>\d+)\]|\$ARGUMENTS|\$(?P<number>\d+)\b|\$(?P<name>{choices})\b"
+    filled = re.sub(pattern, fill, body)
     if filled == body and args:
         filled = f"{body}\nARGUMENTS: {args}"
     return filled

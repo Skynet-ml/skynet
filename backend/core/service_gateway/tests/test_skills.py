@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
+
+import pytest
 
 from core.service_gateway.agents.skills import (
     LISTING_HEADER,
@@ -13,6 +16,7 @@ from core.service_gateway.agents.skills import (
     listed_skills,
     mentioned_skills,
     mentions_prompt,
+    parse_skill,
     skill_text,
     skill_tool,
     skills_prompt,
@@ -283,3 +287,55 @@ def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:
     assert "Check chat-1." in text
     assert f"Base directory for this skill: {tmp_path / 'review'}" in text
     assert mentions_prompt([], "chat-1") is None
+
+
+def _alias_bomb(line: str) -> str:
+    """Write YAML whose nested references grow ten times with each line.
+
+    Args:
+        line: One line, with ``{i}`` for its number and ``{refs}`` for its references.
+
+    Returns:
+        The YAML text.
+    """
+    lines = [line.format(i=i, refs=",".join([f"*a{i - 1}"] * 10)) for i in range(1, 6)]
+    return "a0: &a0 {k: 1}\n" + "\n".join(lines) + "\ndescription: *a5"
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        _alias_bomb("a{i}: &a{i} [{refs}]"),
+        _alias_bomb("a{i}: &a{i} {{<<: [{refs}]}}"),
+        "description: " + "[" * 2000 + "]" * 2000,
+        "description: " + "9" * 9000,
+        "description: 2026-99-99",
+        "description: hi\nx: [" + "a," * 40_000 + "a]",
+    ],
+    ids=["aliases", "merge-keys", "deep", "long-number", "bad-date", "too-long"],
+)
+def test_hostile_frontmatter_loads_with_no_fields(tmp_path: Path, frontmatter: str) -> None:
+    """A skill whose frontmatter would take the memory or end the turn loads like a broken one."""
+    _skill(tmp_path / ".claude" / "skills", "bad", f"---\n{frontmatter}\n---\nFirst line")
+    assert _discover(tmp_path)["bad"].description == "First line"
+
+
+def test_blank_lines_take_no_quadratic_time() -> None:
+    """A file of blank lines after the first mark parses in linear time."""
+    start = time.monotonic()
+    parse_skill("blank", Path("SKILL.md"), "---" + "\n" * 200_000 + "x")
+    assert time.monotonic() - start < 5
+
+
+def test_a_description_drops_characters_that_no_table_holds() -> None:
+    """A NUL or half a character from a YAML escape does not reach the prompt or the database."""
+    skill = parse_skill("odd", Path("SKILL.md"), '---\ndescription: "a\\0b\\ud800c שלום"\n---\n')
+    assert skill.description == "abc שלום"
+
+
+def test_arguments_fill_in_one_bounded_pass() -> None:
+    """An argument is plain text, and many placeholders cannot multiply a long argument."""
+    skill = parse_skill("fill", Path("SKILL.md"), "---\narguments: one two\n---\n$one|$two|$1|$ARGUMENTS[0]|$9")
+    assert skill_text(skill, r"$two \1", "c").endswith(r"$two|\1|\1|$two|")
+    large = parse_skill("large", Path("SKILL.md"), "$0" * 100_000)
+    assert len(skill_text(large, "x" * 1000, "c")) < 300_000
