@@ -496,9 +496,9 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
     tree, _ = store.tree(saved)
     overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
     links = {path for path, item in overlay.items() if item.mode == "symlink"}
-    removed = {path.removeprefix(prefix) for path in saved.deleted}
-    # The whole folder can be gone too.
-    everything = REPO_FOLDER in removed
+    removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
+    # The whole folder can be gone too. The repository can have its own entry with this name.
+    everything = REPO_FOLDER in saved.deleted
     files = {
         path: item
         for path, item in base.items()

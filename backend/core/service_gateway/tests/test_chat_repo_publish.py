@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import sys
+import tarfile
 import unicodedata
 from functools import partial
 from pathlib import Path
@@ -355,6 +357,32 @@ def test_a_forged_saved_path_is_never_written(chat: RepoChat, monkeypatch: pytes
         with pytest.raises(ChangeRefusedError):
             chat.prepare()
     assert not [name for name in written if name not in {"new.txt", ".gitignore", ".gitattributes"}]
+
+
+@pytest.mark.parametrize(
+    ("deleted", "gone"),
+    [
+        # The repository has its own entry with the name of the workspace's folder.
+        (("repo/repo",), {"repo/a.txt"}),
+        (("repo/repo/a.txt",), {"repo/a.txt"}),
+        # Paths beside the workspace's folder are not in the repository.
+        (("repo/b.txt", "app.py", "docs", "attachments/app.py"), {"b.txt"}),
+        (("repo",), {"app.py", "b.txt", "docs/a.md", "repo/a.txt"}),
+    ],
+)
+def test_a_deletion_removes_only_its_own_path(chat: RepoChat, deleted: tuple[str, ...], gone: set[str]) -> None:
+    """Check that no deleted path is read as another one, or as the whole repository."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name in ("app.py", "b.txt", "docs/a.md", "repo/a.txt"):
+            member = tarfile.TarInfo(name)
+            member.size = 2
+            tar.addfile(member, io.BytesIO(b"x\n"))
+    saved = SavedWorkspace(id="w", repository="acme/shop", ref="dev", commit=chat.commit, deleted=deleted)
+
+    patch, _, _ = chat_repo_publish._compare(chat.store, saved, buffer.getvalue())
+
+    assert {line.split(" b/", 1)[1] for line in patch.splitlines() if line.startswith("diff --git ")} == gone
 
 
 def test_edits_leave_after_their_sandbox_is_lost(chat: RepoChat) -> None:
