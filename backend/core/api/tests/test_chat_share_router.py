@@ -385,6 +385,34 @@ def test_transfer_drops_the_old_owner_environment() -> None:
     assert body["pane_tabs"] is None
 
 
+def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
+    """The new owner sees no connector of the old owner that only a plain word matches."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    every = ["mcp__payroll__search", "mcp__web__fetch_page", "read_file"]
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                allowed_tools=every,
+                router_metadata={"cli_tools": every, "plan": "p"},
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert bob.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == ["mcp__web__fetch_page"]
+    kept = ["mcp__web__fetch_page", "read_file"]
+    with Session(store.engine) as session:
+        row = session.scalars(select(AgentMessageModel).where(AgentMessageModel.allowed_tools.is_not(None))).all()[-1]
+        assert row.allowed_tools == kept
+        assert row.router_metadata == {"cli_tools": kept, "plan": "p"}
+
+
 def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
     """Transfer stops the cached sandbox, so the new owner's turn gets a new box.
 

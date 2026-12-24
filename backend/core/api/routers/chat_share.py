@@ -103,6 +103,35 @@ def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> 
     return copy
 
 
+def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
+    """Remove the connector tools that a chat's text does not name in full from its stored turns.
+
+    Args:
+        session: Open DB session; the caller commits.
+        conversation_id: The chat that gets a new owner.
+    """
+    msgs = session.scalars(select(AgentMessageModel).where(AgentMessageModel.conversation_id == conversation_id)).all()
+    named = _named_tools(msgs, own=False)
+
+    def kept(names: list[str]) -> list[str]:
+        """Keep the named tools and the tools that belong to no connector.
+
+        Args:
+            names: The stored tool names of one turn.
+
+        Returns:
+            The names that the new owner may see.
+        """
+        return [name for name in names if "__" not in name or name in named]
+
+    for m in msgs:
+        if m.allowed_tools:
+            m.allowed_tools = kept(m.allowed_tools)
+        meta = m.router_metadata
+        if isinstance(meta, dict) and meta.get("cli_tools"):
+            m.router_metadata = {**meta, "cli_tools": kept(meta["cli_tools"])}
+
+
 class ChatSharingMember(BaseModel):
     """One invited member of a chat (username + tier role)."""
 
@@ -435,7 +464,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         becomes an ``editor`` grant, and the new owner's grant is dropped.
         The previous owner's environment stays private: the transfer clears
         the repository or local-folder binding and the pane tabs, deletes
-        the chat's scratch files, and stops the chat's sandbox.
+        the chat's scratch files, removes the connector tools that the text
+        does not name, and stops the chat's sandbox.
 
         Args:
             conversation_id: Chat whose ownership moves.
@@ -489,6 +519,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
             session.execute(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == conversation_id))
+            # An owner's own chat also matches a connector's tool by its short name.
+            _drop_unnamed_connectors(session, conversation_id)
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
