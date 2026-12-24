@@ -104,6 +104,7 @@ import {
   AddProviderDialog,
   hostCliProvider,
   isHostCliModelId,
+  localTurnRow,
   MENU_GROUP_LABELS,
   menuPickState,
   modelMentions,
@@ -140,7 +141,12 @@ import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { isCodeRun } from "../lib/code-run";
-import { autoReviewAvailable, savedKeyOf, spentKeysAfterTurn } from "../lib/auto-review";
+import {
+  autoReviewAvailable,
+  savedKeyOf,
+  spentKeysAfterTurn,
+  type SpentKeys,
+} from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -166,7 +172,12 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { HotkeysCard } from "./HotkeysCard";
-import { useGeneralistAgent, type SavedMessages, type SessionEventContext } from "../hooks/use-generalist-agent";
+import {
+  useGeneralistAgent,
+  type SavedMessages,
+  type SessionEventContext,
+  type UseGeneralistAgentArgs,
+} from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
@@ -660,26 +671,41 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, []);
 
   // The saved keys whose budget is used up. They serve every chat, so a chat change keeps the marks.
-  const [spentKeys, setSpentKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [spentKeys, setSpentKeys] = React.useState<SpentKeys>(() => new Map());
+  // A turn can start before the last end renders, so it reads the marks here.
+  const spentKeysRef = React.useRef(spentKeys);
+  const markSpentKeys = React.useCallback((next: SpentKeys) => {
+    spentKeysRef.current = next;
+    setSpentKeys(next);
+  }, []);
   const turnKeyRef = React.useRef<string | null>(null);
   const keyChangesRef = React.useRef(0);
   React.useEffect(
     () =>
       onByokModelCatalogChange(() => {
         keyChangesRef.current += 1;
-        setSpentKeys(new Set());
+        markSpentKeys(new Map());
       }),
-    [],
+    [markSpentKeys],
   );
-  const trackTurnKey = React.useCallback(() => {
-    const key = turnKeyRef.current;
-    const changes = keyChangesRef.current;
-    return (code: string | null) => {
-      // The turn ran on a key that the user replaced or removed since then.
-      if (changes !== keyChangesRef.current) return;
-      setSpentKeys((spent) => spentKeysAfterTurn(spent, key, code));
-    };
-  }, []);
+  // Any chat can start a turn, so on the Mac the key comes from the turn's own side, not from the menu.
+  const trackTurnKey = React.useCallback<NonNullable<UseGeneralistAgentArgs["onTurnStart"]>>(
+    (source, model) => {
+      const web = source === "hosted";
+      const atStart = spentKeysRef.current;
+      const changes = keyChangesRef.current;
+      const key = isLocalMode()
+        ? localTurnRow(model, web).then((row) => savedKeyOf(row, web ? "web" : "local"))
+        : Promise.resolve(turnKeyRef.current);
+      return (code) =>
+        void key.then((ranOn) => {
+          // The turn ran on a key that the user replaced or removed since then.
+          if (changes !== keyChangesRef.current) return;
+          markSpentKeys(spentKeysAfterTurn(spentKeysRef.current, ranOn, code, atStart));
+        });
+    },
+    [markSpentKeys],
+  );
 
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,

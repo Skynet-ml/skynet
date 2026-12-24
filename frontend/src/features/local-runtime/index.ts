@@ -2,6 +2,7 @@ export {
   useLocalStatus,
   localAgentModel,
   localAgentEffort,
+  localTurnRow,
   hostCliCapabilities,
   hostCliTurnModel,
   localModelRefusalMessage,

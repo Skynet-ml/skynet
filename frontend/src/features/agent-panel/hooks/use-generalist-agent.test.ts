@@ -104,7 +104,7 @@ async function mount() {
   const missed: unknown[][] = [];
   const afterWake: string[] = [];
   const turnEnds: [turn: number, code: string | null][] = [];
-  let turns = 0;
+  const turnStarts: unknown[][] = [];
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
@@ -113,8 +113,8 @@ async function mount() {
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
-      onTurnStart: () => {
-        const turn = ++turns;
+      onTurnStart: (...args) => {
+        const turn = turnStarts.push(args);
         return (code) => turnEnds.push([turn, code]);
       },
     });
@@ -123,15 +123,17 @@ async function mount() {
   const root = createRoot(document.getElementById("root")!);
   await React.act(async () => root.render(React.createElement(Probe)));
   const act = (fn: () => void) => React.act(async () => fn());
-  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
+  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
 
 test("each turn reports its own end once, also while another chat shows", async () => {
-  const { agent, calls, turnEnds, act, unmount } = await mount();
+  const { agent, calls, turnStarts, turnEnds, act, unmount } = await mount();
   try {
+    await act(() => agent().setModel("acme::c"));
     await act(() => agent().send("first chat"));
+    assert.deepEqual(turnStarts, [["local", "acme::c"]]);
     await act(() => agent().newSession());
     await act(() => agent().send("second chat"));
     await act(() => calls[0]!.handlers.onError!("used up", "provider_quota"));

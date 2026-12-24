@@ -408,6 +408,43 @@ const sendHello = async (container: HTMLElement) => {
   );
 };
 
+/** Pick a model in the composer's menu and read the approval mode after it. */
+const pickModel = async (container: HTMLElement, label: string) => {
+  const trigger = container.querySelector('button[aria-label^="Choose a model"]')!;
+  const toggle = () =>
+    React.act(async () =>
+      trigger.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+    );
+  await toggle();
+  // A model with an effort slider shows it first, with a button to the list.
+  const list = document.querySelector<HTMLElement>('button[aria-label^="Choose a model: "]');
+  if (list) await React.act(async () => list.click());
+  const find = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) =>
+      item.textContent?.endsWith(label),
+    );
+  // A side with several sources shows one of them at a time.
+  for (const tab of document.querySelectorAll<HTMLElement>(".model-view-toggle button")) {
+    if (find()) break;
+    await React.act(async () => tab.click());
+  }
+  const row = find();
+  assert.ok(row, `no row ${label}`);
+  await React.act(async () => row.click());
+  // The menu goes back to the slider after a pick.
+  if (document.querySelector('[role="menu"]')) await toggle();
+  return shownMode(container);
+};
+
+const meta = (id: string): [string, unknown] => [
+  "conversation_meta",
+  { conversation_id: id, title: id },
+];
+const usedUp: [string, unknown] = ["error", { error: "used up", code: "provider_quota" }];
+const done: [string, unknown] = ["done", { assistant_message: "ok", model: "m" }];
+
 // SKY-1405: on the Mac the source that pays for the review is the CLI's plan or the user's own key.
 void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the user's key", async () => {
   const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
@@ -546,41 +583,15 @@ void test("a used-up key stays marked in every chat until that key works or chan
     await goTo("");
     return shownMode(container);
   };
-  const pick = async (label: string) => {
-    const trigger = container.querySelector('button[aria-label^="Choose a model"]')!;
-    const toggle = () =>
-      React.act(async () =>
-        trigger.dispatchEvent(
-          new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-        ),
-      );
-    await toggle();
-    // A model with an effort slider shows it first, with a button to the list.
-    const list = document.querySelector<HTMLElement>('button[aria-label^="Choose a model: "]');
-    if (list) await React.act(async () => list.click());
-    const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    const row = rows.find((item) => item.textContent?.endsWith(label));
-    assert.ok(row, `no row ${label} in ${rows.map((item) => item.textContent).join(" | ")}`);
-    await React.act(async () => row.click());
-    // The menu goes back to the slider after a pick.
-    if (document.querySelector('[role="menu"]')) await toggle();
-    return shownMode(container);
-  };
-  const meta = (id: string): [string, unknown] => [
-    "conversation_meta",
-    { conversation_id: id, title: id },
-  ];
-  const usedUp: [string, unknown] = ["error", { error: "used up", code: "provider_quota" }];
-  const done: [string, unknown] = ["done", { assistant_message: "ok", model: "m" }];
   try {
     assert.equal(await shownMode(container, 800), auto);
     // The user picks the other key's model while the turn runs: the mark goes to the turn's key.
     let finish!: (response: Response) => void;
     await send(new Promise((resolve) => (finish = resolve)));
-    assert.equal(await pick("b"), auto);
+    assert.equal(await pickModel(container, "b"), auto);
     finish(reply(meta("chat-1"), usedUp));
     assert.equal(await shownMode(container), auto, "the other key has its own budget");
-    assert.equal(await pick("Model C"), "Supervised", "the key is used up");
+    assert.equal(await pickModel(container, "Model C"), "Supervised", "the key is used up");
     assert.equal(await open("new=1"), "Supervised", "a new chat runs on the same key");
     assert.equal(await open("chat=chat-1"), "Supervised", "the first chat again");
 
@@ -610,5 +621,203 @@ void test("a used-up key stays marked in every chat until that key works or chan
     storage.removeItem("app.prefs.agent.trust-mode");
     answer = () => undefined;
     pageErrors.splice(0);
+  }
+});
+
+/**
+ * Open /chat on a linked Mac: the Local side has an Acme key (its default) and
+ * an OpenRouter key, the Web side has Skynet credits ("w", its default) and an
+ * Acme key ("k"). A turn runs until the test ends it.
+ */
+const openKeyChats = async (side: "local" | "hosted" = "local") => {
+  const { writeResourcePick } = await import("@/shared/lib/resource-mode");
+  const { invalidateByokModelCatalog } = await import("@/shared/lib/model-catalog");
+  const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
+  const storage = dom.window.localStorage;
+  const stored = { ...storage };
+  storage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  storage.setItem(
+    "skynet.local.hosted-identity",
+    JSON.stringify({ name: "n", email: "n@example.test" }),
+  );
+  appWindow.__APP_ENV__ = { localMode: true };
+  const web = { ...managedModel, value: "openrouter/w/w", label: "W", featured: true };
+  const webKey = { ...web, value: "acme/k", label: "K", is_default: false, byok_provider: "acme" };
+  const turns: Array<{ model: string; end: (...events: Array<[string, unknown]>) => Promise<void> }> =
+    [];
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/local/host-cli/models")) return { models: [], signed_out: [] };
+    if (pathname.endsWith("/local/hosted/models")) return { providers: [], models: [web, webKey] };
+    if (pathname.endsWith("/local/hosted/billing/wallet"))
+      return { available_cents: 5000, balance_cents: 5000 };
+    if (pathname.endsWith("/billing/byok/models"))
+      return {
+        providers: [
+          { slug: "openrouter", label: "OpenRouter" },
+          { slug: "acme", label: "Acme" },
+        ],
+        models: [
+          { ...managedModel, byok_provider: "openrouter" },
+          { ...managedModel, value: "acme::c", label: "Model C", provider: "acme", byok_provider: "acme" },
+        ],
+      };
+    if (typeof init?.body !== "string" || !init.body.includes('"user_message"')) return undefined;
+    const { model } = JSON.parse(init.body) as { model: string };
+    return new Promise<Response>((resolve) =>
+      turns.push({
+        model,
+        end: async (...events) => {
+          resolve(reply(...events));
+          await shownMode(container, 150);
+        },
+      }),
+    );
+  };
+  writeResourcePick(side);
+  const { container, root, goTo } = await renderChat();
+  await shownMode(container, 500);
+  return {
+    container,
+    turns,
+    // Each step waits for its own effects.
+    mode: () => shownMode(container, 0),
+    pick: (label: string) => pickModel(container, label),
+    send: async () => {
+      await sendHello(container);
+      await shownMode(container, 150);
+    },
+    open: async (query: string, on: "local" | "hosted" = "local") => {
+      await React.act(async () => writeResourcePick(on));
+      await goTo(query);
+      await goTo("");
+      return shownMode(container, 150);
+    },
+    changeKeys: () => React.act(async () => invalidateByokModelCatalog()),
+    close: async () => {
+      await React.act(async () => root.unmount());
+      delete appWindow.__APP_ENV__;
+      storage.clear();
+      for (const [key, value] of Object.entries(stored)) storage.setItem(key, value);
+      answer = () => undefined;
+      pageErrors.splice(0);
+    },
+  };
+};
+const auto = CHAT_MODE_LABEL.auto();
+
+// SKY-1405: the chat on view can be on the other side when a waiting follow-up starts.
+for (const [name, act, model] of [
+  ["", async () => {}, "acme::c"],
+  [" after a pick", (chat) => chat.pick("b"), "openrouter::openrouter/a/b"],
+  [" after a key change", async (chat) => {
+    await chat.open("new=1", "hosted");
+    await chat.changeKeys();
+  }, "acme::c"],
+] as Array<[string, (chat: Awaited<ReturnType<typeof openKeyChats>>) => Promise<unknown>, string]>)
+  void test(`a Local follow-up behind a Web chat marks its own key${name}`, async () => {
+    const chat = await openKeyChats();
+    try {
+      await chat.send();
+      await chat.send();
+      await act(chat);
+      assert.equal(await chat.open("new=1", "hosted"), auto);
+      await chat.turns[0]!.end(meta("mac-1"), done);
+      assert.deepEqual(chat.turns.map((turn) => turn.model).slice(1), [model]);
+      await chat.turns[1]!.end(meta("mac-1"), usedUp);
+      assert.equal(await chat.pick("k"), auto, "the Web side's key of the same provider");
+      await chat.open("new=1");
+      assert.equal(await chat.pick("b"), model === "acme::c" ? auto : "Supervised");
+      assert.equal(await chat.pick("Model C"), model === "acme::c" ? "Supervised" : auto);
+    } finally {
+      await chat.close();
+    }
+  });
+
+void test("a Web follow-up behind a Local chat changes no mark of a Local key", async () => {
+  for (const [row, end, web] of [
+    ["w", done, auto],
+    ["k", done, auto],
+    ["k", usedUp, "Supervised"],
+  ] as const) {
+    const chat = await openKeyChats("hosted");
+    try {
+      await chat.pick(row);
+      await chat.send();
+      await chat.send();
+      await chat.open("new=1");
+      // "w" also runs on the Mac, on the same credits.
+      if (row === "w") await chat.pick("Model C");
+      const other = end === done;
+      if (other) {
+        await chat.send();
+        await chat.turns[1]!.end(meta("mac-1"), usedUp);
+      }
+      const local = other ? "Supervised" : auto;
+      assert.equal(await chat.mode(), local);
+      await chat.turns[0]!.end(meta("web-1"), done);
+      const model = row === "w" ? "openrouter/w/w" : "acme/k";
+      assert.equal(chat.turns.at(-1)!.model, model, "the Web follow-up runs");
+      await chat.turns.at(-1)!.end(meta("web-1"), end);
+      assert.equal(await chat.mode(), local);
+      assert.equal(await chat.open("new=1", "hosted"), web);
+    } finally {
+      await chat.close();
+    }
+  }
+});
+
+// SKY-1405: turns of several chats run at once on one key, so an old turn can end after a new one.
+void test("a good end clears only the used-up mark that its turn started with", async () => {
+  const chat = await openKeyChats();
+  let count = 0;
+  /** Start a turn in a new chat; the result ends it. */
+  const start = async () => {
+    await chat.open("new=1");
+    await chat.send();
+    const turn = chat.turns.at(-1)!;
+    assert.equal(chat.turns.length, ++count);
+    const id = `mac-${count}`;
+    return async (event: [string, unknown]) => {
+      await turn.end(meta(id), event);
+      return chat.mode();
+    };
+  };
+  const broken: [string, unknown] = ["error", { error: "broken" }];
+  try {
+    let older = await start();
+    let newer = await start();
+    assert.equal(await newer(usedUp), "Supervised");
+    assert.equal(await older(done), "Supervised", "the older turn started before the mark");
+
+    older = await start();
+    newer = await start();
+    assert.equal(await newer(usedUp), "Supervised");
+    assert.equal(await older(done), "Supervised", "the second failure is a newer mark");
+
+    older = await start();
+    newer = await start();
+    assert.equal(await older(broken), "Supervised", "another error proves nothing");
+    assert.equal(await newer(done), auto, "a turn that started after the last failure");
+
+    older = await start();
+    newer = await start();
+    assert.equal(await older(done), auto);
+    assert.equal(await newer(usedUp), "Supervised", "the reverse order");
+
+    await start();
+    const stop = chat.container.querySelector<HTMLElement>('button[aria-label^="Stop"]');
+    assert.ok(stop, "the turn shows Stop");
+    await React.act(async () => stop.click());
+    assert.equal(await chat.mode(), "Supervised", "a stopped turn proves nothing");
+
+    older = await start();
+    await chat.changeKeys();
+    assert.equal(await chat.mode(), auto, "a changed key has an unknown budget");
+    newer = await start();
+    assert.equal(await newer(usedUp), "Supervised");
+    assert.equal(await older(done), "Supervised", "the old key's turn does not clear the new key");
+  } finally {
+    await chat.close();
   }
 });

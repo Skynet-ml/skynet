@@ -247,10 +247,11 @@ export interface UseGeneralistAgentArgs {
   /** A new chat's stream closed before its model title came; the server may still save one. */
   onConversationTitleMissed?: (id: string, cutTitle: string) => void;
   /**
-   * A turn of any chat starts. The returned function gets the turn's error
-   * code, or null when it ended well; a turn that the user stops never calls it.
+   * A turn of any chat starts on that chat's side with the composer's pick. The
+   * returned function gets the turn's error code, or null when it ended well; a
+   * turn that the user stops never calls it.
    */
-  onTurnStart?: () => (code: string | null) => void;
+  onTurnStart?: (source: ApiSource, model: string | null) => (code: string | null) => void;
 }
 
 // MCP tool names that mutate the user's optimization set. When one of these
@@ -949,7 +950,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // final stats, must not touch the turn that runs next.
       let settled = false;
       const ended = () => controller.signal.aborted || settled;
-      const onTurnEnd = callbacksRef.current.onTurnStart?.();
 
       patchSession(key, {
         status: "streaming",
@@ -988,6 +988,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const saved = savedId ? parseSourceKey(savedId) : null;
       const source: ApiSource = saved ? saved.source : webPicked() ? "hosted" : "local";
       rt.source = source;
+      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, modelRef.current);
       // A new chat's first turn waits for a model title until it comes.
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();

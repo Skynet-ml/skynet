@@ -89,8 +89,8 @@ test("the user's own key ignores the wallet and hides Auto only while that key i
 });
 
 test("a turn's end marks or clears only the key that it ran on", () => {
-  const openai = new Set(["web:openai"]);
-  const both = new Set(["web:openai", "web:openrouter"]);
+  const openai = new Map([["web:openai", Symbol()]]);
+  const both = new Map([...openai, ["web:openrouter", Symbol()]]);
   for (const [name, spent, key, code, after] of [
     ["a used-up key", openai, "web:openrouter", "provider_quota", both],
     ["a second failure", both, "web:openrouter", "provider_quota", both],
@@ -101,11 +101,21 @@ test("a turn's end marks or clears only the key that it ran on", () => {
     ["an error with no code", both, "web:openrouter", "", both],
     ["a turn that no saved key pays", both, null, "provider_quota", both],
   ] as const) {
-    const next = spentKeysAfterTurn(spent, key, code);
-    assert.deepEqual([...next].sort(), [...after].sort(), name);
-    // The same set means no new render.
-    if (after === spent) assert.equal(next, spent, name);
+    const next = spentKeysAfterTurn(spent, key, code, spent);
+    assert.deepEqual([...next.keys()].sort(), [...after.keys()].sort(), name);
+    // The same map means no new render.
+    if (after === spent && code !== "provider_quota") assert.equal(next, spent, name);
   }
+});
+
+test("a good end clears only the mark that existed when its turn started", () => {
+  const key = "web:openai";
+  const none = new Map<string, symbol>();
+  const first = spentKeysAfterTurn(none, key, "provider_quota", none);
+  const second = spentKeysAfterTurn(first, key, "provider_quota", none);
+  assert.equal(spentKeysAfterTurn(first, key, null, none), first, "no mark at the start");
+  assert.equal(spentKeysAfterTurn(second, key, null, first), second, "a newer mark");
+  assert.equal(spentKeysAfterTurn(second, key, null, second).size, 0, "the same mark");
 });
 
 test("a key's name tells the Web side's key from the Mac's key of the same provider", () => {

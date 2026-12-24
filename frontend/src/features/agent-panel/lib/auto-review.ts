@@ -62,20 +62,25 @@ export function savedKeyOf(row: CatalogModel | undefined, side: string | undefin
   return row?.byok_provider ? `${side ?? "web"}:${row.byok_provider}` : null;
 }
 
+/** The saved keys with a used-up budget. Each failure makes a new mark, so marks can be told apart. */
+export type SpentKeys = ReadonlyMap<string, symbol>;
+
 /**
- * The saved keys with a used-up budget after a turn on `key` ended with `code`,
- * or null when it ended well. Only such an end proves that a key has budget
- * again; any other error says nothing about it.
+ * The marks after a turn on `key` ended with `code`, or null when it ended
+ * well. Only a good end proves that a key has budget again, and only for the
+ * mark in `atStart`, the marks when that turn started: a newer mark comes from
+ * a later failure of another turn.
  */
 export function spentKeysAfterTurn(
-  spent: ReadonlySet<string>,
+  spent: SpentKeys,
   key: string | null,
   code: string | null,
-): ReadonlySet<string> {
-  const usedUp = code === PROVIDER_QUOTA_ERROR_CODE;
-  if (key === null || (code !== null && !usedUp) || spent.has(key) === usedUp) return spent;
-  const next = new Set(spent);
-  if (usedUp) next.add(key);
-  else next.delete(key);
+  atStart: SpentKeys,
+): SpentKeys {
+  if (key === null) return spent;
+  if (code === PROVIDER_QUOTA_ERROR_CODE) return new Map(spent).set(key, Symbol(key));
+  if (code !== null || !spent.has(key) || spent.get(key) !== atStart.get(key)) return spent;
+  const next = new Map(spent);
+  next.delete(key);
   return next;
 }
