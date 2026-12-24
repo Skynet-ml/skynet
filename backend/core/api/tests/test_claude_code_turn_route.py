@@ -202,21 +202,27 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
 
     signed_out = [{"provider": "codex-cli", "provider_label": "Codex"}]
-    asked: list[tuple[str | None, str | None]] = []
+    asked: list[tuple[str | None, str | None, str | None, bool]] = []
 
     async def listing(
-        codex_account: str | None = None, claude_account: str | None = None
+        codex_account: str | None = None,
+        claude_account: str | None = None,
+        provider_id: str | None = None,
+        *,
+        user_asked: bool = False,
     ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         """Note the accounts and return the fixed listing.
 
         Args:
             codex_account: The chat's Codex account.
             claude_account: The chat's Claude Code account.
+            provider_id: The only provider to list.
+            user_asked: Whether a user action needs the provider.
 
         Returns:
             The rows and the signed-out CLIs.
         """
-        asked.append((codex_account, claude_account))
+        asked.append((codex_account, claude_account, provider_id, user_asked))
         return rows, signed_out
 
     monkeypatch.setattr(local_runtime.registry, "host_cli_listing", listing)
@@ -229,7 +235,8 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
         "signed_out": signed_out,
     }
     TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
-    assert asked == [(None, None), ("work", "home")]
+    TestClient(app).get("/local/host-cli/models?provider=antigravity")
+    assert asked == [(None, None, None, False), ("work", "home", None, False), (None, None, "antigravity", True)]
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
 

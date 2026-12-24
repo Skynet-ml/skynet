@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -514,7 +514,11 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
     asked: list[tuple[bool, str | None]] = []
 
     async def menu(
-        *_args: Any, fresh_cli: bool = True, codex_account: str | None = None, **_kwargs: Any
+        *_args: Any,
+        fresh_cli: bool = True,
+        codex_account: str | None = None,
+        tagged: Sequence[str] = (),
+        **_kwargs: Any,
     ) -> list[CatalogModel]:
         """Record the account.
 
@@ -522,6 +526,7 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
             *_args: Unused.
             fresh_cli: Whether the CLIs list again.
             codex_account: The account asked for.
+            tagged: The tagged models.
             **_kwargs: Unused.
 
         Returns:
@@ -529,7 +534,7 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
         """
         asked.append((fresh_cli, codex_account))
         own = CatalogModel(value="codex-cli/work-only", label="Work", provider="codex-cli", available=True)
-        return [own] if fresh_cli and codex_account == work else []
+        return [own] if (fresh_cli or own.value in tagged) and codex_account == work else []
 
     async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Record the account as the CLI turn does, then ask for the subagent models.

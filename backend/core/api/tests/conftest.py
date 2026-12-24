@@ -44,8 +44,14 @@ def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
         """List no model."""
         return []
 
-    # A tagged Codex model that the cache misses starts a fresh listing of every CLI.
     monkeypatch.setattr(local_model_menu.registry, "host_cli_models", no_models)
+
+    async def no_tagged(_provider_id: str, _codex_account: str | None = None) -> list[dict[str, Any]]:
+        """List no model."""
+        return []
+
+    # A tagged Codex model that the cache misses lists Codex.
+    monkeypatch.setattr(local_model_menu.registry, "tagged_rows", no_tagged)
     # A turn start with no cache lists this Mac's real CLIs in the background (SKY-1373).
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)

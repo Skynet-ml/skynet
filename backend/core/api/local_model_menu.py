@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ..billing import ProviderKeyVault
@@ -30,6 +30,9 @@ from .routers.billing import byok_catalog_for_user
 logger = logging.getLogger(__name__)
 
 _OPENROUTER = "openrouter"
+# The last full listing can miss a tagged model of these: Codex lists by account, and Antigravity lists only
+# when the user picks it.
+_LISTED_APART = ("codex-cli", "antigravity")
 # The same id shape as ``_OPENROUTER_MODEL_ID`` in model_router and ``isOpenRouterModelId`` in the frontend.
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # ``isOpenRouterModelId`` in local-models.ts, which picks the Managed rows: a prefix match, as there.
@@ -188,7 +191,12 @@ def _warm_cli_rows() -> None:
 
 
 async def local_menu_models(
-    engine: Any, username: str, *, fresh_cli: bool = True, codex_account: str | None = None
+    engine: Any,
+    username: str,
+    *,
+    fresh_cli: bool = True,
+    codex_account: str | None = None,
+    tagged: Sequence[str] = (),
 ) -> list[CatalogModel]:
     """List the composer's Local menu models, in menu order: host CLIs, saved keys, then Managed.
 
@@ -197,7 +205,9 @@ async def local_menu_models(
         username: The signed-in local user, who owns the keys and the account link.
         fresh_cli: Whether to list the host CLIs again; else use the rows of the last listing,
             or none before the first one, which then starts in the background.
-        codex_account: The chat's Codex account for a fresh list, or ``None`` for the default.
+        codex_account: The chat's Codex account, or ``None`` for the default.
+        tagged: The models that the user tagged. Without ``fresh_cli``, a tagged model that the last
+            listing misses reads only its own CLI's rows.
 
     Returns:
         The menu's rows, each id once.
@@ -207,6 +217,12 @@ async def local_menu_models(
     else:
         _warm_cli_rows()
         rows = _last_cli_rows or []
+        listed = {row["value"] for row in rows} if tagged else set()
+        missed = {tag.partition("/")[0] for tag in tagged if tag not in listed}
+        for provider in _LISTED_APART:
+            if provider in missed:
+                own = await registry.tagged_rows(provider, codex_account)
+                rows = [*(row for row in rows if row["provider"] != provider), *own]
     cli = [_host_cli_row(row) for row in rows]
     rest = await asyncio.to_thread(key_and_managed_models, engine, username)
     return _unique([*cli, *rest])

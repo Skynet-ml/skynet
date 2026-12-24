@@ -3174,6 +3174,7 @@ async def _subagent_catalog(
     fresh_cli: bool = True,
     chat_folder: Path | None = None,
     codex_pick: str | None = None,
+    tagged: Sequence[str] = (),
 ) -> SubagentCatalog:
     """Build the subagent catalogue of a chat turn.
 
@@ -3190,8 +3191,9 @@ async def _subagent_catalog(
         engine: The job store's engine, or ``None`` with no job store.
         username: The caller, who owns the keys.
         fresh_cli: Whether to list the host CLIs again, or use the rows of the last listing.
-        chat_folder: The chat's folder, whose Codex account a fresh list follows.
+        chat_folder: The chat's folder, whose Codex account the Codex models follow.
         codex_pick: The Codex account that the user picked for this message, or ``None``.
+        tagged: The models that the user tagged in the message.
 
     Returns:
         The catalogue.
@@ -3203,7 +3205,7 @@ async def _subagent_catalog(
         entries = [entry for entry in catalog.models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
     account = await asyncio.to_thread(_codex_account, chat_folder, codex_pick)
-    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account)
+    entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account, tagged=tagged)
     missing = await asyncio.to_thread(_missing_keys, entries)
     cli_models = [entry.value for entry in entries if is_host_cli_model(entry.value)]
     # build_catalog always adds the parent; a CLI parent that the list misses (a failed or
@@ -3228,9 +3230,9 @@ async def _turn_subagent_catalog(
     In the Mac app the build can call a provider's ``/models``. It does not
     list the host CLIs again: a listing can take many seconds, and this
     catalogue is only the tool's hint, as each subagent call reads the models
-    again. Only a tagged Codex model that the last listing misses starts a new
-    one: that listing can be of another account, and the turn's note would say
-    that the model cannot run. A turn that cannot offer subagents skips the build, and a failed
+    again. Only a tagged Codex model that the last listing misses lists Codex
+    alone, once for each account: that listing can be of another account, and
+    the turn's note would say that the model cannot run. A turn that cannot offer subagents skips the build, and a failed
     build costs the turn only its subagent tool.
 
     Args:
@@ -3248,12 +3250,15 @@ async def _turn_subagent_catalog(
     if not offered:
         return None
     try:
-        catalog = await _subagent_catalog(model_config, engine, username, fresh_cli=False)
-        if any(model.startswith(f"{CODEX_PROVIDER_ID}/") and model not in catalog.efforts for model in tagged):
-            catalog = await _subagent_catalog(
-                model_config, engine, username, chat_folder=chat_folder, codex_pick=codex_pick
-            )
-        return catalog
+        return await _subagent_catalog(
+            model_config,
+            engine,
+            username,
+            fresh_cli=False,
+            chat_folder=chat_folder,
+            codex_pick=codex_pick,
+            tagged=tagged,
+        )
     except Exception:
         logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
         return None
