@@ -589,8 +589,8 @@ def test_each_cli_keeps_auto_only_with_its_own_review(monkeypatch: pytest.Monkey
     assert own | {"copilot", "kiro", "opencode", "pi"} <= set(registry.PROVIDERS)
     for provider in registry.PROVIDERS:
         expected = ChatMode.AUTO if provider in own else ChatMode.SUPERVISED
-        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.AUTO) is expected, provider
-        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.FULL_ACCESS) is ChatMode.FULL_ACCESS
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.AUTO, {}) is expected, provider
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.FULL_ACCESS, {}) is ChatMode.FULL_ACCESS
 
 
 async def test_a_session_allowance_asks_again_when_the_cli_offers_no_session_answer(

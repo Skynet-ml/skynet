@@ -144,8 +144,8 @@ from .cli_turn import (
     CLI_SESSION_FILE,
     CliTurnSettings,
     TurnInterruptedError,
+    account_chat_mode,
     can_plan,
-    cli_chat_mode,
     end_replaced_cli,
     helper_session_file,
     mark_helper_done,
@@ -7916,7 +7916,14 @@ async def run_generalist_agent(
     # Only its subagents' LMs reach the usage sink.
     cli_model = model_name if is_host_cli_model(model_name) else None
     if cli_model:
-        trust_mode = cli_chat_mode(cli_model, ChatMode(trust_mode)).value
+        cli_mode = await asyncio.to_thread(
+            account_chat_mode,
+            cli_model,
+            ChatMode(trust_mode),
+            cli_settings.account if cli_settings else None,
+            local_workspace(feedback_target.conversation_id) if feedback_target else None,
+        )
+        trust_mode = cli_mode.value
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
