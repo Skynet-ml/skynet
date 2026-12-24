@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -312,6 +312,17 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
     monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
+
+    @asynccontextmanager
+    async def no_github_tools(_binary: str, _token: str | None) -> AsyncGenerator[list[Any]]:
+        """Stand in for the GitHub MCP server, which a test must not start.
+
+        Yields:
+            No tools.
+        """
+        yield []
+
+    monkeypatch.setattr(generalist_module, "github_repo_tools", no_github_tools)
     return runner
 
 
