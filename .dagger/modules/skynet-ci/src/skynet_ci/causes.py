@@ -22,17 +22,22 @@ _PRINTED = re.compile(
     r"^# (?!Subtest: |(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) [\d.]+$)(.*)",
     re.MULTILINE,
 )
-# The title of a failed test in pytest's report.
-_TITLE = re.compile(r"^_+ .+ _+$", re.MULTILINE)
+# The title of a failed test in pytest's report, and the line of its xdist worker.
+_TITLE = re.compile(r"^_+ .+ _+$(?:\n\[gw\d+\] .*)?", re.MULTILINE)
 _REPORT_END = re.compile(
-    r"^=+ (?:warnings summary.*|short test summary info|.* durations) =+$",
+    r"^=+ (?:FAILURES|warnings summary.*|short test summary info|.* durations) =+$",
     re.MULTILINE,
 )
 _CAPTURED = re.compile(r"^-+ Captured .* -+$", re.MULTILINE)
 _PYTEST_ERROR = re.compile(r"(?:^E  .*\n?)+", re.MULTILINE)
-# pytest marks no line of an ``ExceptionGroup`` with ``E``. Only the report of a test
-# can hold these lines, because ruff also starts lines with ``|``.
-_REPORT_ERROR = re.compile(r"^(?:E  | +\| ).*\n?", re.MULTILINE)
+# pytest marks no line of an ``ExceptionGroup`` with ``E``. The header matters,
+# because tables, code frames and source code also have lines that start with ``|``.
+_GROUP = re.compile(
+    r"^ +\+ Exception Group Traceback .*\n(?: +[|+].*\n?)+", re.MULTILINE
+)
+_GROUP_LINE = re.compile(r"^ +\| .*\n?", re.MULTILINE)
+# How the report of a traceback ends: the place of the error, or a marked line.
+_TRACEBACK_END = re.compile(r"^(?:E  .*|\S.*:\d+: .*)\s*\Z", re.MULTILINE)
 _MARK = re.compile(r"^E  +", re.MULTILINE)
 # Lines that can tell the cause. They only add lines to the start and the end of
 # a text, so a wrong guess cannot hide the cause.
@@ -123,9 +128,10 @@ def _pytest_messages(text: str) -> list[str]:
         text: The output of pytest.
 
     Returns:
-        The error lines of each test, or its whole report when pytest marks no
-        error line. Also each error that comes outside the report of a test, for
-        example from a ``conftest.py``.
+        The exception groups, the marked lines and the plain text of each test.
+        Each kind has its own limits, so that a long one never hides another.
+        A marked report that ends as a traceback has no plain text. Also each error
+        that comes outside the report of a test, for example from a ``conftest.py``.
     """
     messages = []
     for part in _REPORT_END.split(text):
@@ -133,8 +139,13 @@ def _pytest_messages(text: str) -> list[str]:
         messages += [_excerpt(_MARK.sub("", e)) for e in _PYTEST_ERROR.findall(before)]
         for report in reports:
             error, *captured = _CAPTURED.split(report, maxsplit=1)
-            marked = _MARK.sub("", "".join(_REPORT_ERROR.findall(error)))
-            messages.append([*_excerpt(marked or error), *_excerpt("".join(captured))])
+            group = "".join(_GROUP_LINE.findall("".join(_GROUP.findall(error))))
+            plain = _GROUP.sub("", error)
+            marked = _MARK.sub("", "".join(_PYTEST_ERROR.findall(plain)))
+            if marked and _TRACEBACK_END.search(plain):
+                plain = ""
+            kinds = (group, marked, plain, "".join(captured))
+            messages.append([line for kind in kinds for line in _excerpt(kind)])
     return ["\n".join(message) for message in messages]
 
 

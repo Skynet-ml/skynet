@@ -59,6 +59,58 @@ _CAUGHT_GROUP = (
     "        raise ValueError('the tool request failed') from error\n"
 )
 _NO_TRACE = "import pytest\ndef test_a(): pytest.fail('plain cause', pytrace=False)\n"
+_TABLE = (
+    "import pytest\n"
+    "def test_table():\n"
+    "    lines = ['FIRST LINE', '  |', '5 |     return no_such', '  |            ^^^^^^^']\n"
+    "    pytest.fail('\\n'.join(lines), pytrace=False)\n"
+)
+_GROUP_THEN_LONG_ERROR = (
+    "def test_a():\n"
+    "    members = []\n"
+    "    for n in range(4):\n"
+    "        try:\n            raise ValueError(f'member {n}')\n"
+    "        except ValueError as error:\n            members.append(error)\n"
+    "    try:\n"
+    "        try:\n"
+    "            raise ExceptionGroup('parts', members)\n"
+    "        except ExceptionGroup as error:\n"
+    "            raise OSError('MIDDLE CAUSE') from error\n"
+    "    except OSError as error:\n"
+    "        steps = [f'step {n}' for n in range(16)]\n"
+    "        log = '\\n'.join([*steps[:8], 'ValueError: child', *steps[8:]])\n"
+    "        raise RuntimeError(f'run failed:\\n{log}') from error\n"
+)
+_NESTED_GROUP = (
+    "def test_a():\n"
+    "    inner = ExceptionGroup('inner', [TypeError('DEEP CAUSE'), KeyError('two')])\n"
+    "    try:\n"
+    "        raise ExceptionGroup('outer', [inner, OSError('LAST MEMBER')])\n"
+    "    except ExceptionGroup as error:\n"
+    "        raise RuntimeError('LAST ERROR') from error\n"
+)
+# The message of a failure holds the output of a child process with a group.
+_GROUP_IN_TEXT = (
+    "import pytest, subprocess, sys\n"
+    "def test_a():\n"
+    "    code = \"raise ExceptionGroup('parts', [ValueError(f'member {n}') for n in range(30)])\"\n"
+    "    run = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)\n"
+    "    pytest.fail(f'FIRST LINE\\n{run.stderr}LAST LINE', pytrace=False)\n"
+)
+_MARKS_IN_TEXT = (
+    "import pytest\n"
+    "def test_a():\n"
+    "    lines = ['FIRST LINE', *(f'E       child {n}' for n in range(30)), '', 'LAST LINE']\n"
+    "    pytest.fail('\\n'.join(lines), pytrace=False)\n"
+)
+_PLACE_IN_TEXT = (
+    "import pytest\n"
+    "def test_a(): pytest.fail('FIRST LINE\\na.py:5: LAST LINE', pytrace=False)\n"
+)
+_UNION = (
+    "def test_a():\n"
+    "    assert (\n        {1}\n        | {2}\n        | {3}\n        | {4}\n    ) == 5, 'OWN CAUSE'\n"
+)
 _DEEP = (
     "import warnings\n"
     "def fail():\n    raise OSError('deep')\n"
@@ -217,8 +269,81 @@ class _CommandError(RuntimeError):
         pytest.param(
             {"a/test_a.py": _NO_TRACE},
             [],
-            ["plain cause\nFAILED a/test_a.py::test_a - "],
+            ["1x plain cause\nFAILED a/test_a.py::test_a - "],
             id="no-marked-line",
+        ),
+        pytest.param(
+            {"a/test_a.py": _TABLE},
+            [],
+            ["FIRST LINE\n|\n5 |     return no_such\n|            ^^^^^^^\n"],
+            id="table-in-text",
+        ),
+        pytest.param(
+            {"a/test_a.py": _GROUP_THEN_LONG_ERROR},
+            [],
+            [
+                "| ValueError: member 0\n",
+                "| ValueError: member 3\nOSError: MIDDLE CAUSE\nRuntimeError: run failed:\n",
+                "\nValueError: child\n",
+                "\nstep 15\n",
+            ],
+            id="group-then-long-error",
+        ),
+        pytest.param(
+            {"a/test_a.py": _NESTED_GROUP},
+            [],
+            [
+                "| ExceptionGroup: outer (2 sub-exceptions)\n",
+                "| TypeError: DEEP CAUSE\n| KeyError: 'two'\n",
+                "| OSError: LAST MEMBER\nRuntimeError: LAST ERROR\n",
+            ],
+            id="nested-group",
+        ),
+        pytest.param(
+            {"a/test_a.py": _GROUP_IN_TEXT},
+            [],
+            [
+                "| ValueError: member 0\n",
+                "| and 15 more exceptions\n",
+                "FIRST LINE\nLAST LINE\n",
+            ],
+            id="group-in-text",
+        ),
+        pytest.param(
+            {"a/test_a.py": _GROUP_IN_TEXT.replace("LINE\\n{run", "LINE: {run")},
+            [],
+            ["1x FIRST LINE:   + Exception Group Traceback", "\nLAST LINE\n"],
+            id="group-header-inside-a-line",
+        ),
+        pytest.param(
+            {"a/test_a.py": _MARKS_IN_TEXT},
+            [],
+            ["child 0\n", "child 29\n", "FIRST LINE\n", "\nLAST LINE\n"],
+            id="marks-in-text",
+        ),
+        pytest.param(
+            {"a/test_a.py": _PLACE_IN_TEXT},
+            [],
+            ["1x FIRST LINE\na.py:5: LAST LINE\nFAILED "],
+            id="place-in-text",
+        ),
+        pytest.param(
+            {"a/test_a.py": _FIXTURE + _BAD},
+            [],
+            ["1x OSError: no disk\n1x assert 1 == 2\nFAILED "],
+            id="setup-error-and-failure",
+        ),
+        pytest.param(
+            {"a/test_a.py": _GROUP_THEN_LONG_ERROR + _TABLE},
+            [],
+            ["\nOSError: MIDDLE CAUSE\n", "FIRST LINE\n|\n5 |     return no_such\n"],
+            id="group-and-table",
+        ),
+        pytest.param(
+            {"a/test_a.py": _UNION},
+            [],
+            ["1x AssertionError: OWN CAUSE\n"],
+            id="union-in-source",
         ),
         pytest.param(
             {"conftest.py": "import no_such\n"},
