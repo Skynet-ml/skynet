@@ -3428,6 +3428,7 @@ async def _run_cli_subagent(
     chat: FeedbackTarget | None = None,
     state_file: Path | None = None,
     cli_settings: cli_turn_module.CliTurnSettings | None = None,
+    accounts: dict[str, str] | None = None,
 ) -> str:
     """Run a Mac app turn whose parent CLI starts one subagent on a host CLI model.
 
@@ -3443,6 +3444,7 @@ async def _run_cli_subagent(
         chat: The stored chat, whose own scratch folder the turns then use, or ``None``.
         state_file: The session file of the replaced folder pick, when there is no ``chat``.
         cli_settings: The parent turn's picks, or ``None``.
+        accounts: The user's account pick of each CLI, or ``None``.
 
     Returns:
         The parent's reply: the subagent's report.
@@ -3515,7 +3517,7 @@ async def _run_cli_subagent(
         lm=None,
         reply_language="English",
         cli_model="claude-code/sonnet",
-        subagents=SubagentRouting(catalog, route=route, hold=hold),
+        subagents=SubagentRouting(catalog, route=route, hold=hold, accounts=accounts or {}),
         subagent_lm=lambda config: None,
         feedback_target=chat,
         cli_settings=cli_settings,
@@ -3677,20 +3679,35 @@ async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_sessi
 
 
 @pytest.mark.parametrize(
-    ("model", "stored", "account"),
-    [("claude-code/opus", False, "work"), ("codex-cli/gpt-5", False, None), ("claude-code/opus", True, None)],
-    ids=["same-cli", "other-cli", "stored-chat"],
+    ("model", "stored", "picks", "account"),
+    [
+        ("claude-code/opus", False, {}, "work"),
+        ("codex-cli/gpt-5", False, {}, None),
+        ("claude-code/opus", True, {"claude-code": "work"}, None),
+        ("codex-cli/gpt-5", False, {"codex-cli": "team"}, "team"),
+        ("codex-cli/gpt-5", True, {"codex-cli": "team"}, "team"),
+        ("codex-cli/gpt-5", True, {"codex-cli": ""}, ""),
+    ],
+    ids=["same-cli", "other-cli", "stored-chat", "other-cli-pick", "other-cli-pick-stored", "other-cli-unknown"],
 )
 async def test_a_cli_subagent_uses_the_account_of_its_chat(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str, stored: bool, account: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    model: str,
+    stored: bool,
+    picks: dict[str, str],
+    account: str | None,
 ) -> None:
     """A subagent on the parent's CLI takes the parent's account: from the chat's record, else from the pick.
+
+    The chat's record does not hold a pick for another CLI yet, so that pick goes to the subagent.
 
     Args:
         monkeypatch: Replaces the MCP session and the CLI turn.
         tmp_path: The CLI turns' folder.
         model: The subagent's model.
         stored: Whether the chat is stored, so its folder holds the account.
+        picks: The user's account pick of each CLI.
         account: The pick that the child turn must get.
     """
     seen: dict[str, Any] = {}
@@ -3716,6 +3733,7 @@ async def test_a_cli_subagent_uses_the_account_of_its_chat(
         model=model,
         state_file=chat / "cli-session.json" if stored else None,
         cli_settings=cli_turn_module.CliTurnSettings(account="work"),
+        accounts=picks,
     )
 
     assert reply.startswith("child report")

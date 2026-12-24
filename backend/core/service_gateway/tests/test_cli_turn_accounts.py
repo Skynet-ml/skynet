@@ -488,6 +488,18 @@ async def test_a_subagent_uses_the_account_of_its_chat(monkeypatch: pytest.Monke
     assert error.value.code == "agent.cli.account_paused"
 
 
+async def test_a_subagent_never_takes_the_default_for_a_pick_that_is_not_known(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The composer sends an empty pick for a moved chat whose account it could not read."""
+    factory = _install(monkeypatch, "codex-cli")
+    cli_accounts.add("codex-cli", "Work")
+    with pytest.raises(ServiceError) as error:
+        await _send("codex-cli", None, tmp_path, account="", account_chat=tmp_path / "chat", subagent=True)
+    assert error.value.code == "agent.cli.account_choice_unreadable"
+    assert factory.sessions == []
+
+
 @_BOTH
 async def test_a_helper_with_its_own_session_follows_the_chats_account(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str

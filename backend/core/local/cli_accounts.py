@@ -650,6 +650,10 @@ def choose(
     """
     if provider_id not in VENDORS:
         return CliAccount(FIRST, provider_id, "", default=True)
+    # The composer sends an empty pick for a CLI whose account it does not know. It refuses the CLI's own
+    # turn itself, but it cannot see which CLI a subagent uses.
+    if subagent and requested == "":
+        raise AccountError("chat_unreadable")
     try:
         present = recorded(provider_id, chat_folder)
     except AccountError:

@@ -555,6 +555,14 @@ class GeneralistAgentRequest(BaseModel):
             "account, else the default account."
         ),
     )
+    subagent_accounts: dict[str, str] = Field(
+        default_factory=dict,
+        max_length=16,
+        description=(
+            "The user's account pick of each host CLI, by provider id. A subagent on a CLI that does not run the "
+            "turn uses it. Empty means that the account is not known, and refuses such a subagent."
+        ),
+    )
     steer_key: str | None = Field(
         default=None,
         min_length=1,
@@ -5323,7 +5331,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             )
             window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
             # The account of a message belongs to the CLI of its model.
-            codex_pick = req.cli_account if (req.model or "").startswith(f"{CODEX_PROVIDER_ID}/") else None
+            codex_turn = (req.model or "").startswith(f"{CODEX_PROVIDER_ID}/")
+            codex_pick = req.cli_account if codex_turn else req.subagent_accounts.get(CODEX_PROVIDER_ID)
             subagent_catalog = await _turn_subagent_catalog(
                 model_config,
                 engine,
@@ -5391,6 +5400,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                         catalog,
                     ),
                     hold=partial(_subagent_hold, headroom),
+                    accounts=req.subagent_accounts,
                 )
 
             async def refreshed_subagents() -> SubagentRouting:
@@ -5403,14 +5413,14 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     SubagentPickError: When the models cannot be read.
                 """
                 try:
-                    # The subagent's own rule: the record of the stored chat, which a new chat has only since
-                    # this turn began, else the pick.
+                    # The subagent's own rule: on Codex's own turn the record of the stored chat, which a new
+                    # chat has only since this turn began, else the pick.
                     catalog = await _subagent_catalog(
                         model_config,
                         engine,
                         current_user.username,
                         chat_folder=local_workspace(feedback_target.conversation_id) if feedback_target else None,
-                        codex_pick=None if feedback_target else codex_pick,
+                        codex_pick=None if codex_turn and feedback_target else codex_pick,
                     )
                 except Exception as error:
                     logger.warning("Could not read the model picker's models for a subagent", exc_info=True)

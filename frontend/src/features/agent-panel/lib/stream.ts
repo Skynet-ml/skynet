@@ -63,6 +63,8 @@ export interface GeneralistAgentRequest {
   code_mode?: boolean;
   /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
   cli_account?: string;
+  /** The account picks of all CLIs, by provider id, for the subagents on a CLI that does not run the turn. */
+  subagent_accounts?: Record<string, string>;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;

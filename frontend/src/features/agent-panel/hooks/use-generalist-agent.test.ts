@@ -2003,6 +2003,8 @@ test("a picked CLI account goes with a send in the same tick, and only for its o
     await act(() => agent().send("three"));
     await sent(3);
     assert.equal(calls[2]!.req.cli_account, undefined);
+    // A tagged Claude model runs as a subagent, on the account that the user picked for Claude.
+    assert.deepEqual(calls[2]!.req.subagent_accounts, { "claude-code": "work" });
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();
