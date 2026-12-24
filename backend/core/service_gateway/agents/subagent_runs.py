@@ -291,6 +291,15 @@ class SubagentRuns:
         """
         return [run for run in self.all() if not run.ended.is_set()]
 
+    def any_working(self) -> bool:
+        """Report whether a subagent of this turn or of an earlier turn did not end.
+
+        Returns:
+            True for a subagent that waits to start too. One that cannot change the chat's folder also
+            counts, because it can still write the chat's notes.
+        """
+        return any(not run.ended.is_set() for run in self.reachable())
+
     def begin(self, run: SubagentRun) -> None:
         """Record that a queued task got its place, so from now on it can change files.
 

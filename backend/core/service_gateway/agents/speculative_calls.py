@@ -11,7 +11,9 @@ guess fits, or this module fails, the call runs as it does without it.
   real call runs. A call that would ask the user or the auto-review stops there
   (:func:`guessing`), and the real call asks as usual.
 * **No old results.** Every real call that is not a plain read ends all held
-  guesses, and no guess starts or is used while such a call runs.
+  guesses, and no guess starts or is used while such a call runs. The same is
+  true while another agent works at the same time (``others_work``), because no
+  call of this agent shows when that agent writes.
 * **Shown as a normal call.** The events of a guess wait in the guess
   (:func:`early_events`). Its row starts when the real call takes it, and later
   events pass as they come. Only an end waits until the result is good: a call
@@ -229,15 +231,22 @@ def early_events(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, 
 class EarlyCalls:
     """The guesses of one turn."""
 
-    def __init__(self, run_tool: Callable[[str, dict[str, Any]], Awaitable[Any]], tools: Collection[str]) -> None:
+    def __init__(
+        self,
+        run_tool: Callable[[str, dict[str, Any]], Awaitable[Any]],
+        tools: Collection[str],
+        others_work: Callable[[], bool] = lambda: False,
+    ) -> None:
         """Bind the store to a turn's tools.
 
         Args:
             run_tool: Runs one of the turn's tools off the event loop, in the caller's context.
             tools: The names of the turn's tools.
+            others_work: Whether another agent that can change the same data works now.
         """
         self.names = EARLY_TOOLS & set(tools)
         self._run_tool = run_tool
+        self._others_work = others_work
         self._guesses: dict[str, list[Guess]] = {}
         self._slots = asyncio.Semaphore(MAX_RUNNING)
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -263,7 +272,7 @@ class EarlyCalls:
         held = self._guesses.setdefault(_key(name, args), [])
         if nth < len(held):
             return held[nth]
-        if self._closed or self._writers or name not in self.names or self.started >= MAX_PER_TURN:
+        if self._closed or name not in self.names or self.started >= MAX_PER_TURN or self._can_change():
             return None
         guess = Guess(name=name, args=args, epoch=self._epoch)
         guess.task = asyncio.ensure_future(self._work(guess))
@@ -272,6 +281,14 @@ class EarlyCalls:
         held.append(guess)
         self.started += 1
         return guess
+
+    def _can_change(self) -> bool:
+        """Report whether the data of a guess can change now.
+
+        Returns:
+            True while a call that is not a plain read runs, or while another agent works.
+        """
+        return self._writers > 0 or self._others_work()
 
     def _ended(self, task: asyncio.Task[Any]) -> None:
         """Forget a finished task and read its error, which a real call shows if it happens again.
@@ -428,7 +445,7 @@ class EarlyCalls:
             The guess, or ``None``. A guess that still waits for a place is
             cancelled, because the real call is faster.
         """
-        if self._writers:
+        if self._can_change():
             return None
         held = self._guesses.get(_key(name, args), [])
         guess = next((guess for guess in held if not guess.taken), None)
@@ -446,11 +463,11 @@ class EarlyCalls:
             guess: The finished guess.
 
         Returns:
-            True when it succeeded, is young, and no write began since its start.
+            True when it succeeded, is young, no write began since its start, and no other agent works.
         """
         return (
             not guess.failed()
-            and not self._writers
+            and not self._can_change()
             and guess.epoch == self._epoch
             and guess.started is not None
             and time.monotonic() - guess.started <= MAX_AGE_SECONDS

@@ -680,6 +680,7 @@ class CodeMode:
         store: StateStore | None = None,
         journal: CallJournal | None = None,
         local: bool = False,
+        others_work: Callable[[], bool] = lambda: False,
     ) -> None:
         """Start with no script and no tools.
 
@@ -696,7 +697,9 @@ class CodeMode:
                 limited number of rows and stores them at the turn's end; the record misses no change
                 and is there before the call runs.
             local: Whether this is the Mac app, where one user has the machine alone.
+            others_work: Whether another agent of the chat works now. Then no call of a script starts early.
         """
+        self.others_work = others_work
         self._emit = emit
         self._direct = frozenset(direct) | {RUN_CODE_TOOL}
         self._connectors = frozenset(connectors)

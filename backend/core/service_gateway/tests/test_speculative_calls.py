@@ -28,6 +28,7 @@ from ..agents.speculative_calls import (
     fails_only_early,
     guessing,
 )
+from ..agents.subagent_runs import SubagentRun, SubagentRuns
 from .test_code_mode import _Driver, _part, _until
 
 _READ = "read_repo_file"
@@ -188,6 +189,72 @@ async def test_no_guess_starts_while_a_write_runs() -> None:
         assert calls.guess(_READ, {"path": "a"}) is None
     assert calls.guess(_READ, {"path": "a"}) is not None
     await calls.close()
+
+
+def _subagent(*, writes: bool = True) -> SubagentRun:
+    """Build a subagent task that works.
+
+    Args:
+        writes: Whether it can change files in the chat's folder.
+
+    Returns:
+        The task.
+    """
+    return SubagentRun("sub-1", "sub-1", "openai/x", None, "Task", threading.Event(), writes=writes)
+
+
+@pytest.mark.parametrize("name", sorted(EARLY_TOOLS))
+@pytest.mark.parametrize(
+    ("case", "early"),
+    [("none", True), ("working", False), ("read_only", False), ("earlier_turn", False), ("ended", True)],
+)
+async def test_no_read_starts_early_while_a_subagent_works(case: str, early: bool, name: str) -> None:
+    """A background subagent writes with no sign in the main agent's calls, so each read runs when it is asked for.
+
+    Args:
+        case: Which subagent the chat has.
+        early: Whether the read may start early.
+        name: The read.
+    """
+    run = _subagent(writes=case != "read_only")
+    before, runs = SubagentRuns(lambda _event: None), SubagentRuns(lambda _event: None)
+    if case == "earlier_turn":
+        before.add(run)
+        runs = SubagentRuns(lambda _event: None, [before])
+    elif case != "none":
+        runs.add(run)
+    if case == "ended":
+        run.finish("done", "Report.")
+    files = _Files()
+    calls = EarlyCalls(files.run, EARLY_TOOLS, runs.any_working)
+    guess = calls.guess(name, {})
+    if guess is not None:
+        await asyncio.wait({guess.task})
+    files.text = "new"
+    assert await calls.run(name, {}, files.real(name, {})) == ("old" if early else "new")
+    assert calls.started == calls.hits == int(early)
+
+
+@pytest.mark.parametrize("when", ["before the call", "while the call waits"])
+async def test_a_subagent_that_begins_makes_the_guess_old(when: str) -> None:
+    """A guess from before the subagent is not used while it works.
+
+    Args:
+        when: When the subagent begins.
+    """
+    runs, files = SubagentRuns(lambda _event: None), _Files()
+    calls = EarlyCalls(files.run, _ALL, runs.any_working)
+    calls.guess(_READ, {})
+    if when == "before the call":
+        runs.add(_subagent())
+    call = asyncio.create_task(calls.run(_READ, {}, files.real(_READ, {})))
+    await asyncio.sleep(0)
+    if when == "while the call waits":
+        runs.add(_subagent())
+    await call
+    # The last run is the real call.
+    assert not files.runs[-1][2]
+    assert calls.hits == 0
 
 
 async def test_an_old_guess_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:

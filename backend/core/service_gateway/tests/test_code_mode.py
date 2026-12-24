@@ -3324,6 +3324,71 @@ async def test_a_subagent_of_a_cli_chat_follows_the_setting(
     assert {key: on_["options"][key] for key in plain} == {key: off["options"][key] for key in plain}
 
 
+async def test_scripts_know_when_another_agent_works(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The main agent's scripts see a subagent that works; a subagent's scripts always count on others.
+
+    Args:
+        monkeypatch: Replaces the harnesses and records each ``run_code`` tool.
+        tmp_path: Unused CLI folder.
+    """
+    built: list[CodeMode] = []
+    during: list[bool] = []
+
+    def build(*args: Any, **options: Any) -> CodeMode:
+        """Keep the real tool.
+
+        Args:
+            *args: The tool's arguments.
+            **options: The tool's options.
+
+        Returns:
+            The tool.
+        """
+        built.append(CodeMode(*args, **options))
+        return built[-1]
+
+    async def child(_react: Any, *_args: Any, **_options: Any) -> str:
+        """Ask each tool while the subagent works.
+
+        Args:
+            _react: Not used.
+            *_args: Not used.
+            **_options: Not used.
+
+        Returns:
+            The report.
+        """
+        during.extend(tool.others_work() for tool in built)
+        return "Report."
+
+    async def route(_model: str, _effort: str | None) -> ModelConfig:
+        """Route each pick to one model.
+
+        Args:
+            _model: Not used.
+            _effort: Not used.
+
+        Returns:
+            The model's configuration.
+        """
+        return ModelConfig(name="openai/gpt-5-mini")
+
+    monkeypatch.setattr(generalist_module, "CodeMode", build)
+    monkeypatch.setattr(subagents_module, "run_react_program_on_pi", child)
+    seen = await _drive(
+        monkeypatch,
+        tmp_path,
+        lm=_ScriptedLM([]),
+        code_mode=True,
+        subagents=SubagentRouting(catalog=build_catalog([], "openai/gpt-5-mini", None), route=route),
+        subagent_lm=lambda _config: cast(Any, _ScriptedLM([])),
+        subagent_task="x",
+    )
+    assert "Report." in str(seen["report"])
+    assert during == [True, True]
+    assert [tool.others_work() for tool in built] == [False, True]
+
+
 async def test_only_a_chat_turn_gets_code_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The setting reaches the harness on a chat turn, and not on a setup screen.
 

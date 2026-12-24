@@ -847,7 +847,11 @@ class ReactOnPi:
                 images=self.image_input,
                 ran_before=RUN_CODE_TOOL in self._used,
             )
-        self.early = EarlyCalls(self._run_tool, react.tools)
+        self.early = (
+            EarlyCalls(self._run_tool, react.tools, code_mode.others_work)
+            if code_mode is not None
+            else EarlyCalls(self._run_tool, react.tools)
+        )
         self._steers: list[tuple[int, dict[str, Any]]] = []
         self._calls = 0
         self._forcing = False

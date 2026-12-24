@@ -6946,12 +6946,18 @@ async def _drive_generalist_agent(
             _, refused = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(decision, outer_loop))
             return refused
 
-        def script_tool(script_emit: Callable[[dict], None], store: CodeState | None = None) -> CodeMode:
+        def script_tool(
+            script_emit: Callable[[dict], None],
+            store: CodeState | None = None,
+            others_work: Callable[[], bool] = lambda: True,
+        ) -> CodeMode:
             """Build the ``run_code`` tool of the chat or of one subagent.
 
             Args:
                 script_emit: Sends one stream event of its scripts.
                 store: Keeps the variables between turns, or ``None``.
+                others_work: Whether another agent of the chat works now. For a subagent that is
+                    always so: the main agent and the other subagents can write at any moment.
 
             Returns:
                 The tool.
@@ -6965,6 +6971,7 @@ async def _drive_generalist_agent(
                 store=store,
                 journal=code_journal,
                 local=settings.local_mode,
+                others_work=others_work,
             )
 
         has_subagents = subagents is not None and subagent_lm is not None and screen is None
@@ -7236,6 +7243,7 @@ async def _drive_generalist_agent(
                             CodeState(feedback_target.engine, feedback_target.conversation_id, feedback_target.username)
                             if feedback_target
                             else None,
+                            others_work=runs.any_working,
                         )
                         if code_mode and screen is None
                         else None,
