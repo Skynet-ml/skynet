@@ -45,6 +45,9 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "agent_settings.invalid_value": "The value for {field} is not valid.",
     "agent_settings.missing_target": "The {action} action needs a target.",
     "agent_settings.not_writable": "The chat cannot change {key}. Change it on the {tab} tab.",
+    "accounts.deletion_image_active": (
+        "An image for a chat sandbox is being prepared now. Wait until it ends, then delete your account."
+    ),
     "accounts.deletion_storage_unavailable": (
         "Your account was not deleted: its stored run data could not be removed right now. Try again in a few minutes."
     ),

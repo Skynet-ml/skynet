@@ -40,7 +40,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...billing.budgets import BudgetService
+from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, local_customer_id
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
@@ -2727,3 +2727,22 @@ def test_a_progress_publish_locks_its_two_jobs_in_key_order(full_schema_engine: 
     assert published == [True]
     with Session(full_schema_engine) as session:
         assert session.get(JobModel, target_id).latest_metrics == {"score": 1}
+
+
+def test_deletion_waits_for_an_image_of_a_chat_sandbox(harness: SimpleNamespace) -> None:
+    """The answer names the image, because no optimization runs (SKY-1406).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        session.merge(BillingCustomerModel(username=_EMAIL, stripe_customer_id="local", balance_cents=1000))
+        session.commit()
+    service = BudgetService(engine=harness.engine)
+    budget = service.create(_EMAIL, 1, idempotency_key=f"{CHAT_IMAGE_KEY_PREFIX}one", uncapped=True)
+
+    resp = harness.client.post("/account/delete")
+
+    assert (resp.status_code, resp.json()["code"]) == (409, "accounts.deletion_image_active")
+    service.stop_admission(budget.id, _EMAIL, reason="image_done")
+    assert harness.client.post("/account/delete").status_code == 200

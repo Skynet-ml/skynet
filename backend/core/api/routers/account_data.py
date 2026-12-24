@@ -29,7 +29,12 @@ from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.cli_turn import end_chat_cli
 from ...storage.models import AgentConversationModel
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
-from ..account_data_service import AccountRunsActiveError, delete_account, export_account
+from ..account_data_service import (
+    AccountImageActiveError,
+    AccountRunsActiveError,
+    delete_account,
+    export_account,
+)
 from ..account_export_formats import ExportFormat, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -153,6 +158,8 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 summary = delete_account(session, user.username)
             except AccountRunsActiveError as exc:
                 raise DomainError("accounts.deletion_runs_active", status=409) from exc
+            except AccountImageActiveError as exc:
+                raise DomainError("accounts.deletion_image_active", status=409) from exc
             except TreePurgeError as exc:
                 logger.exception("Account deletion stopped: the tree packs of the account were not deleted")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc

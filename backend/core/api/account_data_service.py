@@ -729,6 +729,13 @@ class AccountRunsActiveError(Exception):
     """
 
 
+class AccountImageActiveError(Exception):
+    """Refuse an account deletion while an image of one of the account's chat sandboxes is built or copied (SKY-1406).
+
+    The late image would outlive the account in a registry, with no row that names it.
+    """
+
+
 def delete_account(
     session: Session, username: str, *, registry_for: Callable[[], ImageRegistry | None] | None = None
 ) -> AccountDeletionSummary:
@@ -762,6 +769,8 @@ def delete_account(
             one of the account's runs is not in a terminal status, or a worker
             still holds a live lease on it, or CodeBuild does not report one of
             the account's image builds as complete; nothing is deleted.
+        AccountImageActiveError: An image of a chat sandbox is built, copied or
+            not stored yet; nothing is deleted.
         ImageBuildError: A CodeBuild read or stop failed; nothing is deleted.
         ImageRegistryError: The user image registry or Vercel's registry
             refused to delete the account's repository, or the registry
@@ -918,6 +927,10 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A chat image commits its budget, then takes a share lock on this row before the provider call. It either
+    # shows here, or it waits for the deletion and finds no account (SKY-1406).
+    if BudgetService(engine=session.get_bind()).chat_image_active(username, session=session):
+        raise AccountImageActiveError
     # A first provider sign-in adds its identity row and writes the user row
     # in one transaction, so identities go after the user lock. Before it, a
     # sign-in could add an identity after this delete and outlive the

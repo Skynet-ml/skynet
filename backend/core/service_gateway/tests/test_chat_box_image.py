@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import tarfile
 import threading
@@ -11,23 +12,31 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 
+from core.api.account_data_service import AccountImageActiveError, delete_account
 from core.billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetInsufficientError, BudgetService
 from core.sandbox.image_build import BuildResult, ImageBuildCancelledError, ImageBuildError
 from core.sandbox.image_registry import RegistryCredentials, image_owner
 from core.sandbox.providers.vercel import ImageCopyError
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
 from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError, BoxUnpaidError, settle_lost_holds
-from core.service_gateway.agents.chat_box_image import FAILURE_KEPT_SECONDS, ChatBoxImages, image_start_errors
+from core.service_gateway.agents.chat_box_image import FAILURE_KEPT_SECONDS, BoxImage, ChatBoxImages, image_start_errors
 from core.service_gateway.agents.chat_environment import ChatEnvironment, loaded_environment, new_default
 from core.service_gateway.agents.chat_environment_setup import EnvironmentSetup
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import WorkspaceError
+from core.service_gateway.optimization.blackbox.sandbox_contract import UserImage
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import chat_database, fund, open_holds, wallet_charges
-from core.storage.models import ExecutionOperationModel, ImageBuildModel, WalletLedgerModel
+from core.storage.models import (
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    ImageBuildModel,
+    UserModel,
+    WalletLedgerModel,
+)
 
 DOCKERFILE = "FROM python:3.12-slim\nRUN pip install rich\n"
 REPOSITORY_FILES = {
@@ -249,6 +258,172 @@ def test_one_build_serves_every_chat_and_the_user_pays_it_once(tmp_path: Path) -
     assert len(rig.builder.texts) == 2
     assert set(rig.ledger()) == {"Agent chat sandbox image"}
     assert open_holds(rig.engine) == 0
+
+
+def delete_alice(engine: Engine) -> None:
+    """Delete alice's account as its route does.
+
+    Args:
+        engine: The database.
+    """
+    with Session(engine) as session:
+        delete_account(session, "alice", registry_for=lambda: None)
+        session.commit()
+
+
+def test_an_account_is_not_deleted_while_its_image_is_built_or_saved(tmp_path: Path) -> None:
+    """The image would outlive the account, so the deletion waits until its record is stored."""
+    rig = Rig(tmp_path)
+    refused: list[str] = []
+    images = rig.images()
+    build, save = rig.builder.build, images._store.save_image_build
+
+    def try_to_delete(place: str) -> None:
+        """Ask for the deletion in the middle of the work.
+
+        Args:
+            place: Where the work is.
+        """
+        with pytest.raises(AccountImageActiveError):
+            delete_alice(rig.engine)
+        refused.append(place)
+
+    def building(*args: Any, **options: Any) -> BuildResult:
+        """Delete while the builder runs.
+
+        Args:
+            *args: The request.
+            **options: The builder's options.
+
+        Returns:
+            The image.
+        """
+        try_to_delete("build")
+        return build(*args, **options)
+
+    def saving(*args: Any, **options: Any) -> str:
+        """Delete after the build is paid and before its record exists.
+
+        Args:
+            *args: The record.
+            **options: The record's other fields.
+
+        Returns:
+            The id of the record.
+        """
+        try_to_delete("save")
+        return save(*args, **options)
+
+    rig.builder.build = building  # type: ignore[method-assign]
+    images._store.save_image_build = saving  # type: ignore[method-assign]
+    images.resolve(environment(dockerfile=DOCKERFILE), None, rig.stopped)
+    assert refused == ["build", "save"]
+    delete_alice(rig.engine)
+    with Session(rig.engine) as session:
+        assert session.scalars(select(ImageBuildModel)).all() == []
+
+
+def test_an_account_is_not_deleted_while_its_image_is_copied(tmp_path: Path) -> None:
+    """The provider's registry would get the image after the deletion emptied it."""
+    rig = Rig(tmp_path)
+    refused: list[bool] = []
+
+    async def copying(source: str, credentials: Any) -> str:
+        """Delete while the copy runs.
+
+        Args:
+            source: The image.
+            credentials: The access to it.
+
+        Returns:
+            The copy.
+        """
+        with pytest.raises(AccountImageActiveError):
+            delete_alice(rig.engine)
+        refused.append(True)
+        return await copy_image(source, credentials)
+
+    images = rig.images(copier=lambda: copying)
+    options = images.options(images.resolve(environment(dockerfile=DOCKERFILE), None, rig.stopped))
+    asyncio.run(options["copy_image"](options["source_image"], None))
+    assert refused == [True]
+    delete_alice(rig.engine)
+
+
+@pytest.mark.parametrize("moment", ["before", "reserved"])
+@pytest.mark.parametrize("work", ["build", "copy"])
+def test_no_image_work_starts_for_a_deleted_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str, moment: str
+) -> None:
+    """The last look at the account comes after the reservation, right before the provider call."""
+    rig = Rig(tmp_path)
+    images = rig.images()
+    copied: list[str] = []
+
+    async def copying(source: str, _credentials: Any) -> str:
+        """Note the copy.
+
+        Args:
+            source: The image.
+            _credentials: The access to it.
+
+        Returns:
+            The copy.
+        """
+        copied.append(source)
+        return source
+
+    images._copier = lambda: copying
+    copy_options = images.options(BoxImage("r", UserImage(reference="r", repository="alice")))
+
+    def remove() -> None:
+        """Remove the account's row, as a deletion that committed first."""
+        with Session(rig.engine) as session:
+            session.execute(delete(UserModel).where(UserModel.email == "alice"))
+            session.commit()
+
+    if moment == "before":
+        remove()
+    else:
+        mark = BudgetService.mark_dispatched
+
+        def marked(self: BudgetService, *args: Any, **options: Any) -> Any:
+            """Delete the account after the reservation.
+
+            Args:
+                self: The service.
+                *args: The operation.
+                **options: Its other fields.
+
+            Returns:
+                The operation.
+            """
+            done = mark(self, *args, **options)
+            remove()
+            return done
+
+        monkeypatch.setattr(BudgetService, "mark_dispatched", marked)
+    with pytest.raises(WorkspaceError, match="account"):
+        if work == "build":
+            images.resolve(environment(dockerfile=DOCKERFILE), None, rig.stopped)
+        else:
+            asyncio.run(copy_options["copy_image"]("r", None))
+    assert (rig.builder.texts, copied) == ([], [])
+    assert (open_holds(rig.engine), wallet_charges(rig.engine)) == (0, [])
+
+
+def test_a_crashed_build_stops_the_deletion_only_for_its_longest_time(tmp_path: Path) -> None:
+    """Nobody clears the record of a process that died, so its age ends it."""
+    rig = Rig(tmp_path)
+    service = BudgetService(engine=rig.engine)
+    service.create("alice", 1, idempotency_key=f"{CHAT_IMAGE_KEY_PREFIX}dead", uncapped=True)
+    with pytest.raises(AccountImageActiveError):
+        delete_alice(rig.engine)
+    with Session(rig.engine) as session:
+        old = datetime.now(UTC) - timedelta(hours=2, minutes=1)
+        session.execute(update(ExecutionBudgetModel).values(created_at=old))
+        session.commit()
+    delete_alice(rig.engine)
 
 
 def test_two_chats_that_open_together_build_once(tmp_path: Path) -> None:

@@ -921,6 +921,7 @@ class ImageBuildStore:
             log: The full build log.
             row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
                 A built image clears the row's CodeBuild id; a failed build keeps it.
+                A row that an account deletion removed stays removed.
 
         Returns:
             The row id, which the run record names as the build log reference.
@@ -929,6 +930,8 @@ class ImageBuildStore:
         try:
             row = session.get(ImageBuildModel, row_id) if row_id is not None else None
             if row is None:
+                if row_id is not None:
+                    return row_id
                 row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
                 session.add(row)
             row.image = image
