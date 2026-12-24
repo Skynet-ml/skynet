@@ -156,7 +156,9 @@ void test("a schedule's approval shows how often it runs and its whole prompt", 
   assert.match(shown, /THE END/);
   assert.doesNotMatch(shown, /Next run/);
   const once = { ...loop, kind: "once", interval_seconds: null, target: "chat" };
-  assert.match(await shownFor({ ...once, next_at: "2026-12-24T10:00:00Z" }), /Next run: Dec 24/);
+  const onceShown = await shownFor({ ...once, next_at: "2026-12-24T10:00:00Z" });
+  assert.match(onceShown, /Once on Dec 24, 2026 at 10:00/);
+  assert.doesNotMatch(onceShown, /Next run/, "its words hold the time already");
   // A plan with a missing part shows no rule at all.
   assert.doesNotMatch(await shownFor({ ...loop, interval_seconds: null }), /Every|Once/);
 });

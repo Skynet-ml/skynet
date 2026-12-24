@@ -79,6 +79,8 @@ void describe("ScheduledRunSetup", () => {
     // Without a catalog in this process, a message shows its key.
     assert.match(html, /aria-label="continuous_tab.schedule.label"/);
     assert.equal(checkWords().none, "continuous_tab.schedule.calendar.no_check");
-    assert.match(html, /class="[^"]*sm:grid[^"]*"/);
+    // Nothing has a width here, so the dropdown shows; the browser measures the names.
+    assert.match(html, /data-preset-probe/);
+    assert.match(html, /role="combobox"/);
   });
 });
