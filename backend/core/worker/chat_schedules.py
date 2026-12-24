@@ -648,8 +648,9 @@ def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
         deleted a chat or given it to another owner.
     """
     # One lock order everywhere, or two transactions wait on each other: first the chat rows, in id order,
-    # then the schedule rows, in id order, then the sharing rows. A transaction that locks only schedules needs
-    # no chat lock, and must not take one after them.
+    # then the schedule rows, in id order, then the sharing rows. A transaction that writes a schedule row once
+    # needs no chat lock, and must not take one after it. A second write of the same row makes PostgreSQL check
+    # the foreign key, which locks the chat: such a transaction calls :func:`_keep_chat` first.
     rows = session.execute(
         select(AgentConversationModel.id, AgentConversationModel.username)
         .where(*where)
@@ -657,6 +658,23 @@ def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
         .with_for_update()
     )
     return {row.id: row.username for row in rows}
+
+
+def _keep_chat(session: Session, schedule_id: str) -> None:
+    """Hold off a delete of a schedule's chat, before a transaction that writes the schedule twice.
+
+    Turns and sharing changes of the chat go on. After a wait for a delete, the schedule is gone too.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+    """
+    session.execute(
+        select(AgentConversationModel.id)
+        .join(ChatScheduleModel, ChatScheduleModel.conversation_id == AgentConversationModel.id)
+        .where(ChatScheduleModel.id == schedule_id)
+        .with_for_update(read=True, key_share=True, of=AgentConversationModel)
+    )
 
 
 def delete_chat_schedules(session: Session, conversation_ids: list[str], username: str | None = None) -> int:
@@ -1069,6 +1087,7 @@ def claim_run(
     Returns:
         The run, or ``None`` when there is nothing to start.
     """
+    _keep_chat(session, schedule_id)
     row = session.get(ChatScheduleModel, schedule_id)
     if row is None:
         return None
@@ -1180,6 +1199,7 @@ def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> 
         False when the turn must not start: the claim is gone, or the user stopped, paused, moved or deleted
         the schedule since.
     """
+    _keep_chat(session, schedule_id)
     start = (
         update(ChatScheduleModel)
         .where(
