@@ -18,6 +18,8 @@ const {
   CHAT_MODE_DESCRIPTION,
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
+  availableChatModes,
+  effectiveChatMode,
   knownChatMode,
   normalizeChatMode,
 } = await import("./chat-mode.ts");
@@ -25,6 +27,14 @@ const {
 test("the four T3 modes run from strict to free, and Supervised is the default", () => {
   assert.deepEqual(CHAT_MODES, ["supervised", "auto_accept_edits", "auto", "full_access"]);
   assert.equal(normalizeChatMode("unknown"), "supervised");
+});
+
+test("without a review Auto is not on offer, and a chat saved in Auto runs as Supervised", () => {
+  assert.deepEqual(availableChatModes(true), CHAT_MODES);
+  assert.deepEqual(availableChatModes(false), ["supervised", "auto_accept_edits", "full_access"]);
+  assert.equal(effectiveChatMode("auto", false), "supervised");
+  assert.equal(effectiveChatMode("auto", true), "auto");
+  for (const mode of availableChatModes(false)) assert.equal(effectiveChatMode(mode, false), mode);
 });
 
 test("each mode has its own color, defined in both themes", () => {

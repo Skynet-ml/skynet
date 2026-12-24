@@ -68,6 +68,8 @@ test("the bar under the box shows context, permissions and the model, in the set
     contextCompact,
     trustMode: "auto",
     setTrustMode: () => {},
+    autoReview: true,
+    availableChatModes: () => [],
     ChatContextUsage: (props: unknown) => {
       meterProps.push(props);
       return React.createElement("span", { "data-meter": "" });

@@ -98,6 +98,7 @@ import { formatMsg } from "@/shared/lib/messages";
 
 import {
   AddProviderDialog,
+  hostCliProvider,
   isHostCliModelId,
   MENU_GROUP_LABELS,
   menuPickState,
@@ -113,6 +114,8 @@ import {
   useSettingsModal,
   useUserPrefs,
 } from "@/features/settings";
+import { useBalance } from "@/features/billing";
+import { useLastCliUsage } from "@/features/local-usage";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@/features/artifacts";
@@ -133,6 +136,7 @@ import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { isCodeRun } from "../lib/code-run";
+import { autoReviewAvailable, nextKeyBudget, type KeyBudget } from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -174,7 +178,7 @@ import {
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useChatMode } from "../hooks/use-chat-mode";
-import { CHAT_MODE_HUE } from "@/shared/lib/chat-mode";
+import { availableChatModes, CHAT_MODE_HUE, effectiveChatMode } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
   SCREEN_KICKOFF,
@@ -344,7 +348,10 @@ interface GeneralistPanelProps {
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
-  const { mode: trustMode, setMode: setTrustMode } = useChatMode();
+  const { mode: savedMode, setMode: setTrustMode } = useChatMode();
+  // Set below, where the model is known. The saved pick stays, so Auto comes back with its review.
+  const [autoReview, setAutoReview] = React.useState(true);
+  const trustMode = effectiveChatMode(savedMode, autoReview);
   const { updatePrefs } = useUserPrefs();
   const hue = CHAT_MODE_HUE[trustMode];
   const dir = getActiveDir();
@@ -1842,6 +1849,31 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
     ? null
     : savedModel;
+  // The model that the chip names runs the turn, so its source is the one that must pay for a review.
+  const { shown: shownBalance } = useBalance();
+  const cliUsage = useLastCliUsage();
+  const turnModel =
+    slashPick ??
+    menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
+    null;
+  const turnRow = pickSource?.find((m) => m.value === turnModel);
+  const [keyBudget, setKeyBudget] = React.useState<KeyBudget>({ code: null, spentKey: null });
+  const newKeyBudget = nextKeyBudget(keyBudget, {
+    code: agent.errorCode,
+    key: turnRow?.byok_provider ?? null,
+    busy: activeBusy,
+  });
+  if (newKeyBudget !== keyBudget) setKeyBudget(newKeyBudget);
+  const canAutoReview = autoReviewAvailable({
+    cli: hostCliProvider(turnModel),
+    capabilities: localMenu.capabilities?.get(turnModel ?? ""),
+    cliUsage,
+    row: turnRow,
+    balance: shownBalance,
+    spentKey: newKeyBudget.spentKey,
+    now: Date.now(),
+  });
+  if (canAutoReview !== autoReview) setAutoReview(canAutoReview);
   // /model offers what the model menu lists: its featured shortlist (the
   // first 50 when the catalog flags none) and a current pick outside it.
   const slashMenuModels = React.useMemo(() => {
@@ -2573,7 +2605,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
-            <ChatModeControl mode={trustMode} onChange={setTrustMode} />
+            <ChatModeControl
+              mode={trustMode}
+              onChange={setTrustMode}
+              modes={availableChatModes(autoReview)}
+            />
             {modelMenuNode}
           </>
         }

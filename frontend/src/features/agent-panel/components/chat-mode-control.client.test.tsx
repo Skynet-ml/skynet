@@ -44,7 +44,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ChatModeControl } = await import("./ChatModeControl");
-const { CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
+const { availableChatModes, CHAT_MODE_DESCRIPTION, CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
@@ -86,6 +86,39 @@ void test("a tap moves to the next of the four modes and announces it", async ()
   await React.act(async () => root.render(view("full_access")));
   await React.act(async () => container.querySelector("button")!.click());
   assert.deepEqual(picks, ["auto_accept_edits", "supervised"]);
+
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a tap skips Auto while it is not on offer, and reaches it again when it is", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const picks: string[] = [];
+  const view = (autoReview: boolean) => (
+    <LocaleProvider initialLocale="en">
+      <TooltipProvider>
+        <ChatModeControl
+          mode="auto_accept_edits"
+          onChange={(m) => picks.push(m)}
+          modes={availableChatModes(autoReview)}
+        />
+      </TooltipProvider>
+    </LocaleProvider>
+  );
+  await React.act(async () => root.render(view(false)));
+  const trigger = container.querySelector("button")!;
+  await React.act(async () => trigger.focus());
+  const listed = () => document.body.textContent ?? "";
+  assert.ok(listed().includes(CHAT_MODE_DESCRIPTION.full_access()), "the tooltip is open");
+  assert.ok(!listed().includes(CHAT_MODE_DESCRIPTION.auto()), "the tooltip does not list Auto");
+  await React.act(async () => trigger.click());
+  assert.deepEqual(picks, ["full_access"]);
+
+  await React.act(async () => root.render(view(true)));
+  await React.act(async () => trigger.click());
+  assert.deepEqual(picks, ["full_access", "auto"]);
 
   await React.act(async () => root.unmount());
   container.remove();

@@ -23,6 +23,7 @@ const STORED_REPORT_KEY = "skynet.localCliUsage";
 // The last report, kept across mounts and app starts, so a panel that opens
 // shows it at once while the next read runs.
 let lastReport: CliUsageReport | null = null;
+const reportListeners = new Set<() => void>();
 
 function readStoredReport(): CliUsageReport | null {
   try {
@@ -35,6 +36,7 @@ function readStoredReport(): CliUsageReport | null {
 
 function remember(report: CliUsageReport | null): void {
   lastReport = report;
+  reportListeners.forEach((listener) => listener());
   try {
     // The account holds the user's email, so it stays in memory only.
     if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
@@ -50,6 +52,25 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
   });
   if (!res.ok) throw new Error(`local cli usage ${res.status}`);
   return (await res.json()) as CliUsageReport;
+}
+
+function subscribeReport(listener: () => void): () => void {
+  if (isLocalMode()) lastReport ??= readStoredReport();
+  reportListeners.add(listener);
+  return () => reportListeners.delete(listener);
+}
+
+/**
+ * The last CLI usage report that the app read, or null. It starts no read:
+ * a read of Claude's limits runs a real Claude turn, so only the Usage tab
+ * starts one.
+ */
+export function useLastCliUsage(): CliUsageReport | null {
+  return React.useSyncExternalStore(
+    subscribeReport,
+    () => lastReport,
+    () => null,
+  );
 }
 
 /** Use one of the user's free limit resets of `cli`; only Codex has them. */

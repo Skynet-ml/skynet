@@ -14,6 +14,16 @@ export const CHAT_MODES: readonly ChatMode[] = ["supervised", "auto_accept_edits
 
 const DEFAULT_CHAT_MODE: ChatMode = "supervised";
 
+/** The modes a chat offers; Auto only when something can review its calls. */
+export function availableChatModes(autoReview: boolean): readonly ChatMode[] {
+  return autoReview ? CHAT_MODES : CHAT_MODES.filter((mode) => mode !== "auto");
+}
+
+/** The mode a chat really runs in: Auto with no review asks the user, as Supervised does. */
+export function effectiveChatMode(mode: ChatMode, autoReview: boolean): ChatMode {
+  return mode === "auto" && !autoReview ? "supervised" : mode;
+}
+
 /** The three trust modes before SKY-1293; a saved pref or an intake answer may still carry one. */
 export type LegacyTrustMode = "ask" | "auto_safe" | "yolo";
 

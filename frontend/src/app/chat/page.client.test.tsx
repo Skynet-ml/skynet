@@ -102,6 +102,21 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
 
+// The model catalog's own fetch fails here, so it falls back to this stored copy.
+const managedModel = {
+  value: "openrouter/a/b",
+  label: "Model B",
+  provider: "openrouter",
+  available: true,
+  supports_thinking: true,
+  supports_vision: false,
+  is_default: true,
+};
+dom.window.localStorage.setItem(
+  "app:model-catalog",
+  JSON.stringify({ ts: 0, data: { providers: [], models: [managedModel] } }),
+);
+
 const { createRoot } = await import("react-dom/client");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
 const { PathnameContext, SearchParamsContext } = await import(
@@ -115,6 +130,7 @@ const { ExperienceProvider } = await import("@/features/experience");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
 const { GeneralistPanel } = await import("@/features/agent-panel/components/GeneralistPanel");
+const { CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
 const { default: ChatPage } = await import("./page");
 
 after(() => dom.window.close());
@@ -325,6 +341,37 @@ void test("a computer access card opens the minimized chat", async () => {
   } finally {
     await React.act(async () => root.unmount());
     delete desktop.skynetDesktop;
+    answer = () => undefined;
+  }
+});
+
+// SKY-1405: with no budget nothing can review a call, so the chat must not show or send Auto.
+void test("the approval mode leaves Auto with an empty wallet and returns with the budget", async () => {
+  dom.window.localStorage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  let cents = 500;
+  answer = (url) =>
+    new URL(url).pathname.endsWith("/billing/wallet")
+      ? { balance_cents: cents, usage: [], pricing: null }
+      : undefined;
+  const { container, root } = await renderChat();
+  const modeAfterRead = async () => {
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("wallet-changed"));
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    return container.querySelector('[aria-label^="Permissions: "]')?.getAttribute("aria-label");
+  };
+  try {
+    const auto = `Permissions: ${CHAT_MODE_LABEL.auto()}`;
+    assert.equal(await modeAfterRead(), auto);
+    cents = 0;
+    assert.equal(await modeAfterRead(), "Permissions: Supervised");
+    cents = 500;
+    assert.equal(await modeAfterRead(), auto);
+    assert.deepEqual(pageErrors.splice(0).map((e) => e.message), []);
+  } finally {
+    await React.act(async () => root.unmount());
+    dom.window.localStorage.removeItem("app.prefs.agent.trust-mode");
     answer = () => undefined;
   }
 });
