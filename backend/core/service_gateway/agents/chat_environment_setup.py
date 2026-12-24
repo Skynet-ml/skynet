@@ -29,6 +29,7 @@ from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
 from .chat_box_hold import BoxHold
+from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import SnapshotKeeper, WorkspaceError
@@ -72,6 +73,8 @@ class Prepared:
     """What the next sandbox starts from."""
 
     environment: ChatEnvironment
+    # The machine that a sandbox starts from when there is no snapshot.
+    image: BoxImage
     # The snapshot of the file system after the setup, or None for an environment with no script.
     snapshot_id: str | None = None
     # Whether this call ran the script.
@@ -144,10 +147,9 @@ class EnvironmentSetup:
     username: str
     # Reads which environment to prepare, so a changed choice counts at the next sandbox.
     load: Callable[[], ChatEnvironment]
-    # Opens a stopped sandbox for the script, from the environment's own options.
-    factory: Callable[[ChatEnvironment], SandboxEnvironment]
-    # Names the image that the sandbox starts from.
-    base: Callable[[ChatEnvironment], str]
+    # Opens a stopped sandbox for the script, from the environment's own options and those of its image.
+    factory: Callable[[ChatEnvironment, dict[str, Any]], SandboxEnvironment]
+    images: ChatBoxImages
     snapshots: SnapshotKeeper
     hold: Callable[[float], BoxHold]
     lifetime: float
@@ -158,11 +160,17 @@ class EnvironmentSetup:
     _cents: int = field(default=0, init=False)
 
     def prepare(
-        self, *, again: bool = False, stopped: threading.Event | None = None, on_run: Callable[[], None] | None = None
+        self,
+        *,
+        archive: bytes | None = None,
+        again: bool = False,
+        stopped: threading.Event | None = None,
+        on_run: Callable[[], None] | None = None,
     ) -> Prepared:
         """Return what a sandbox of the environment starts from; run the setup only when no fresh copy exists.
 
         Args:
+            archive: The packed repository of the chat, which can name the machine image.
             again: Run the script also when a fresh copy exists, for the user's test.
             stopped: Set when nobody waits for the sandbox any more.
             on_run: Called when the script is about to run.
@@ -176,14 +184,19 @@ class EnvironmentSetup:
             BoxHoldError: When the wallet cannot pay.
         """
         stopped = stopped or threading.Event()
+        asked: tuple[str | None, str | None] | None = None
+        image = BoxImage("")
         while True:
             environment = self.load()
-            if not environment.setup_script.strip():
-                return Prepared(environment)
-            key = environment.copy_key(self.base(environment))
             if stopped.is_set():
                 raise SetupStoppedError("This chat closed while its environment was prepared.")
-            state = self._claim(environment, key, again=again)
+            if asked != (environment.image, environment.dockerfile):
+                image = self.images.resolve(environment, archive, stopped)
+                asked = (environment.image, environment.dockerfile)
+            if not environment.setup_script.strip():
+                return Prepared(environment, image)
+            key = environment.copy_key(image.reference)
+            state = self._claim(environment, image, key, again=again)
             if isinstance(state, Prepared):
                 return state
             if state is None:
@@ -193,16 +206,17 @@ class EnvironmentSetup:
                 continue
             if on_run is not None:
                 on_run()
-            copy = self._run(environment, key, state, stopped)
+            copy = self._run(environment, image, key, state, stopped)
             if copy is not None:
-                return Prepared(environment, str(copy["id"]), ran=True)
+                return Prepared(environment, image, str(copy["id"]), ran=True)
             # The user changed the environment while its old script ran, so the new one runs now.
 
-    def _claim(self, environment: ChatEnvironment, key: str, *, again: bool) -> Prepared | str | None:
+    def _claim(self, environment: ChatEnvironment, image: BoxImage, key: str, *, again: bool) -> Prepared | str | None:
         """Read the row, and take the setup when it must run and nobody runs it.
 
         Args:
             environment: The environment as it was read.
+            image: Its machine image.
             key: The key of its inputs.
             again: Whether a fresh copy or a kept failure must not stop the run.
 
@@ -223,7 +237,7 @@ class EnvironmentSetup:
                 raise WorkspaceError("The environment of this chat was deleted.")
             setup = row.setup or {}
             if not again and copy_is_fresh(row.saved_copy, key, now):
-                return Prepared(environment, str((row.saved_copy or {})["id"]))
+                return Prepared(environment, image, str((row.saved_copy or {})["id"]))
             if setup_is_running(setup, now):
                 return None
             if (
@@ -242,10 +256,10 @@ class EnvironmentSetup:
         """Take the whole cents that left the wallet since the last call, also for a setup that failed.
 
         Returns:
-            The cents for the setup's sandbox and for the storage of its copy.
+            The cents for the image, the setup's sandbox and the storage of its copy.
         """
         cents, self._cents = self._cents, 0
-        return cents + self.snapshots.take_cents()
+        return cents + self.images.take_cents() + self.snapshots.take_cents()
 
     def forget_copy(self, snapshot_id: str) -> None:
         """Remove a copy that no sandbox could start from, so the next start makes a new one.
@@ -268,12 +282,13 @@ class EnvironmentSetup:
         self.snapshots.drop(copy)
 
     def _run(
-        self, environment: ChatEnvironment, key: str, token: str, stopped: threading.Event
+        self, environment: ChatEnvironment, image: BoxImage, key: str, token: str, stopped: threading.Event
     ) -> dict[str, Any] | None:
         """Run the script in its own sandbox and store the copy.
 
         Args:
             environment: The environment.
+            image: Its machine image.
             key: The key of its inputs.
             token: This caller's claim.
             stopped: Set when nobody waits any more.
@@ -287,7 +302,7 @@ class EnvironmentSetup:
         """
         output = _Output()
         try:
-            snapshot = self._snapshot_after_script(environment, token, stopped, output)
+            snapshot = self._snapshot_after_script(environment, image, token, stopped, output)
         except SetupFailedError as error:
             setup = self._finish(environment, token, state="failed", reason=str(error), output=output, key=key)
             raise SetupFailedError(failure_text(setup)) from error
@@ -308,7 +323,7 @@ class EnvironmentSetup:
             "created_at": self.now().isoformat(),
         }
         try:
-            old = self._store(environment, token, copy, output)
+            old = self._store(environment, image, token, copy, output)
         except Exception as error:
             self.snapshots.drop(copy)
             self._finish(environment, token, state="stopped", reason="the setup was not saved", output=output, key="")
@@ -324,6 +339,7 @@ class EnvironmentSetup:
     def _snapshot_after_script(
         self,
         environment: ChatEnvironment,
+        image: BoxImage,
         token: str,
         stopped: threading.Event,
         output: _Output,
@@ -332,6 +348,7 @@ class EnvironmentSetup:
 
         Args:
             environment: The environment.
+            image: Its machine image.
             token: This caller's claim.
             stopped: Set when nobody waits any more.
             output: Takes the script's output.
@@ -348,8 +365,13 @@ class EnvironmentSetup:
         env: SandboxEnvironment | None = None
         started: float | None = None
         try:
-            env = self.factory(environment)
-            sync_bridge.run(env.start)
+            env = self.factory(environment, self.images.options(image))
+            try:
+                with image_start_errors():
+                    sync_bridge.run(env.start)
+            except Exception as error:
+                self.images.start_failed(image, error)
+                raise
             started = self.clock()
             result = self._follow(env, environment, token, stopped, hold, started, output)
             if not result.ok:
@@ -524,12 +546,13 @@ class EnvironmentSetup:
         return setup
 
     def _store(
-        self, environment: ChatEnvironment, token: str, copy: dict[str, Any], output: _Output
+        self, environment: ChatEnvironment, image: BoxImage, token: str, copy: dict[str, Any], output: _Output
     ) -> dict[str, Any] | None:
         """Put the copy on the row when it still stands for the environment.
 
         Args:
             environment: The environment as the script saw it.
+            image: The machine image that the script ran on.
             token: This caller's claim.
             copy: The new copy.
             output: The script's output.
@@ -542,7 +565,8 @@ class EnvironmentSetup:
             if row is None:
                 return copy
             current = loaded_environment(row)
-            if current.copy_key(self.base(current)) != copy["key"]:
+            same_image = (current.image, current.dockerfile) == (environment.image, environment.dockerfile)
+            if not same_image or current.copy_key(image.reference) != copy["key"]:
                 row.setup = None
                 session.commit()
                 return copy

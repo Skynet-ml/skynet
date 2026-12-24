@@ -109,13 +109,21 @@ def git(folder: Path, *arguments: str) -> str:
 class RepoChat:
     """One plain chat with a saved copy of ``acme/shop`` in real shells, and a local stand-in for GitHub."""
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, odd: bool = False) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        odd: bool = False,
+        extra: dict[str, bytes] | None = None,
+    ) -> None:
         """Make the repository, the box and the fake GitHub API.
 
         Args:
             tmp_path: The test's folder.
             monkeypatch: Replaces the GitHub calls.
             odd: Whether the commit also has links, a submodule, and files that GitHub's archive leaves out or changes.
+            extra: More files of the commit, or other content for its usual files.
         """
         source = tmp_path / "source"
         source.mkdir()
@@ -136,7 +144,7 @@ class RepoChat:
         if odd:
             files[".gitattributes"] += b"hid.txt export-ignore\nsubst.txt export-subst\n"
             files |= {"hid.txt": b"hidden\n", "subst.txt": b"$Format:%H$\n"}
-        for path, data in files.items():
+        for path, data in (files | (extra or {})).items():
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_bytes(data)
         if odd:
@@ -160,6 +168,8 @@ class RepoChat:
         self.pulls_down = False
         self.tokens: list[str] = []
         self.boxes: list[ShellBox] = []
+        # What each box was opened with, besides its snapshot.
+        self.box_options: list[dict[str, Any]] = []
         self.objects = SwitchedStore(tmp_path / "objects")
         self.engine = chat_database(tmp_path)
         self.store = WorkspaceStore(self.engine, self.objects, "alice", "chat-1")
@@ -171,15 +181,17 @@ class RepoChat:
         # GitHub's answer when the tarball is above the size cap.
         self.too_large = False
 
-        def factory(_conversation_id: str, snapshot_id: str | None = None) -> Any:
+        def factory(_conversation_id: str, snapshot_id: str | None = None, **options: Any) -> Any:
             """Open a new shell box.
 
             Args:
                 snapshot_id: The image to start from.
+                **options: The options of the chat's environment.
 
             Returns:
                 The box.
             """
+            self.box_options.append(options)
             image = None if snapshot_id is None else tmp_path / snapshot_id
             self.boxes.append(ShellBox(tmp_path / f"box-{len(self.boxes)}", image))
             return self.boxes[-1]
@@ -267,11 +279,12 @@ class RepoChat:
                 == (params["state"], params["head"], params["base"])
             ]
 
-        def open_runner(*, storage: bool = True) -> SandboxCommandRunner:
+        def open_runner(*, storage: bool = True, environment: Any = None) -> SandboxCommandRunner:
             """Make the runner of the open chat, as another backend process does.
 
             Args:
                 storage: Whether the server can save files.
+                environment: The chat's environment, or None.
 
             Returns:
                 The runner.
@@ -286,6 +299,7 @@ class RepoChat:
                 snapshots=PaidSnapshots(self.engine, "alice", self.snapshots),
                 hold=partial(BoxHold, self.engine, "alice", 2),
                 timer=timer,
+                environment=environment,
             )
 
         self.open_runner = open_runner

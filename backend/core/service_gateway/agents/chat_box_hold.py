@@ -17,11 +17,12 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ...billing.budgets import (
     CHAT_BOX_KEY_PREFIX,
+    CHAT_IMAGE_KEY_PREFIX,
     AccountFundsError,
     BudgetConflictError,
     BudgetError,
@@ -44,6 +45,8 @@ HOLD_MARGIN_SECONDS = 60
 CHAT_BOX_PROVIDER = "vercel_chat"
 # A live box moves its hold each interval, so an older one belongs to a backend process that is gone.
 _LOST_AFTER = timedelta(seconds=3 * HOLD_SECONDS)
+# An image build or copy never moves its hold, and each ends within an hour.
+_IMAGE_LOST_AFTER = timedelta(hours=2)
 LIVE_STATES = ("dispatched", "pending")
 
 UNPAID_TEXT = "The wallet balance cannot pay for more sandbox time. Tell the user to add credit."
@@ -335,9 +338,9 @@ def write_off(service: BudgetService, operation_id: str, username: str) -> None:
 
 
 def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
-    """End the holds of boxes whose backend process is gone, so none keeps the user's funds.
+    """End the holds of boxes and image builds whose backend process is gone, so none keeps the user's funds.
 
-    Nobody knows how long such a box ran after its last settle, so Skynet pays that part.
+    Nobody knows how long such work ran after its last settle, so Skynet pays that part.
 
     Args:
         engine: The SQLAlchemy engine of the wallet.
@@ -346,7 +349,7 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
     Returns:
         How many holds ended.
     """
-    cutoff = (now or datetime.now(UTC)) - _LOST_AFTER
+    at = now or datetime.now(UTC)
     with Session(engine) as session:
         lost = session.execute(
             select(
@@ -357,9 +360,19 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
             )
             .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
             .where(
-                ExecutionBudgetModel.creation_key.startswith(CHAT_BOX_KEY_PREFIX),
                 ExecutionOperationModel.state.in_(("reserved", *LIVE_STATES)),
-                ExecutionOperationModel.updated_at < cutoff,
+                or_(
+                    *(
+                        and_(
+                            ExecutionBudgetModel.creation_key.startswith(prefix),
+                            ExecutionOperationModel.updated_at < at - lost_after,
+                        )
+                        for prefix, lost_after in (
+                            (CHAT_BOX_KEY_PREFIX, _LOST_AFTER),
+                            (CHAT_IMAGE_KEY_PREFIX, _IMAGE_LOST_AFTER),
+                        )
+                    )
+                ),
             )
             .limit(100)
         ).all()

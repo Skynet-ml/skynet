@@ -25,6 +25,7 @@ from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment, start_docker
 from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError, BoxUnpaidError
+from core.service_gateway.agents.chat_box_image import ChatBoxImages
 from core.service_gateway.agents.chat_environment import environment_of_chat, new_default, seal_variables
 from core.service_gateway.agents.chat_environment_setup import (
     COPY_LIFE,
@@ -207,8 +208,10 @@ class Rig:
             "engine": self.engine,
             "username": "alice",
             "load": partial(environment_of_chat, self.engine, "alice", "chat-1"),
-            "factory": lambda environment: self.open_box("setup", allowed_hosts=environment.allowed_hosts),
-            "base": lambda _environment: "base",
+            "factory": lambda environment, _image_options: self.open_box(
+                "setup", allowed_hosts=environment.allowed_hosts
+            ),
+            "images": ChatBoxImages(self.engine, "alice", "base"),
             "snapshots": PaidSnapshots(self.engine, "alice", self.snapshots),
             "hold": partial(BoxHold, self.engine, "alice", 8),
             "lifetime": 3600,

@@ -58,6 +58,7 @@ from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
 from .chat_box_environment import ChatBoxEnvironment
 from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError
+from .chat_box_image import ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, environment_of_chat
 from .chat_environment_setup import EnvironmentSetup
 from .chat_storage_hold import PaidSnapshots
@@ -315,7 +316,10 @@ def sandbox_lifetime_seconds() -> float:
 
 
 def _vercel_environment(
-    conversation_id: str, snapshot_id: str | None = None, allowed_hosts: tuple[str, ...] = ()
+    conversation_id: str,
+    snapshot_id: str | None = None,
+    allowed_hosts: tuple[str, ...] = (),
+    image_options: dict[str, Any] | None = None,
 ) -> SandboxEnvironment:
     """Build the stopped Vercel Sandbox of a chat.
 
@@ -323,6 +327,7 @@ def _vercel_environment(
         conversation_id: The chat.
         snapshot_id: The image of the chat's last box, or of its environment's setup, to start from.
         allowed_hosts: The only hosts that the box can reach; none turns the network off.
+        image_options: What starts the box from the user's own image, or None for Skynet's machine.
 
     Returns:
         The environment; the runner starts it.
@@ -330,14 +335,14 @@ def _vercel_environment(
     spec = SandboxSpec(
         lifetime_seconds=sandbox_lifetime_seconds(),
         resources=CHAT_BOX_RESOURCES,
-        image=CHAT_BOX_IMAGE,
+        image=image_options["source_image"] if image_options else CHAT_BOX_IMAGE,
         network_disabled=not allowed_hosts,
         allowed_hosts=allowed_hosts,
         tags={"purpose": "chat-files"},
         operation_key=f"chat-files:{conversation_id}:{uuid4().hex[:12]}",
     )
     # The agent is root in this box, so the backend limits each answer itself.
-    options: dict[str, Any] = {"read_limit_bytes": _BOX_READ_BYTES}
+    options: dict[str, Any] = {"read_limit_bytes": _BOX_READ_BYTES, **(image_options or {})}
     if allowed_hosts:
         options["count_network"] = True
     if snapshot_id is not None:
@@ -874,17 +879,19 @@ class SandboxCommandRunner(SessionTable):
             The running box.
         """
         try:
-            sync_bridge.run(env.start)
+            with image_start_errors():
+                sync_bridge.run(env.start)
         except Exception:
             # The provider can make the box before its start fails, so stop it here.
             self._stop(env)
             raise
         return env
 
-    def _open_env(self, **options: Any) -> SandboxEnvironment:
+    def _open_env(self, archive: bytes | None = None, **options: Any) -> SandboxEnvironment:
         """Hold wallet funds, and then start a new box; the caller holds ``_box_lock``.
 
         Args:
+            archive: The packed repository, which can name the box's image.
             **options: Extra arguments of the environment factory.
 
         Returns:
@@ -896,7 +903,7 @@ class SandboxCommandRunner(SessionTable):
         self._settle_ended()
         if self._environment is not None:
             try:
-                options |= self._environment.options(resumed="snapshot_id" in options)
+                options |= self._environment.options(resumed="snapshot_id" in options, archive=archive)
             finally:
                 self._billed += self._environment.take_cents()
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
@@ -904,17 +911,20 @@ class SandboxCommandRunner(SessionTable):
             hold.open(network=bool(options.get("allowed_hosts")))
         try:
             env = self._start(self._factory(self._conversation_id, **options))
-        except Exception:
+        except Exception as error:
             if hold is not None:
                 self._ended.append((hold, 0.0, None))
                 self._settle_ended()
             if self._environment is not None:
-                self._environment.start_failed()
+                self._environment.start_failed(error)
+                self._billed += self._environment.take_cents()
             raise
         self._env, self._hold = env, hold
         self._box_started = self._active = self._clock()
         self._copied, self._failed = set(), set()
         if self._environment is not None:
+            # The image copy runs inside the start, so its cost is known only now.
+            self._billed += self._environment.take_cents()
             self._notice += self._environment.started(env)
         return env
 
@@ -1137,10 +1147,14 @@ class SandboxCommandRunner(SessionTable):
             self._put_repo(env, archive)
             copy.restore()
 
-        self._fill_box(copy, restore)
+        self._fill_box(copy, restore, archive=archive)
 
     def _fill_box(
-        self, copy: DurableCopy, fill: Callable[[SandboxEnvironment], None], snapshot_id: str | None = None
+        self,
+        copy: DurableCopy,
+        fill: Callable[[SandboxEnvironment], None],
+        snapshot_id: str | None = None,
+        archive: bytes | None = None,
     ) -> None:
         """Start a box, and use it only when it holds every saved file.
 
@@ -1148,9 +1162,10 @@ class SandboxCommandRunner(SessionTable):
             copy: The saved copy.
             fill: Puts the files into the box, and raises when they are not complete.
             snapshot_id: The image to start from.
+            archive: The packed repository, which can name the box's image.
         """
         options = {} if snapshot_id is None else {"snapshot_id": snapshot_id}
-        env = self._open_env(**options)
+        env = self._open_env(archive, **options)
         self._copy = copy
         try:
             copy.attach(env)
@@ -1943,8 +1958,10 @@ def environment_setup(engine: Any, username: str, load: Callable[[], ChatEnviron
         engine=engine,
         username=username,
         load=load,
-        factory=lambda environment: _vercel_environment("setup", allowed_hosts=environment.allowed_hosts),
-        base=lambda _environment: CHAT_BOX_IMAGE or settings.vercel_sandbox_image,
+        factory=lambda environment, image_options: _vercel_environment(
+            "setup", allowed_hosts=environment.allowed_hosts, image_options=image_options
+        ),
+        images=ChatBoxImages(engine, username, CHAT_BOX_IMAGE or settings.vercel_sandbox_image),
         snapshots=PaidSnapshots(engine, username),
         hold=partial(BoxHold, engine, username, CHAT_BOX_RESOURCES.cpus),
         lifetime=sandbox_lifetime_seconds(),

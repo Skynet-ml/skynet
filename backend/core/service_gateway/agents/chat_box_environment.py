@@ -9,6 +9,7 @@ from typing import Any
 
 from ...sandbox import sync_bridge
 from ...sandbox.environment import SandboxEnvironment
+from .chat_box_image import BoxImage
 from .chat_environment import ChatEnvironment
 from .chat_environment_setup import EnvironmentSetup
 
@@ -78,39 +79,50 @@ class ChatBoxEnvironment:
         # The environment of the open sandbox. An edit counts from the next sandbox.
         self._open: ChatEnvironment | None = None
         self._copy_id: str | None = None
+        self._image: BoxImage | None = None
         self._told_hosts: tuple[str, ...] = ()
         self._ran = False
         # Set before the runner takes its lock to close, so a long setup does not hold the close.
         self.stopped = threading.Event()
 
-    def options(self, *, resumed: bool) -> dict[str, Any]:
+    def options(self, *, resumed: bool, archive: bytes | None = None) -> dict[str, Any]:
         """Return the options of the next sandbox, and run the setup first when it must run.
 
         Args:
             resumed: The sandbox starts from the chat's own image, which already holds the setup's result.
+            archive: The packed repository of the chat, or None.
 
         Returns:
             Extra arguments of the sandbox factory.
         """
-        self._copy_id, self._ran = None, False
+        self._copy_id, self._image, self._ran = None, None, False
         if resumed:
             self._open = self._setup.load()
         else:
-            prepared = self._setup.prepare(stopped=self.stopped)
+            prepared = self._setup.prepare(archive=archive, stopped=self.stopped)
             self._open, self._copy_id, self._ran = prepared.environment, prepared.snapshot_id, prepared.ran
+            self._image = prepared.image
         options: dict[str, Any] = {"allowed_hosts": self._open.allowed_hosts}
         if self._copy_id is not None:
             options["snapshot_id"] = self._copy_id
+        elif self._image is not None and (image_options := self._setup.images.options(self._image)):
+            options["image_options"] = image_options
         return options
 
-    def start_failed(self) -> None:
-        """Drop the saved copy that the sandbox did not start from."""
+    def start_failed(self, error: Exception) -> None:
+        """Drop the saved copy or the repository's image that the sandbox did not start from.
+
+        Args:
+            error: The failure of the start.
+        """
         if self._copy_id is None:
+            if self._image is not None:
+                self._setup.images.start_failed(self._image, error)
             return
         try:
             self._setup.forget_copy(self._copy_id)
-        except Exception as error:
-            logger.warning("A saved copy that did not start was kept: %s", type(error).__name__)
+        except Exception as failure:
+            logger.warning("A saved copy that did not start was kept: %s", type(failure).__name__)
 
     def started(self, env: SandboxEnvironment) -> str:
         """Tell the agent what a new sandbox has.
@@ -124,7 +136,7 @@ class ChatBoxEnvironment:
         environment = self._open
         if environment is None:
             return ""
-        notes = []
+        notes = [] if self._image is None else [self._image.note]
         if self._ran:
             notes.append(f"Note: the setup script of the environment {environment.name!r} ran in this sandbox.\n")
         if environment.allowed_hosts != self._told_hosts:
@@ -146,7 +158,7 @@ class ChatBoxEnvironment:
         return command if self._open is None else self._open.export_variables(command)
 
     def take_cents(self) -> int:
-        """Take the cents that the setup took from the wallet.
+        """Take the cents that the image and the setup took from the wallet.
 
         Returns:
             The whole cents since the last call.
