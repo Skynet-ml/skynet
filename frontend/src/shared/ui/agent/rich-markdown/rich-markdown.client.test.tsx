@@ -11,6 +11,7 @@ import { EditorState, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { type ModelParts } from "../model-parts";
+import type { ModelTag } from "../types";
 import {
   escapeText,
   normalizeLink,
@@ -132,7 +133,7 @@ void test("the places that the user did not write survive the editor", () => {
 void test("text that the user types in a model's name is part of it, and next to it is the user's", async () => {
   const [text, parts] = read("⟦/name⟧ x");
   const at = async (pos: number, typed: string) => {
-    const editor = await mount(text, parts);
+    const editor = await mount(text, [], parts);
     await editor.select(pos, pos);
     await editor.type(typed);
     const record = editor.records.at(-1);
@@ -142,7 +143,7 @@ void test("text that the user types in a model's name is part of it, and next to
   assert.equal(await at(3, "zz"), "⟦/nzzame⟧ x");
   assert.equal(await at(6, "zz"), "⟦/name⟧zz x");
   assert.equal(await at(1, "zz "), "zz ⟦/name⟧ x");
-  const editor = await mount(text, parts);
+  const editor = await mount(text, [], parts);
   await editor.select(1, 6);
   await editor.type("/name");
   assert.equal(editor.records.at(-1), "/name x");
@@ -171,7 +172,7 @@ void test("a name that the user did not write in a field of a node stays so afte
     ["[docs](https://a.com/$deploy) ⟦x⟧", "x", "[docs](https://a.com/$deploy) my $mine"],
   ] as const) {
     const [text, parts] = read(marked);
-    const editor = await mount(text, parts);
+    const editor = await mount(text, [], parts);
     let at = 1;
     editor.view.state.doc.descendants((node, pos) => {
       if (old && node.text?.includes(old)) at = pos + node.text.indexOf(old);
@@ -238,25 +239,32 @@ type EditorElement = HTMLElement & { pmView: EditorView };
  *
  * Args:
  *   initial: the first draft.
+ *   initialTags: its tagged models.
+ *   initialParts: the places in it that the user did not write.
  *
  * Returns:
- *   The editor element, the drafts it sent, and helpers to type, press and unmount.
+ *   The editor element, the drafts, tags and model places it sent, and helpers to type, press and unmount.
  */
-async function mount(initial: string, initialParts: ModelParts = []) {
+async function mount(initial: string, initialTags: ModelTag[] = [], initialParts: ModelParts = []) {
   const drafts: string[] = [];
+  const sentTags: ModelTag[][] = [];
   const records: string[] = [];
   function Host() {
-    const [value, setValue] = React.useState(initial);
-    const [parts, setParts] = React.useState(initialParts);
+    const [{ value, tags, parts }, setDraft] = React.useState({
+      value: initial,
+      tags: initialTags,
+      parts: initialParts,
+    });
     return (
       <RichMarkdownEditor
         value={value}
+        tags={tags}
         parts={parts}
-        onChange={(text, _tags, next) => {
+        onChange={(text, sent, next) => {
           drafts.push(text);
+          sentTags.push(sent);
           records.push(show(text, next));
-          setValue(text);
-          setParts(next);
+          setDraft({ value: text, tags: sent, parts: next });
         }}
         placeholder="Ask"
       />
@@ -278,6 +286,7 @@ async function mount(initial: string, initialParts: ModelParts = []) {
     editor,
     view,
     drafts,
+    sentTags,
     records,
     // Types as the browser does: each character goes through the input rules.
     type: async (text: string) => {
@@ -288,6 +297,9 @@ async function mount(initial: string, initialParts: ModelParts = []) {
           const handled = view.someProp("handleTextInput", (f) => f(view, from, to, ch, insert));
           if (!handled) view.dispatch(insert());
         });
+    },
+    insert: async (node: ReturnType<typeof schema.text>) => {
+      await React.act(async () => view.dispatch(view.state.tr.replaceSelectionWith(node, false)));
     },
     press: async (key: string, init?: KeyboardEventInit) => {
       const event = new dom.window.KeyboardEvent("keydown", {
@@ -323,6 +335,208 @@ void test("typed Markdown turns into formatting and the draft keeps the syntax",
   assert.match(html, /<strong>hi<\/strong>/);
   assert.match(html, /<code>x<\/code>/);
   assert.equal(draft, "say **hi** to `x`");
+});
+
+const { link, model_tag } = schema.marks;
+const tag = { value: "gpt-6", label: "GPT-6" };
+/** Parts of a row that no input rule makes. */
+const NODES: Record<string, ReturnType<typeof schema.text>> = {
+  LINK: schema.text("@a", [link.create({ href: "https://x.co" })]),
+  BARE: schema.text("https://x.co", [link.create({ href: "https://x.co" })]),
+  TAG: schema.text("@GPT-6", [model_tag.create({ tag, text: "@GPT-6" })]),
+};
+
+/** Type a row: a part of `NODES` goes in as a node, and a line end as Shift-Enter. */
+async function typeRow(editor: Awaited<ReturnType<typeof mount>>, row: string) {
+  for (const part of row.split(/(LINK|BARE|TAG|\n)/)) {
+    if (part === "\n") await editor.press("Enter", { shiftKey: true });
+    else if (NODES[part]) await editor.insert(NODES[part]);
+    else await editor.type(part);
+  }
+}
+
+void test("a typed sign in the path of a mention stays text, and each other format still works", async () => {
+  const rows: Array<[string, string, RegExp?]> = [
+    ["see @src/__init__.py ok", "see @src/__init__.py ok"],
+    ["@lib/_x_/y.ts and @src/__tests__ ok", "@lib/_x_/y.ts and @src/__tests__ ok"],
+    ["_see @src/foo_ ok", "\\_see @src/foo_ ok"],
+    ["(@src/__init__.py) ok", "(@src/\\_\\_init\\_\\_.py) ok"],
+    ["read @a*b*.md and @c/~d~ ok", "read @a*b*.md and @c/~d~ ok"],
+    ["read @src/*.ts and *now* ok", "read @src/*.ts and *now* ok", /<em>now<\/em>/],
+    ["_word_ and __bold__ ok", "*word* and **bold** ok", /<em>word<\/em>.*<strong>bold<\/strong>/],
+    ["see @src/a_b.py _now_ ok", "see @src/a_b.py *now* ok", /<em>now<\/em>/],
+    ["*see @src/a_b.py* ok", "*see @src/a_b.py* ok", /<em>see @src\/a_b\.py<\/em>/],
+    ["~~see @src/a_b.py~~ ok", "~~see @src/a_b.py~~ ok", /<s>|<del>/],
+    ["read @a~~b~~ and @src/`b` ok", "read @a~~b~~ and @src/`b` ok", /<code>b<\/code>/],
+    ["see\n@src/__init__.py ok", "see\n@src/__init__.py ok"],
+    // An `@` in a mail address, a folder, a URL, code, a link or a model tag is no mention.
+    ["_ask me@x.co_ ok", "*ask me@x.co* ok", /<em>ask me@x\.co<\/em>/],
+    ["src/@a/_b_ ok", "src/@a/*b* ok", /<em>b<\/em>/],
+    ["foo_@a/_b_ ok", "foo\\_@a/*b* ok", /<em>b<\/em>/],
+    ["https://x.co/?q=@a/_b_ ok", "https://x.co/?q=@a/*b* ok", /<em>b<\/em>/],
+    ["_see https://x.co/?q=@a_ ok", "*see https://x.co/?q=@a* ok", /<em>see/],
+    ["`@x`(_word_) ok", "`@x`(*word*) ok", /<em>word<\/em>/],
+    ["`@x`-**b** ok", "`@x`-**b** ok", /<strong>b<\/strong>/],
+    ["`@app.x`/*w* ok", "`@app.x`/*w* ok", /<em>w<\/em>/],
+    ["LINK(_word_) ok", "[@a](https://x.co)(*word*) ok", /<em>word<\/em>/],
+    ["TAG(*fast*) ok", "@GPT-6(*fast*) ok", /<em>fast<\/em>/],
+    ["_ask TAG_ ok", "*ask @GPT-6* ok", /<em>ask/],
+  ];
+  for (const [typed, draft, format] of rows) {
+    const editor = await mount("");
+    await typeRow(editor, typed);
+    const html = editor.editor.innerHTML;
+    const written = editor.drafts.at(-1);
+    await editor.unmount();
+    assert.equal(written, draft, typed);
+    if (format) assert.match(html, format, typed);
+    else assert.doesNotMatch(html, /<(em|strong|s|del)>/, typed);
+  }
+});
+
+/** The forms of a path in a draft. A form with escapes shows the exact path. */
+const PATHS = {
+  PATH: "@src/__init__.py",
+  ESCAPED: "@src/\\_\\_init\\_\\_.py",
+  BOLD: "@src/**init**.py",
+};
+/**
+ * What can stand directly before the "@" of a path. Each row: the text, what the editor sends after the
+ * user types it, and what it sends after the user opens it as a stored message and edits it.
+ */
+const BEFORE_PATH: ReadonlyArray<readonly [text: string, typed: string, stored: string]> = [
+  ["PATH", "PATH", "PATH"],
+  ["a PATH", "a PATH", "a PATH"],
+  ["a\nPATH", "a\nPATH", "a\nPATH"],
+  // A path right after code, a link or a format goes out as typed.
+  ["`c`PATH", "`c`PATH", "`c`PATH"],
+  ["`c)`PATH", "`c)`PATH", "`c)`PATH"],
+  ["LINKPATH", "LINKPATH", "LINKPATH"],
+  ["BAREPATH", "BAREPATH", "BAREPATH"],
+  ["**b**PATH", "**b**PATH", "**b**PATH"],
+  ["*i*PATH", "*i*PATH", "*i*PATH"],
+  ["_i_ and ~~s~~PATH", "*i* and ~~s~~PATH", "*i* and ~~s~~PATH"],
+  ["**PATH** ok", "**PATH** ok", "**PATH** ok"],
+  ["*PATH* ok", "*PATH* ok", "*PATH* ok"],
+  ["~~PATH~~ ok", "~~PATH~~ ok", "~~PATH~~ ok"],
+  // The first "@" starts the mention.
+  ["TAGPATH", "@GPT-6ESCAPED", "@GPT-6ESCAPED"],
+  ["_PATH", "\\_ESCAPED", "\\_ESCAPED"],
+  ["[PATH", "[ESCAPED", "[ESCAPED"],
+  // The reader takes no mention after these signs, so only escapes keep a typed path.
+  ["(PATH", "(ESCAPED", "(BOLD"],
+  ["{PATH", "{ESCAPED", "{BOLD"],
+  ["<PATH", "<ESCAPED", "<BOLD"],
+  ['"PATH', '"ESCAPED', '"BOLD'],
+  ["'PATH", "'ESCAPED", "'BOLD"],
+  // An "@" in a word, a mail address or a URL is no mention, so the signs after it are a format.
+  ["aPATH", "aBOLD", "aBOLD"],
+  ["1PATH", "1BOLD", "1BOLD"],
+  ["foo_PATH", "foo\\_BOLD", "foo\\_BOLD"],
+  ["me@x.coPATH", "me@x.coBOLD", "me@x.coBOLD"],
+  ["https://x.co/PATH", "https://x.co/BOLD", "https://x.co/BOLD"],
+  ["https://x.co/?q=PATH", "https://x.co/?q=BOLD", "https://x.co/?q=BOLD"],
+];
+const draftOf = (row: string) =>
+  row
+    .replace("LINK", "[@a](https://x.co)")
+    .replace("BARE", "<https://x.co>")
+    .replace("TAG", "@GPT-6")
+    .replace(/PATH|ESCAPED|BOLD/, (form) => PATHS[form as keyof typeof PATHS]);
+
+void test("a text with a path opens as it was sent, and the next saves change nothing", async () => {
+  type Saved = { sent: string; tags: ModelTag[]; doc: string; shown: string };
+  const save = async (editor: Awaited<ReturnType<typeof mount>>): Promise<Saved> => {
+    const { doc } = editor.view.state;
+    const saved = { doc: String(doc), shown: doc.textContent };
+    await editor.unmount();
+    return { sent: editor.drafts.at(-1)!, tags: editor.sentTags.at(-1)!, ...saved };
+  };
+  /** Open a draft, type a character at its end and send it. */
+  const edit = async (text: string, tags: ModelTag[], char: string) => {
+    const editor = await mount(text, tags);
+    const { doc } = editor.view.state;
+    const end = TextSelection.atEnd(doc).from;
+    await editor.select(end, end);
+    await editor.type(char);
+    return { opened: String(doc), ...(await save(editor)) };
+  };
+  for (const [row, typed, stored] of BEFORE_PATH) {
+    const editor = await mount("");
+    await typeRow(editor, row.replace("PATH", PATHS.PATH));
+    const tags = row.includes("TAG") ? [{ ...tag, at: [[0, 6]] as Array<[number, number]> }] : [];
+    for (const [way, first, expected] of [
+      ["typed", await save(editor), draftOf(typed)],
+      ["stored", await edit(draftOf(row), tags, "."), `${draftOf(stored)}.`],
+    ] as const) {
+      const about = `${way}: ${row}`;
+      assert.equal(first.sent, expected, about);
+      assert.equal(first.shown.includes(PATHS.PATH), !expected.includes(PATHS.BOLD), about);
+      const second = await edit(first.sent, first.tags, "!");
+      assert.equal(second.opened, first.doc, about);
+      assert.equal(second.sent, `${expected}!`, about);
+      const third = await edit(second.sent, second.tags, "?");
+      assert.equal(third.opened, second.doc, about);
+      assert.equal(third.sent, `${expected}!?`, about);
+    }
+  }
+});
+
+void test("the record of a model's text does not change where a mention starts", async () => {
+  // Each row: the model's text, what the user types after it, and what goes out.
+  for (const [marked, to] of [
+    ["⟦me⟧", "⟦me⟧BOLD"],
+    ["⟦https://x.co/⟧", "⟦https://x.co/⟧BOLD"],
+    ["⟦go⟧ ", "⟦go⟧ PATH"],
+  ] as const) {
+    const [text, parts] = read(marked);
+    const editor = await mount(text, [], parts);
+    const end = TextSelection.atEnd(editor.view.state.doc).from;
+    await editor.select(end, end);
+    await editor.type(PATHS.PATH);
+    const record = editor.records.at(-1);
+    await editor.unmount();
+    assert.equal(record, draftOf(to), marked);
+  }
+  // Each row: a stored draft. Its places come back as they were, with the same formats.
+  for (const row of ["⟦a⟧_PATH", "a_⟦@src/⟧__init__.py", "https:⟦//x.co/⟧PATH", "go ⟦PATH⟧ on", "go @src/__⟦init⟧__.py"]) {
+    const [text, parts] = read(draftOf(row));
+    const doc = parseMarkdown(text, [], parts);
+    let model = "";
+    doc.descendants((node) => {
+      if (node.marks.some(({ type }) => type === schema.marks.model_part)) model += node.text;
+    });
+    assert.equal(model, text.slice(...parts[0]!), row);
+  }
+});
+
+void test("a path that the user types before code or in the text of a link stays as typed", async () => {
+  for (const [before, after] of [
+    ["go ", " then `c` end"],
+    ["[go ", " on](https://x.co)"],
+  ] as const) {
+    const editor = await mount(before + after);
+    await editor.select(4, 4);
+    await editor.type(PATHS.PATH);
+    const draft = editor.drafts.at(-1);
+    await editor.unmount();
+    assert.equal(draft, before + PATHS.PATH + after);
+  }
+});
+
+void test("a pasted format that ends after a mention stays a format", async () => {
+  const editor = await mount("");
+  const text = "*see @src/__init__.py* and **ask @bob**, ok";
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [] },
+  });
+  await React.act(async () => {
+    editor.editor.dispatchEvent(event);
+  });
+  const draft = editor.drafts.at(-1);
+  await editor.unmount();
+  assert.equal(draft, text);
 });
 
 void test("a typed list marker starts a list, and an escaped star stays text", async () => {
