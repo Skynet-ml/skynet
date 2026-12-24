@@ -4032,6 +4032,16 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             {0: (422, "active", 0)},
         ),
         (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "once 5", 200, "paused", None),
+                (6, "resume", 200, "active", 59),
+            ],
+            {2: (422, "paused", None), 3: (200, "active", 1440)},
+        ),
+        (
             "once 0",
             [
                 (-30, "daily 45", 200, "active", 45),
@@ -4081,6 +4091,7 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         "a single run that failed never starts again by itself",
         "differs: only a chat resumes a single run that failed",
         "differs: only an optimization becomes a single run",
+        "differs: a single run that repeated before does not resume in the hour",
         "differs: only an optimization starts to repeat",
         "differs: an ended optimization repeats, but not in the hour",
         "differs: a restarted optimization repeats, but not in the hour",
