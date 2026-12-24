@@ -48,6 +48,28 @@ def label(provider: str) -> str:
     return PROVIDER_LABELS.get(provider, provider)
 
 
+class SecondaryLimitError(DomainError):
+    """GitHub's secondary rate limit, with the code and status of a refusal, because runs steer by those."""
+
+
+def _secondary_limit(response: httpx.Response) -> bool:
+    """Tell whether a 403 of GitHub is its secondary rate limit, which leaves calls in the quota.
+
+    Args:
+        response: The 403.
+
+    Returns:
+        True when the ``retry-after`` header or the message says so.
+    """
+    if "retry-after" in response.headers:
+        return True
+    try:
+        # A download checks the status before it reads the body.
+        return b"secondary rate limit" in response.read().lower()
+    except (httpx.HTTPError, httpx.StreamError):
+        return False
+
+
 def raise_for_status(response: httpx.Response, provider: str) -> None:
     """Map an error status to a domain error.
 
@@ -56,6 +78,7 @@ def raise_for_status(response: httpx.Response, provider: str) -> None:
         provider: Connector name for the message.
 
     Raises:
+        SecondaryLimitError: GitHub's secondary rate limit, as ``rejected``.
         DomainError: 429, or 403 with no calls left, as ``rate_limited``;
             other 401/403 as ``rejected``, 404 as ``not_found``, anything
             else 4xx/5xx as ``provider_error``.
@@ -66,11 +89,25 @@ def raise_for_status(response: httpx.Response, provider: str) -> None:
     # GitHub answers a spent quota (60 calls an hour without a token) with 403, not 429.
     if status == 429 or (status == 403 and response.headers.get("x-ratelimit-remaining") == "0"):
         raise DomainError("connectors.rate_limited", status=429, provider=label(provider))
+    if status == 403 and label(provider) == PROVIDER_LABELS["github"] and _secondary_limit(response):
+        raise SecondaryLimitError("connectors.rejected", status=409, provider=label(provider))
     if status in (401, 403):
         raise DomainError("connectors.rejected", status=409, provider=label(provider))
     if status == 404:
         raise DomainError("connectors.not_found", status=404, provider=label(provider))
     raise DomainError("connectors.provider_error", status=502, provider=label(provider), status_code=status)
+
+
+def is_limited(error: DomainError) -> bool:
+    """Tell whether a rate limit stopped a call, GitHub's secondary limit included.
+
+    Args:
+        error: What :func:`request` or :func:`download` raised.
+
+    Returns:
+        True for a rate limit.
+    """
+    return error.code == "connectors.rate_limited" or isinstance(error, SecondaryLimitError)
 
 
 def no_answer(error: DomainError) -> bool:
@@ -82,7 +119,7 @@ def no_answer(error: DomainError) -> bool:
     Returns:
         False when the provider refused this request itself.
     """
-    if error.code in {"connectors.rate_limited", "connectors.unreachable"}:
+    if is_limited(error) or error.code == "connectors.unreachable":
         return True
     return error.code == "connectors.provider_error" and not 400 <= error.params.get("status_code", 0) < 500
 

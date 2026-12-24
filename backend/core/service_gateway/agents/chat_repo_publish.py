@@ -52,6 +52,7 @@ from ...connectors.github_repo import (
     limited_git,
     resolve_commit,
 )
+from ...connectors.transport import is_limited
 from ...models.blackbox import REPO_COMMIT_PATTERN
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
@@ -776,9 +777,12 @@ def _check_base(token: str, repository: str, base: str, tip: str, commit: str) -
     try:
         held = history_holds(token, repository, tip, commit)
     except RepoPublishError as error:
-        raise ChangeRefusedError(
-            f"GitHub did not say whether the branch '{base}' holds the commit of these edits. Try again later."
-        ) from error
+        cause = error.__cause__
+        text = f"GitHub did not say whether the branch '{base}' holds the commit of these edits. Try again later."
+        if isinstance(cause, DomainError) and (is_limited(cause) or cause.code == "connectors.rejected"):
+            refusal = f"GitHub refused to compare the branch '{base}' with the commit of these edits."
+            text = failure_text(cause, refusal, "compare the commits")
+        raise ChangeRefusedError(text) from error
     if held is None:
         # When GitHub finds both commits, its 404 can only mean that they have no common history.
         resolve_commit(token, repository, commit)

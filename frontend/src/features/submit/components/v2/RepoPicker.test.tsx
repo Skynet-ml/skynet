@@ -292,6 +292,31 @@ void describe("RepoPicker in a DOM", () => {
     assert.doesNotMatch(text, /connectors\.expired/);
   });
 
+  // An outage or a limit during the token refresh reaches the picker with these codes, not as "expired".
+  for (const [status, code] of [
+    [502, "connectors.unreachable"],
+    [429, "connectors.rate_limited"],
+  ] as const) {
+    void it(`asks GitHub once and offers no reconnect after ${code}`, async () => {
+      answer = () => ({ status, body: { detail: code, code, params: { provider: "GitHub" } } });
+      calls.length = 0;
+      const { container, unmount } = await mountPicker("github", "");
+      try {
+        // Long enough for a retry on a timer to show.
+        await React.act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        });
+        const text = container.textContent ?? "";
+        assert.deepEqual(calls, ["/connectors/github/repos?"]);
+        assert.match(text, /Couldn't load your repositories\./);
+        assert.match(text, /Try again/);
+        assert.doesNotMatch(text, /reconnect|expired/i);
+      } finally {
+        await unmount();
+      }
+    });
+  }
+
   void it("offers the repository of a pasted gitlab.com URL", async () => {
     answer = (_path, search) => ({ status: 200, body: { repositories: search ? [BOT] : [] } });
     const url = "https://gitlab.com/group/bot.git";

@@ -804,7 +804,7 @@ def test_a_branch_that_moved_forward_gets_its_pull_request(hosted: RepoChat) -> 
     assert git(hosted.remote, "rev-parse", f"{sent['branch']}^").strip() == hosted.commit
 
 
-@pytest.mark.parametrize("code", ["unreachable", "rate_limited", "rejected", "provider_error"])
+@pytest.mark.parametrize("code", ["unreachable", "provider_error"])
 def test_an_unknown_answer_is_not_called_a_rewrite(hosted: RepoChat, code: str) -> None:
     """GitHub's outage says nothing about the branch."""
     change = hosted.prepare()

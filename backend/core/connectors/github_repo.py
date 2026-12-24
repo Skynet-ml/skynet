@@ -33,7 +33,7 @@ from ..local.folder_tree import FOLDER_ENTRIES_MAX
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token, refresh_outage
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from .transport import get_json, label, no_answer
+from .transport import get_json, is_limited, label, no_answer
 from .vault import ConnectorVault
 
 GITHUB_HOST = "https://github.com"
@@ -103,6 +103,20 @@ class RepoTooLargeError(RepoFetchError):
     """The repository needs more than Skynet's fixed limits, so the same commit fails each time."""
 
 
+class RepoGitError(RepoFetchError):
+    """A git command failed; ``detail`` is the end of what it wrote, which the message cuts to one line."""
+
+    def __init__(self, message: str, detail: str) -> None:
+        """Keep git's output beside the message.
+
+        Args:
+            message: The message for the user.
+            detail: The end of git's error output.
+        """
+        super().__init__(message)
+        self.detail = detail
+
+
 class RepoSlowError(RepoFetchError):
     """Git reached its time limit."""
 
@@ -142,7 +156,7 @@ def failure_text(error: DomainError, refusal: str, action: str, *, anonymous: bo
     Returns:
         The message for the user.
     """
-    if error.code == "connectors.rate_limited":
+    if is_limited(error):
         return rate_limit_message("GitHub", anonymous)
     return f"GitHub did not answer, so Skynet could not {action}. Try again later." if no_answer(error) else refusal
 
@@ -493,7 +507,7 @@ def limited_git(
     if process.returncode and name == "push" and "shallow update not allowed" in detail:
         raise RepoShallowPushError("The server has no ref that holds the parent commit.")
     if process.returncode not in accept:
-        raise RepoFetchError(f"git {name} failed: {detail.splitlines()[-1] if detail else 'no output'}")
+        raise RepoGitError(f"git {name} failed: {detail.splitlines()[-1] if detail else 'no output'}", detail)
     return bytes(output)
 
 

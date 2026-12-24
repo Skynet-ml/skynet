@@ -32,6 +32,7 @@ from .github import API_URL, PROVIDER, _headers
 from .github_repo import (
     GITHUB_HOST,
     RepoFetchError,
+    RepoGitError,
     RepoShallowPushError,
     _git,
     failure_text,
@@ -39,6 +40,7 @@ from .github_repo import (
     git_auth_env,
     git_host,
     limited_git,
+    rate_limit_message,
 )
 from .repo_drafts import DraftFileError, write_to_checkout
 from .transport import get_json, request
@@ -50,6 +52,9 @@ CANDIDATE_PREFIX = "skynet/candidate-"
 BEST_BRANCH = "skynet/best"
 # Stricter than git's ref rules, so an id never needs escaping in a refspec.
 _REF_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+# Git names the HTTP status of a failed request; a failed connection has these words and no status.
+_GIT_HTTP_STATUS = re.compile(r"The requested URL returned error: (\d{3})")
+_GIT_NO_ANSWER = re.compile(r"^(?:fatal: unable to access |error: RPC failed; curl )", re.MULTILINE)
 
 
 class RepoPublishError(RuntimeError):
@@ -252,6 +257,26 @@ def push_version(
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _push_failure(error: RepoFetchError) -> str:
+    """Explain a failed push of a chat's edits, and name a refusal only when GitHub's answer is one.
+
+    Args:
+        error: The failure of a git command.
+
+    Returns:
+        The message for the user; git's own words when they name neither a rate limit nor an outage.
+    """
+    detail = error.detail if isinstance(error, RepoGitError) else ""
+    # The last one: a failed negotiation before the push does not stop git.
+    status = int((_GIT_HTTP_STATUS.findall(detail) or ["0"])[-1])
+    # Without the status, these words can come from a path or a rule of the repository.
+    if status == 429 or (status == 403 and "secondary rate limit" in detail.lower()):
+        return rate_limit_message("GitHub", False)
+    if status >= 500 or (not status and _GIT_NO_ANSWER.search(detail)):
+        return "GitHub did not answer, so Skynet could not push the branch. Try again later."
+    return f"Could not push the branch: {error}"
+
+
 def push_edits(
     repository: str, commit: str, patch: str, branch: str, message: str, token: str | None, *, remote: str | None = None
 ) -> str:
@@ -326,7 +351,7 @@ def push_edits(
         except RepoShallowPushError as error:
             raise BaseGoneError("No branch on GitHub holds the commit that the edits started from.") from error
         except RepoFetchError as error:
-            raise RepoPublishError(f"Could not push the branch: {error}") from error
+            raise RepoPublishError(_push_failure(error)) from error
 
 
 def _effect_name(function: str, *arguments: str) -> str:

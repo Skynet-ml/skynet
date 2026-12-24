@@ -16,6 +16,7 @@ from ...api.errors import DomainError
 from ...connectors import repo_hosts
 from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.github_repo import RepoFetchError
+from ...connectors.transport import is_limited
 from .attachment_sandbox import CommandRunner, SandboxCommandRunner, chat_runner, held_chat_runner
 from .chat_workspace import RepoChoice
 from .repo_browser import checkout_fetcher, checkout_gaps
@@ -58,7 +59,10 @@ def _refused(error: Exception) -> bool:
         True for a definite refusal.
     """
     cause = error.__cause__
-    return isinstance(error, RepoFetchError) and isinstance(cause, DomainError) and cause.code in _REFUSALS
+    if not isinstance(error, RepoFetchError) or not isinstance(cause, DomainError):
+        return False
+    # GitHub's secondary rate limit has the code of a refusal.
+    return cause.code in _REFUSALS and not is_limited(cause)
 
 
 def _choice(github_token: GithubToken | None, username: str, repository: str, ref: str) -> RepoChoice:
