@@ -24,19 +24,21 @@ import { endsInMention, schema } from "./markdown";
 const N = schema.nodes;
 const M = schema.marks;
 
-/** Tell whether the text of a block up to `to` ends in a mention. Code, links and model tags are none. */
+/** Tell whether the text of a block up to `to` ends in a mention that starts after the last code, link or tag. */
 function inMention(block: Node, to: number): boolean {
-  let from = 0;
-  block.forEach(({ marks, nodeSize }, offset) => {
-    const end = offset + nodeSize;
+  let text = "";
+  block.nodesBetween(0, to, (node, offset) => {
+    const end = offset + node.nodeSize;
+    // A format starts or ends between two nodes, where the draft has a sign such as "*".
+    text += (text && "*") + block.textBetween(offset, Math.min(to, end));
     if (
       end <= to &&
-      marks.some(({ type }) => type === M.code || type === M.link || type === M.model_tag)
+      node.marks.some(({ type }) => type === M.code || type === M.link || type === M.model_tag)
     )
-      from = end;
+      text = "";
   });
-  // The reader takes no mention after a sign such as "(", but a typed path must stay as typed there too.
-  return endsInMention(block.textBetween(from, to), /[^\p{L}\p{N}_/]/u);
+  // The reader takes no mention after a sign such as "(". A path typed there stays as typed, with escapes.
+  return endsInMention(text, /[^\p{L}\p{N}_/]/u);
 }
 
 /**

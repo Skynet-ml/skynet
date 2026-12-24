@@ -61,11 +61,10 @@ type InlineRule = Parameters<ReturnType<typeof MarkdownIt>["inline"]["ruler"]["p
 
 /**
  * Tell whether the text ends in a mention such as `@src/__init__.py`. A mention starts a word or follows
- * a `_` or a `lead` sign. An `@` in a mail address, in a URL or before `from` starts none.
+ * a `_` or a `lead` sign. An `@` in a mail address or in a URL starts none.
  */
-export function endsInMention(text: string, lead: RegExp, from = 0): boolean {
-  const mention = new RegExp(`(?<=^|${lead.source}|(?:^|[^\\p{L}\\p{N}_])_+)@\\S*$`, "gu");
-  mention.lastIndex = from;
+export function endsInMention(text: string, lead: RegExp): boolean {
+  const mention = new RegExp(`(?<=^|${lead.source}|(?:^|[^\\p{L}\\p{N}_])_+)@\\S*$`, "u");
   const at = mention.exec(text)?.index;
   return at !== undefined && !/:\/\/[^\s)*~[]*$/.test(text.slice(0, at));
 }
@@ -77,14 +76,15 @@ export function endsInMention(text: string, lead: RegExp, from = 0): boolean {
 const mentionSigns: InlineRule = (state, silent) => {
   if (silent || state.src[state.pos] !== "_") return false;
   const near = state.src.slice(Math.max(0, state.pos - 500), state.pos);
-  // The signs since the last code, link or line end: an `@` in one of these is no mention.
+  // The signs since the last code, link or line end: an `@` in one of these is no mention, and one
+  // right after it starts a mention, because the editor writes that path as typed.
   let from = near.length - state.pending.length;
   for (let i = state.tokens.length - 1; from > 0 && i >= 0; i--) {
     const { type, content, markup } = state.tokens[i]!;
     if (type !== "text" && type !== "text_special") break;
     from -= type === "text" ? content.length : markup.length;
   }
-  if (!endsInMention(near, /[\s*~[]/, Math.max(0, from))) return false;
+  if (!endsInMention(near.slice(Math.max(0, from)), /[\s*~[]/)) return false;
   state.pending += "_";
   state.pos++;
   return true;
