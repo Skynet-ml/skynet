@@ -3011,7 +3011,7 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
         async def close() -> None:
             """Free nothing."""
 
-        return SimpleNamespace(body_iterator=body(), conversation_id=None, close=close)
+        return SimpleNamespace(body_iterator=body(), conversation_id=None, turn_end=chat_stop.TurnEnd(), close=close)
 
     # The threads that the sweep's own loop uses get a copy of it.
     in_sweep: ContextVar[bool] = ContextVar("in_sweep", default=False)
