@@ -1101,9 +1101,15 @@ function datasetSubmit(options: {
   modelTags?: { value: string; label: string }[];
   noCard?: boolean;
   sendFails?: boolean;
+  refused?: "ready" | "failed";
 }) {
   const calls: unknown[][] = [];
   const submit = expression(panel, "handleSubmit", {
+    localMenu: {
+      refusal: options.refused ? new Error("no such model") : null,
+      cliList: options.refused ?? "ready",
+      reload: () => calls.push(["reload"]),
+    },
     draft: "use it <card>",
     modelTags: options.modelTags ?? [],
     setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
@@ -1116,7 +1122,10 @@ function datasetSubmit(options: {
       clear: () => calls.push(["clear media"]),
     },
     withFilePaths: (text: string) => text,
-    toast: { info: (text: string) => calls.push(["toast", text]) },
+    toast: {
+      info: (text: string) => calls.push(["toast", text]),
+      error: (text: string) => calls.push(["error", text]),
+    },
     msg: (key: string) => key,
     joinLineComments: (text: string) => text,
     compacting: options.compacting ?? false,
@@ -1163,6 +1172,12 @@ test("a refused Send with media and no dataset card keeps the draft (SKY-780)", 
     ["send", "use it <card>", undefined, { media: [{ kind: "image" }] }],
     ["toast", "agent.media.wait_compact"],
   ]);
+});
+
+test("Send with a CLI model that the chat's account does not have keeps the draft", () => {
+  assert.deepEqual(datasetSubmit({ refused: "ready" }), [["error", "no such model"]]);
+  // The list did not load, so Send also loads it again.
+  assert.deepEqual(datasetSubmit({ refused: "failed" }), [["error", "no such model"], ["reload"]]);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {

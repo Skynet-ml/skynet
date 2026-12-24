@@ -6,6 +6,8 @@ export {
   hostCliTurnModel,
   listPickedCli,
   localModelRefusalMessage,
+  ModelNotSentError,
+  type CliListState,
   useLocalAgentMenuModels,
 } from "./hooks/use-local-models";
 export { useLocalSkills } from "./hooks/use-local-skills";

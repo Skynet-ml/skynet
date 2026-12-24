@@ -7,6 +7,7 @@ import {
   hostCliTurnModel,
   localAgentEffort,
   localAgentModel,
+  ModelNotSentError,
   localModelRefusalMessage,
   pickedCliAccount,
   useLocalStatus,
@@ -1054,8 +1055,18 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return busy;
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
-      void localAgentModel(modelRef.current, hosted).then((sentModel) => {
-        return streamGeneralistAgent(
+      // The model list can take a while, and the turn keeps what the user chose when they sent it.
+      const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
+      const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+      const resolved = localAgentModel(turnModel, hosted, false, { chat: saved?.id ?? null, picks: cliAccounts }).then(
+        (model) => ({ model, refusal: null }),
+        (error: Error) => ({ model: null, refusal: error.message }),
+      );
+      void resolved.then(({ model: sentModel, refusal }) => {
+        // A turn whose model is not known ends as a failed turn, so its message stays and can go again.
+        const stream: typeof streamGeneralistAgent =
+          refusal === null ? streamGeneralistAgent : async (_request, handlers) => handlers.onError(refusal);
+        return stream(
           {
             user_message: run.message,
             chat_history: run.chatHistory,
@@ -1068,11 +1079,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             locale: getActiveLocale(),
             model: sentModel ?? undefined,
             reasoning_effort:
-              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
+              localAgentEffort(turnModel, pickedEffort, sentModel, hosted) ??
               undefined,
-            fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-            ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
-            cli_account: pickedCliAccount(sessionsRef.current.get(key)?.cliAccounts ?? {}, sentModel),
+            fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+            ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
+            cli_account: pickedCliAccount(cliAccounts, sentModel),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -1949,7 +1960,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
       let chatGone = false;
-      void localAgentModel(modelRef.current, hosted)
+      const [picked, pickedEffort, pickedFast, pickedUltrafast] = [
+        modelRef.current,
+        effortRef.current,
+        fastRef.current,
+        ultrafastRef.current,
+      ];
+      void localAgentModel(picked, hosted, false, { chat: saved?.id ?? null, picks: session.cliAccounts })
         .then((sentModel) =>
           streamCompaction(
             {
@@ -1959,9 +1976,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               conversation_id: saved?.id ?? null,
               model: sentModel ?? undefined,
               reasoning_effort:
-                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
-              fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
-              ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+                localAgentEffort(picked, pickedEffort, sentModel, hosted) ?? undefined,
+              fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
+              ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
             },
             {
               signal: controller.signal,
@@ -2012,8 +2029,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             source,
           ),
         )
-        .catch(() => {
-          if (!controller.signal.aborted) fail(msg("agent.compact.failed"));
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            fail(error instanceof ModelNotSentError ? error.message : msg("agent.compact.failed"));
         })
         .finally(() => {
           // An aborted compact returns first: the held send may belong to a
@@ -2456,7 +2474,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   React.useEffect(() => {
     if (!draft) return;
     let current = true;
-    void localAgentModel(model, false).then((sent) => {
+    const own = { chat: null, picks: cliAccounts };
+    // With no known model there is nothing to start early; the send says why.
+    void localAgentModel(model, false, false, own).catch(() => null).then((sent) => {
       if (!current || !sent || !hostCliCapabilities(sent)) return;
       void prewarmHostCli({
         model: sent,

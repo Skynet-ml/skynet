@@ -111,7 +111,7 @@ export async function cliAccountSignedIn(provider: string, id: string): Promise<
 }
 
 /** The accounts, and the ones `chat` uses. A chat that the server lost has a list but no known account. */
-async function loadAccounts(chat: string | null): Promise<{ data: CliAccounts; lost: boolean }> {
+export async function loadAccounts(chat: string | null): Promise<{ data: CliAccounts; lost: boolean }> {
   if (!chat) return { data: await call<CliAccounts>(BASE), lost: false };
   try {
     return { data: await call<CliAccounts>(`${BASE}?chat=${encodeURIComponent(chat)}`), lost: false };
@@ -168,8 +168,8 @@ export interface ChatCliAccounts {
   data: CliAccounts | null;
   error: boolean;
   reload: () => void;
-  /** The accounts of the model list (`listAccountsOf`); empty for the default accounts. */
-  listAccounts: string;
+  /** The accounts of the model list (`listAccountsOf`): empty for the default accounts, null until they load. */
+  listAccounts: string | null;
   /** What a new chat with this chat's messages must keep. */
   carried: Record<string, string>;
 }
@@ -199,12 +199,8 @@ export function useChatCliAccounts({
       if (picks[cli] === ASK_ACCOUNT && rows?.length === 1) onPick(cli, rows[0]!.id);
     }
   }, [data, picks, onPick]);
-  // Another chat's accounts load in a moment, and most chats use the same ones.
-  const loading = !data && !error;
-  const listed = listAccountsOf(data, picks);
-  const [lastListed, setLastListed] = React.useState(listed);
-  if (!loading && lastListed !== listed) setLastListed(listed);
-  return { data, error, reload, listAccounts: loading ? lastListed : listed, carried };
+  // Another chat's accounts would show another account's models.
+  return { data, error, reload, listAccounts: data && listAccountsOf(data, picks), carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */

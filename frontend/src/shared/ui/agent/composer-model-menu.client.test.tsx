@@ -9,7 +9,7 @@ import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { MenuSide } from "@/features/local-runtime";
 import type { CatalogModel } from "@/shared/types/api";
-import type { ModelMenuAccounts } from "./composer-model-menu";
+import type { ModelMenuAccounts, ModelMenuCliModels } from "./composer-model-menu";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -138,13 +138,15 @@ async function mount(
   onAddProvider?: () => void,
   side?: MenuSide,
   accounts?: ModelMenuAccounts,
+  cliModels?: ModelMenuCliModels,
+  start: string | null = (models ?? WEB)[0]!.value,
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   function ControlledMenu() {
-    const [value, setValue] = React.useState<string | null>((models ?? WEB)[0]!.value);
+    const [value, setValue] = React.useState<string | null>(start);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
     const [ultrafast, setUltrafast] = React.useState(false);
@@ -176,6 +178,7 @@ async function mount(
           onAddProvider={onAddProvider}
           side={side}
           accounts={accounts}
+          cliModels={cliModels}
         />
       </TooltipProvider>
     );
@@ -973,6 +976,58 @@ void test("a list of CLI accounts that did not load says so and can load again",
     await click([...group.querySelectorAll('[role="menuitem"]')].find((el) => /again/i.test(el.textContent ?? ""))!);
     assert.equal(retries, 1);
     assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the accounts");
+  } finally {
+    await m.unmount();
+  }
+});
+
+/** The menu's status texts; its search status is empty without a search. */
+const notice = () =>
+  [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).join("") || undefined;
+
+void test("the menu says that the CLI models load or did not load, and names no default meanwhile", async () => {
+  let retries = 0;
+  const open = (cliModels: ModelMenuCliModels, start: string | null) =>
+    mount(null, LISTED, undefined, undefined, "local", undefined, cliModels, start);
+  const item = (name: RegExp) =>
+    [...document.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""));
+
+  const ready = await open({ state: "ready", onRetry: () => {} }, null);
+  const first = ready.trigger.textContent;
+  assert.equal(notice(), undefined);
+  await ready.unmount();
+
+  const loading = await open({ state: "loading", onRetry: () => {} }, null);
+  assert.equal(notice(), "Loading the CLI models…");
+  assert.notEqual(loading.trigger.textContent, first);
+  assert.equal(item(/Try again|Retry/i), undefined);
+  await loading.unmount();
+
+  const failed = await open({ state: "failed", onRetry: () => retries++, pickName: "Own Codex" }, "codex-cli/own");
+  try {
+    assert.equal(notice(), "Could not load the CLI models.");
+    // The chip keeps the user's pick, by the name it had.
+    assert.match(failed.trigger.textContent ?? "", /Own Codex/);
+    await click(item(/again|retry/i)!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the models");
+    assert.deepEqual(failed.calls.model, []);
+  } finally {
+    await failed.unmount();
+  }
+});
+
+void test("the user can cancel the Antigravity sign-in that a pick started", async () => {
+  let cancels = 0;
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, {
+    state: "ready",
+    onRetry: () => {},
+    onCancelAntigravity: () => cancels++,
+  });
+  try {
+    assert.match(notice() ?? "", /Antigravity/);
+    await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
+    assert.equal(cancels, 1);
   } finally {
     await m.unmount();
   }

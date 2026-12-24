@@ -1033,7 +1033,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useLayoutEffect(() => {
     setTerminalAccounts(agentConversationId, cliPicks);
   }, [agentConversationId, cliPicks]);
-  const localMenu = useLocalAgentMenuModels(agent.model, webChat, false, chatAccounts.listAccounts);
+  const localMenu = useLocalAgentMenuModels(
+    agent.model,
+    webChat,
+    false,
+    chatAccounts.listAccounts,
+    chatAccounts.error && !chatAccounts.data ? chatAccounts.reload : undefined,
+  );
+  // Until the CLI models are known, the first row is not what a turn with no pick runs.
+  const cliKnown = !localMenu.cliList || localMenu.cliList === "ready";
   // Not in activeBusy: that also locks the composer, which stays open during /compact.
   // It counts as busy for the live chat, so a fork that returns during it does not
   // switch away, and a 404 on a setup chat's load waits for the next turn to restart it.
@@ -1423,6 +1431,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toast.info(msg("agent.model_tags.wait_compact"));
       return;
     }
+    // The draft stays: the turn would not start with this model.
+    if (localMenu.refusal) {
+      toast.error(localMenu.refusal.message);
+      if (localMenu.cliList === "failed") localMenu.reload?.();
+      return;
+    }
     const dataset = datasetDraft.take(draft);
     if (dataset) {
       // Sent after the cleared roles render, so the turn's wizard state does
@@ -1456,6 +1470,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     askAnswers,
     streaming,
     modelTags,
+    localMenu,
   ]);
   // A local CLI's questions wait mid-turn; the first one shows its card,
   // except while the user edits an earlier message.
@@ -1599,11 +1614,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
   const agentStopSubagent = agent.stopSubagent;
-  // The CLI that the chip shows and the turn runs: the pick when the list has it, else its first row.
+  // The CLI that the chip shows and the turn runs: the pick when it is a CLI model or the list has
+  // it, else the first row.
   const cliRows = localMenu.allModels ?? localMenu.models;
-  const cliModel = cliRows?.some((m) => m.value === agent.model)
-    ? agent.model
-    : localMenu.models?.[0]?.value;
+  const cliModel =
+    isHostCliModelId(agent.model) || cliRows?.some((m) => m.value === agent.model)
+      ? agent.model
+      : cliKnown
+        ? localMenu.models?.[0]?.value
+        : undefined;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   const {
     provider: cliProvider,
@@ -1911,7 +1930,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
-      menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
+      (cliKnown
+        ? menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value
+        : null) ??
       null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
@@ -2052,6 +2073,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     canFork,
     store.conversations,
     localMenu.models,
+    cliKnown,
     localModels,
     localAvailable,
     slashModels,
@@ -2128,6 +2150,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         allModels={localMenu.allModels}
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
+        cliModels={
+          localMenu.cliList && {
+            state: localMenu.cliList,
+            onRetry: () => localMenu.reload?.(),
+            pickName: localMenu.pickName,
+            onCancelAntigravity: localMenu.cancelAntigravity,
+          }
+        }
         accounts={
           cliProvider && (cliAccount || cliAccountsFailed)
             ? {

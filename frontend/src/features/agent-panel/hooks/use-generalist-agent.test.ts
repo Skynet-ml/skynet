@@ -12,7 +12,9 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
-    "export const localAgentModel = async () => globalThis.cliModel ?? null;" +
+    "export class ModelNotSentError extends Error {}" +
+    "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
+    " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
     "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
@@ -121,6 +123,39 @@ async function mount() {
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
+
+test("a turn whose model is not known starts nothing, and keeps its message with a retry", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string>; modelAsks?: unknown[][] };
+  try {
+    await act(() => agent().setCliAccount("codex-cli", "work"));
+    await act(() => agent().setModel("codex-cli/a"));
+    let refuse: (error: Error) => void = () => {};
+    globals.modelAnswer = () => new Promise((_resolve, reject) => (refuse = reject));
+    globals.modelAsks = [];
+    await act(() => agent().send("go"));
+    // The turn asks for the models of its own chat and account.
+    assert.deepEqual(globals.modelAsks.at(-1), ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    await act(() => refuse(new Error("this account does not have it")));
+    assert.equal(calls.length, 0);
+    assert.equal(agent().error, "this account does not have it");
+    assert.equal(agent().status, "error");
+    assert.equal(agent().messages[0]!.content, "go");
+
+    // A pick that changes while the list loads belongs to the next message.
+    let resolve: (model: string) => void = () => {};
+    globals.modelAnswer = () => new Promise((done) => (resolve = done));
+    await act(() => agent().retry());
+    await act(() => agent().setCliAccount("codex-cli", "first"));
+    await act(() => resolve("codex-cli/a"));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.req.model, "codex-cli/a");
+    assert.equal(calls[0]!.req.cli_account, "work");
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
 
 test("a refusal shows the translation of its code, or the server's text", async () => {
   const { agent, calls, act, unmount } = await mount();

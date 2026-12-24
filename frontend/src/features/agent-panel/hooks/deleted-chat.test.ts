@@ -10,6 +10,7 @@ const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error() {} };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
+    "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
     "export const useLocalStatus = () => ({});" +

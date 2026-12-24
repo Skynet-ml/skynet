@@ -9,6 +9,7 @@ import {
   menuPickState,
   ownKeyName,
   RETIRED_AUTO_MODEL,
+  type CliListState,
   type MenuSide,
 } from "@/features/local-runtime";
 import {
@@ -96,6 +97,18 @@ interface ComposerModelMenuProps {
   onAddProvider?: () => void;
   /** The accounts of the running model's CLI; absent when there is nothing to choose. */
   accounts?: ModelMenuAccounts;
+  /** The state of the CLI models of the chat's accounts; absent where no CLI runs. */
+  cliModels?: ModelMenuCliModels;
+}
+
+/** Whether the list has the CLI models of the chat's accounts yet. */
+export interface ModelMenuCliModels {
+  state: CliListState;
+  onRetry: () => void;
+  /** The name of a CLI pick that the list does not have. */
+  pickName?: string;
+  /** Stops the Antigravity sign-in that a pick started; present only while it runs. */
+  onCancelAntigravity?: () => void;
 }
 
 /** The accounts a chat can use for the CLI that runs its model. */
@@ -193,6 +206,7 @@ export function ComposerModelMenu({
   openRef,
   onAddProvider,
   accounts,
+  cliModels,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -262,12 +276,14 @@ export function ComposerModelMenu({
 
   // No pick runs the catalog's flagged default, so the chip names it and its
   // efforts apply.
-  const catalogDefault = menuDefaultModel(models, available, defaultFlag);
+  // Until the CLI models are known, the first row is not what a turn with no pick runs.
+  const cliKnown = !cliModels || cliModels.state === "ready";
+  const catalogDefault = cliKnown ? menuDefaultModel(models, available, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
-  const displayName = effective
-    ? modelDisplayName(effective, available)
-    : msg("agent.model_menu.effort_default");
   const current = available.find((m) => m.value === effective);
+  const displayName = effective
+    ? ((!current && cliModels?.pickName) || modelDisplayName(effective, available))
+    : msg("agent.model_menu.effort_default");
   const ownKey = !!current && modelSource(current) === "byok";
   // A model with no effort control gets no slider track, only its name line.
   const efforts =
@@ -476,6 +492,34 @@ export function ComposerModelMenu({
       tip: msg("agent.model_menu.source_managed_tip"),
     },
   };
+  let cliNotice: {
+    text: string;
+    busy: boolean;
+    action?: { label: string; icon: React.ReactNode; run: () => void };
+  } | null = null;
+  if (cliModels?.state === "failed") {
+    cliNotice = {
+      text: msg("cli_models.load_failed"),
+      busy: false,
+      action: {
+        label: msg("local_providers.retry"),
+        icon: <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />,
+        run: cliModels.onRetry,
+      },
+    };
+  } else if (cliModels?.state === "loading") {
+    cliNotice = { text: msg("cli_models.loading"), busy: true };
+  } else if (cliModels?.onCancelAntigravity) {
+    cliNotice = {
+      text: msg("cli_models.antigravity"),
+      busy: true,
+      action: {
+        label: msg("shared.agent.cancel"),
+        icon: <X aria-hidden className="size-3.5 shrink-0" />,
+        run: cliModels.onCancelAntigravity,
+      },
+    };
+  }
   const modelRows = (
     <div
       ref={listRef}
@@ -571,6 +615,27 @@ export function ComposerModelMenu({
           </div>
         )}
       </div>
+      {cliNotice && (
+        <div className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+          {cliNotice.busy && <Spinner className="size-3.5 shrink-0" />}
+          <p role="status" className="min-w-0 flex-1">
+            {cliNotice.text}
+          </p>
+          {cliNotice.action && (
+            <DropdownMenuItem
+              className="shrink-0 gap-1.5 text-xs text-foreground"
+              onSelect={(event) => {
+                // The menu stays open to show the models.
+                event.preventDefault();
+                cliNotice.action!.run();
+              }}
+            >
+              {cliNotice.action.icon}
+              {cliNotice.action.label}
+            </DropdownMenuItem>
+          )}
+        </div>
+      )}
       <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
@@ -631,7 +696,7 @@ export function ComposerModelMenu({
               </div>
             );
           })}
-          {!visibleExtra && visibleModels.length === 0 && (
+          {!visibleExtra && visibleModels.length === 0 && (cliKnown || query) && (
             <div role="status" className="px-3 py-6 text-center text-sm">
               <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
               <p className="mt-1 text-xs text-muted-foreground">{msg("agent.model_menu.no_results_hint")}</p>
@@ -713,7 +778,7 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(noModels);
+          setModelsOpen(noModels || !!cliNotice);
           setSearch("");
           setSection(null);
           setSlide(null);

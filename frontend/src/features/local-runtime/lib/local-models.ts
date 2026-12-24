@@ -568,13 +568,15 @@ export function otherSidePick(pick: string | null, side: MenuSide | undefined): 
  * still loads or failed never clears one. Custom-endpoint and OpenRouter key
  * rows load on their own, so they alone do not judge a pick. A pick from the other side is
  * unlisted but not stale, unless the list holds it (a Local-side custom
- * endpoint's row).
+ * endpoint's row). A host CLI pick on the Local side stays the pick even when
+ * the chat's account does not have it: only the user moves a chat to another CLI.
  */
 export function menuPickState(
   pick: string | null,
   listed: CatalogModel[] | undefined,
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
+  if (side === "local" && isHostCliModelId(pick)) return { unlisted: false, stale: false };
   const held = !!pick && !!listed?.some((model) => model.value === pick);
   const omitted =
     !!pick &&

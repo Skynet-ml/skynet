@@ -464,6 +464,11 @@ test("the host CLI's models fill the Local menu, and its pick stays only on the 
   assert.equal(otherSidePick(haiku, "local"), false);
   assert.equal(otherSidePick(haiku, "web"), true);
   assert.deepEqual(menuPickState(haiku, rows, "local"), { unlisted: false, stale: false });
+  // The chat's account does not have the model: the pick stays, and Send refuses it.
+  assert.deepEqual(menuPickState("codex-cli/other-account-only", rows, "local"), {
+    unlisted: false,
+    stale: false,
+  });
   assert.deepEqual(menuPickState(haiku, [keyRow("openrouter/openai/gpt-5")], "web"), {
     unlisted: true,
     stale: false,
