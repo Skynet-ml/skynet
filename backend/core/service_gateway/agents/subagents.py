@@ -21,8 +21,9 @@ model to give each tagged model its part through this tool. A
 subagent can take a follow-up task by its id: :func:`stored_helpers` reads
 the finished ones back from the stored chat.
 
-A call waits for the report, or returns at once with ``wait`` off. Then the
-``subagent_tasks`` tool of :mod:`.subagent_runs` gets the result.
+A call returns at once, or waits a short time for the report with ``wait``. The
+result of a subagent that works on comes by itself: in the same turn through
+the reply guard, and later as a new turn of the chat (:mod:`.late_helpers`).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from .subagent_runs import (
     AGENT_STOPPED_REPORT,
     LOST_CONNECTION_REPORT,
     LOST_REPORT,
+    MAX_WAIT_SECONDS,
     SUBAGENT_TASKS_TOOL,
     TOOL_REQUEST,
     SubagentNotice,
@@ -712,11 +714,10 @@ def helpers_note(
                 ),
                 "Decide each part from the message. If the message gives one job to all, give each model that job. "
                 "A subagent sees only its task, so write all the context into it.",
-                "Send independent tasks in one reply, and they run at the same time. When you can make only one call "
-                "at a time, or have your own part to do, start each one with `wait` false, and "
-                f"get the results with `{SUBAGENT_TASKS_TOOL}` before you finish your reply. All of them work in this "
-                "chat's folder: let tasks run together only when they read, or when each changes different files. "
-                "Else send them one after the other.",
+                "Subagents run at the same time and in the background. You can do your own part and end your reply "
+                "while they work; each result comes to you by itself. All of them work in this chat's folder: let "
+                "tasks run together only when they read, or when each changes different files. Else give the next "
+                "task after the result of the one before it.",
                 "Never do a tagged model's part with another model. When one fails or is stopped, say so to the "
                 "user with the reason.",
             ]
@@ -1051,10 +1052,10 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
         },
         "wait": {
             "type": "boolean",
-            "default": True,
+            "default": False,
             "description": (
-                "True returns the report. False returns the helper id at once and the subagent goes on: do other "
-                f"work, then get the report with {SUBAGENT_TASKS_TOOL}."
+                "False returns the helper id at once, and the report comes by itself when the subagent ends. True "
+                f"waits for the report, for at most {MAX_WAIT_SECONDS} seconds; the subagent then goes on."
             ),
         },
         "request_id": {
@@ -1376,18 +1377,28 @@ def subagent_tool(
     """
     skip = {SUBAGENT_TOOL, SUBAGENT_TASKS_TOOL, SUBMIT_TOOL, *exclude}
     table = runs or SubagentRuns(emit)
-    # Used only on the turn's loop. A waiting task already shows its row, so its Stop works.
-    one_task_each: dict[str, asyncio.Lock] = {}
-    threads: dict[str, tuple[HelperTask, ...]] = {}
+    stored: dict[str, tuple[HelperTask, ...]] = {}
     # The newest stored task of each subagent. One whose only task never started has no thread, but can go on.
     known = {task.helper: task for task in routing.earlier}
     for done in routing.earlier:
         if done.began:
-            threads[done.helper] = (*threads.get(done.helper, ()), done)
+            stored[done.helper] = (*stored.get(done.helper, ()), done)
     requests: dict[str, concurrent.futures.Future[SubagentRun]] = {}
     # The text of each running task by its call id, for a follow-up on a task that ends early.
     said: dict[str, str] = {}
     lock = threading.Lock()
+
+    def thread_of(helper: str) -> tuple[HelperTask, ...]:
+        """Return a subagent's ended tasks.
+
+        Args:
+            helper: The subagent's id.
+
+        Returns:
+            The tasks, oldest first. What this process saw wins over what the chat stored when the turn began.
+        """
+        seen = table.thread(helper)
+        return stored.get(helper, ()) if seen is None else seen
 
     def keep(run: SubagentRun, task: str, end: Literal["done", "stopped", "failed"], report: str) -> None:
         """Keep an ended task once, so a follow-up knows it.
@@ -1410,7 +1421,7 @@ def subagent_tool(
             if end != "done":
                 report = _early_report(report, text)
             ended = HelperTask(run.helper, run.model, run.effort, task, report, end)
-            threads[run.helper] = (*threads.get(run.helper, ()), ended)
+            table.threads[run.helper] = (*thread_of(run.helper), ended)
 
     def continued(helper: str, model: str | None) -> tuple[str, str | None]:
         """Check that a subagent can take one more task.
@@ -1427,7 +1438,7 @@ def subagent_tool(
         """
         run = table.of(helper)
         with lock:
-            earlier = threads.get(helper)
+            earlier = thread_of(helper)
         last = earlier[-1] if earlier else run or known.get(helper)
         if last is None:
             raise SubagentPickError(f"No subagent {helper!r} is in this chat. Start a new one.")
@@ -1575,10 +1586,10 @@ def subagent_tool(
         effort: str | None = None,
         helper: str | None = None,
         title: str | None = None,
-        wait: bool = True,
+        wait: bool = False,
         request_id: str | None = None,
     ) -> str:
-        """Run one subagent, and return its report or its id.
+        """Start one subagent, and return its id or its report.
 
         Args:
             task: The task.
@@ -1586,12 +1597,12 @@ def subagent_tool(
             effort: The picked effort, or ``None``.
             helper: The id of a subagent to continue, or ``None``.
             title: The task's short name, or ``None``.
-            wait: Whether to wait for the report.
+            wait: Whether to wait a short time for the report.
             request_id: The caller's id of this request, or ``None``.
 
         Returns:
-            The subagent's report, or :data:`STOPPED_REPORT` when the user
-            stopped this subagent, with its id. Without ``wait``, only the id.
+            The subagent's id. With ``wait``, its report when it ends in time, or
+            :data:`STOPPED_REPORT` when the user stopped it.
 
         Raises:
             SubagentPickError: When the task is blank or too long, the turn is over, the
@@ -1634,16 +1645,6 @@ def subagent_tool(
                     started.set_exception(error)
                 raise
 
-        request = TOOL_REQUEST.get()
-        if wait and request is None:
-            with joined_turn_stop(table.closing):
-                try:
-                    return work()
-                finally:
-                    # A stopped turn has nobody left to read the end, so it stays for the next message.
-                    if started.exception() is None and not turn_stopped():
-                        table.collect([started.result()])
-
         def in_background() -> None:
             """Do the work under the stop of the turn's subagents. The run keeps its end for the parent."""
             with own_turn_stop(table.closing), contextlib.suppress(Exception):
@@ -1663,14 +1664,14 @@ def subagent_tool(
             The text, with the subagent's id.
         """
         return (
-            f"Subagent {run.helper} works on this task with {run.model}. "
-            f"Get its report with {SUBAGENT_TASKS_TOOL}, action wait.{_helper_end(run)}"
+            f"Subagent {run.helper} works on this task with {run.model}. You get its report by itself when it ends, "
+            f"so go on with your other work.{_helper_end(run)}"
         )
 
     def joined(run: SubagentRun) -> str:
         """Wait for a task that works in another thread.
 
-        A main CLI has its own limit for one tool call, so its wait is short and the task goes on after it.
+        The wait is short, because a CLI has its own limit for one tool call. The task goes on after it.
 
         Args:
             run: The task.
@@ -1682,13 +1683,13 @@ def subagent_tool(
             RuntimeError: When the turn stops first, or the subagent failed.
         """
         request = TOOL_REQUEST.get()
-        table.wait([run], None if request is None else max(0.0, request.until - time.monotonic()))
+        table.wait([run], MAX_WAIT_SECONDS if request is None else max(0.0, request.until - time.monotonic()))
         if not run.ended.is_set():
             if turn_stopped():
                 raise RuntimeError("The agent turn stopped before the subagent finished")
             return (
                 f"Subagent {run.helper} still works on this task with {run.model}. It goes on, so do not start it "
-                f"again. Do your other work, then get its report with {SUBAGENT_TASKS_TOOL}, action wait."
+                "again. You get its report by itself when it ends, so go on with your other work."
                 f"{_helper_end(run)}"
             )
         table.deliver([run])
@@ -1790,14 +1791,14 @@ def subagent_tool(
         # This task has its own context, so a CLI's approvals and questions name the subagent too.
         _PARENT_CALL.set(run.call_id)
         restarted = threading.Event()
-        async with one_task_each.setdefault(run.helper, asyncio.Lock()):
+        async with table.one_task(run.helper):
             # Kept before the lock is free, so the subagent's next task always knows this one.
             try:
                 # A stop ends the task that works first, and it must start no queued task.
                 if turn_stopped():
                     raise RuntimeError("The agent turn stopped before the subagent started")
                 with lock:
-                    earlier = threads.get(run.helper, ())
+                    earlier = thread_of(run.helper)
                 table.begin(run)
                 report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
             except BaseException as error:
@@ -1955,15 +1956,17 @@ def subagent_tool(
         subagent,
         name=SUBAGENT_TOOL,
         desc=(
-            "Hand a self-contained task to a subagent and get its report. The subagent has your tools, "
+            "Hand a self-contained task to a subagent. It works in the background: this call returns its helper id "
+            "at once, and you get its report by itself when it ends. The subagent has your tools, "
             "except this one"
             + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
             + ". It sees only the task. Pick a model from the list, or leave it out to use "
             + "your own. "
-            + "When you have several independent tasks for subagents, put all their calls in the same reply: "
-            "they run at the same time. When you can make only one call at a time, set wait to false in each call, "
-            f"and get the reports with {SUBAGENT_TASKS_TOOL}. A model that is not in the list cannot run: say so, and never use another one in its place. "
-            "A long task can outlast one call: then you get the subagent's id and state, and it works on. "
+            + "When you have several independent tasks for subagents, put all their calls in the same reply: they run "
+            "at the same time. Then go on with your own work, or end your reply while they work: a result that comes "
+            "later starts your next turn. "
+            "Set wait to true only when you cannot take your next step without the report. A model that is not in the "
+            "list cannot run: say so, and never use another one in its place. "
             "A result ends with the subagent's helper id: give it as `helper` to continue that subagent, also "
             "when it failed or was stopped."
         ),

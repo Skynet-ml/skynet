@@ -42,7 +42,7 @@ from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagen
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
-from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT
+from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT, SubagentRuns
 from core.service_gateway.agents.subagents import (
     BALANCE_RAN_OUT,
     STOPPED_REPORT,
@@ -57,11 +57,11 @@ from core.service_gateway.agents.subagents import (
     get_subagent_stops,
     model_efforts,
     resolve_pick,
-    subagent_tool,
     tag_parent,
     tool_parameters,
 )
 from core.service_gateway.agents.todo_tools import todo_tool
+from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
 from core.storage.models import AgentApprovalModel, Base
 
@@ -221,7 +221,7 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
         return routed[-1]
 
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=catalog, route=route),
         tools=[],
         build_lm=turn.build_lm,
@@ -573,6 +573,7 @@ class _Turn:
         self.events = _Events()
         self.routed: list[tuple[str, str | None]] = []
         self.usage_sink: list[Any] = []
+        self.runs = SubagentRuns(self.events.append)
 
     async def route(self, model: str, effort: str | None) -> ModelConfig:
         """Route a pick to a fake config.
@@ -676,7 +677,7 @@ async def _build(monkeypatch: pytest.MonkeyPatch, turn: _Turn) -> tuple[dspy.Too
     emit = tag_parent(turn.events.append)
     tools = _parent_tools(emit)
     catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=catalog, route=turn.route),
         tools=tools,
         build_lm=turn.build_lm,
@@ -846,7 +847,7 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     emit = tag_parent(turn.events.append)
     tools = _parent_tools(emit)
     tools.append(
-        subagent_tool(
+        waiting_subagent_tool(
             routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
             tools=tools,
             build_lm=build_lm,
@@ -947,7 +948,7 @@ async def _build_streaming(
         return found
 
     tools[0] = dspy.Tool(lookup_with_end, name="lookup")
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=tools,
         build_lm=turn.build_lm,
@@ -956,6 +957,7 @@ async def _build_streaming(
         binary="pi",
         exclude=frozenset({"share_plan"}),
         owner=owner,
+        runs=turn.runs,
     )
     return tool, streamed
 
@@ -1353,8 +1355,12 @@ async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.Monkey
 
     assert get_subagent_stops().stop(call_id, "u") == "stopped"
     turn_stop.set()
+    turn.runs.closing.set()
 
-    assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
+    with contextlib.suppress(RuntimeError):
+        await asyncio.wait_for(running, 5)
+    await asyncio.to_thread(turn.runs.wait, turn.runs.all(), 5)
+    assert [run.report for run in turn.runs.all()] == [STOPPED_REPORT]
     assert turn.events[-1]["data"]["status"] == "stopped"
 
 
@@ -1410,7 +1416,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
         todo_tool(emit),
     ]
     tools.append(
-        subagent_tool(
+        waiting_subagent_tool(
             routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
             tools=tools,
             build_lm=turn.build_lm,
@@ -1438,7 +1444,7 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
 async def test_subagent_tool_description_names_each_tool_the_subagent_lacks() -> None:
     """The parent reads which of its tools a subagent does not get, so it never hands over a task that needs one."""
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -1489,7 +1495,7 @@ async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: p
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[dspy.Tool(exec_command)],
         build_lm=turn.build_lm,
@@ -1650,7 +1656,7 @@ async def test_a_stop_during_a_slow_route_returns_promptly(monkeypatch: pytest.M
         return ModelConfig(name=model)
 
     turn = _Turn()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=slow_route),
         tools=[],
         build_lm=turn.build_lm,
@@ -1694,7 +1700,7 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
     turn = _Turn()
     notes: list[str] = []
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -2182,7 +2188,7 @@ class _Fanout:
         emit = tag_parent(self.turn.events.append)
         tools = _parent_tools(emit)
         tools.append(
-            subagent_tool(
+            waiting_subagent_tool(
                 routing=routing,
                 tools=tools,
                 build_lm=build_lm or self.turn.build_lm,
@@ -2190,6 +2196,7 @@ class _Fanout:
                 outer_loop=asyncio.get_running_loop(),
                 binary="pi",
                 owner="u",
+                runs=self.turn.runs,
             )
         )
         program = AgentProgram("user_message: str -> assistant_message: str", tools=tools)
@@ -2472,7 +2479,9 @@ async def test_stopping_the_parent_stops_every_subagent(monkeypatch: pytest.Monk
     replies = asyncio.ensure_future(fanout.call("wait", "wait", "wait"))
     await fanout.wait_started(3)
     begin = time.monotonic()
+    fanout.turn.runs.closing.set()
     await fanout.app.close()
+    await asyncio.to_thread(fanout.turn.runs.wait, fanout.turn.runs.all(), 5)
     took = time.monotonic() - begin
     replies.cancel()
     await asyncio.gather(replies, return_exceptions=True)
@@ -2573,7 +2582,7 @@ def test_chat_prompt_lets_one_reply_hold_several_subagent_calls() -> None:
     assert "The one exception is a tool whose description says that several of its calls go in the same reply" in prompt
     loop = asyncio.new_event_loop()
     try:
-        tool = subagent_tool(
+        tool = waiting_subagent_tool(
             routing=SubagentRouting(
                 catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=_Turn().route
             ),
@@ -2637,7 +2646,7 @@ async def test_a_mac_subagent_reads_the_model_picker_again_at_each_call(monkeypa
         return "cli ok"
 
     start = await refresh()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start.catalog, route=start.route, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2730,7 +2739,7 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     assert start is not None
     assert (set(start.efforts), listings) == ({"openrouter/a/parent"}, [])
 
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start, route=turn.route, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2807,7 +2816,7 @@ async def test_a_cli_parent_missing_from_the_picker_still_runs_its_subagent_as_a
         return "cli ok"
 
     start = await refresh()
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(start.catalog, route=start.route, hold=hold, refresh=refresh),
         tools=[],
         build_lm=turn.build_lm,
@@ -2881,7 +2890,7 @@ async def test_a_cli_pick_runs_the_child_cli_turn_and_shows_its_rows_in_the_suba
 
     entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low", "high"])]
     catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route, hold=hold),
         tools=_parent_tools(turn.events.append),
         build_lm=turn.build_lm,
@@ -2952,7 +2961,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
     catalog = build_catalog(
         [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])], "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"]
     )
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route),
         tools=[],
         build_lm=turn.build_lm,
@@ -2961,6 +2970,7 @@ def _waiting_cli_tool(turn: _Turn) -> tuple[dspy.Tool, asyncio.Event, asyncio.Ev
         binary="pi",
         owner="u",
         run_cli=run_cli,
+        runs=turn.runs,
     )
     return tool, started, cancelled
 
@@ -2995,6 +3005,7 @@ async def test_a_turn_stop_cancels_a_cli_subagent() -> None:
         pi_bridge._TURN_STOP.reset(token)
     await asyncio.wait_for(started.wait(), 5)
     turn_stop.set()
+    turn.runs.closing.set()
 
     with pytest.raises(RuntimeError, match="The agent turn stopped before the subagent finished"):
         await asyncio.wait_for(running, 5)
@@ -3010,7 +3021,7 @@ async def test_a_server_chat_keeps_its_fixed_catalogue_and_refuses_a_cli_pick() 
     turn = _Turn()
     entries = [*_ENTRIES, _entry("codex-cli/gpt-5", ["low"])]
     catalog = build_catalog(entries, "openrouter/a/parent", "medium", cli_models=["codex-cli/gpt-5"])
-    tool = subagent_tool(
+    tool = waiting_subagent_tool(
         routing=SubagentRouting(catalog, route=turn.route),
         tools=[],
         build_lm=turn.build_lm,

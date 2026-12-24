@@ -40,10 +40,10 @@ from core.service_gateway.agents.subagents import (
     helpers_note,
     stored_helpers,
     stored_notices,
-    subagent_tool,
     tag_parent,
 )
 from core.service_gateway.agents.tagged_models import TaggedModels
+from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_cli_turn_features import _events, _install, _program, _Provider
 from core.service_gateway.tests.test_generalist_agent import _make_fake_tool
 from core.service_gateway.tests.test_subagents import _ENTRIES, _report, _Turn
@@ -208,7 +208,7 @@ class _Helpers:
             cli_models=frozenset({"codex-cli/gpt"}),
         )
         self.tagged = TaggedModels(tags, catalog.efforts, self.runs, self.turn.events.append)
-        self.tool = subagent_tool(
+        self.tool = waiting_subagent_tool(
             routing=SubagentRouting(
                 catalog, route=route or self.turn.route, earlier=earlier, **({"hold": hold} if hold is not None else {})
             ),
@@ -546,7 +546,7 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
         Returns:
             The tool's text.
         """
-        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="three", helper=first.helper)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="three", helper=first.helper, wait=True)
 
     chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
     session = cli_turn.helper_session_file(chat_file, first.helper, 0)
@@ -610,10 +610,10 @@ async def test_an_update_of_the_cli_refuses_a_follow_up_and_keeps_the_helpers_se
         assert cli_busy.begin_update("codex-cli")
         try:
             with pytest.raises(RuntimeError, match="is updating now"):
-                await asyncio.to_thread(tool, task="two", helper=first.helper)
+                await asyncio.to_thread(tool, task="two", helper=first.helper, wait=True)
         finally:
             cli_busy.end_update("codex-cli")
-        return str(await asyncio.to_thread(tool, task="three", helper=first.helper))
+        return str(await asyncio.to_thread(tool, task="three", helper=first.helper, wait=True))
 
     chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
     session = cli_turn.helper_session_file(chat_file, first.helper, 0)
@@ -1449,7 +1449,7 @@ async def test_a_cli_helper_resumes_after_one_failure_but_not_after_two(
         pick: dict[str, str] = {"model": "codex-cli/gpt"}
         for _ in range(3):
             with pytest.raises(RuntimeError, match="limit reached") as failure:
-                await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", **pick)
+                await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", wait=True, **pick)
             pick = {"helper": str(failure.value).rsplit(" ", 1)[1].rstrip(")")}
         return "It failed."
 
