@@ -7,7 +7,6 @@ import os
 import subprocess
 import threading
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +25,7 @@ from ...storage.step_log_store import StepLogStore
 from .. import github_publish, github_repo
 from ..github_publish import (
     BEST_BRANCH,
+    BaseGoneError,
     BranchConflictError,
     HardeningSummary,
     PublishedChange,
@@ -36,6 +36,7 @@ from ..github_publish import (
     push_version,
 )
 from ..github_repo import RepoFetchError
+from .git_http import SmartHttp
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -884,92 +885,14 @@ def test_a_git_failure_in_a_push_keeps_the_git_error_as_its_cause(tmp_path: Path
     assert isinstance(candidates_error.value.__cause__, RepoFetchError)
 
 
-class _SmartHttp(ThreadingHTTPServer):
-    """Serve bare repositories with git's own smart HTTP backend, as GitHub does, and count what passes."""
-
-    daemon_threads = True
-
-    def __init__(self, root: Path) -> None:
-        """Listen on a free loopback port.
-
-        Args:
-            root: The folder of the repositories.
-        """
-        super().__init__(("127.0.0.1", 0), _SmartHttpCall)
-        self.root = root
-        self.url = f"http://127.0.0.1:{self.server_port}"
-        self.moved = 0
-        self.authorizations: list[str | None] = []
-
-
-class _SmartHttpCall(BaseHTTPRequestHandler):
-    """Pass one request to ``git http-backend``."""
-
-    server: Any
-
-    def log_message(self, format: str, *args: Any) -> None:
-        """Keep the test output clean.
-
-        Args:
-            format: Unused.
-            *args: Unused.
-        """
-
-    def _body(self) -> bytes:
-        """Read the request body; git sends a large one in chunks.
-
-        Returns:
-            The body.
-        """
-        if self.headers.get("Transfer-Encoding") != "chunked":
-            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        body = b""
-        while size := int(self.rfile.readline(), 16):
-            body += self.rfile.read(size)
-            self.rfile.readline()
-        self.rfile.readline()
-        return body
-
-    def do_GET(self) -> None:
-        """Answer one request."""
-        path, _, query = self.path.partition("?")
-        body = self._body()
-        environment = {
-            **os.environ,
-            "GIT_PROJECT_ROOT": str(self.server.root),
-            "GIT_HTTP_EXPORT_ALL": "1",
-            "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
-            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
-            "REQUEST_METHOD": self.command,
-            "PATH_INFO": path,
-            "QUERY_STRING": query,
-            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
-            "CONTENT_LENGTH": str(len(body)),
-        }
-        answer = subprocess.run(
-            ["git", "http-backend"], input=body, env=environment, capture_output=True, check=False
-        ).stdout
-        self.server.moved += len(body) + len(answer)
-        self.server.authorizations.append(self.headers.get("Authorization"))
-        head, _, data = answer.partition(b"\r\n\r\n")
-        fields = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
-        self.send_response(int(fields.pop("Status", "200").split()[0]))
-        for name, value in fields.items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(data)
-
-    do_POST = do_GET  # noqa: N815
-
-
 @pytest.fixture
-def smart_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_SmartHttp]:
+def smart_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SmartHttp]:
     """Stand in for ``github.com`` with git's real protocol, and for its settings.
 
     Yields:
         The server.
     """
-    server = _SmartHttp(tmp_path / "hosted")
+    server = SmartHttp(tmp_path / "hosted")
     (tmp_path / "hosted/acme").mkdir(parents=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(github_publish, "GITHUB_HOST", server.url)
@@ -979,7 +902,7 @@ def smart_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sma
     server.server_close()
 
 
-def _hosted(server: _SmartHttp, files: dict[str, bytes]) -> tuple[Path, str]:
+def _hosted(server: SmartHttp, files: dict[str, bytes]) -> tuple[Path, str]:
     """Host ``acme/app`` with one commit.
 
     Args:
@@ -1004,7 +927,7 @@ def _hosted(server: _SmartHttp, files: dict[str, bytes]) -> tuple[Path, str]:
 
 
 @pytest.mark.parametrize("moved", [False, True])
-def test_a_push_moves_only_the_edit_also_when_the_base_moved_on(smart_http: _SmartHttp, moved: bool) -> None:
+def test_a_push_moves_only_the_edit_also_when_the_base_moved_on(smart_http: SmartHttp, moved: bool) -> None:
     """Without the base commit as a branch tip, git would download and send each file of the repository again.
 
     Args:
@@ -1033,7 +956,7 @@ def test_a_push_moves_only_the_edit_also_when_the_base_moved_on(smart_http: _Sma
     assert set(smart_http.authorizations) == {f"basic {basic}"}
 
 
-def test_a_push_of_many_files_reads_them_in_a_few_requests(smart_http: _SmartHttp) -> None:
+def test_a_push_of_many_files_reads_them_in_a_few_requests(smart_http: SmartHttp) -> None:
     """One request for each file would use up the time limit on a real connection."""
     work, commit = _hosted(smart_http, {f"{index}.txt": b"%d\n" % index for index in range(40)})
     for index in range(40):
@@ -1045,7 +968,31 @@ def test_a_push_of_many_files_reads_them_in_a_few_requests(smart_http: _SmartHtt
     assert len(smart_http.authorizations) < 20
 
 
-def test_an_edit_onto_a_branch_with_other_content_raises(smart_http: _SmartHttp) -> None:
+def _rewrite(work: Path, hosted: Path) -> None:
+    """Replace the hosted branch with one that has another history, as a force-push does.
+
+    Args:
+        work: The checkout.
+        hosted: The hosted repository.
+    """
+    _git(work, "commit", "--quiet", "--amend", "-m", "rewritten")
+    _git(work, "push", "--quiet", "--force", str(hosted), "main")
+
+
+def test_a_push_onto_a_commit_that_no_branch_holds_says_so(smart_http: SmartHttp) -> None:
+    """Git's own reason names neither the cause nor a next step (WC-f-1)."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n"})
+    _rewrite(work, smart_http.root / "acme/app.git")
+    (work / "app.py").write_text("x = 2\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    with pytest.raises(BaseGoneError) as raised:
+        push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert str(raised.value) == "No branch on GitHub holds the commit that the edits started from."
+
+
+def test_an_edit_onto_a_branch_with_other_content_raises(smart_http: SmartHttp) -> None:
     """The pull request would show content that the card did not show; the branch does not move."""
     work, commit = _hosted(smart_http, {"app.py": b"x = 1\n"})
     patches = []

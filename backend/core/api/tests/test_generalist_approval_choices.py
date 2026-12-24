@@ -276,6 +276,7 @@ _CHANGE = PreparedChange(
     repository="acme/shop",
     commit="c" * 40,
     base="dev",
+    on_branch=True,
     branch="skynet/chat-1",
     patch="patch",
     title="Fix",

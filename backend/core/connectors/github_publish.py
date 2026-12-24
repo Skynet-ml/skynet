@@ -29,7 +29,16 @@ from ..api.errors import DomainError
 from ..brand import APP_NAME
 from ..storage.effect_store import StepEffects
 from .github import API_URL, PROVIDER, _headers
-from .github_repo import GITHUB_HOST, RepoFetchError, _git, fetch_trees, git_auth_env, git_host, limited_git
+from .github_repo import (
+    GITHUB_HOST,
+    RepoFetchError,
+    RepoShallowPushError,
+    _git,
+    fetch_trees,
+    git_auth_env,
+    git_host,
+    limited_git,
+)
 from .repo_drafts import DraftFileError, write_to_checkout
 from .transport import get_json, request
 
@@ -48,6 +57,10 @@ class RepoPublishError(RuntimeError):
 
 class BranchConflictError(RepoPublishError):
     """The branch already holds other content, so a push would replace it."""
+
+
+class BaseGoneError(RepoPublishError):
+    """No branch or other ref of the repository holds the commit that the patch was made against."""
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,36 @@ def target_branch(token: str, repository: str, branch: str | None) -> str:
         return branch
     repo = get_json(f"{API_URL}/repos/{repository}", provider=PROVIDER, headers=_headers(token))
     return str(repo["default_branch"])
+
+
+def history_holds(token: str, repository: str, tip: str, commit: str) -> bool | None:
+    """Ask GitHub whether ``commit`` is ``tip`` or one of the commits before it.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        tip: The newest commit of a branch.
+        commit: The commit to look for.
+
+    Returns:
+        The answer, or None for a 404: GitHub gives it for two commits with no
+        common history, and also for a commit that it cannot find.
+
+    Raises:
+        RepoPublishError: When GitHub gives no answer.
+    """
+    # In this order the usual answer is short: a commit that the tip holds adds no commits and no files.
+    url = f"{API_URL}/repos/{repository}/compare/{tip}...{commit}"
+    try:
+        answer = get_json(url, provider=PROVIDER, headers=_headers(token))
+    except DomainError as error:
+        if error.code == "connectors.not_found":
+            return None
+        raise RepoPublishError("GitHub did not compare the commits.") from error
+    status = answer.get("status") if isinstance(answer, dict) else None
+    if status not in ("identical", "behind", "ahead", "diverged"):
+        raise RepoPublishError("GitHub did not compare the commits.")
+    return status in ("identical", "behind")
 
 
 def push_version(
@@ -233,6 +276,7 @@ def push_edits(
 
     Raises:
         BranchConflictError: When the branch already holds other content.
+        BaseGoneError: When no ref of the repository holds ``commit`` now.
         RepoPublishError: When the fetch, the patch or the push fails.
     """
     environment = {**os.environ, **git_auth_env(token)}
@@ -278,6 +322,8 @@ def push_edits(
             # the repository and send it again, so git first asks whether GitHub has the base commit.
             git("-c", "push.negotiate=true", "push", "--quiet", "origin", f"{head}:{ref}")
             return head
+        except RepoShallowPushError as error:
+            raise BaseGoneError("No branch on GitHub holds the commit that the edits started from.") from error
         except RepoFetchError as error:
             raise RepoPublishError(f"Could not push the branch: {error}") from error
 

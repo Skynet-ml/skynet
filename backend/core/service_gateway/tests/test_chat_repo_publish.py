@@ -8,7 +8,9 @@ import io
 import subprocess
 import sys
 import tarfile
+import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -17,8 +19,10 @@ from typing import Any
 import pytest
 import regex
 
+from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
 from core.connectors.github_repo import RepoFetchError
+from core.connectors.tests.git_http import SmartHttp
 from core.service_gateway.agents import chat_repo_publish, repo_browser
 from core.service_gateway.agents.chat_repo_publish import (
     ChangeRefusedError,
@@ -649,6 +653,188 @@ def test_github_gets_what_the_card_showed(chat: RepoChat, state: str, text: dict
     assert git(chat.remote, "show", f"{change.branch}:new.txt") == content
 
 
+@pytest.fixture
+def hosted(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> Iterator[RepoChat]:
+    """Give a chat on the second commit of ``dev``, with an edit, that pushes to a loopback git server.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Points the push to the server.
+
+    Yields:
+        The chat.
+    """
+    server = SmartHttp(chat.remote.parent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for setting in ("uploadpack.allowFilter", "http.receivepack"):
+        git(chat.remote, "config", setting, "true")
+    push = partial(github_publish.push_edits, remote=f"{server.url}/{chat.remote.name}")
+    monkeypatch.setattr(chat_repo_publish, "push_edits", push)
+    chat.commit = chat.move_branch("forward")
+    chat.select("dev")
+    chat.run("echo mine > repo/new.txt")
+    yield chat
+    server.shutdown()
+    server.server_close()
+
+
+_REWRITTEN = (
+    "The branch 'dev' was rewritten on GitHub: it no longer holds the commit that these edits started from. A pull "
+    "request would bring the removed commits back, so nothing was sent. The edits stay saved in this chat. To send "
+    "them, start a new chat on this branch and ask for the same edits there."
+)
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["on no ref", "on an old pull request"])
+@pytest.mark.parametrize("how", ["amend", "back", "new root"])
+def test_a_rewritten_branch_gets_no_card(hosted: RepoChat, how: str, kept: bool) -> None:
+    """The push would fail after the approval, or bring removed commits back (WC-f-1)."""
+    if kept:
+        git(hosted.remote, "update-ref", "refs/pull/1/head", hosted.commit)
+    hosted.move_branch(how)
+
+    with pytest.raises(ChangeRefusedError) as refused:
+        hosted.prepare()
+
+    assert str(refused.value) == _REWRITTEN
+    assert hosted.branches() == ["dev"]
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["on no ref", "on an old pull request"])
+@pytest.mark.parametrize("how", ["amend", "back", "new root"])
+def test_a_branch_rewritten_after_the_approval_gets_no_push(hosted: RepoChat, how: str, kept: bool) -> None:
+    """The card can wait for a long time, and GitHub can accept a push of removed commits."""
+    if kept:
+        git(hosted.remote, "update-ref", "refs/pull/1/head", hosted.commit)
+    change = hosted.prepare()
+    hosted.move_branch(how)
+
+    assert hosted.send(change) == {"error": _REWRITTEN}
+    assert (hosted.branches(), hosted.pulls) == (["dev"], [])
+
+
+def test_a_branch_rewritten_during_the_push_gives_the_same_error(
+    hosted: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check passes, and then git itself refuses the push."""
+    change = hosted.prepare()
+    push = chat_repo_publish.push_edits
+
+    def late(*args: Any) -> str:
+        """Rewrite the branch just before the push.
+
+        Args:
+            *args: The push's arguments.
+
+        Returns:
+            The pushed commit.
+        """
+        hosted.move_branch("amend")
+        return push(*args)
+
+    monkeypatch.setattr(chat_repo_publish, "push_edits", late)
+
+    assert hosted.send(change) == {"error": _REWRITTEN}
+    assert (hosted.branches(), hosted.pulls) == (["dev"], [])
+
+
+def test_the_advice_for_a_rewritten_branch_works(hosted: RepoChat) -> None:
+    """The old chat keeps its edits, also in a new sandbox, and a new chat sends the same edits."""
+    old = hosted.runner
+    newest = hosted.move_branch("amend")
+    with pytest.raises(ChangeRefusedError):
+        hosted.prepare()
+
+    hosted.start_chat("chat-2")
+    hosted.run("echo mine > repo/new.txt")
+    sent = hosted.send(hosted.prepare())
+
+    assert sent["number"] == 1
+    assert git(hosted.remote, "rev-parse", f"{sent['branch']}^").strip() == newest
+    assert git(hosted.remote, "diff", "--name-only", "dev", sent["branch"]).split() == ["new.txt"]
+    hosted.advance(3600)
+    boxes = len(hosted.boxes)
+    assert "mine" in str(old.exec_command("cat repo/new.txt"))
+    assert len(hosted.boxes) == boxes + 1
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["on no ref", "on another branch"])
+def test_a_chat_on_a_fixed_commit_has_no_branch_to_rewrite(hosted: RepoChat, kept: bool) -> None:
+    """The user chose the commit, so its pull request opens also when the default branch lacks it."""
+    if kept:
+        git(hosted.remote, "update-ref", "refs/heads/other", hosted.commit)
+    hosted.move_branch("amend")
+    hosted.select(hosted.commit)
+    hosted.run("echo mine > repo/new.txt")
+
+    sent = hosted.send(hosted.prepare())
+
+    if kept:
+        assert (sent["number"], sent["base"]) == (1, "dev")
+    else:
+        assert sent == {"error": "No branch on GitHub holds the commit that the edits started from."}
+
+
+def test_a_branch_that_moved_forward_gets_its_pull_request(hosted: RepoChat) -> None:
+    """New commits before the card and after the approval change nothing for the edits."""
+    hosted.move_branch("forward")
+    change = hosted.prepare()
+    hosted.move_branch("forward")
+
+    sent = hosted.send(change)
+
+    assert (sent["number"], sent["base"]) == (1, "dev")
+    assert git(hosted.remote, "rev-parse", f"{sent['branch']}^").strip() == hosted.commit
+
+
+@pytest.mark.parametrize("code", ["unreachable", "rate_limited", "rejected", "provider_error"])
+def test_an_unknown_answer_is_not_called_a_rewrite(hosted: RepoChat, code: str) -> None:
+    """GitHub's outage says nothing about the branch."""
+    change = hosted.prepare()
+    hosted.move_branch("forward")
+    hosted.compare_error = DomainError(f"connectors.{code}", status=502, provider="GitHub", status_code=500)
+    unknown = "GitHub did not say whether the branch 'dev' still holds the commit of these edits. Try again later."
+
+    with pytest.raises(ChangeRefusedError) as refused:
+        hosted.prepare()
+
+    assert str(refused.value) == unknown
+    assert hosted.send(change) == {"error": unknown}
+    assert (hosted.branches(), hosted.pulls) == (["dev"], [])
+
+
+def test_a_missing_comparison_of_a_lost_commit_is_not_called_a_rewrite(
+    hosted: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub also answers 404 when it cannot find a commit, or when the user's access is gone."""
+    change = hosted.prepare()
+    hosted.move_branch("forward")
+    hosted.compare_error = DomainError("connectors.not_found", status=404, provider="GitHub")
+    known = chat_repo_publish.resolve_commit
+
+    def resolve(token: str, repository: str, ref: str) -> str:
+        """Find each commit but the one of the edits.
+
+        Args:
+            token: The token.
+            repository: The repository.
+            ref: The commit reference.
+
+        Returns:
+            The commit.
+
+        Raises:
+            RepoFetchError: For the commit of the edits.
+        """
+        if ref == hosted.commit:
+            raise RepoFetchError("GitHub could not find it.")
+        return known(token, repository, ref)
+
+    monkeypatch.setattr(chat_repo_publish, "resolve_commit", resolve)
+
+    assert hosted.send(change) == {"error": "GitHub could not find it."}
+
+
 def test_one_card_approved_twice_opens_one_pull_request(chat: RepoChat) -> None:
     """Two calls with the same change can both pass the check before the first one is sent."""
     chat.run("echo x > repo/new.txt")
@@ -777,7 +963,8 @@ def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypa
                 *arguments: Other arguments.
                 **options: Other options.
             """
-            if options.get("cwd") and "box-" not in str(options["cwd"]):
+            # The test's own GitHub runs git in the remote, and it is not a part of the server.
+            if options.get("cwd") not in (None, chat.remote) and "box-" not in str(options["cwd"]):
                 commands.append([str(part) for part in command])
                 turns.append(set(github_repo._GIT_TURNS))
             super().__init__(command, *arguments, **options)
@@ -786,7 +973,6 @@ def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypa
     chat.run("echo x > repo/new.txt")
     change = chat.prepare()
     opened = len(commands)
-    # The test's own GitHub runs git too, and it is not a part of the server.
     monkeypatch.setattr(
         chat_repo_publish,
         "open_pull_request",

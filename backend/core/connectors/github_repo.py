@@ -107,6 +107,10 @@ class RepoSlowError(RepoFetchError):
     """Git reached its time limit."""
 
 
+class RepoShallowPushError(RepoFetchError):
+    """The server refused a push from a shallow copy, because none of its refs holds the parent commit."""
+
+
 class RepoSubmoduleError(RepoContentError):
     """A submodule is not a github.com repository of the run's owner, so a clone with the Mac's own git refuses it."""
 
@@ -392,6 +396,7 @@ def limited_git(
     Raises:
         RepoTooLargeError: When the command needs more memory, disk or output than the limits.
         RepoSlowError: When it runs out of time.
+        RepoShallowPushError: When it is a push onto a commit that no ref of the server holds.
         RepoFetchError: When it fails, or finds no free slot.
     """
     limit = _MAX_LIST_BYTES if limit is None else limit
@@ -462,6 +467,9 @@ def limited_git(
         raise RepoSlowError(f"git {name} ran out of time.")
     if process.returncode and _GIT_LIMIT_ERROR.search(detail):
         raise RepoTooLargeError("The repository is too large: git needs more memory or disk than Skynet allows.")
+    # Git gives the reason above its last line, which names only the server.
+    if process.returncode and name == "push" and "shallow update not allowed" in detail:
+        raise RepoShallowPushError("The server has no ref that holds the parent commit.")
     if process.returncode not in accept:
         raise RepoFetchError(f"git {name} failed: {detail.splitlines()[-1] if detail else 'no output'}")
     return bytes(output)

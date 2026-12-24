@@ -33,8 +33,10 @@ from typing import Any, cast
 import dspy
 
 from ...connectors.github_publish import (
+    BaseGoneError,
     RepoPublishError,
     find_open_pull_request,
+    history_holds,
     open_pull_request,
     push_edits,
     target_branch,
@@ -92,6 +94,12 @@ _IGNORABLE = (
 _BLANK = frozenset("\u2800\U00013441\U00013442\U00016fe4\U0001d159")
 _TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
 _GONE = f"This chat holds no edits of the repository and branch that it selects now. Make the edits in {REPO_FOLDER}/ first."
+# Selecting the branch again keeps the old commit while the chat has edits, so only a new chat gets the new one.
+_REWRITTEN = (
+    "The branch '{}' was rewritten on GitHub: it no longer holds the commit that these edits started from. A pull "
+    "request would bring the removed commits back, so nothing was sent. The edits stay saved in this chat. To send "
+    "them, start a new chat on this branch and ask for the same edits there."
+)
 _MOVING = "Skynet could not read the saved files. Stop running commands and try again."
 
 
@@ -106,6 +114,8 @@ class PreparedChange:
     repository: str
     commit: str
     base: str
+    # A chat on one fixed commit has no branch that somebody can rewrite under it.
+    on_branch: bool
     branch: str
     patch: str
     title: str
@@ -667,11 +677,12 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         raise ChangeRefusedError(_GONE)
     try:
         token = github_token(engine, username)
-        branch = None if re.fullmatch(REPO_COMMIT_PATTERN, checkout.ref) else checkout.ref or None
+        on_branch = re.fullmatch(REPO_COMMIT_PATTERN, checkout.ref) is None
+        branch = checkout.ref or None if on_branch else None
         base = target_branch(token, checkout.repository, branch)
         # The branch can be gone since the copy, and GitHub refuses a pull request into it only after the push.
         # The prefix leaves out a tag or commit of this name, which GitHub refuses in the same way.
-        resolve_commit(token, checkout.repository, f"heads/{base}")
+        tip = resolve_commit(token, checkout.repository, f"heads/{base}")
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
         gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit, username)
         with git_turn(username):
@@ -681,6 +692,8 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         content = json.dumps([checkout.commit, patch, title, body])
         head = f"skynet/chat-{hashlib.sha256(content.encode()).hexdigest()[:12]}"
         opened = find_open_pull_request(token, checkout.repository, head=head, base_branch=base)
+        if opened is None and on_branch:
+            _check_base(token, checkout.repository, base, tip, checkout.commit)
     except (RepoFetchError, RepoCheckoutError, RepoPublishError) as error:
         raise ChangeRefusedError(str(error)) from error
     if opened is not None:
@@ -691,6 +704,7 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         repository=checkout.repository,
         commit=checkout.commit,
         base=base,
+        on_branch=on_branch,
         branch=head,
         patch=patch,
         title=title,
@@ -730,6 +744,39 @@ async def prepare_for_approval(
         return _MOVING
 
 
+def _check_base(token: str, repository: str, base: str, tip: str, commit: str) -> None:
+    """Refuse a change whose commit the base branch lost.
+
+    GitHub can refuse a push onto such a commit. When another ref still holds the
+    commit, GitHub takes the push, and the pull request brings back what the
+    rewrite removed, for example a secret.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        base: The base branch.
+        tip: Its newest commit.
+        commit: The commit that the edits started from.
+
+    Raises:
+        ChangeRefusedError: When the branch was rewritten, or GitHub does not tell.
+        RepoFetchError: When GitHub cannot find ``commit``.
+    """
+    if tip == commit:
+        return
+    try:
+        held = history_holds(token, repository, tip, commit)
+    except RepoPublishError as error:
+        raise ChangeRefusedError(
+            f"GitHub did not say whether the branch '{base}' still holds the commit of these edits. Try again later."
+        ) from error
+    if held is None:
+        # When GitHub finds both commits, its 404 can only mean that they have no common history.
+        resolve_commit(token, repository, commit)
+    if not held:
+        raise ChangeRefusedError(_REWRITTEN.format(base))
+
+
 def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, Any]:
     """Push an approved change to its new branch and open the draft pull request.
 
@@ -745,6 +792,10 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
     try:
         # Read again after the approval: the user can disconnect GitHub while the card waits.
         token = github_token(engine, username)
+        if change.on_branch:
+            # Again, because the card can wait for a long time.
+            tip = resolve_commit(token, change.repository, f"heads/{change.base}")
+            _check_base(token, change.repository, change.base, tip, change.commit)
         with git_turn(username):
             push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
         pushed = True
@@ -756,7 +807,9 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             title=change.title,
             body=change.body,
         )
-    except (RepoFetchError, RepoPublishError) as error:
+    except BaseGoneError as error:
+        return {"error": _REWRITTEN.format(change.base) if change.on_branch else str(error)}
+    except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}
     return {"url": pull.url, "number": pull.number, "branch": pull.branch, "base": change.base, "draft": pull.draft}

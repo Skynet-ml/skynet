@@ -11,15 +11,18 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
+from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
 from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
 from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database, fund, wallet_charges
+from core.storage.models import AgentConversationModel
 from core.storage.object_store import LocalObjectStore
 
 TOKEN = "gho_secret-test-token"
@@ -146,12 +149,9 @@ class RepoChat:
         self.remote = tmp_path / "remote.git"
         git(tmp_path, "clone", "--quiet", "--bare", str(source), str(self.remote))
         git(self.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
-        tarball = subprocess.run(
-            ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{self.commit}/", self.commit],
-            cwd=source,
-            capture_output=True,
-            check=True,
-        ).stdout
+        self.chat_id = "chat-1"
+        # GitHub's error for the comparison of two commits.
+        self.compare_error: DomainError | None = None
         # The pull requests as GitHub returns them; a test closes one with its ``state``.
         self.pulls: list[dict[str, Any]] = []
         # GitHub's answer while its pull request endpoint fails.
@@ -202,7 +202,8 @@ class RepoChat:
                 Its bytes, and whether it was cut at the size cap.
             """
             self.downloads += 1
-            return tarball, self.too_large
+            archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{self.commit}/", self.commit]
+            return subprocess.run(archive, cwd=self.remote, capture_output=True, check=True).stdout, self.too_large
 
         def token(_engine: Any, username: str) -> str:
             """Give the owner's token.
@@ -239,7 +240,7 @@ class RepoChat:
             return httpx.Response(201, json=pull)
 
         def get_json(url: str, *, params: dict[str, str] | None = None, **_: Any) -> Any:
-            """Answer the repository and the list of pull requests as GitHub does.
+            """Answer the repository, a comparison and the list of pull requests as GitHub does.
 
             Args:
                 url: The endpoint.
@@ -247,7 +248,12 @@ class RepoChat:
 
             Returns:
                 GitHub's answer.
+
+            Raises:
+                DomainError: For a comparison during an outage, or of commits with no common history.
             """
+            if "/compare/" in url:
+                return {"status": self._compare(url.removeprefix("https://api.github.com/repos/acme/shop/compare/"))}
             if params is None:
                 assert url == "https://api.github.com/repos/acme/shop"
                 return {"default_branch": "dev"}
@@ -259,16 +265,26 @@ class RepoChat:
                 == (params["state"], params["head"], params["base"])
             ]
 
-        self.runner = SandboxCommandRunner(
-            "chat-1",
-            lambda _skip: (set(), []),
-            environment_factory=factory,
-            clock=lambda: self.now,
-            open_store=lambda: self.store,
-            snapshots=self.snapshots,
-            hold=partial(BoxHold, self.engine, "alice", 2),
-            timer=timer,
-        )
+        def open_runner() -> SandboxCommandRunner:
+            """Make the runner of the open chat.
+
+            Returns:
+                The runner.
+            """
+            store = self.store
+            return SandboxCommandRunner(
+                self.chat_id,
+                lambda _skip: (set(), []),
+                environment_factory=factory,
+                clock=lambda: self.now,
+                open_store=lambda: store,
+                snapshots=self.snapshots,
+                hold=partial(BoxHold, self.engine, "alice", 2),
+                timer=timer,
+            )
+
+        self._open_runner = open_runner
+        self.runner = open_runner()
         monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
         monkeypatch.setattr(repo_browser.transport, "download", download)
         monkeypatch.setattr(
@@ -276,9 +292,11 @@ class RepoChat:
             "workspace_store",
             lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
         )
-        monkeypatch.setattr(chat_repo_publish, "held_chat_runner", lambda cid: self.runner if cid == "chat-1" else None)
+        monkeypatch.setattr(
+            chat_repo_publish, "held_chat_runner", lambda cid: self.runner if cid == self.chat_id else None
+        )
         monkeypatch.setattr(chat_repo_publish, "github_token", token)
-        monkeypatch.setattr(chat_repo_publish, "resolve_commit", lambda *_args: self.commit)
+        monkeypatch.setattr(chat_repo_publish, "resolve_commit", self._resolve)
         monkeypatch.setattr(
             chat_repo_publish, "push_edits", partial(github_publish.push_edits, remote=self.remote.as_uri())
         )
@@ -287,6 +305,85 @@ class RepoChat:
         )
         monkeypatch.setattr(github_publish, "request", request)
         monkeypatch.setattr(github_publish, "get_json", get_json)
+        self.select("dev")
+
+    def _resolve(self, _token: str, _repository: str, ref: str) -> str:
+        """Find a branch or a commit as GitHub does.
+
+        Args:
+            ref: ``heads/<branch>`` or a commit id.
+
+        Returns:
+            The commit.
+
+        Raises:
+            RepoFetchError: When the repository has none of this name.
+        """
+        try:
+            return git(self.remote, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip()
+        except subprocess.CalledProcessError as error:
+            raise RepoFetchError(f"GitHub could not find acme/shop at '{ref}'.") from error
+
+    def _compare(self, pair: str) -> str:
+        """Compare two commits as GitHub does.
+
+        Args:
+            pair: ``<base>...<head>``.
+
+        Returns:
+            Where the head is.
+
+        Raises:
+            DomainError: During an outage, or when the commits have no common history.
+        """
+        if self.compare_error is not None:
+            raise self.compare_error
+        base, head = pair.split("...")
+        try:
+            common = git(self.remote, "merge-base", base, head).strip()
+        except subprocess.CalledProcessError as error:
+            raise DomainError("connectors.not_found", status=404, provider="GitHub") from error
+        if base == head:
+            return "identical"
+        return {base: "ahead", head: "behind"}.get(common, "diverged")
+
+    def move_branch(self, how: str) -> str:
+        """Change ``dev`` on GitHub as another person does. The old commit stays readable by its id.
+
+        Args:
+            how: ``forward`` for a new commit, ``amend`` for another newest commit, ``back`` for the commit before it,
+                or ``new root`` for a history with no common commit.
+
+        Returns:
+            The branch's newest commit.
+        """
+        source = self.remote.parent / "source"
+        if how == "new root":
+            root = git(source, "commit-tree", "HEAD^{tree}", "-m", "rewritten").strip()
+            git(source, "reset", "--quiet", "--soft", root)
+        elif how == "amend":
+            git(source, "reset", "--quiet", "--soft", "HEAD~1")
+            git(source, "commit", "--quiet", "--allow-empty", "-m", "rewritten")
+        elif how == "back":
+            git(source, "reset", "--quiet", "--hard", "HEAD~1")
+        else:
+            git(source, "commit", "--quiet", "--allow-empty", "-m", "later")
+        git(source, "push", "--quiet", "--force", str(self.remote), "dev")
+        return git(source, "rev-parse", "HEAD").strip()
+
+    def start_chat(self, chat_id: str) -> None:
+        """Open another chat of the same user on the newest commit of ``dev``.
+
+        Args:
+            chat_id: The new chat.
+        """
+        with Session(self.engine) as session:
+            session.add(AgentConversationModel(id=chat_id, username="alice", title="two"))
+            session.commit()
+        self.chat_id = chat_id
+        self.commit = git(self.remote, "rev-parse", "dev").strip()
+        self.store = WorkspaceStore(self.engine, self.objects, "alice", chat_id)
+        self.runner = self._open_runner()
         self.select("dev")
 
     def select(self, ref: str, repository: str = "acme/shop", state: Any = "ok", problem: str = "") -> None:
@@ -371,7 +468,7 @@ class RepoChat:
         Returns:
             The change.
         """
-        return prepare_change(self.engine, "alice", "chat-1", {"title": "Fix the app", "body": "Why", **arguments})
+        return prepare_change(self.engine, "alice", self.chat_id, {"title": "Fix the app", "body": "Why", **arguments})
 
     def send(self, change: chat_repo_publish.PreparedChange | None) -> dict[str, Any]:
         """Call the tool as the approval gate does.
