@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "साइन-इन लिंक मान्य नहीं है। फिर से शुरू करें।",
     "mcp_connection.state_expired": "साइन-इन लिंक बहुत पुराना है। फिर से शुरू करें।",
     "mcp_connection.declined": "साइन-इन पूरा नहीं हुआ।",
+    "mcp_connection.request_refused": "इस सर्वर ने {term.appName} का साइन-इन अनुरोध स्वीकार नहीं किया। फिर से कोशिश करें। अगर ऐसा फिर हो, तो सर्वर के मालिक से संपर्क करें।",
     "mcp_connection.reauth_required": "MCP सर्वर {name} में फिर से साइन इन करें।",
     "mcp_connection.vault_key_changed": "सहेजा गया साइन-इन अब पढ़ा नहीं जा सकता। इस MCP सर्वर में फिर से साइन इन करें।",
     "mcp_connection.not_connected": "{name} नाम का कोई MCP सर्वर कनेक्शन नहीं है।",

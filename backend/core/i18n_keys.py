@@ -289,6 +289,7 @@ class I18nKey(StrEnum):
     MCP_CONNECTION_PROVIDER_TAKEN = 'mcp_connection.provider_taken'
     MCP_CONNECTION_REAUTH_REQUIRED = 'mcp_connection.reauth_required'
     MCP_CONNECTION_REGISTRATION_REQUIRED = 'mcp_connection.registration_required'
+    MCP_CONNECTION_REQUEST_REFUSED = 'mcp_connection.request_refused'
     MCP_CONNECTION_STATE_EXPIRED = 'mcp_connection.state_expired'
     MCP_CONNECTION_STATE_INVALID = 'mcp_connection.state_invalid'
     MCP_CONNECTION_TOOLS_UNAVAILABLE = 'mcp_connection.tools_unavailable'

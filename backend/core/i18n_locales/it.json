@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "Il link di accesso non è valido. Ricomincia.",
     "mcp_connection.state_expired": "Il link di accesso è troppo vecchio. Ricomincia.",
     "mcp_connection.declined": "L'accesso non è stato completato.",
+    "mcp_connection.request_refused": "Questo server non ha accettato la richiesta di accesso di {term.appName}. Riprova. Se succede di nuovo, contatta il proprietario del server.",
     "mcp_connection.reauth_required": "Accedi di nuovo al server MCP {name}.",
     "mcp_connection.vault_key_changed": "L'accesso salvato non è più leggibile. Accedi di nuovo a questo server MCP.",
     "mcp_connection.not_connected": "Non esiste una connessione a un server MCP chiamata {name}.",

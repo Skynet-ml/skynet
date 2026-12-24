@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "El enlace de inicio de sesión no es válido. Empieza de nuevo.",
     "mcp_connection.state_expired": "El enlace de inicio de sesión es demasiado antiguo. Empieza de nuevo.",
     "mcp_connection.declined": "El inicio de sesión no se completó.",
+    "mcp_connection.request_refused": "Este servidor no aceptó la solicitud de inicio de sesión de {term.appName}. Inténtalo de nuevo. Si vuelve a ocurrir, contacta con el propietario del servidor.",
     "mcp_connection.reauth_required": "Vuelve a iniciar sesión en el servidor MCP {name}.",
     "mcp_connection.vault_key_changed": "El inicio de sesión guardado ya no se puede leer. Vuelve a iniciar sesión en este servidor MCP.",
     "mcp_connection.not_connected": "No hay ninguna conexión de servidor MCP llamada {name}.",

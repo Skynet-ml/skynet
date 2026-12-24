@@ -565,6 +565,32 @@ def test_callback_needs_the_issuer_when_the_server_promises_it(
     assert oauth_server.token_forms == []
 
 
+@pytest.mark.parametrize(
+    ("provider_error", "expected"),
+    [
+        ("invalid_client", "mcp_connection.request_refused"),
+        ("unauthorized_client", "mcp_connection.request_refused"),
+        ("invalid_request", "mcp_connection.request_refused"),
+        ("a-code-of-the-vendor", "mcp_connection.request_refused"),
+        ("server_error", "mcp_connection.exchange_failed"),
+        ("temporarily_unavailable", "mcp_connection.exchange_failed"),
+    ],
+)
+def test_callback_names_a_server_refusal_apart_from_a_decline(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    provider_error: str,
+    expected: str,
+) -> None:
+    """A refusal by the authorization server is not shown as the user's own decline."""
+    added = _add(api, oauth_server)
+    state = _approve(added["authorize_url"])["state"]
+    answer = api.get("/mcp/connections/callback", params={"error": provider_error, "state": state})
+    query = _web_query(answer)
+    assert (query["error"], query["connection"]) == (expected, added["connection"]["id"])
+    assert provider_error not in answer.headers["location"]
+
+
 @pytest.mark.parametrize("client", ["web", "mac"])
 @pytest.mark.parametrize("answer", [{"error": "access_denied"}, {}], ids=["denied", "no_code"])
 def test_declined_callback_names_the_connection_of_a_known_state(

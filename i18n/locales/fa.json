@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "پیوند ورود معتبر نیست. دوباره شروع کنید.",
     "mcp_connection.state_expired": "پیوند ورود خیلی قدیمی است. دوباره شروع کنید.",
     "mcp_connection.declined": "ورود کامل نشد.",
+    "mcp_connection.request_refused": "این سرور درخواست ورود {term.appName} را نپذیرفت. دوباره امتحان کنید. اگر باز هم رخ داد، با مالک سرور تماس بگیرید.",
     "mcp_connection.reauth_required": "دوباره به سرور MCP {name} وارد شوید.",
     "mcp_connection.vault_key_changed": "ورود ذخیره‌شده دیگر خوانده نمی‌شود. دوباره به این سرور MCP وارد شوید.",
     "mcp_connection.not_connected": "هیچ اتصال سرور MCP با نام {name} وجود ندارد.",

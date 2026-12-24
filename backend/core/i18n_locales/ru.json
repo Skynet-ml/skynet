@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "Ссылка для входа недействительна. Начните заново.",
     "mcp_connection.state_expired": "Ссылка для входа устарела. Начните заново.",
     "mcp_connection.declined": "Вход не завершён.",
+    "mcp_connection.request_refused": "Этот сервер не принял запрос на вход от {term.appName}. Попробуйте ещё раз. Если это повторится, обратитесь к владельцу сервера.",
     "mcp_connection.reauth_required": "Войдите в MCP-сервер {name} ещё раз.",
     "mcp_connection.vault_key_changed": "Сохранённый вход больше нельзя прочитать. Войдите в этот MCP-сервер ещё раз.",
     "mcp_connection.not_connected": "Нет подключения к MCP-серверу с именем {name}.",

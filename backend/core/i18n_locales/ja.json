@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "サインインのリンクが無効です。最初からやり直してください。",
     "mcp_connection.state_expired": "サインインのリンクの期限が切れています。最初からやり直してください。",
     "mcp_connection.declined": "サインインは完了しませんでした。",
+    "mcp_connection.request_refused": "このサーバーは {term.appName} からのサインイン要求を受け付けませんでした。もう一度お試しください。繰り返す場合は、サーバーの所有者にお問い合わせください。",
     "mcp_connection.reauth_required": "MCP サーバー {name} にもう一度サインインしてください。",
     "mcp_connection.vault_key_changed": "保存されたサインインを読み取れなくなりました。この MCP サーバーにもう一度サインインしてください。",
     "mcp_connection.not_connected": "{name} という名前の MCP サーバー接続はありません。",

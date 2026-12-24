@@ -1500,6 +1500,25 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
         return row.id, handle
 
 
+def callback_error_key(error: str | None) -> str:
+    """Return the error key for a callback that carries no usable code.
+
+    Only ``access_denied`` is the user's own choice. Any other RFC 6749 error
+    is the server's, and shown as a decline it would hide the real cause.
+
+    Args:
+        error: The ``error`` value of the callback, which is untrusted text.
+
+    Returns:
+        The key to show.
+    """
+    if not error or error == "access_denied":
+        return "mcp_connection.declined"
+    if error in ("server_error", "temporarily_unavailable"):
+        return "mcp_connection.exchange_failed"
+    return "mcp_connection.request_refused"
+
+
 def pending_connection_id(state: str) -> str | None:
     """Return the connection a live sign-in state belongs to, for a declined callback.
 

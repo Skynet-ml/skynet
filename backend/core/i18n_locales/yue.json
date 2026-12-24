@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "登入連結無效。請重新開始。",
     "mcp_connection.state_expired": "登入連結太舊。請重新開始。",
     "mcp_connection.declined": "登入未完成。",
+    "mcp_connection.request_refused": "呢個伺服器冇接受 {term.appName} 嘅登入要求。請再試一次。如果再發生，請聯絡伺服器嘅擁有人。",
     "mcp_connection.reauth_required": "請重新登入 MCP 伺服器 {name}。",
     "mcp_connection.vault_key_changed": "已儲存嘅登入讀唔到。請重新登入呢個 MCP 伺服器。",
     "mcp_connection.not_connected": "冇叫 {name} 嘅 MCP 伺服器連線。",

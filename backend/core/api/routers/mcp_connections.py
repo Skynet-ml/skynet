@@ -49,6 +49,7 @@ from ...billing.mcp_oauth_client import (
     access_token_and_url,
     authorize_connection,
     callback_client,
+    callback_error_key,
     complete_connection,
     connections_engine,
     disconnect,
@@ -550,7 +551,7 @@ def end_sign_in(
         code: Authorization code.
         state: The state from the start step.
         iss: The RFC 9207 issuer of the code, when the server sends one.
-        error: The server's error code when the user declined.
+        error: The server's error code when the user declined or the server refused.
 
     Returns:
         A redirect with ``authorized``, the connection id and the handle,
@@ -560,7 +561,7 @@ def end_sign_in(
     if error or not code or not state:
         declined = pending_connection_id(state or "")
         ids = {"connection": declined} if declined else {}
-        return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
+        return _callback_redirect(client, STATUS_FAILED, error=callback_error_key(error), **ids)
     try:
         connection_id, handle = authorize_connection(state, code, iss)
     except McpOAuthError as failure:
@@ -746,7 +747,7 @@ def create_mcp_connections_router() -> APIRouter:
             code: Authorization code.
             state: The state from the start step.
             iss: The RFC 9207 issuer of the code, when the server sends one.
-            error: The server's error code when the user declined.
+            error: The server's error code when the user declined or the server refused.
 
         Returns:
             A redirect with ``authorized``, the connection id and the handle,

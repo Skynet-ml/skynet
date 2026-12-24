@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "Der Anmeldelink ist ungültig. Beginne von vorn.",
     "mcp_connection.state_expired": "Der Anmeldelink ist zu alt. Beginne von vorn.",
     "mcp_connection.declined": "Die Anmeldung wurde nicht abgeschlossen.",
+    "mcp_connection.request_refused": "Dieser Server hat die Anmeldeanfrage von {term.appName} nicht akzeptiert. Versuche es erneut. Falls es wieder passiert, wende dich an den Betreiber des Servers.",
     "mcp_connection.reauth_required": "Melde dich erneut beim MCP-Server {name} an.",
     "mcp_connection.vault_key_changed": "Die gespeicherte Anmeldung kann nicht mehr gelesen werden. Melde dich erneut bei diesem MCP-Server an.",
     "mcp_connection.not_connected": "Es gibt keine MCP-Serververbindung namens {name}.",

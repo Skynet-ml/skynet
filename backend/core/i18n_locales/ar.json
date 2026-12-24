@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "رابط تسجيل الدخول غير صالح. ابدأ من جديد.",
     "mcp_connection.state_expired": "رابط تسجيل الدخول قديم جدًا. ابدأ من جديد.",
     "mcp_connection.declined": "لم يكتمل تسجيل الدخول.",
+    "mcp_connection.request_refused": "لم يقبل هذا الخادم طلب تسجيل الدخول من {term.appName}. حاول مرة أخرى، وإذا تكرر ذلك فتواصل مع مالك الخادم.",
     "mcp_connection.reauth_required": "سجّل الدخول إلى خادم MCP {name} مرة أخرى.",
     "mcp_connection.vault_key_changed": "تعذّرت قراءة تسجيل الدخول المحفوظ. سجّل الدخول إلى خادم MCP هذا مرة أخرى.",
     "mcp_connection.not_connected": "لا يوجد اتصال بخادم MCP باسم {name}.",

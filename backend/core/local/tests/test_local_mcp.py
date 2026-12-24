@@ -893,7 +893,7 @@ def test_configured_scopes_do_not_retry(tmp_path: Path, security: FakeSecurity) 
     view = _sign_in(manager)
 
     assert view["status"] == local_mcp.STATUS_FAILED
-    assert view["error"] == "mcp_connection.declined"
+    assert view["error"] == "mcp_connection.request_refused"
     assert len(auth.authorizations) == 1
 
 

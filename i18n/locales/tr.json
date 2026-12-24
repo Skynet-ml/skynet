@@ -463,6 +463,7 @@
     "mcp_connection.state_invalid": "Oturum açma bağlantısı geçerli değil. Yeniden başlayın.",
     "mcp_connection.state_expired": "Oturum açma bağlantısı çok eski. Yeniden başlayın.",
     "mcp_connection.declined": "Oturum açma tamamlanmadı.",
+    "mcp_connection.request_refused": "Bu sunucu {term.appName} uygulamasının oturum açma isteğini kabul etmedi. Yeniden deneyin. Tekrar olursa sunucunun sahibiyle iletişime geçin.",
     "mcp_connection.reauth_required": "{name} MCP sunucusunda yeniden oturum açın.",
     "mcp_connection.vault_key_changed": "Kayıtlı oturum artık okunamıyor. Bu MCP sunucusunda yeniden oturum açın.",
     "mcp_connection.not_connected": "{name} adlı bir MCP sunucusu bağlantısı yok.",

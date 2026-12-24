@@ -59,7 +59,7 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..billing.mcp_broker import McpToolsBroker, ToolCall
-from ..billing.mcp_oauth_client import NAME_PATTERN, McpOAuthError
+from ..billing.mcp_oauth_client import NAME_PATTERN, McpOAuthError, callback_error_key
 from ..config import settings
 from .keychain import SecretStore, secret_name, store_key
 
@@ -1566,7 +1566,7 @@ class LocalMcpManager:
                             attempt = self._start_attempt(config, attempt.plan, scope_override=True)
                             self._set_state(config.name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
                         continue
-                    raise McpOAuthError("mcp_connection.declined", 400)
+                    raise McpOAuthError(callback_error_key(result["error"]), 400)
                 break
             iss = result.get("iss")
             if attempt.plan.iss_supported and not iss:
