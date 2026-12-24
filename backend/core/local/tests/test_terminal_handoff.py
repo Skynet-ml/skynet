@@ -88,17 +88,28 @@ def test_the_prompt_shows_the_environment_and_folder_in_bold(shell: str, tmp_pat
     assert "\x1b[1m(base) \x1b[22m\x1b[1m" in shown
 
 
-@pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
-@pytest.mark.parametrize("shell", _SHELLS)
-def test_a_window_title_in_the_prompt_stays_as_it_is(shell: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("shell", "line"),
+    [
+        (shell, line)
+        for shell, line in [
+            ("/bin/bash", r"PS1='\[\e]0;\w\a\]\W \$ '"),
+            ("/bin/zsh", r"PS1=$'%{\e]0;%~\a%}%1~ %# '"),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\e]0;%~\a")%}%1~ %# '"""),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\033]0;%~\a")%}%1~ %# '"""),
+        ]
+        if shell in _SHELLS
+    ],
+)
+def test_a_window_title_in_the_prompt_stays_as_it_is(shell: str, line: str, tmp_path: Path) -> None:
     """A folder inside a title sequence gets no bold marks, because they would end the title early.
 
     Args:
         shell: The shell's path.
+        line: The prompt line of the user's startup file.
         tmp_path: The home folder.
     """
     zsh = shell.endswith("zsh")
-    line = r"PS1=$'%{\e]0;%~\a%}%1~ %# '" if zsh else r"PS1='\[\e]0;\w\a\]\W \$ '"
     (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"{line}\n")
     argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
     argv = [*argv, "-i"] if zsh else argv
@@ -110,6 +121,7 @@ def test_a_window_title_in_the_prompt_stays_as_it_is(shell: str, tmp_path: Path)
     assert "\x1b[1m~" not in shown
 
 
+@pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
 def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
     """``/etc/zshrc`` reads HISTFILE from the hook folder; the tab points it back at the user's folder."""
     argv, env, _ = launch("/bin/zsh", {"HOME": str(tmp_path), "PATH": os.environ["PATH"]})

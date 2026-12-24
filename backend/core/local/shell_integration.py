@@ -47,7 +47,7 @@ ZDOTDIR={here}
 _ZSH_BOLD = r"""__sk_bold() {
   emulate -L zsh; setopt extendedglob
   [[ -n $__sk_bolded && $PROMPT == "$__sk_bolded" ]] && return
-  [[ $PROMPT == *$'\e]'* ]] && return
+  [[ $PROMPT == *('\e]'|'\033]'|$'\e]')* ]] && return
   __sk_plain=$PROMPT
   local on=$'%{\e[1m%}' off=$'%{\e[22m%}' p=$PROMPT
   local -a match mbegin mend

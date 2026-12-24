@@ -11,7 +11,12 @@ import { JSDOM } from "jsdom";
 import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
+import {
+  carryLineCommentId,
+  joinLineComments,
+  lineCommentId,
+  type LineComment,
+} from "@/shared/ui/agent/line-comments";
 import { attachedFile, joinPastes } from "@/shared/ui/agent/pasted-text";
 import { serializeMarkdown } from "@/shared/ui/agent/rich-markdown/markdown";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
@@ -124,7 +129,7 @@ async function mountChat(messages: AgentMessage[], prior = "") {
   const sent: Sent[] = [];
   let refuse = false;
   let props: Props = { chat: "one", busy: false, messages };
-  const live = { fork: () => {}, tags: [] as readonly ModelTag[], draft: "" };
+  const live = { fork: () => {}, comment: (_text: string | null) => {}, tags: [] as readonly ModelTag[], draft: "" };
   function Chat({ chat, busy, messages: all }: Props) {
     const [draft, setDraft] = React.useState(prior);
     const [comments, setComments] = React.useState<LineComment[]>([]);
@@ -143,6 +148,7 @@ async function mountChat(messages: AgentMessage[], prior = "") {
       changeDraft,
       media: chatMedia,
       comments: {
+        list: comments,
         add: (comment) => setComments((now) => [...now, comment]),
         remove: (comment) => setComments((now) => now.filter((c) => c !== comment)),
       },
@@ -150,6 +156,11 @@ async function mountChat(messages: AgentMessage[], prior = "") {
     React.useLayoutEffect(() => {
       live.draft = draft;
       live.tags = modelTags;
+      // As the panel does: a changed comment is a new object with the same id.
+      live.comment = (text) =>
+        setComments((now) =>
+          text === null ? [] : now.map((c) => carryLineCommentId(c, { ...c, text })),
+        );
       live.fork = () => {
         const slice = forkSlice(all, 0)!;
         changeDraft(slice.draft, slice.modelTags);
@@ -192,7 +203,7 @@ async function mountChat(messages: AgentMessage[], prior = "") {
           sendsEmpty={chatMedia.tiles.length > 0}
           media={{ items: chatMedia.tiles, onRemove: chatMedia.remove }}
           chips={comments.map((c) => (
-            <span key={c.text} data-comment="">
+            <span key={lineCommentId(c)} data-comment="">
               {c.text}
             </span>
           ))}
@@ -248,6 +259,9 @@ async function mountChat(messages: AgentMessage[], prior = "") {
       [...form().querySelectorAll("[data-skill-at^='model-']:not([data-model-icon])")]
         .map((e) => e.textContent)
         .join(""),
+    comments: () => [...form().querySelectorAll("[data-comment]")].map((e) => e.textContent),
+    /** Changes the text of the composer's line comments, or removes them with null. */
+    comment: (text: string | null) => React.act(async () => live.comment(text)),
     /** How many user messages the chat shows. */
     shown: () => buttons("Rewind to here").length,
     marker: () => undoButton() !== undefined,
@@ -351,6 +365,59 @@ void test("a rewind to another message and back does not repeat a changed one", 
   await chat.undo();
   await chat.rewind(1);
   assert.equal(chat.text(), "second and more");
+});
+
+const noted = joinLineComments("first", [{ path: "a.ts", line: 3, text: "why?" }]);
+
+void test("a new rewind does not repeat a line comment that is still in the composer", async () => {
+  const chat = await mountChat([user(noted), reply]);
+  await chat.rewind(0);
+  await chat.keys(" and more");
+  await chat.undo();
+  assert.deepEqual(chat.comments(), ["why?"]);
+  for (let again = 0; again < 2; again++) {
+    await chat.rewind(0);
+    assert.deepEqual(chat.comments(), ["why?"]);
+    await chat.undo();
+    assert.deepEqual(chat.comments(), ["why?"], "Undo keeps what was there before the rewind");
+  }
+  await chat.rewind(0);
+  await chat.send();
+  assert.equal(chat.sent[0]!.content, noted.replace("first", "first and more"));
+});
+
+void test("a new rewind keeps a line comment that the user changed", async () => {
+  const chat = await mountChat([user(noted), reply]);
+  await chat.rewind(0);
+  await chat.comment("why not?");
+  await chat.undo();
+  await chat.rewind(0);
+  assert.deepEqual(chat.comments(), ["why not?"]);
+});
+
+void test("a new rewind brings back a line comment that the user removed", async () => {
+  const chat = await mountChat([user(noted), reply]);
+  await chat.rewind(0);
+  await chat.keys(" and more");
+  await chat.undo();
+  await chat.comment(null);
+  await chat.rewind(0);
+  assert.deepEqual(chat.comments(), ["why?"]);
+});
+
+void test("a rewind to another message and back shows a line comment once", async () => {
+  const chat = await mountChat([user("zero"), reply, user(noted), reply]);
+  await chat.rewind(1);
+  await chat.rewind(0);
+  assert.deepEqual(chat.comments(), []);
+  await chat.undo();
+  await chat.rewind(1);
+  assert.deepEqual(chat.comments(), ["why?"]);
+  await chat.keys(" and more");
+  await chat.rewind(0);
+  await chat.undo();
+  await chat.rewind(1);
+  assert.deepEqual(chat.comments(), ["why?"]);
 });
 
 void test("a second rewind replaces the message of the first", async () => {

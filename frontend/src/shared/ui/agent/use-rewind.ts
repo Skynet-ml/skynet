@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import type { LineComment } from "./line-comments";
+import { lineCommentId, type LineComment } from "./line-comments";
 import type { MediaAttachment } from "./media-attachments";
 import { moveTags, placedTags, tagRecords } from "./model-tags";
 import { joinPastes, splitPastes } from "./pasted-text";
@@ -29,6 +29,7 @@ interface Rewound {
   /** The sent message's own part of `filled`. */
   lead: string;
   media: readonly string[];
+  /** The comments the rewind put in the composer. */
   comments: readonly LineComment[];
 }
 
@@ -45,7 +46,12 @@ interface RewindHost {
     adopt: (media: readonly MediaAttachment[]) => void;
     release: (ids: readonly string[]) => void;
   };
-  comments?: { add: (comment: LineComment) => void; remove: (comment: LineComment) => void };
+  comments?: {
+    /** The comments in the composer now. */
+    list: readonly LineComment[];
+    add: (comment: LineComment) => void;
+    remove: (comment: LineComment) => void;
+  };
 }
 
 /** The words of a draft, without its cards. */
@@ -88,6 +94,8 @@ export function useRewind(host: RewindHost) {
   const [state, setState] = React.useState<Rewound | null>(null);
   const [focusKey, setFocusKey] = React.useState(0);
   const left = React.useRef<string | undefined>(undefined);
+  /** The comments that ended rewinds left in the composer, as the messages have them. */
+  const leftComments = React.useRef<readonly LineComment[]>([]);
   const active =
     state &&
     !busy &&
@@ -97,15 +105,25 @@ export function useRewind(host: RewindHost) {
       ? state
       : null;
 
+  /** Keep the rewind's message in the composer, and remember which part of it is the message's. */
+  const leave = (rewound: Rewound) => {
+    left.current = rewound.lead;
+    leftComments.current = [...leftComments.current, ...rewound.comments];
+  };
+
   /** Take the rewind's message out of the composer, but only when the user did not change it. */
   const takeBack = (rewound: Rewound): Draft | null => {
     if (draft !== rewound.filled) {
-      left.current = rewound.lead;
+      leave(rewound);
       return null;
     }
     left.current = rewound.prior.left;
     media?.release(rewound.media);
-    for (const comment of rewound.comments) comments?.remove(comment);
+    for (const comment of rewound.comments) {
+      if (comments?.list.includes(comment)) comments.remove(comment);
+      // The user changed it, so it stays.
+      else leftComments.current = [...leftComments.current, comment];
+    }
     return rewound.prior;
   };
 
@@ -129,7 +147,16 @@ export function useRewind(host: RewindHost) {
     const next = mergeDrafts({ text: sent.draft, tags: sent.tags }, prior);
     changeDraft(next.text, next.tags);
     media?.adopt(sent.media);
-    for (const comment of sent.comments) comments?.add(comment);
+    // A changed comment keeps its id, so it also counts as still there.
+    const ids = new Set(comments?.list.map(lineCommentId));
+    leftComments.current = leftComments.current.filter((c) => ids.has(lineCommentId(c)));
+    const added = sent.comments.filter(
+      (c) =>
+        !leftComments.current.some(
+          (l) => l.path === c.path && l.line === c.line && l.text === c.text,
+        ),
+    );
+    for (const comment of added) comments?.add(comment);
     setState({
       index,
       message: message.content,
@@ -139,7 +166,7 @@ export function useRewind(host: RewindHost) {
       filled: next.text,
       lead: wordsOf(sent.draft),
       media: sent.media.map((m) => m.id),
-      comments: sent.comments,
+      comments: added,
     });
     setFocusKey((key) => key + 1);
   };
@@ -148,7 +175,7 @@ export function useRewind(host: RewindHost) {
 
   // The chat changed under the rewind. In another chat the message does not belong in the composer.
   const dropped = React.useEffectEvent((rewound: Rewound) => {
-    if (rewound.chatKey === chatKey) left.current = rewound.lead;
+    if (rewound.chatKey === chatKey) leave(rewound);
     else {
       const prior = takeBack(rewound);
       if (prior) changeDraft(prior.text, prior.tags);

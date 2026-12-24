@@ -1420,7 +1420,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     changeDraft,
     media: chatMedia,
     comments: wizardCtx
-      ? { add: wizardCtx.addLineComment, remove: wizardCtx.removeLineComment }
+      ? {
+          list: lineComments,
+          add: wizardCtx.addLineComment,
+          remove: wizardCtx.removeLineComment,
+        }
       : undefined,
   });
   const rewound = rewoundTo !== null;
