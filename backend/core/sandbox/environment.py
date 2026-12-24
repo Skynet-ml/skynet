@@ -134,6 +134,9 @@ class SandboxEnvironment(ABC):
     async def stop(self) -> None:
         """Stop the sandbox. Do nothing when it is not running."""
 
+    async def halt(self) -> None:  # noqa: B027 - `stop` is enough for a provider with no transfer to pay
+        """End the work of a sandbox that must not run on, before ``stop``; can last as long as the sandbox."""
+
     def network_use(self) -> NetworkUse:
         """Return the transfer that the provider reported last.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -319,6 +320,10 @@ def test_a_box_that_never_takes_its_rules_closes(tmp_path: Path) -> None:
     assert "mine" in run(runner, "echo mine")
     assert len(rig.boxes) == 2
     assert rig.boxes[1].network_policy == CLOSED
+    for thread in threading.enumerate():
+        if thread.name == "chat-sandbox-drop":
+            thread.join(10)
+    assert box.halts == 1, "a box with old rules is stopped until the provider confirms"
     runner.close()
 
 

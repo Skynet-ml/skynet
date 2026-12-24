@@ -98,7 +98,7 @@ def test_a_command_stops_at_the_reserve(chat: RepoChat) -> None:
 
     box = _use_reserve(chat, extra=5 * SANDBOX_NETWORK_BYTES_CAP)
 
-    assert (box.cut, box.stopped) == (True, True)
+    assert (box.cut, box.stopped, box.halts) == (True, True, 0)
     assert STOPPED in chat.runner.write_stdin(session, yield_time_ms=5000)
     assert events[-1]["data"]["steps"] == [{"id": "traffic", "state": "failed"}]
     assert sum(wallet_charges(chat.engine)) == box_cents(10, transferred=SANDBOX_NETWORK_BYTES_CAP)
@@ -195,7 +195,7 @@ def test_a_network_that_stays_on_closes_the_box_with_no_save(chat: RepoChat, mon
     chat.boxes[-1].cut_failures = 99
     box = _use_reserve(chat)
 
-    assert (box.cut, box.cut_calls, box.stopped, calls) == (False, CUT_TRIES, True, [])
+    assert (box.cut, box.cut_calls, box.halts, box.stopped, calls) == (False, CUT_TRIES, 1, True, [])
 
     chat.runner.start_turn()
     text = chat.run("cat repo/kept.txt; ls repo")
@@ -203,6 +203,33 @@ def test_a_network_that_stays_on_closes_the_box_with_no_save(chat: RepoChat, mon
     assert "are lost" in text
     assert "first" in text
     assert "late.txt" not in text
+
+
+def test_a_box_that_does_not_stop_keeps_nobody_waiting(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While the provider refuses the stop, the timer returns, the wallet is settled and the next message works."""
+    ended, box = threading.Event(), chat.boxes[-1]
+
+    async def halt() -> None:
+        """Last until the provider confirms the stop."""
+        await asyncio.to_thread(ended.wait, 30)
+
+    monkeypatch.setattr(box, "halt", halt)
+    box.cut_failures = 99
+    box.transferred = SANDBOX_NETWORK_BYTES_CAP
+    chat.now += 10
+    chat.runner._on_timer()
+    try:
+        assert not box.stopped
+        assert sum(wallet_charges(chat.engine)) == box_cents(10, transferred=SANDBOX_NETWORK_BYTES_CAP)
+        chat.runner.start_turn()
+        assert "first" in chat.run("cat repo/kept.txt")
+        assert len(chat.boxes) == 2
+    finally:
+        ended.set()
+    wait_for_deletes()
+    assert box.stopped
+    # Only the new box still holds funds.
+    assert open_holds(chat.engine) == 1
 
 
 def test_a_network_that_goes_off_late_still_saves(chat: RepoChat) -> None:

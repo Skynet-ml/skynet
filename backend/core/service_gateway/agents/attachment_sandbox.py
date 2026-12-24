@@ -1667,7 +1667,7 @@ class SandboxCommandRunner(SessionTable):
             self._network_failures = 0
             self._notice += _unsaved_note(self._copy) if self._copy is not None else ""
             self._detach()
-            stop = threading.Thread(target=self._stop, args=(env,), name="chat-sandbox-drop", daemon=True)
+            stop = threading.Thread(target=self._halt, args=(env,), name="chat-sandbox-drop", daemon=True)
             start_thread(stop, or_run=True)
         return "Error: the sandbox did not take its network settings, so the command did not run. Try again."
 
@@ -1723,9 +1723,27 @@ class SandboxCommandRunner(SessionTable):
                 if hold is not None:
                     with self._box_lock:
                         self._ended.append((hold, live(), env))
-            self._stop(env)
+            open_network = hold is not None and hold.network_covered and self._cut is not env
+            if env in (self._refused, self._spent) and open_network:
+                # It still moves bytes that nobody pays for, so one failed stop is not enough. The tries can last as
+                # long as the box, and the next message does not wait for them.
+                in_thread(partial(self._halt, env))
+            else:
+                self._stop(env)
 
         return stop
+
+    def _halt(self, env: SandboxEnvironment) -> None:
+        """Stop a box whose network did not go off, and try again until the provider confirms.
+
+        Args:
+            env: The box.
+        """
+        try:
+            sync_bridge.run(env.halt)
+        except Exception as error:
+            logger.warning("A chat sandbox with an open network did not halt: %s", type(error).__name__)
+        self._stop(env)
 
     def _pay_while(self, work: Future[Any], hold: BoxHold | None, live: Callable[[], float]) -> None:
         """Wait for the last work of a box, and hold its next minutes meanwhile.

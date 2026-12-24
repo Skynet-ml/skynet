@@ -88,6 +88,7 @@ class ShellBox:
         # How many of the next cuts fail, and how many were asked for.
         self.cut_failures = 0
         self.cut_calls = 0
+        self.halts = 0
         # The rules that the box has, each change of them, and how many of the next changes fail.
         self.network_policy: NetworkPolicy | None = NetworkPolicy(disabled=True)
         self.policies: list[NetworkPolicy] = []
@@ -191,6 +192,10 @@ class ShellBox:
             (tools / name).write_text(script)
             (tools / name).chmod(0o755)
         self.path = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
+
+    async def halt(self) -> None:
+        """Note that the box must end until the provider confirms it."""
+        self.halts += 1
 
     async def stop(self) -> None:
         """Stop answering."""
@@ -346,9 +351,9 @@ class FolderSnapshots:
 
 
 def wait_for_deletes() -> None:
-    """Wait for the image deletes that run in the background."""
+    """Wait for the image deletes and box ends that run in the background."""
     for thread in threading.enumerate():
-        if thread.name == "chat-snapshot-delete":
+        if thread.name in ("chat-snapshot-delete", "chat-box-work"):
             thread.join(30)
             assert not thread.is_alive()
 

@@ -152,6 +152,10 @@ WAIT_ERROR_LIMIT = 20
 WAIT_BACKOFF = 0.5
 WAIT_BACKOFF_MAX = 5.0
 STOP_TIMEOUT = 60.0
+STOP_RETRY_DELAY = 1.0
+STOP_RETRY_MAX = 30.0
+# A teardown takes over an unconfirmed stop only this long, so a close never waits for the box's whole lifetime.
+TEARDOWN_STOP_WAIT = 60.0
 # Vercel's receipt of a snapshot builder can show the session running for a
 # while after the snapshot stopped it; the delete waits this long for it.
 BUILDER_RECEIPT_WAIT = 10.0
@@ -797,6 +801,9 @@ class VercelEnvironment(SandboxEnvironment):
         self._settle_error: Exception | None = None
         self._halted = False
         self._funded_until: float | None = None
+        # The latest time at which Vercel itself ends the session, also after an extension that nothing confirmed.
+        self._ends_by = 0.0
+        self._stop_unconfirmed = False
         self._budget_stop: BudgetReached | None = None
         self.snapshot_id = snapshot_id
         self._snapshot_usage_factory = snapshot_usage_factory
@@ -1303,6 +1310,7 @@ class VercelEnvironment(SandboxEnvironment):
         if session is None:
             raise SandboxInfraError("The Vercel sandbox has no running session.")
         self._session = session
+        self._ends_by = self._clock.monotonic() + first_ms / 1000
         if usage is not None:
             self._funded_until = self._clock.monotonic() + first_ms / 1000
             await self._billing(usage.confirm_created, session)
@@ -1330,8 +1338,65 @@ class VercelEnvironment(SandboxEnvironment):
         logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._transferred)
         self._budget_stop = BudgetReached(TRANSFER_STOP)
         self._halted = True
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(session.stop(), STOP_TIMEOUT)
+        if self._renewer is not None:
+            # A billing call that runs is shielded, so it ends by itself and the teardown waits for it.
+            self._renewer.cancel()
+            await asyncio.wait([self._renewer])
+        await self._end_session(session, self._ends_by)
+
+    async def halt(self) -> None:
+        """End the session of a box that must not run on, and ask again until Vercel confirms or its lifetime ends."""
+        self._halted = True
+        if self._session is not None and self._stop_task is None:
+            await self._end_session(self._session, self._ends_by)
+
+    async def _end_session(self, session: Any, until: float) -> None:
+        """Stop a session, with its network closed while the stop fails. Never raises an Exception.
+
+        Args:
+            session: The runtime session to stop.
+            until: The clock time of the last try.
+        """
+        self._stop_unconfirmed = True
+        delay = STOP_RETRY_DELAY
+        while True:
+            try:
+                await asyncio.wait_for(session.stop(), min(STOP_TIMEOUT, max(1.0, until - self._clock.monotonic())))
+                break
+            except Exception as error:
+                if _is_session_stopped(error) or _is_not_found(error):
+                    break
+                logger.warning("Sandbox %s did not stop, trying again: %s", self.name, type(error).__name__)
+            policy = self.network_policy
+            if policy is None or not policy.disabled:
+                await self._close_halted_network(session)
+            left = until - self._clock.monotonic()
+            if left <= 0:
+                logger.error("Sandbox %s gave no confirmed stop before the last try.", self.name)
+                return
+            await self._clock.sleep(min(delay, left))
+            delay = min(delay * 2, STOP_RETRY_MAX)
+        self._stop_unconfirmed = False
+
+    async def _close_halted_network(self, session: Any) -> None:
+        """Block all egress of a session that does not stop. Never raises an Exception.
+
+        ``disable_network`` refuses a halted box, so this asks the session itself.
+
+        Args:
+            session: The runtime session.
+        """
+        closed = NetworkPolicy(disabled=True)
+        try:
+            async with asyncio.timeout(STOP_TIMEOUT), self._policy_lock:
+                self._network_policy = None
+                updated = await session.update_network_policy(self._sdk_policy(closed, update=True))
+                if policy_confirmed(closed, updated.network_policy, self._denied_subnets):
+                    self._network_policy = closed
+                    return
+            logger.warning("Sandbox %s did not confirm that its network is off.", self.name)
+        except Exception as error:
+            logger.warning("Sandbox %s keeps its network: %s", self.name, type(error).__name__)
 
     async def _end_session_tasks(self) -> None:
         """Cancel the renewer and the transfer watch, and wait until both ended."""
@@ -1354,6 +1419,8 @@ class VercelEnvironment(SandboxEnvironment):
         while funded_ms < ceiling_ms:
             ends = started + funded_ms / 1000
             await self._clock.sleep(max(0.0, ends - RENEW_LEAD - self._clock.monotonic()))
+            if self._halted:
+                return
             target = min(funded_ms + SLICE_MS, ceiling_ms)
             deadline = time.monotonic() + max(0.0, ends - FUND_MARGIN - self._clock.monotonic())
             try:
@@ -1365,14 +1432,16 @@ class VercelEnvironment(SandboxEnvironment):
                 if isinstance(error, BudgetReached):
                     self._budget_stop = error
                 return
+            if self._halted:
+                return
+            self._ends_by = started + target / 1000
             try:
                 updated = await session.extend_execution_time_limit(timedelta(milliseconds=target - funded_ms))
                 await self._billing(usage.confirm_extended, updated)
             except Exception as error:
                 logger.warning("Sandbox %s extension was not confirmed: %s", self.name, type(error).__name__)
                 self._halted = True
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(session.stop(), STOP_TIMEOUT)
+                await self._end_session(session, self._ends_by)
                 return
             funded_ms = target
             self._funded_until = started + funded_ms / 1000
@@ -1433,6 +1502,8 @@ class VercelEnvironment(SandboxEnvironment):
         if self._billing_call is not None:
             with contextlib.suppress(BaseException):
                 await asyncio.shield(self._billing_call)
+        if self._stop_unconfirmed:
+            await self._end_session(self._session, min(self._ends_by, self._clock.monotonic() + TEARDOWN_STOP_WAIT))
         box = self._box
         if box is None and self._create_dispatched and self._client is not None:
             # The create may have reached Vercel before the error or cancel.

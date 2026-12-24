@@ -4454,6 +4454,201 @@ async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
     assert log.count("settle") == 1
 
 
+async def _box_at_its_cap(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, *, failures: int
+) -> tuple[VercelEnvironment, FakeSession, FakeClock]:
+    """Start a long protected box that is at its reserved transfer and does not take its first stops.
+
+    Args:
+        client: The fake client.
+        log: The shared call log.
+        monkeypatch: The pytest monkeypatch fixture.
+        failures: How many stops fail.
+
+    Returns:
+        The box, its session, and its clock.
+    """
+    _provider_counts(monkeypatch, [vercel.SANDBOX_NETWORK_BYTES_CAP])
+    client.readback = readback("custom", ("pypi.org",))
+    clock = FakeClock()
+    env = make_env(client, log, allowed_hosts=("pypi.org",), lifetime=1500, clock=clock)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    session.log = log
+    session.next_readback = readback("deny-all")
+    asked = 0
+
+    async def stop() -> None:
+        """Fail like an unreachable provider, then stop.
+
+        Raises:
+            ConnectionError: While stops fail.
+        """
+        nonlocal asked
+        asked += 1
+        log.append(f"stop:{asked}" if env._renewer.done() else "stop with a live renewer")
+        if asked <= failures:
+            raise ConnectionError("provider down")
+        await FakeSession.stop(session)
+
+    monkeypatch.setattr(session, "stop", stop)
+    return env, session, clock
+
+
+async def test_a_stop_that_fails_at_the_cap_is_tried_again(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The box gets no new slice, its network goes off, and the stop repeats until Vercel confirms it."""
+    env, session, _clock = await _box_at_its_cap(client, log, monkeypatch, failures=3)
+    await asyncio.wait_for(env._transfer_watch, 5)
+    assert env._renewer.done()
+    assert (session.stops, session.extensions) == (1, [])
+    assert [entry for entry in log if entry.startswith("stop:")] == ["stop:1", "stop:2", "stop:3", "stop:4"]
+    assert len(session.policies) == 1
+    assert env.network_policy == NetworkPolicy(disabled=True)
+    assert caplog.text.count("did not stop, trying again: ConnectionError") == 3
+    await env.stop()
+    assert log.count("settle") == 1
+
+
+async def test_a_network_that_stays_on_at_the_cap_is_tried_with_each_stop(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A closed network that Vercel does not confirm is asked for again."""
+    env, session, _clock = await _box_at_its_cap(client, log, monkeypatch, failures=3)
+    session.next_readback = readback("custom", ("pypi.org",))
+    await asyncio.wait_for(env._transfer_watch, 5)
+    assert len(session.policies) == 3
+    assert env.network_policy is None
+    assert caplog.text.count("did not confirm that its network is off") == 3
+    await env.stop()
+
+
+async def test_the_stop_tries_end_with_the_funded_lifetime(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vercel ends the box itself then, so the tries end, with a growing and bounded wait between them."""
+    env, session, clock = await _box_at_its_cap(client, log, monkeypatch, failures=10_000)
+    await asyncio.wait_for(env._transfer_watch, 5)
+    assert session.extensions == []
+    assert clock.now == 600
+    assert max(clock.sleeps[-10:]) == vercel.STOP_RETRY_MAX
+    before = clock.now
+    await asyncio.wait_for(env.stop(), 5)
+    assert clock.now - before <= vercel.TEARDOWN_STOP_WAIT
+    assert log.count("settle") == 1
+
+
+async def test_a_teardown_during_the_stop_tries_ends_and_settles_once(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close takes over the stop, and does not wait for the whole lifetime."""
+    env, session, clock = await _box_at_its_cap(client, log, monkeypatch, failures=10_000)
+    tried, stop = asyncio.Event(), session.stop
+
+    async def stop_and_tell() -> None:
+        """Hang at the first try, so the teardown really cancels one; refuse each later try."""
+        if not tried.is_set():
+            tried.set()
+            await asyncio.Event().wait()
+        await stop()
+
+    monkeypatch.setattr(session, "stop", stop_and_tell)
+    await asyncio.wait_for(tried.wait(), 5)
+    before = clock.now
+    await asyncio.wait_for(env.stop(), 5)
+    assert env._transfer_watch is None or env._transfer_watch.cancelled()
+    assert clock.now - before <= vercel.TEARDOWN_STOP_WAIT + vercel.STOP_RETRY_MAX
+    assert log.count("settle") == 1
+
+
+async def test_the_cap_during_a_billing_call_gives_no_extension(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The billing call that runs ends before the settle, and its slice never reaches Vercel."""
+    counts = [5]
+    _provider_counts(monkeypatch, counts)
+    monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
+    monkeypatch.setattr(vercel, "RENEW_LEAD", 600.0)
+    client.readback = readback("custom", ("pypi.org",))
+    env = make_env(client, log, allowed_hosts=("pypi.org",), lifetime=1500, clock=SYSTEM_CLOCK)
+    billing, go = threading.Event(), threading.Event()
+    real = FakeUsage.extend
+
+    def extend(usage: FakeUsage, lifetime_ms: int, *, deadline: float) -> None:
+        """Answer late, as a busy database does.
+
+        Args:
+            usage: The reservation.
+            lifetime_ms: The new funded lifetime.
+            deadline: The latest time of the call.
+        """
+        billing.set()
+        go.wait(5)
+        real(usage, lifetime_ms, deadline=deadline)
+
+    monkeypatch.setattr(FakeUsage, "extend", extend)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    session.log = log
+    assert await asyncio.to_thread(billing.wait, 5)
+    counts[0] = vercel.SANDBOX_NETWORK_BYTES_CAP
+    await asyncio.wait_for(env._transfer_watch, 5)
+    assert session.stops == 1
+    closing = asyncio.ensure_future(env.stop())
+    await asyncio.sleep(0.05)
+    assert "settle" not in log
+    go.set()
+    await asyncio.wait_for(closing, 5)
+    assert session.extensions == []
+    assert log.count("settle") == 1
+    assert log.index("fund:1200000") < log.index("settle")
+
+
+async def test_an_unconfirmed_extension_also_repeats_the_stop(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tries last until the end of the slice that Vercel may have given."""
+    env, session, clock = await _box_at_its_cap(client, log, monkeypatch, failures=10_000)
+    env._transfer_watch.cancel()
+    env.usage.confirm_error = RuntimeError("pending")
+    await asyncio.wait_for(env._renewer, 5)
+    assert len(session.extensions) == 1
+    assert clock.now == 1200
+    assert len(session.policies) == 1
+    await env.stop()
+
+
+async def test_halt_repeats_the_stop_of_a_box_with_no_budget(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat box has no reservation of its own, and its tries end with its lifetime."""
+    client.readback = readback("custom", ("pypi.org",))
+    clock = FakeClock()
+    env = make_env(client, log, allowed_hosts=("pypi.org",), protected=False, lifetime=900, clock=clock)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    session.next_readback = readback("deny-all")
+    real, failures = session.stop, iter([True, True, False])
+
+    async def stop() -> None:
+        """Fail twice, then stop.
+
+        Raises:
+            ConnectionError: The first two times.
+        """
+        if next(failures):
+            raise ConnectionError("provider down")
+        await real()
+
+    monkeypatch.setattr(session, "stop", stop)
+    await asyncio.wait_for(env.halt(), 5)
+    assert (session.stops, len(session.policies)) == (1, 1)
+    with pytest.raises(SandboxInfraError):
+        await env.exec("echo more")
+    await env.stop()
+
+
 @pytest.mark.parametrize("hosts", [(), ("pypi.org",)])
 async def test_a_run_box_with_no_network_is_not_read(
     client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, hosts: tuple[str, ...]
