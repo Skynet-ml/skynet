@@ -4,8 +4,8 @@ The hosted proxy runs only the tools that need no person, because its callers
 cannot show a prompt. A chat on the Mac can. When a person approves a call
 there, the Mac app asks hosted for an approval and sends it with that call.
 
-An approval is a random secret. Hosted stores only its hash, bound to the
-user, the chat, the connection, the tool and the hash of the exact arguments.
+An approval is a random secret. Hosted stores only its hash, bound to the user
+and to one digest of the chat, the connection, the tool and the exact arguments.
 It works once and for ``LIFETIME`` only. The proxy uses it up when the call
 arrives, so a call that then fails needs a new click.
 
@@ -45,16 +45,19 @@ def arguments_hash(arguments: dict[str, Any] | None) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _hash(secret: str) -> str:
-    """Hash an approval secret for storage.
+def _digest(*texts: str) -> str:
+    """Hash the texts of a request for storage and comparison.
+
+    PostgreSQL refuses a NUL and UTF-8 refuses a lone surrogate, and a caller can
+    send both. The ASCII form of JSON holds every text, so the digest never fails.
 
     Args:
-        secret: The secret.
+        *texts: The texts, in a fixed order.
 
     Returns:
         The SHA-256 hex digest.
     """
-    return hashlib.sha256(secret.encode()).hexdigest()
+    return hashlib.sha256(json.dumps(texts).encode()).hexdigest()
 
 
 def issue(username: str, conversation_id: str, connection_id: str, tool: str, arguments_digest: str) -> str:
@@ -76,12 +79,9 @@ def issue(username: str, conversation_id: str, connection_id: str, tool: str, ar
         session.execute(delete(McpCallApprovalModel).where(McpCallApprovalModel.expires_at <= now))
         session.add(
             McpCallApprovalModel(
-                token_hash=_hash(secret),
+                token_hash=_digest(secret),
                 username=username,
-                conversation_id=conversation_id,
-                connection_id=connection_id,
-                tool=tool,
-                arguments_hash=arguments_digest,
+                call_hash=_digest(conversation_id, connection_id, tool, arguments_digest),
                 expires_at=now + LIFETIME,
             )
         )
@@ -112,12 +112,10 @@ def consume(
         used = session.execute(
             delete(McpCallApprovalModel)
             .where(
-                McpCallApprovalModel.token_hash == _hash(secret),
+                McpCallApprovalModel.token_hash == _digest(secret),
                 McpCallApprovalModel.username == username,
-                McpCallApprovalModel.conversation_id == conversation_id,
-                McpCallApprovalModel.connection_id == connection_id,
-                McpCallApprovalModel.tool == tool,
-                McpCallApprovalModel.arguments_hash == arguments_hash(arguments),
+                McpCallApprovalModel.call_hash
+                == _digest(conversation_id, connection_id, tool, arguments_hash(arguments)),
                 McpCallApprovalModel.expires_at > datetime.now(UTC),
             )
             .returning(McpCallApprovalModel.token_hash),

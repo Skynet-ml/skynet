@@ -1401,6 +1401,22 @@ def test_an_approval_expires_and_is_stored_only_as_a_hash(connections: Any) -> N
         assert session.query(McpCallApprovalModel).count() == 1
 
 
+@pytest.mark.parametrize("text", ["a\0b", "\ud800"], ids=["nul", "lone-surrogate"])
+@pytest.mark.parametrize("field", ["conversation_id", "connection_id", "tool", "secret"])
+def test_a_text_that_the_database_cannot_store_only_does_not_match(
+    connections: Any,  # noqa: F811
+    field: str,
+    text: str,
+) -> None:
+    """A NUL or a lone surrogate in a field of the call refuses the approval without an error."""
+    right: dict[str, Any] = {"username": "alice", "conversation_id": "chat-1", "connection_id": "c-1", "tool": "add"}
+    secret = mcp_call_approvals.issue(**right, arguments_digest=arguments_hash(_ADD))
+
+    call: dict[str, Any] = {"secret": secret, **right, "arguments": _ADD, field: text}
+    assert not mcp_call_approvals.consume(**call)
+    assert mcp_call_approvals.consume(secret, **right, arguments=_ADD)
+
+
 def test_a_tool_named_like_the_connection_default_takes_no_approval(connections: Any) -> None:  # noqa: F811
     """No click can run a tool named ``*``."""
     secret = mcp_call_approvals.issue("alice", "chat-1", "c-1", "*", arguments_hash({}))

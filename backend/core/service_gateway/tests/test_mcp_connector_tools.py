@@ -11,9 +11,11 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
@@ -22,7 +24,7 @@ from sqlalchemy.pool import StaticPool
 
 from core.api.errors import DomainError
 from core.billing import mcp_oauth_client, model_gateway
-from core.billing.mcp_broker import McpToolRefusalError
+from core.billing.mcp_broker import McpToolRefusalError, McpToolsBroker
 from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
 from core.billing.mcp_oauth_client import (
     KIND_DATASET,
@@ -823,36 +825,106 @@ async def test_the_chat_marks_only_the_call_that_its_card_approved(
 
 
 @pytest.mark.parametrize(
-    "answer", [DomainError("hosted_link.failed", status=502), {}, None], ids=["refused", "no-field", "empty"]
+    ("status", "body", "text"),
+    [
+        (500, b"", "did not take the approval"),
+        (200, b"{}", "did not take the approval"),
+        (200, b"", "did not take the approval"),
+        (200, b"<html>Sign in</html>", "did not take the approval"),
+        (404, b'{"detail": "Not Found"}', "did not take the approval"),
+        (404, b'{"code": "mcp_connection.not_found"}', "is off or removed"),
+        (409, b'{"code": "mcp_connection.disabled"}', "is off or removed"),
+    ],
+    ids=["failed", "no-field", "empty", "html", "old-hosted", "removed", "off"],
 )
 async def test_a_mac_call_with_no_approval_from_hosted_runs_nothing(
-    monkeypatch: pytest.MonkeyPatch, answer: Any
+    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes, text: str
 ) -> None:
-    """When hosted gives no approval, the call never leaves and the agent reads that nothing ran."""
-
-    def issue(*_args: Any) -> Any:
-        """Give the test's answer.
-
-        Args:
-            *_args: Ignored.
-
-        Returns:
-            The answer.
-
-        Raises:
-            DomainError: When the answer is one.
-        """
-        if isinstance(answer, DomainError):
-            raise answer
-        return answer
-
+    """When hosted gives no approval, the call never leaves and the agent reads the reason and that nothing ran."""
     toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
-    monkeypatch.setattr(module.hosted_link, "hosted_request", issue)
+    monkeypatch.setattr(module.hosted_link, "_send", lambda *_args: httpx.Response(status, content=body))
     tool, events, registry = _asking(toolset, "linear__create_issue")
 
-    with pytest.raises(RuntimeError, match="Nothing ran"):
+    with pytest.raises(RuntimeError, match=text) as raised:
         await _gated_call(tool, events, registry, approve=True, title="Bug")
+    assert "Nothing ran" in str(raised.value)
     assert _calls(_FakeBroker.made) == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "named"),
+    [
+        ({"a": float("inf")}, "a is Infinity"),
+        ({"a": 1, "rows": [{"b": 1.5}, {"b": float("nan")}]}, "rows[1].b is NaN"),
+        ({"a": {"b": float("-inf")}}, "a.b is -Infinity"),
+    ],
+    ids=["infinity", "nested-nan", "minus-infinity"],
+)
+async def test_a_value_that_json_cannot_carry_is_refused_before_the_card(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]], arguments: dict[str, Any], named: str
+) -> None:
+    """The user gets no card for a call that cannot run, and the agent reads which value to change."""
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    tool, events, _ = _asking(toolset, "linear__create_issue")
+
+    result = await asyncio.wait_for(tool.func._async_body(**arguments), 5)
+
+    assert named in result
+    assert "Nothing ran" in result
+    assert [event["event"] for event in events] == ["tool_start", "tool_end"]
+    assert approvals == []
+    assert _calls(_FakeBroker.made) == []
+
+
+async def test_an_approved_call_with_an_unreadable_answer_has_an_unknown_result(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
+) -> None:
+    """After the call left, the agent must not read that nothing ran, so it does not repeat a write."""
+    paths: list[str] = []
+
+    class _Page(BaseHTTPRequestHandler):
+        """Answer the MCP handshake, and an HTML page to the call."""
+
+        def do_POST(self) -> None:
+            """Answer one message."""
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            paths.append(message["method"])
+            hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "x", "version": "1"}}
+            page = message["method"] == "tools/call"
+            body = b"<html></html>" if page else json.dumps({"jsonrpc": "2.0", "id": 0, "result": hello}).encode()
+            self.send_response(200 if "id" in message else 202)
+            self.send_header("Content-Type", "text/html" if page else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Stay silent.
+
+            Args:
+                format: Ignored.
+                *args: Ignored.
+            """
+
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    monkeypatch.setattr(module, "McpToolsBroker", McpToolsBroker)
+    monkeypatch.setattr(settings, "discover_allow_private", True)
+    monkeypatch.setattr(module, "_desktop_token", lambda engine, username: "desktop-token")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(
+            module.hosted_link, "mcp_proxy_url", lambda _id: f"http://127.0.0.1:{server.server_port}/mcp"
+        )
+        tool, events, registry = _asking(toolset, "linear__create_issue")
+        with pytest.raises(RuntimeError, match="result is unknown") as raised:
+            await _gated_call(tool, events, registry, approve=True, title="Bug")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert paths.count("tools/call") == 1
+    assert "Nothing ran" not in str(raised.value)
 
 
 async def test_a_mac_approval_that_hosted_refuses_says_that_nothing_ran(
@@ -946,13 +1018,14 @@ def test_a_tool_named_like_the_connection_default_never_reaches_the_chat(
 
 
 def test_a_mac_tool_that_hosted_now_refuses_asks_at_the_next_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The proxy marks a tool that the user changed to ask first; the Mac chat then asks at the next call."""
+    """The proxy marks a tool that now asks first; the Mac chat then asks at the next call and blames nobody."""
     toolset = _mac_toolset(monkeypatch, {"*": "auto"})
     monkeypatch.setattr(_FakeBroker, "call", staticmethod(_proxy_refusal))
     assert not toolset.needs_approval("linear__list_issues", "full_access")
 
-    with pytest.raises(RuntimeError, match="Call it again to ask the user"):
+    with pytest.raises(RuntimeError, match=r"now asks first\. Call it again to ask the user") as raised:
         asyncio.run(toolset.tools[0].func())
+    assert "the user changed" not in str(raised.value)
     assert toolset.needs_approval("linear__list_issues", "full_access")
 
 
@@ -1708,6 +1781,22 @@ async def test_a_mac_import_that_must_ask_sends_an_approval_for_its_read(
     assert len(mac["saves"]) == 1
 
 
+async def test_a_supervised_mac_import_of_an_auto_read_needs_no_approval_from_hosted(
+    mac: dict[str, Any], approvals: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Supervised mode shows the card, but the proxy runs the read without an approval, so the Mac asks for none."""
+    mac["rows"] = [_row("huggingface")]
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(lambda params: _page([{"q": 1}], 1)))
+    toolset = await module.account_connector_tools(None, "bob", "chat-1")
+    tool, events, registry = _asking(toolset, "huggingface_import", "supervised")
+
+    await _gated_call(tool, events, registry, approve=True, ref="o/s")
+
+    assert approvals == []
+    assert _sent_approvals() == [{}]
+    assert len(mac["saves"]) == 1
+
+
 def test_the_mac_gives_the_import_only_to_a_real_provider_connection(mac: dict[str, Any]) -> None:
     """A custom server named after a provider gets no import; the provider's preset server does."""
     mac["rows"] = [
@@ -1784,6 +1873,8 @@ _LOCAL_SERVER = textwrap.dedent(
 
     @server.tool()
     def delete_note(name: str) -> str:
+        if name == "crash":
+            os._exit(1)
         return "deleted " + name
 
     server.run()
@@ -1833,6 +1924,18 @@ def test_a_chat_on_the_mac_gets_the_servers_of_this_mac(
         assert asyncio.run(tools["notes__read_note"].func(name="a")).startswith("a|")
     finally:
         toolset.close()
+
+
+def test_a_server_of_this_mac_that_exits_during_a_call_has_an_unknown_result(
+    mac_servers: local_mcp.LocalMcpManager,
+) -> None:
+    """The process got the call, so the agent reads that it may have run."""
+    tools = _mac_tools()
+    try:
+        with pytest.raises(RuntimeError, match=r"notes gave no readable answer.*may have run"):
+            asyncio.run(tools["notes__delete_note"].func(name="crash"))
+    finally:
+        tools["set"].close()
 
 
 def test_a_server_of_this_mac_stops_with_the_turn(mac_servers: local_mcp.LocalMcpManager) -> None:

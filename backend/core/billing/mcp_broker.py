@@ -63,6 +63,14 @@ class McpEndpointAuthError(ValueError):
         self.insufficient_scope = insufficient_scope
 
 
+class McpNoAnswerError(ValueError):
+    """The endpoint gave no readable answer, so a tool call that left may have run."""
+
+    def __init__(self) -> None:
+        """Set the message, which holds no detail of the endpoint."""
+        super().__init__("The selected MCP endpoint could not complete the tool request.")
+
+
 class McpToolRefusalError(ValueError):
     """Report a JSON-RPC error whose data names why the endpoint refused the request.
 
@@ -449,7 +457,7 @@ class McpToolsBroker:
         try:
             return asyncio.run(self._request(method, params, call, credentials, expires, refusals))
         except TimeoutError as error:
-            raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
+            raise McpNoAnswerError from error
         except BaseExceptionGroup as error:
             pending: list[BaseException] = [error]
             leaves = []
@@ -488,7 +496,7 @@ class McpToolsBroker:
                     or "insufficient_scope" in challenge
                 )
                 raise McpEndpointAuthError(insufficient_scope) from error
-            raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
+            raise McpNoAnswerError from error
 
     def dispatch(self, body: Mapping[str, Any]) -> ModelHTTPResult:
         """Serve a restricted MCP JSON-RPC request without accepting a guest-selected URL.

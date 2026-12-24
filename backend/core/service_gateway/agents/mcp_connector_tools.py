@@ -66,6 +66,7 @@ from ...api.routers.mcp_proxy import reconnect_url
 from ...billing.mcp_broker import (
     DEFAULT_TIMEOUT_SECONDS,
     McpEndpointAuthError,
+    McpNoAnswerError,
     McpToolRefusalError,
     McpToolsBroker,
 )
@@ -133,6 +134,8 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_NAME = 64
 # The hosted proxy's reasons for a connection the user must sign in to again.
 _AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
+# Hosted's codes for a connection that takes no calls.
+_OFF_CODES = frozenset({"mcp_connection.disabled", "mcp_connection.not_found"})
 # Each turn lists every server before the model starts, so a slow server must not hold the turn long.
 _LIST_SECONDS = 8.0
 # The connection read plus every server listing, queue time included; a late part is skipped for the turn.
@@ -535,9 +538,21 @@ def _ask_first(connection: Connection, name: str) -> RuntimeError:
         The error; the agent calls the tool again and the chat then asks.
     """
     return RuntimeError(
-        f"approval_required: the user changed the tool {name} of the connector {connection.name} "
-        "to ask first. Call it again to ask the user."
+        f"approval_required: the tool {name} of the connector {connection.name} now asks first. "
+        "Call it again to ask the user."
     )
+
+
+def _off(connection: Connection) -> str:
+    """Tell the agent that a connection takes no calls.
+
+    Args:
+        connection: The connection.
+
+    Returns:
+        The error text.
+    """
+    return f"The connector {connection.name} is off or removed. Do not call its tools."
 
 
 @dataclass(frozen=True)
@@ -579,7 +594,11 @@ class _ProxyChat:
                 },
             )
             headers = {APPROVAL_HEADER: str(answer["approval"]), CHAT_HEADER: self.conversation_id}
-        except (DomainError, KeyError, TypeError) as error:
+        # ``ValueError`` is a 2xx answer that is not JSON, such as a proxy's HTML page.
+        except (DomainError, KeyError, TypeError, ValueError) as error:
+            # An older hosted API without this route also answers 404, so only the code tells.
+            if isinstance(error, DomainError) and error.params.get("hosted_code") in _OFF_CODES:
+                raise RuntimeError(f"{_off(connection)} Nothing ran.") from error
             raise RuntimeError(
                 f"The user approved the tool {name} of the connector {connection.name}, but the Skynet account "
                 "did not take the approval. Nothing ran. Try again later."
@@ -603,7 +622,7 @@ def _check_local_mode(connection: Connection, name: str, approvals: dict[str, st
     """
     manager = local_mcp.get_manager()
     if connection.name not in manager.run_server_names():
-        raise RuntimeError(f"The connector {connection.name} is off or removed. Do not call its tools.")
+        raise RuntimeError(_off(connection))
     mode = tool_approval_mode(manager.tool_approvals(connection.name), name)
     chat_name = tool_name(connection.name, name)
     if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
@@ -645,7 +664,7 @@ def _call_result(
         # The listing is as old as the turn, so hosted reads the mode again, as the proxy does.
         mode = _current_mode(username, connection.name, name)
         if mode is None:
-            raise RuntimeError(f"The connector {connection.name} is off or removed. Do not call its tools.")
+            raise RuntimeError(_off(connection))
         if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
             approvals[chat_name] = mode
             raise _ask_first(connection, name)
@@ -673,6 +692,11 @@ def _call_result(
         if error.code in _NEEDS_AUTH_CODES:
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
+    except McpNoAnswerError as error:
+        raise RuntimeError(
+            f"The connector {connection.name} gave no readable answer for the tool {name}. The call may have run, "
+            "so its result is unknown. Check what changed before you call it again."
+        ) from error
     # Only a proxy call trusts the mark: a server that this process calls itself could forge it.
     if connection.through_proxy and (mark := _approval_mark(answer.body)) is not None:
         if chat is not None:

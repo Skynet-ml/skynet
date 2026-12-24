@@ -29,10 +29,7 @@ def upgrade() -> None:
         "mcp_call_approvals",
         sa.Column("token_hash", sa.String(64), primary_key=True),
         sa.Column("username", sa.String(255), nullable=False),
-        sa.Column("conversation_id", sa.String(64), nullable=False),
-        sa.Column("connection_id", sa.String(36), nullable=False),
-        sa.Column("tool", sa.Text(), nullable=False),
-        sa.Column("arguments_hash", sa.String(64), nullable=False),
+        sa.Column("call_hash", sa.String(64), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_mcp_call_approvals_username", "mcp_call_approvals", ["username"])

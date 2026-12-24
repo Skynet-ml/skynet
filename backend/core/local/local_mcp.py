@@ -58,7 +58,7 @@ from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_serv
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from ..billing.mcp_broker import McpToolsBroker, ToolCall
+from ..billing.mcp_broker import McpNoAnswerError, McpToolsBroker, ToolCall
 from ..billing.mcp_oauth_client import (
     NAME_PATTERN,
     McpOAuthError,
@@ -645,7 +645,7 @@ class LocalStdioBroker(McpToolsBroker):
         except Exception as error:
             if session.dropped:
                 self._drop(session)
-            raise ValueError(_TOOL_FAILED) from error
+            raise McpNoAnswerError from error
         self._failures = 0
         return _filter_roster(result, self.config) if method == "tools/list" else result
 

@@ -133,10 +133,7 @@ def _seed_user_data(engine: Any, username: str, stripe_id: str) -> None:
                 McpCallApprovalModel(
                     token_hash=f"hash-{username}",
                     username=username,
-                    conversation_id="chat-1",
-                    connection_id="c-1",
-                    tool="add",
-                    arguments_hash="0" * 64,
+                    call_hash="0" * 64,
                     expires_at=now,
                 ),
                 TelemetryEventModel(event_name=f"view-{username}", username=username, received_at=now),

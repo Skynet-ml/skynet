@@ -69,6 +69,7 @@ from ...billing.mcp_broker import (
     MAX_REQUEST_BYTES,
     EndpointResolutionError,
     McpEndpointAuthError,
+    McpNoAnswerError,
     McpToolBlockedError,
     McpToolsBroker,
 )
@@ -165,7 +166,8 @@ def _reply(identity: Any, result: dict[str, Any] | None = None, *, error: dict[s
     """
     payload: dict[str, Any] = {"jsonrpc": "2.0", "id": identity}
     payload.update({"error": error} if error is not None else {"result": result})
-    return JSONResponse(payload)
+    # The error can repeat a tool name with a lone surrogate, which only ASCII JSON can hold.
+    return Response(content=json.dumps(payload), media_type="application/json")
 
 
 def _error(code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -483,7 +485,6 @@ def _serve(
     # An approval that does not match counts as none, so the normal checks below decide.
     approved = (
         approval is not None
-        and view.enabled
         and method == "tools/call"
         and (arguments is None or isinstance(arguments, dict))
         and mcp_call_approvals.consume(
@@ -574,7 +575,7 @@ def _failed(identity: Any, view: ConnectionView, error: ValueError) -> Response:
     """
     # The broker's own refusals are fixed, token-free sentences. A subclass,
     # such as a pydantic validation error, can quote the server's answer.
-    known = type(error) in (ValueError, EndpointResolutionError)
+    known = type(error) in (ValueError, EndpointResolutionError, McpNoAnswerError)
     text = str(error) if known else "The MCP server could not complete the request."
     logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
     return _reply(identity, error=_error(_INTERNAL_ERROR, text))

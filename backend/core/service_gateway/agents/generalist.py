@@ -38,6 +38,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import re
 import tempfile
 import threading
@@ -1286,6 +1287,30 @@ _ERROR_RESULT_TOOLS = frozenset(
 _WIZARD_PATCH_TOOLS = frozenset({_SAMPLE_STAGE_TOOL, "set_column_roles_datasets_column_roles_post"})
 
 
+def _non_finite(arguments: Mapping[str, Any]) -> str | None:
+    """Refuse a call with a number that JSON cannot carry.
+
+    Args:
+        arguments: The tool arguments.
+
+    Returns:
+        A text that names the first such value, or ``None`` when there is none.
+    """
+    pending: list[tuple[str, Any]] = list(arguments.items())
+    while pending:
+        path, value = pending.pop(0)
+        if isinstance(value, float) and not math.isfinite(value):
+            return (
+                f"The argument {path} is {json.dumps(value)}, and a tool call cannot carry that value. "
+                "Nothing ran, and the user was not asked. Use a finite number, null or a text."
+            )
+        if isinstance(value, Mapping):
+            pending.extend((f"{path}.{key}", item) for key, item in value.items())
+        elif isinstance(value, list | tuple):
+            pending.extend((f"{path}[{index}]", item) for index, item in enumerate(value))
+    return None
+
+
 class _ApprovalGatedTool:
     """Callable replacement for a ``dspy.Tool.func`` that enforces approval.
 
@@ -1554,6 +1579,15 @@ class _ApprovalGatedTool:
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
                 gated = verdict is None or not verdict.allowed
                 denied = verdict is not None and not verdict.allowed
+            # A server would get null in place of this value, which is not what the card shows.
+            if gated and (bad := _non_finite(kwargs)):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": bad},
+                    }
+                )
+                return bad
             # Supervised mode must not ask for a screen move or a folder that the tool then refuses.
             if gated and (refusal := self._screen_move_refusal(kwargs)):
                 self._emit(

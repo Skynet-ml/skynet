@@ -2,20 +2,20 @@
 
 This is the client side of the MCP authorization spec: discovery from the
 server's 401 answer (RFC 9728 protected resource metadata, RFC 8414 server
-metadata), client registration, the authorization code
-grant with PKCE S256 and the RFC 8707 ``resource`` parameter, refresh, and
-RFC 7009 revocation on disconnect. Tokens are Fernet-encrypted under
-``BYOK_VAULT_KEY``; only the broker on the parent reads them, so no token
-reaches the box. Every fetch pins the resolved address with the same SSRF
-policy as the MCP broker and never follows a redirect.
+metadata), client registration, the authorization code grant with PKCE S256 and
+the RFC 8707 ``resource`` parameter, refresh, and RFC 7009 revocation on
+disconnect. Tokens are Fernet-encrypted under ``BYOK_VAULT_KEY``; only the
+broker on the parent reads them, so no token reaches the box. Every fetch pins
+the resolved address with the same SSRF policy as the MCP broker and never
+follows a redirect.
 
 Client registration follows Claude Code and Codex (SKY-1231): a pre-registered
 client of the preset when the settings hold one, then dynamic client
 registration (RFC 7591), then the Skynet client metadata document (CIMD) when
-the server supports it and refuses the registration. A pre-registered client secret stays in the settings;
-it is never stored with the connection. When the server refuses the discovered
-scope, at registration or at the authorization endpoint, the sign-in tries once
-more without scopes, as Codex does (SKY-1253).
+the server supports it and refuses the registration. A pre-registered client
+secret stays in the settings; it is never stored with the connection. When the
+server refuses the discovered scope, at registration or at the authorization
+endpoint, the sign-in tries once more without scopes, as Codex does (SKY-1253).
 
 A new connection stores the row default ``auto``, as in Codex, under
 ``DEFAULT_MODE_KEY``; a row from before SKY-1253 has no such marker, so its
@@ -2105,6 +2105,9 @@ def get_connection(username: str, connection_id: str) -> ConnectionView | None:
     Returns:
         The view, or ``None`` when it does not exist or belongs to another user.
     """
+    # The id comes from a URL, and PostgreSQL refuses a NUL.
+    if "\0" in connection_id:
+        return None
     with Session(_db()) as session:
         row = (
             session.query(McpServerConnectionModel)
