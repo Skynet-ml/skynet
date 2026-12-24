@@ -1,4 +1,4 @@
-import type { GeneralistAgentHandlers } from "./stream";
+import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
   ApprovalKind,
   ApprovalOffer,
@@ -39,6 +39,12 @@ function offers(value: unknown): ApprovalOffer[] | undefined {
 /** A non-empty string, else undefined. */
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+/** The saved times of the turn's write, when the server names them. */
+function savedTimes(data: Record<string, unknown>): SavedTimes {
+  const at = text(data.updated_at);
+  return at ? { updated_from: text(data.updated_from) ?? null, updated_at: at } : {};
 }
 
 /** A finite number, else null. */
@@ -252,7 +258,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
-        ...(data.stoppable === true ? { stoppable: true } : {}),
+        ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
       });
       break;
     }
@@ -267,6 +273,7 @@ export function dispatchGeneralistEvent(
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(data.background === true ? { background: true } : {}),
+        ...(data.stoppable === false ? { stoppable: false } : {}),
       });
       break;
     }
@@ -349,7 +356,8 @@ export function dispatchGeneralistEvent(
       });
       break;
     case "context_usage":
-      handlers.onContextUsage?.(contextUsage(data));
+      if (data.live === true) handlers.onContextUsage?.(contextUsage(data), true);
+      else handlers.onContextUsage?.(contextUsage(data));
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
@@ -376,6 +384,10 @@ export function dispatchGeneralistEvent(
           id: String(data.id),
           backgroundEnd: String(data.backgroundEnd),
           ...(typeof data.backgroundEndedAt === "number" ? { backgroundEndedAt: data.backgroundEndedAt } : {}),
+          ...(text(data.backgroundReason) ? { backgroundReason: text(data.backgroundReason) } : {}),
+          ...(typeof data.backgroundExitCode === "number" ? { backgroundExitCode: data.backgroundExitCode } : {}),
+          ...(text(data.backgroundOutput) ? { backgroundOutput: text(data.backgroundOutput) } : {}),
+          ...(text(data.backgroundReport) ? { backgroundReport: text(data.backgroundReport) } : {}),
         });
       }
       break;
@@ -400,6 +412,7 @@ export function dispatchGeneralistEvent(
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...savedTimes(data),
       });
       break;
     case "conversation_title":
@@ -417,6 +430,7 @@ export function dispatchGeneralistEvent(
         model: typeof rawModel === "string" && rawModel.length > 0 ? rawModel : null,
         served_model: typeof rawServed === "string" && rawServed.length > 0 ? rawServed : null,
         stats: data.stats ?? null,
+        ...savedTimes(data),
       });
       break;
     }

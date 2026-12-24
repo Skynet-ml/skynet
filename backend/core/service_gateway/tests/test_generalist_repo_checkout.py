@@ -9,11 +9,14 @@ from typing import Any, cast
 import dspy
 import pytest
 
+from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents import pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
+from core.service_gateway.agents.local_command_runner import SessionTable
+from core.service_gateway.agents.subagents import get_subagent_stops
 
 from .test_pi_react import _simulated_pi
 from .test_workspace_tools import _FakeSession, _mcp_tool, _ScriptedLM
@@ -247,3 +250,37 @@ async def test_no_repository_and_no_runner_makes_no_runner(monkeypatch: pytest.M
     lm = await _drive(monkeypatch, _METRIC)
 
     assert REPO_CHECKOUT_PROMPT not in _system(lm)
+
+
+@pytest.mark.asyncio
+async def test_a_web_turn_lets_its_commands_take_a_stop_from_another_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a web turn binds its command table to the stops that other workers stored for its owner."""
+    table = SessionTable()
+    asked: list[tuple[str, str]] = []
+
+    def take(call_id: str, owner: str) -> bool:
+        """Record the look-up.
+
+        Args:
+            call_id: The call that started the command.
+            owner: The turn's owner.
+
+        Returns:
+            True, as for a stored stop.
+        """
+        asked.append((call_id, owner))
+        return True
+
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(get_subagent_stops(), "see_stored_stop", take)
+    monkeypatch.setattr(get_subagent_stops(), "take_stored_stop", take)
+    monkeypatch.setattr(generalist_module, "command_tables", lambda _cid: [table])
+    monkeypatch.setattr(generalist_module, "held_chat_runner", lambda _cid: None)
+
+    await _drive(monkeypatch, _METRIC)
+
+    assert table.stop_asked is not None
+    assert table.stop_taken is not None
+    assert table.stop_asked("call-1") is True
+    assert table.stop_taken("call-1") is True
+    assert asked == [("call-1", "alice")] * 2

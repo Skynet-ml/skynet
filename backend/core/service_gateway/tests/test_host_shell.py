@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 
 from core.config import settings
 from core.local.picked_folders import PICKED_FOLDERS_FILE
-from core.service_gateway.agents import host_shell
+from core.service_gateway.agents import host_shell, local_command_runner
 from core.service_gateway.agents.host_shell import (
     HostCommandRunner,
     host_runner,
@@ -28,7 +29,7 @@ from core.service_gateway.agents.host_shell import (
     use_folder_tool,
     user_path_outside,
 )
-from core.service_gateway.agents.local_command_runner import SANDBOX_EXEC
+from core.service_gateway.agents.local_command_runner import SANDBOX_EXEC, CommandSession
 
 on_mac = pytest.mark.skipif(sys.platform != "darwin" or not Path("/bin/zsh").exists(), reason="needs macOS zsh")
 
@@ -118,6 +119,130 @@ def test_host_runner_is_kept_and_replaced_when_the_folder_changes(folder: Path) 
     assert second is not first
     stop_host_runner("chat")
     assert "chat" not in host_shell._RUNNERS
+
+
+@on_mac
+@pytest.mark.parametrize("path", ["chat delete", "folder change"])
+def test_a_command_of_a_replaced_or_deleted_shell_does_not_run_on(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A turn that still holds the old runner cannot leave a command running, and starts no later one."""
+    sub = folder / "sub"
+    sub.mkdir()
+    runner = host_runner("chat", str(folder))
+    assert runner is not None
+    sessions: list[CommandSession] = []
+    real_open = runner.open
+
+    def late_open() -> CommandSession:
+        """End the shell just before the command opens.
+
+        Returns:
+            The session.
+        """
+        if path == "chat delete":
+            stop_host_runner("chat")
+        else:
+            host_runner("chat", str(sub))
+        sessions.append(real_open())
+        return sessions[-1]
+
+    monkeypatch.setattr(runner, "open", late_open)
+    runner.exec_command("sleep 60", yield_time_ms=100)
+    ended = sessions[0].wait_end(5)
+    runner.stop(sessions[0], "test")
+    monkeypatch.setattr(runner, "open", real_open)
+    later = runner.exec_command("touch made.txt")
+    stop_host_runner("chat")
+    assert ended
+    assert sessions[0].process is None
+    assert "did not run" in later
+    assert not (folder / "made.txt").exists()
+
+
+@on_mac
+def test_a_deleted_chat_gets_no_new_shell(folder: Path) -> None:
+    """A turn that runs on after its chat's delete gets a closed runner, which nothing has to close later."""
+    local_command_runner.mark_chat_deleted("chat")
+    stop_host_runner("chat")
+    runner = host_runner("chat", str(folder))
+    assert runner is not None
+    assert "did not run" in runner.exec_command("touch made.txt")
+    assert not (folder / "made.txt").exists()
+    assert host_shell._RUNNERS == {}
+
+
+@on_mac
+@pytest.mark.parametrize("by", ["stop", "app quit"])
+def test_a_command_that_was_stopped_before_its_start_has_no_process(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """A Stop or an app quit during the step before a command means that the command never starts."""
+    runner = HostCommandRunner(folder)
+    sessions: list[CommandSession] = []
+    real_open = runner.open
+    preparing, go, opened = threading.Event(), threading.Event(), threading.Event()
+
+    def note_open() -> CommandSession:
+        """Open the command, and keep its session.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_open())
+        opened.set()
+        return sessions[-1]
+
+    def before() -> str:
+        """Hold the step before the command.
+
+        Returns:
+            No note.
+        """
+        preparing.set()
+        go.wait(30)
+        return ""
+
+    async def turn() -> None:
+        """Run the tool, and stop it while it prepares."""
+        [tool] = [tool for tool in host_shell_tools(runner, before) if tool.name == "exec_command"]
+        call = asyncio.create_task(tool.acall(cmd="touch made.txt", yield_time_ms=100))
+        assert await asyncio.to_thread(preparing.wait, 10)
+        if by == "stop":
+            cancelled = threading.Event()
+            real_cancel = local_command_runner.CommandCall.cancel
+
+            def cancel(command: local_command_runner.CommandCall) -> None:
+                """Cancel the call, and tell the test.
+
+                Args:
+                    command: The call.
+                """
+                real_cancel(command)
+                cancelled.set()
+
+            monkeypatch.setattr(local_command_runner.CommandCall, "cancel", cancel)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+            assert await asyncio.to_thread(cancelled.wait, 10)
+        else:
+            local_command_runner.quit_commands()
+        go.set()
+        assert await asyncio.to_thread(opened.wait, 10)
+        if by != "stop":
+            await call
+
+    monkeypatch.setattr(runner, "open", note_open)
+    try:
+        asyncio.run(turn())
+    finally:
+        local_command_runner.allow_commands()
+        go.set()
+    assert sessions[0].wait_end(5)
+    assert sessions[0].process is None
+    assert sessions[0].exit_code == 143
+    assert not (folder / "made.txt").exists()
 
 
 def test_scratch_host_runner_makes_its_folder_and_needs_no_pick(folder: Path, tmp_path: Path) -> None:

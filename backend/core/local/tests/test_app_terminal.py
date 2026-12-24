@@ -67,6 +67,18 @@ def test_close_stops_the_shell(chat: str) -> None:
     assert proc.wait(5) is not None
 
 
+def test_a_deleted_chat_gets_no_new_shell(chat: str) -> None:
+    """A request that checked the chat before its delete starts no shell, and a late adopt leaves none."""
+    app_terminal.close(chat)
+    for tab in (0, 1):
+        with pytest.raises(OSError, match="deleted"):
+            app_terminal.ensure(app_terminal.key(chat, tab))
+    shell = app_terminal.ensure("draft-late", draft_owner="u")
+    app_terminal.adopt("draft-late", chat)
+    assert shell.status != "running"
+    assert app_terminal.get(chat) is None
+
+
 def test_close_stops_the_shells_of_every_tab(chat: str) -> None:
     """A deleted chat leaves no extra tab's shell behind, and a chat with a longer id keeps its own."""
     other = f"{chat}0"

@@ -11,6 +11,7 @@ import {
   useLocalStatus,
 } from "@/features/local-runtime";
 import { composerSeed, rememberComposerPick } from "@/features/settings";
+import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { knownErrorCodeMessage } from "@/shared/lib/user-error";
@@ -47,8 +48,10 @@ import {
   streamCompaction,
   streamGeneralistAgent,
   stopCliSubagent,
+  stopTurn,
   submitUserInput,
   type ReconnectProgress,
+  type SavedTimes,
 } from "../lib/stream";
 import {
   chatWindow,
@@ -60,15 +63,19 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { withBackgroundEnd } from "../lib/background-end";
+import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
+  CHAT_DELETED,
   dropPendingToolCalls,
+  endToolCalls,
+  errorCause,
   pendingToolCall,
   placeToolCall,
-  shiftPastDropped,
   settleToolCalls,
-  stopToolCalls,
+  shiftPastDropped,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
@@ -93,6 +100,12 @@ export interface SessionEventContext {
   isActive: boolean;
   /** The session's conversation id at event time (null before meta arrives). */
   conversationId: string | null;
+}
+
+/** A chat's saved messages and the server's saved time that belongs to them. */
+export interface SavedMessages {
+  messages: AgentMessage[];
+  updatedAt: string;
 }
 
 export interface GeneralistAgentState {
@@ -179,13 +192,19 @@ export interface GeneralistAgentState {
    * Open a conversation as the displayed session. A null id shows messages
    * the server has no copy of: the next turn saves a new conversation.
    */
-  openConversation: (id: string | null, messages: AgentMessage[], options?: { moveQueue?: boolean }) => void;
+  openConversation: (
+    id: string | null,
+    messages: AgentMessage[],
+    options?: { moveQueue?: boolean; savedAt?: string },
+  ) => void;
   /**
    * Show the saved messages that `read` returns in the live session of this conversation, which
    * keeps its goal, queue, context use and Stop state. Resolves false when the chat did not
    * take them: the read failed, a turn runs, or a failed turn or an unsaved edit waits for the user.
    */
-  reloadConversation: (id: string, read: () => Promise<AgentMessage[] | null>) => Promise<boolean>;
+  reloadConversation: (id: string, read: () => Promise<SavedMessages | null>) => Promise<boolean>;
+  /** The server's saved time of the messages on view; null when the tab does not know it. */
+  savedAt: string | null;
   /** Drop a conversation's session (aborting its stream) after deletion. */
   discardConversation: (id: string) => void;
   /** Drop the displayed session (aborting its stream), even one with no server id yet. */
@@ -220,7 +239,7 @@ export interface UseGeneralistAgentArgs {
   workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
-  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
+  onConversationMeta?: (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => void;
   /** The server ran a turn of this chat by itself just before this one. */
   onAfterWake?: (id: string) => void;
   /** A model title for a new chat. It never settles the turn. */
@@ -260,6 +279,11 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
 
+// The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
+const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
+// A stopped turn's connection closes after this time even when the server did not answer the stop.
+const STOP_WAIT_MS = 2_000;
+
 // The first session's key; ``keyCounterRef`` therefore starts at 1.
 const INITIAL_SESSION_KEY = "session-0";
 
@@ -267,6 +291,8 @@ const INITIAL_SESSION_KEY = "session-0";
 interface SessionView {
   key: string;
   conversationId: string | null;
+  /** See ``GeneralistAgentState.savedAt``. */
+  savedAt: string | null;
   status: AgentStatus;
   statusLabel: string;
   messages: AgentMessage[];
@@ -399,10 +425,25 @@ function withUnsentTurn(shown: AgentMessage[], saved: AgentMessage[]): AgentMess
   return turns(shown) > turns(saved) ? [...saved, ...shown.slice(at)] : saved;
 }
 
+/**
+ * The saved time of the state on view after a write of this tab's turn.
+ *
+ * A write that replaced another state than the one on view leaves the time as
+ * it is: something that this tab does not show was saved in between.
+ */
+function savedTimeAfter(shown: string | null, { updated_from: from, updated_at: at }: SavedTimes): string | null {
+  if (!at) return shown;
+  // A stored chat whose time was never read, so any saved time is newer.
+  if (shown === null && from) return new Date(0).toISOString();
+  const same = shown === null || (from && Date.parse(from) === Date.parse(shown));
+  return same ? at : shown;
+}
+
 function blankSession(key: string): SessionView {
   return {
     key,
     conversationId: null,
+    savedAt: null,
     status: "idle",
     statusLabel: "",
     messages: [],
@@ -443,6 +484,18 @@ function isBusy(session: SessionView): boolean {
     session.status === "queued" ||
     session.compacting?.reason === "manual"
   );
+}
+
+/** Whether the server ended or refused the work because the chat no longer exists. */
+function isChatGone(code: string | undefined): boolean {
+  return code === CHAT_DELETED || code === "agent.conversation.not_found";
+}
+
+/** The ids of the calls whose work still runs after the call itself ended. */
+function leftRunning(messages: readonly AgentMessage[]): string[] {
+  const agents = listSubagents(messages).filter((s) => worksInBackground(s.call));
+  const shells = listBackgroundShells(messages).filter((s) => s.state === "running");
+  return [...agents.map((s) => s.call.id), ...shells.map((s) => s.id)];
 }
 
 /**
@@ -826,6 +879,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const rt = getRuntime(key);
       const controller = new AbortController();
       rt.controller = controller;
+      // The chat stops at once. The connection closes after the server knows that the user stopped the turn.
+      const connection = new AbortController();
+      controller.signal.addEventListener("abort", () => {
+        // A turn that did not start has no work to end, and an open connection could still send it.
+        if (controller.signal.reason !== USER_STOP || !rt.started) return connection.abort();
+        const closing = setTimeout(() => connection.abort(), STOP_WAIT_MS);
+        void stopTurn(steerKey, source).then(() => {
+          clearTimeout(closing);
+          connection.abort();
+        });
+      });
       rt.started = false;
       rt.replyBuf = "";
       rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
@@ -998,7 +1062,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
           {
-            signal: controller.signal,
+            signal: connection.signal,
             onReconnect: (progress) => {
               if (settled) return;
               patchSession(key, { reconnect: progress });
@@ -1043,7 +1107,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               startComputerTurn(id);
               // The server starts a title only for a new chat with a cut title.
               if (savedId === null && ev.title && !titleWait) titleWait = { id, cutTitle: ev.title };
-              patchSession(key, { conversationId: id });
+              patchSession(key, {
+                conversationId: id,
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, ev),
+              });
               const messageId = ev.user_message_id;
               if (messageId !== undefined) {
                 patchMessages(key, (prev) =>
@@ -1056,23 +1123,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 id,
                 ev.title,
                 eventContext(key),
+                ev.updated_at,
               );
               if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
             },
-            onBackgroundEnd: ({ id, ...end }) => {
+            onBackgroundEnd: (end) => {
               if (ended()) return;
-              patchMessages(key, (prev) =>
-                prev.map((m) =>
-                  m.toolCalls?.some((c) => c.id === id)
-                    ? {
-                        ...m,
-                        toolCalls: m.toolCalls.map((c) =>
-                          c.id === id ? { ...c, payload: { ...c.payload, ...end } } : c,
-                        ),
-                      }
-                    : m,
-                ),
-              );
+              patchMessages(key, (prev) => withBackgroundEnd(prev, end));
             },
             // The title can land after ``done``, while the next turn runs, so
             // it only renames the history row and never touches ``rt``.
@@ -1126,9 +1183,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               patchLast((last) => ({ ...last, todos }));
             },
-            onContextUsage: (usage) => {
+            onContextUsage: (usage, live) => {
               if (ended()) return;
-              patchSession(key, { contextUsage: usage, contextUsageModel: turnModel });
+              const session = sessionsRef.current.get(key);
+              const earlier = session?.contextUsageModel === turnModel ? session.contextUsage : null;
+              patchSession(key, {
+                contextUsage: live ? liveContextReport(earlier, usage) : usage,
+                contextUsageModel: turnModel,
+              });
             },
             onCliCompaction: () => {
               if (ended()) return;
@@ -1202,7 +1264,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   arguments: ev.arguments,
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
-                  ...(ev.stoppable ? { stoppable: true } : {}),
+                  ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
                 },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -1216,6 +1278,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(ev.background ? { background: true } : {}),
+                ...(ev.stoppable === false ? { stoppable: false } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
               // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
@@ -1326,6 +1389,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               );
               patchSession(key, {
                 status: "done",
+                savedAt: savedTimeAfter(sessionsRef.current.get(key)?.savedAt ?? null, result),
                 statusLabel: "",
                 capacityFailures: 0,
                 // The stream that would act on an answer is over.
@@ -1404,6 +1468,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
+                        : isChatGone(code)
+                          ? msg("agent.tool.chat_tab.error.chat_not_found")
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
@@ -1427,7 +1493,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   // Nothing rendered yet — drop the empty assistant placeholder.
                   return prev.slice(0, -1);
                 }
-                // Mark any in-flight tool pills as errored so they stop
+                // End any in-flight tool pills so they stop
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
@@ -1436,8 +1502,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
-                  toolCalls: last.toolCalls?.map((t) =>
-                    t.status === "running" ? { ...t, status: "error", endedAt: Date.now() } : t,
+                  toolCalls: endToolCalls(
+                    last.toolCalls ?? [],
+                    errorCause(code),
+                    Date.now(),
                   ),
                 };
                 return next;
@@ -1497,7 +1565,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (rt) {
         if (rt.controller)
           endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
-        rt.controller?.abort();
+        rt.controller?.abort(USER_STOP);
         rt.controller = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
@@ -1655,6 +1723,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const trimmed = message.trim();
       if (!trimmed && !options?.media?.length) return false;
       const key = activeKeyRef.current;
+      // A hidden send is the wizard's own turn. In a deleted setup chat it would start a new chat by itself.
+      if (options?.hidden && sessionsRef.current.get(key)?.errorCode === CHAT_DELETED) return false;
       if (wizardStateOverride) {
         const rt = getRuntime(key);
         const extras: Partial<WizardState> = { ...rt.persistentExtras, ...wizardStateOverride };
@@ -1795,13 +1865,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];
-      if (!last || last.role !== "assistant" || !last.toolCalls?.some((t) => t.status === "running")) {
+      if (!last || last.role !== "assistant" || !last.toolCalls?.length) {
         return prev;
       }
       const next = prev.slice();
       next[next.length - 1] = {
         ...last,
-        toolCalls: stopToolCalls(last.toolCalls, Date.now()),
+        toolCalls: endToolCalls(last.toolCalls, "stopped", Date.now()),
         ...(last.thinkingSegments
           ? { thinkingSegments: shiftPastDropped(last.toolCalls, last.thinkingSegments) }
           : {}),
@@ -1859,6 +1929,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const startedAt = Date.now();
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
+      let chatGone = false;
       void localAgentModel(modelRef.current, hosted)
         .then((sentModel) =>
           streamCompaction(
@@ -1897,6 +1968,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               onDone: () => {},
               onError: (message, code) => {
                 if (controller.signal.aborted) return;
+                if (isChatGone(code)) {
+                  // As after a failed turn, the error holds the sends that wait. `CHAT_DELETED` also for a
+                  // refusal: `not_found` makes a setup chat start again under a new id.
+                  chatGone = true;
+                  patchSession(key, {
+                    status: "error",
+                    error: msg("agent.tool.chat_tab.error.chat_not_found"),
+                    errorCode: CHAT_DELETED,
+                  });
+                  return;
+                }
                 fail(
                   code === "nothing_to_compact"
                     ? msg("agent.compact.nothing")
@@ -1927,7 +2009,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now) requestRun(key, held.message, now.messages, held.override, false, true);
+          if (held && now && !chatGone) requestRun(key, held.message, now.messages, held.override, false, true);
         });
     },
     [getRuntime, patchMessages, patchSession, requestRun],
@@ -2065,7 +2147,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const openConversation = React.useCallback(
-    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean }) => {
+    (id: string | null, loaded: AgentMessage[], options?: { moveQueue?: boolean; savedAt?: string }) => {
       const from = options?.moveQueue ? steerQueues.get(activeKeyRef.current) : undefined;
       const moved = (from?.getSnapshot().queued ?? []).flatMap((item) => from?.take(item.id) ?? []);
       const key = nextKey();
@@ -2073,6 +2155,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         draft.set(key, {
           ...blankSession(key),
           conversationId: id,
+          savedAt: options?.savedAt ?? null,
           messages: loaded,
         });
         pruneInactive(draft, key);
@@ -2088,7 +2171,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const reloadConversation = React.useCallback(
-    async (id: string, read: () => Promise<AgentMessage[] | null>): Promise<boolean> => {
+    async (id: string, read: () => Promise<SavedMessages | null>): Promise<boolean> => {
       const settled = () => {
         const session = [...sessionsRef.current.values()].find((s) => s.conversationId === id);
         if (!session || isBusy(session) || session.status === "error") return null;
@@ -2101,12 +2184,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!now) return false;
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
-        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded.messages));
+        patchSession(now.key, { savedAt: loaded.updatedAt });
         return true;
       }
       return false;
     },
-    [patchMessages],
+    [patchMessages, patchSession],
   );
 
   const discardSession = React.useCallback(
@@ -2203,11 +2287,43 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [sendApproval, stopSession],
   );
 
+  // Work that a call left running outlives its turn, so its stop never stops a turn.
+  const stopBackgroundCall = React.useCallback(
+    async (callId: string) => {
+      const key = activeKeyRef.current;
+      const session = sessionsRef.current.get(key);
+      if (!session?.conversationId || !leftRunning(session.messages).includes(callId)) return;
+      const { source, id } = parseSourceKey(session.conversationId);
+      const outcome = await stopCliSubagent(callId, source, id);
+      if (outcome === "cancelled") {
+        const end = { id: callId, backgroundEnd: "cancelled", backgroundEndedAt: Date.now(), backgroundReason: "user" };
+        // The turn's own event can bring the end, with its output, before the stop answers.
+        patchMessages(key, (prev) =>
+          prev.some((m) => m.toolCalls?.some((c) => c.id === callId && c.payload?.backgroundEnd))
+            ? prev
+            : withBackgroundEnd(prev, end),
+        );
+        return;
+      }
+      // The work can be over although this tab did not get its end, so the row takes the saved one.
+      const { detail } = await loadConversation(session.conversationId);
+      const saved = detail?.messages.flatMap((m) => m.toolCalls ?? []).find((c) => c.id === callId)?.payload;
+      if (typeof saved?.backgroundEnd === "string") {
+        const end = { ...saved, id: callId, backgroundEnd: saved.backgroundEnd };
+        patchMessages(key, (prev) => withBackgroundEnd(prev, end));
+      } else if (outcome !== "ended") toast.error(msg("agent.background.stop_failed"));
+    },
+    [patchMessages],
+  );
+
   const stopSubagent = React.useCallback(
     async (callId: string) => {
       const key = activeKeyRef.current;
       const last = sessionsRef.current.get(key)?.messages.at(-1);
-      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
+      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) {
+        await stopBackgroundCall(callId);
+        return;
+      }
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const turn = runtimesRef.current.get(key)?.controller;
       const outcome = await stopCliSubagent(callId, source);
@@ -2241,17 +2357,33 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // that turn ended and a next queued turn runs now. A subagent that already ended keeps its status.
       if (outcome === "failed" && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
     },
-    [patchMessages, stopSession],
+    [patchMessages, stopBackgroundCall, stopSession],
   );
 
   const stopAllSubagents = React.useCallback(async () => {
-    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter(
-      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
-    );
+    const key = activeKeyRef.current;
+    const session = sessionsRef.current.get(key);
+    const messages = session?.messages ?? [];
+    const calls = new Map(messages.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c]));
+    // A command says only when it cannot stop alone. A subagent says it either way; an older stored one
+    // says nothing, so a stop is tried when it works on after its reply.
+    const alone = (id: string) => {
+      const call = calls.get(id);
+      const stoppable = call?.payload?.stoppable;
+      return call?.payload?.kind === "subagent" ? (stoppable ?? worksInBackground(call)) === true : stoppable !== false;
+    };
+    const running = listSubagents(messages.slice(-1))
+      .filter((s) => s.call.status === "running")
+      .map((s) => s.call.id);
+    const left = leftRunning(messages);
+    // Only the end of the reply stops work in it that has no stop of its own.
+    const endsReply =
+      session !== undefined && isBusy(session) && ![...running, ...leftRunning(messages.slice(-1))].every(alone);
+    if (endsReply) stopSession(key);
     // In parallel: a CLI can take seconds to confirm each stop.
-    await Promise.all(running.map(({ call }) => stopSubagent(call.id)));
-  }, [stopSubagent]);
+    const ids = endsReply ? left : [...running, ...left];
+    await Promise.all(ids.filter(alone).map((id) => stopSubagent(id)));
+  }, [stopSession, stopSubagent]);
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {
@@ -2347,6 +2479,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     promptSuggestions: active.promptSuggestions,
     goal: active.goal,
     conversationId: active.conversationId,
+    savedAt: active.savedAt,
     // Stays the same when a new chat gets its id from its first turn.
     sessionKey: activeKey,
     model,

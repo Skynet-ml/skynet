@@ -315,19 +315,19 @@ def test_input_that_the_command_does_not_read_does_not_hold_the_turn(
 
 
 def test_prunes_least_recently_used_session_and_keeps_recent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that at the limit the least recently used session ends and the 8 most recently used stay."""
+    """Check that at the limit the least recently used session leaves and the 8 most recently used stay."""
     runner = LocalCommandRunner(tmp_path / "ws")
-    ended: list[int] = []
     monkeypatch.setattr(runner_module, "MAX_SESSIONS", 10)
     for session_id in range(1, 11):
         session = CommandSession(session_id)
         session.last_used = time.monotonic() - 100 + session_id
         runner._sessions[session_id] = session
-    monkeypatch.setattr(runner, "_end", lambda session: ended.append(session.id))
-    # A read with write_stdin marks session 1 as used now, so session 2 ends.
+    # A read with write_stdin marks session 1 as used now, so session 2 leaves; ``open`` then stops it.
     assert runner.get(1) is not None
-    runner._prune()
-    assert ended == [2]
+    victim = runner._prune()
+    assert victim is not None
+    assert victim.id == 2
+    assert sorted(runner._sessions) == [1, *range(3, 11)]
 
 
 def test_python_root_never_opens_the_home(tmp_path: Path) -> None:

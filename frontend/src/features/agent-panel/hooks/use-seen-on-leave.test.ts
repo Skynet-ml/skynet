@@ -103,7 +103,7 @@ test("the chat on view is read again when a server turn that this tab did not ru
   const reloads: string[] = [];
   const reload = (id: string) => reloads.push(id);
   function Probe({ id, busy, server }: { id: string | null; busy: boolean; server: string[] }) {
-    useReloadOnServerTurn(id, busy, new Set(server), NO_ROWS, reload);
+    useReloadOnServerTurn(id, busy, new Set(server), NO_ROWS, null, reload);
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -140,40 +140,44 @@ test("the chat on view is read again when its saved time moves with no turn in t
   const idle = new Set<string>();
   const working = new Set(["a"]);
   type Rows = { id: string; updatedAt: string }[];
-  function Probe(p: { id: string; busy: boolean; server: Set<string>; rows: Rows }) {
-    useReloadOnServerTurn(p.id, p.busy, p.server, p.rows, reload);
+  function Probe(p: { id: string; busy: boolean; server: Set<string>; rows: Rows; savedAt: string | null }) {
+    useReloadOnServerTurn(p.id, p.busy, p.server, p.rows, p.savedAt, reload);
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
-  const show = (id: string, busy: boolean, rows: Rows, server = idle) =>
-    React.act(async () => root.render(React.createElement(Probe, { id, busy, rows, server })));
-  const at = (a: string, b = "1"): Rows => [
-    { id: "a", updatedAt: a },
-    { id: "b", updatedAt: b },
-  ];
+  const time = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+  const show = (id: string, busy: boolean, shown: number | null, a: number, b = 1, server = idle) => {
+    const rows: Rows = [
+      { id: "a", updatedAt: time(a) },
+      { id: "b", updatedAt: time(b) },
+    ];
+    const savedAt = shown === null ? null : time(shown);
+    return React.act(async () => root.render(React.createElement(Probe, { id, busy, rows, savedAt, server })));
+  };
   try {
-    await show("a", false, at("1"));
-    await show("a", false, at("1"));
+    await show("a", false, 1, 1);
+    // A list read that is older than the messages on view.
+    await show("a", false, 2, 1);
     assert.deepEqual(reloads, []);
-    // A short turn that no list read saw running.
-    await show("a", false, at("2"));
+    // A short turn that no list read saw running. One time brings one read, also when that read fails.
+    await show("a", false, 2, 3);
+    await show("a", false, 2, 3);
     assert.deepEqual(reloads, ["a"]);
-    // This tab's own turn: the first read after it brings the new time, not a reload.
-    const during = at("2");
-    await show("a", true, during);
-    await show("a", false, during);
-    await show("a", false, at("3"));
+    // This tab's own turn, then a write that the first list read after it brings.
+    await show("a", true, 2, 4);
     assert.deepEqual(reloads, ["a"]);
-    await show("a", false, at("4"));
+    await show("a", false, 4, 4);
+    assert.deepEqual(reloads, ["a"]);
+    await show("a", false, 4, 5);
     assert.deepEqual(reloads, ["a", "a"]);
-    // A switch to another chat opens it through its own read.
-    await show("b", false, at("4", "9"));
+    // A chat with no known time has nothing to compare.
+    await show("b", false, null, 5, 9);
     assert.deepEqual(reloads, ["a", "a"]);
     // A running server turn that saves is read once, at its end.
-    await show("a", false, at("4", "9"));
-    await show("a", false, at("5", "9"), working);
+    await show("a", false, 5, 5, 9);
+    await show("a", false, 5, 6, 9, working);
     assert.deepEqual(reloads, ["a", "a"]);
-    await show("a", false, at("6", "9"));
+    await show("a", false, 5, 7, 9);
     assert.deepEqual(reloads, ["a", "a", "a"]);
   } finally {
     await React.act(async () => root.unmount());

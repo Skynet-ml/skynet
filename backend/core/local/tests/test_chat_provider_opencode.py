@@ -164,6 +164,12 @@ _FAKE = textwrap.dedent(
             log({"method": method, "path": url.path, "query": parse_qs(url.query), "body": body})
             if self.headers.get("Authorization") != auth:
                 return self.answer({"error": "unauthorized"}, 401)
+            if url.path == "/api/info" or (scenario == "page" and url.path == "/event"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html;charset=UTF-8")
+                self.end_headers()
+                self.wfile.write(b"<!doctype html><html></html>")
+                return
             if url.path == "/event":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -673,6 +679,25 @@ async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path,
     assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
 
 
+async def test_a_web_page_in_place_of_events_ends_the_turn_with_a_clear_error(
+    fake_opencode: Path, tmp_path: Path
+) -> None:
+    """A server that knows neither event route answers with its web page, which must not hang the turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "page")), 10)
+    finally:
+        await session.close()
+    assert [type(event) for event in events] == [TurnCompleted]
+    assert events[0].stop_reason == "error"
+    assert "OpenCode answered /event with a web page" in events[0].error
+
+
 async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp_path: Path) -> None:
     """End the turn with an error when the server dies mid-turn.
 
@@ -982,7 +1007,9 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
         """
         connected.set_result(None)
 
-    async def call(method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
+    async def call(
+        method: str, path: str, body: Any = None, *, wait: bool = False, query: dict[str, Any] | None = None
+    ) -> Any:
         """Record each request path.
 
         Args:
@@ -990,6 +1017,7 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
             path: The request path.
             body: Unused.
             wait: Unused.
+            query: Unused.
 
         Returns:
             Nothing.

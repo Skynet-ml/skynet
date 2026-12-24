@@ -127,7 +127,7 @@ export interface ToolStartPayload {
   kind?: string;
   /** The subagent call that ran this item. */
   parentId?: string;
-  /** A subagent that a stop can reach; the server sets it only when it registered the stop. */
+  /** Whether a stop can reach this subagent; the server sends it for subagents only. */
   stoppable?: boolean;
 }
 
@@ -151,6 +151,8 @@ export interface ToolEndPayload {
   exitCode?: number;
   /** The call started work that goes on after it ends, such as a background subagent. */
   background?: boolean;
+  /** False when no stop reaches that work alone: its CLI ends it with the reply. */
+  stoppable?: false;
 }
 
 /** One choice of a local CLI question. */

@@ -3,8 +3,9 @@
 import * as React from "react";
 import { ArrowSquareOut, Square } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { subagentEnd, type BackgroundState, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, type BackgroundState, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import { cn } from "@/shared/lib/utils";
+import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { subagentReport, type WaitedAgent } from "../lib/agent-results";
@@ -16,16 +17,11 @@ import { Section, ToolProse } from "./ToolProse";
 /** The chat's subagents, newest first; a wait or message row reads the agents it is about here. */
 export const SubagentItemsContext = React.createContext<readonly SubagentItem[]>([]);
 
-const STATES = {
-  running: { label: "agent.subagents.status.running", tone: "text-[var(--status-running)]" },
-  done: { label: "agent.subagents.status.done", tone: "text-[var(--status-success)]" },
-  failed: { label: "agent.subagents.status.failed", tone: "text-[var(--status-failed)]" },
-  stopped: { label: "agent.subagents.status.stopped", tone: "text-[var(--status-cancelled)]" },
-} as const;
-
-function AgentState({ state }: { state: BackgroundState }) {
+function AgentState({ state, reason }: { state: BackgroundState; reason?: string | null }) {
   return (
-    <span className={cn("shrink-0 text-[0.6875rem]", STATES[state].tone)}>{msg(STATES[state].label)}</span>
+    <span className="flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
+      <BackgroundStateLabel state={state} reason={reason} colored />
+    </span>
   );
 }
 
@@ -75,7 +71,7 @@ export function SubagentBody({
   const hasReport = report !== "" || status === "running" || call.payload?.background === true;
   return (
     <div className="flex min-w-0 flex-col gap-2.5" data-testid="tool-native-subagent">
-      <AgentState state={status} />
+      <AgentState state={status} reason={backgroundOf(call).reason} />
       {task && (
         <Section label={msg("agent.tool.section.task")}>
           <AgentText text={task} />
@@ -166,7 +162,7 @@ export function WaitedAgentsBody({
                   {agent.id}
                 </bdi>
               )}
-              {agent.state && <AgentState state={agent.state} />}
+              {agent.state && <AgentState state={agent.state} reason={agent.reason} />}
             </div>
             {(agent.report || agent.state === "running" || (lost && !agent.rest)) && (
               <Report text={agent.report} state={agent.state} />
