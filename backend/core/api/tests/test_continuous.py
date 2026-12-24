@@ -4548,8 +4548,38 @@ def test_a_check_that_waits_for_a_review_counts_no_start(env: _Env, single: bool
     assert [trigger for trigger, _at in _starts(env)] == ["manual"]
 
 
-def test_a_time_during_a_check_is_skipped_in_a_full_hour(env: _Env) -> None:
+@pytest.mark.parametrize("status", ["checking", "optimizing", "awaiting_review"])
+def test_a_time_during_a_check_is_skipped_in_a_full_hour(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
     """The time does not move to the hour with room, where it would start a second check.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+        status: What the check does when the time comes.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    before = due - timedelta(minutes=5)
+    env.client.post(f"/continuous/{env.plan().id}/run")
+    env.better()
+    if status == "checking":
+        monkeypatch.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+    env.sweep(before)
+    if status == "awaiting_review":
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        _finish(env, job_id, "success", _result(0.5, 0.9))
+        env.sweep(before)
+    assert env.cycles()[0].status == status
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
+    env.sweep(due)
+    assert _due(env) - timedelta(days=1) == due
+
+
+def test_a_waiting_click_does_not_take_the_time_in_a_full_hour(env: _Env) -> None:
+    """The click runs by hand, and the time waits for the hour with room.
 
     Args:
         env: Test environment.
@@ -4557,12 +4587,10 @@ def test_a_time_during_a_check_is_skipped_in_a_full_hour(env: _Env) -> None:
     _enable(env, _incumbent(env), schedule=DAILY)
     due = _due(env)
     env.client.post(f"/continuous/{env.plan().id}/run")
-    env.better()
-    env.sweep(due - timedelta(minutes=5))
-    assert env.cycles()[0].status == "optimizing"
     _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
     env.sweep(due)
-    assert _due(env) - timedelta(days=1) == due
+    assert due < _due(env) < due + timedelta(hours=1)
+    assert [trigger for trigger, _at in _starts(env)].count("manual") == 1
 
 
 @pytest.mark.parametrize("taken_over", [False, True])
