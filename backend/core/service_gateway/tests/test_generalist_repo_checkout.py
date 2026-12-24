@@ -17,6 +17,7 @@ from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner, command_tools
+from core.service_gateway.agents.chat_network_request import ALLOW_HOST_PROMPT, ALLOW_HOST_TOOL
 from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -339,8 +340,9 @@ async def test_a_plain_web_chat_can_edit_its_repository(
     assert choice is not None
     assert (choice.repository, choice.ref, choice.state, choice.commit) == ("acme/shop", "dev", "ok", "a" * 40)
     assert plain_runner.repos == []
-    assert {"exec_command", "write_stdin", PULL_REQUEST_TOOL} <= set(_tools(lm))
+    assert {"exec_command", "write_stdin", PULL_REQUEST_TOOL, ALLOW_HOST_TOOL} <= set(_tools(lm))
     system = _system(lm)
+    assert ALLOW_HOST_PROMPT in system
     assert CHAT_REPO_PROMPT in system
     assert PULL_REQUEST_PROMPT in system
     assert generalist_module._CHAT_REPO_CHANGES_SENTENCE in system
@@ -367,8 +369,9 @@ async def test_other_web_chats_get_no_repository_copy_to_edit(
     monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
     lm = await _drive(monkeypatch, state, stored=stored)
     assert not any(plain_runner.choices)
-    assert PULL_REQUEST_TOOL not in _tools(lm)
+    assert not {PULL_REQUEST_TOOL, ALLOW_HOST_TOOL} & set(_tools(lm))
     assert CHAT_REPO_PROMPT not in _system(lm)
+    assert ALLOW_HOST_PROMPT not in _system(lm)
     assert ("exec_command" in _tools(lm)) is ("wizard_screen" in state)
 
 
@@ -380,12 +383,12 @@ async def test_the_mac_app_makes_no_repository_sandbox(
     monkeypatch.setattr(settings, "local_mode", True)
     lm = await _drive(monkeypatch, _PLAIN)
     assert plain_runner.repos == plain_runner.choices == []
-    assert PULL_REQUEST_TOOL not in _tools(lm)
+    assert not {PULL_REQUEST_TOOL, ALLOW_HOST_TOOL} & set(_tools(lm))
 
 
 def test_a_subagent_gets_no_pull_request_tool_or_note() -> None:
     """Check that only the chat's own turn can ask for the pull request."""
-    assert PULL_REQUEST_TOOL in generalist_module.SUBAGENT_EXCLUDED_TOOLS
+    assert {PULL_REQUEST_TOOL, ALLOW_HOST_TOOL} <= generalist_module.SUBAGENT_EXCLUDED_TOOLS
     assert PULL_REQUEST_TOOL not in CHAT_REPO_PROMPT
 
 

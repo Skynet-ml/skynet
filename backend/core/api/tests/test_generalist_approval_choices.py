@@ -46,6 +46,7 @@ from ...service_gateway.agents.auto_review import (
     review_request,
     send_protected_review,
 )
+from ...service_gateway.agents.chat_network_request import HostRequest
 from ...service_gateway.agents.chat_repo import PULL_REQUEST_TOOL
 from ...service_gateway.agents.chat_repo_publish import ChangeRefusedError, PreparedChange, approved_change
 from ...service_gateway.agents.generalist import (
@@ -298,6 +299,7 @@ async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str, 
     flag = _TurnAuthoringFlag()
     flag.chat_allowed = {tool}
     flag.prepare_pull_request = lambda _arguments: _CHANGE
+    flag.prepare_host = lambda _arguments: HostRequest("env-1", "Tools", "api.example.com", "r")
     # use_folder refuses a missing folder before its card, so it gets a real one. Pytest resolves tmp_path.
     kwargs = {"path": str(tmp_path), "reason": "r"} if tool == "use_folder" else {}
     for mode in ("supervised", "auto"):

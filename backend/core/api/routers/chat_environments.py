@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ...service_gateway.agents.attachment_sandbox import environment_setup
 from ...service_gateway.agents.chat_environment import (
+    ALLOWED_HOSTS_MAX,
     DOCKERFILE_MAX_BYTES,
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
@@ -43,7 +44,6 @@ logger = logging.getLogger(__name__)
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 ENVIRONMENTS_MAX = 50
-ALLOWED_HOSTS_MAX = 200
 NAME_MAX_CHARS = 100
 IMAGE_MAX_CHARS = 512
 # An error repeats at most this much of a host that is not valid.

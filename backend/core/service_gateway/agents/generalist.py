@@ -109,6 +109,15 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
+from .chat_network_request import (
+    ALLOW_HOST_PROMPT,
+    ALLOW_HOST_TOOL,
+    HostRequest,
+    allow_host_tool,
+    approved_host,
+    prepare_host,
+    prepare_host_for_approval,
+)
 from .chat_repo import CHAT_FILES_PROMPT, CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
 from .chat_repo_publish import (
     PreparedChange,
@@ -360,9 +369,9 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
 # can lock the user out. ``request_secret`` pauses on the same flow so the
 # user can type the secret in the browser while the turn waits (SKY-641).
 # ``use_folder`` opens a folder of the user's to an unsandboxed Mac shell, as the folder picker does.
-# A pull request sends the chat's edits out of its sandbox.
+# A pull request sends the chat's edits out of its sandbox. A new host opens the sandbox's network.
 _ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset(
-    {"change_protected_setting", SECRET_REQUEST_TOOL, USE_FOLDER_TOOL, PULL_REQUEST_TOOL}
+    {"change_protected_setting", SECRET_REQUEST_TOOL, USE_FOLDER_TOOL, PULL_REQUEST_TOOL, ALLOW_HOST_TOOL}
 )
 
 # Safe mutations — metadata toggles, local-only operations.
@@ -895,6 +904,8 @@ class _TurnAuthoringFlag:
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
         # Builds the change that a pull request card shows, from the chat's open sandbox.
         self.prepare_pull_request: Callable[[dict[str, Any]], PreparedChange] | None = None
+        # Checks the host that an ``allow_network_host`` card shows.
+        self.prepare_host: Callable[[dict[str, Any]], HostRequest] | None = None
         # A plain web chat's turn works in the sandbox of the repository that it started with. ``fixed_checkout``
         # is False in the other chats, whose commands do not follow the selected repository.
         self.fixed_checkout = False
@@ -1278,7 +1289,15 @@ _CHAT_ENVIRONMENT_PROMPT = (
 # These tools report a failure as ``{"error": ...}`` data, not as an exception.
 # API tools stay out: a field named "error" in their result is not a failure.
 _ERROR_RESULT_TOOLS = frozenset(
-    {LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL, *SCRATCH_TOOLS, PULL_REQUEST_TOOL}
+    {
+        LIST_REPO_TOOL,
+        READ_REPO_TOOL,
+        WRITE_FILE_TOOL,
+        EDIT_FILE_TOOL,
+        *SCRATCH_TOOLS,
+        PULL_REQUEST_TOOL,
+        ALLOW_HOST_TOOL,
+    }
 )
 
 # These dataset routes return a wizard patch that the page applies. The turn
@@ -1573,8 +1592,13 @@ class _ApprovalGatedTool:
                 )
                 return USER_AWAY
             change: PreparedChange | None = None
-            if self._tool_name == PULL_REQUEST_TOOL:
-                prepared = await prepare_for_approval(self._authoring_flag.prepare_pull_request, kwargs)
+            host_request: HostRequest | None = None
+            if self._tool_name in (PULL_REQUEST_TOOL, ALLOW_HOST_TOOL):
+                prepared = (
+                    await prepare_for_approval(self._authoring_flag.prepare_pull_request, kwargs)
+                    if self._tool_name == PULL_REQUEST_TOOL
+                    else await prepare_host_for_approval(self._authoring_flag.prepare_host, kwargs)
+                )
                 if isinstance(prepared, str):
                     refused = {"error": prepared}
                     self._emit(
@@ -1584,7 +1608,10 @@ class _ApprovalGatedTool:
                         }
                     )
                     return refused
-                change = prepared
+                if isinstance(prepared, HostRequest):
+                    host_request = prepared
+                else:
+                    change = prepared
             if gated:
                 fut = self._registry.register(pending_key)
                 pending: dict[str, Any] = {
@@ -1596,6 +1623,8 @@ class _ApprovalGatedTool:
                 }
                 if change is not None:
                     pending["pull_request"] = change.card
+                if host_request is not None:
+                    pending["arguments"] = host_request.card
                 if denied:
                     pending["auto_review"] = {"denied": True}
                 self._emit({"event": "pending_approval", "data": pending})
@@ -1672,6 +1701,7 @@ class _ApprovalGatedTool:
             current_token = checked_secret_hosts.set(set_hosts_current) if set_hosts_current is not None else None
             # The tool sends the change that the card showed, not what the sandbox holds after the approval.
             change_token = approved_change.set(change) if change is not None else None
+            host_token = approved_host.set(host_request) if host_request is not None else None
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1689,6 +1719,8 @@ class _ApprovalGatedTool:
                     checked_secret_hosts.reset(current_token)
                 if change_token is not None:
                     approved_change.reset(change_token)
+                if host_token is not None:
+                    approved_host.reset(host_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -5080,7 +5112,7 @@ _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL,
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
 # parent's, and a subagent must not move the parent's chat. The folder and secret tools
-# ask the user through a card, and ``use_folder`` would also move the parent's chat.
+# ask the user through a card, as the host tool does, and ``use_folder`` would also move the parent's chat.
 # A subagent's to-do list would replace the parent's list in the card.
 SUBAGENT_EXCLUDED_TOOLS = frozenset(
     {
@@ -5092,6 +5124,7 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         REQUEST_FOLDER_TOOL,
         SECRET_REQUEST_TOOL,
         PULL_REQUEST_TOOL,
+        ALLOW_HOST_TOOL,
     }
 )
 # Skynet's own tools that only read. A subagent of a chat in plan mode gets these and the read-only routes, so a
@@ -6379,6 +6412,7 @@ async def _drive_generalist_agent(
                 )
         host_tools: list[dspy.Tool] = []
         publish_tools: list[dspy.Tool] = []
+        network_tools: list[dspy.Tool] = []
         # The folder shell has the attachment shell's tool names, and its commands run in the folder copy.
         files_prompt = FILE_TOOLS_PROMPT if file_tools else None
         if host is not None and feedback_target is not None:
@@ -6468,10 +6502,17 @@ async def _drive_generalist_agent(
                 files_prompt = f"{files_prompt}\n\n{CHAT_FILES_PROMPT}"
             if isinstance(box := held_chat_runner(feedback_target.conversation_id), SandboxCommandRunner):
                 box.set_step_listener(emit)
+            if file_tools:
+                network_tools = [allow_host_tool(feedback_target.engine, feedback_target.username)]
+                authoring_flag.prepare_host = partial(
+                    prepare_host, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+                )
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         if publish_tools:
             files_prompt = f"{files_prompt}\n\n{PULL_REQUEST_PROMPT}"
+        if network_tools:
+            files_prompt = f"{files_prompt}\n\n{ALLOW_HOST_PROMPT}" if files_prompt else ALLOW_HOST_PROMPT
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -6517,6 +6558,7 @@ async def _drive_generalist_agent(
                 # Each command asks first in Supervised mode, as Claude Code's Bash tool does.
                 *host_tools,
                 *publish_tools,
+                *network_tools,
                 *([request_folder_tool()] if folder_request else []),
                 # A chat that already has a folder also moves to a new one by path; set_environment takes only
                 # folders the user opened before, so without this an approved switch to a new folder fails.
