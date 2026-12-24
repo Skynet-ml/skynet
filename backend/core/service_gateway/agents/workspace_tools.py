@@ -35,8 +35,8 @@ from ...api.errors import DomainError
 from ...brand import APP_NAME
 from ...config import settings
 from ...connectors import github, repo_hosts
-from ...connectors.github_repo import RepoFetchError, RepoRateLimitError, rate_limit_message
-from ...connectors.transport import label
+from ...connectors.github_repo import RepoFetchError, RepoRateLimitError, failure_text, rate_limit_message
+from ...connectors.transport import is_limited, label, no_answer
 from ...local import git_access
 from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
@@ -346,6 +346,31 @@ def _open_with_mac_git(
     return browser, ""
 
 
+def _github_failure(
+    error: Exception, link_failure: Exception | None, repository: str, refusal: str, token: str | None
+) -> str:
+    """Explain why the agent cannot read a GitHub repository, and name only a proven cause.
+
+    Args:
+        error: The failure of the read.
+        link_failure: Why Skynet could not load the user's token, which made the read anonymous.
+        repository: The ``owner/name``.
+        refusal: The text when GitHub refused the read.
+        token: The token of the read.
+
+    Returns:
+        The message for the agent.
+    """
+    if isinstance(link_failure, DomainError) and (is_limited(link_failure) or no_answer(link_failure)):
+        return failure_text(link_failure, refusal, "renew your GitHub connection")
+    if link_failure is not None:
+        return "Skynet could not load your GitHub connection. Try again later."
+    cause = error if isinstance(error, DomainError) else error.__cause__
+    if isinstance(cause, DomainError):
+        return failure_text(cause, refusal, f"list {repository}", anonymous=token is None)
+    return str(error) if isinstance(error, RepoRateLimitError) else refusal
+
+
 def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | None) -> tuple[RepoBrowser | None, str]:
     """Open the repository a repository run optimizes, for the agent's read tools.
 
@@ -375,10 +400,12 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
     # except on the Mac, which links no host and reads them anonymously (SKY-1265).
     anonymous_ok = provider == github.PROVIDER
     token: str | None = None
+    link_failure: Exception | None = None
     if github_token is not None:
         try:
             token = github_token() or None
         except Exception as exc:  # a vault or database failure must not fail the whole turn
+            link_failure = exc
             logger.info("Setup agent cannot load the %s token: %s", host, type(exc).__name__)
     if token is None and not anonymous_ok and not settings.local_mode:
         return None, f"{host} is not linked, so the repository cannot be read."
@@ -395,18 +422,21 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             tree = repo_hosts.host(provider).tree_entries(token, repository, commit)
     except Exception as exc:  # any host failure leaves the agent without the repository, not the turn
         logger.info("Setup agent cannot open %s: %s", repository, type(exc).__name__)
+        refusal = f"{host} refused to list {repository}."
+        if settings.local_mode:
+            refusal = f"{refusal} {repo_hosts.mac_advice(provider)}"
+        elif token is None:
+            refusal = (
+                f"{refusal} Without a {host} connection, only a public repository can be read."
+                f" Connect {host} to optimize a private repository."
+            )
+        if provider == github.PROVIDER:
+            return None, _github_failure(exc, link_failure, repository, refusal, token)
         if isinstance(exc, RepoRateLimitError):
             return None, str(exc)
         if isinstance(exc, DomainError) and exc.code == "connectors.rate_limited":
             return None, rate_limit_message(host, token is None)
-        if settings.local_mode:
-            return None, f"{host} refused to list {repository}. {repo_hosts.mac_advice(provider)}"
-        if token is None:
-            return None, (
-                f"{host} refused to list {repository}. Without a {host} connection, only a public repository"
-                f" can be read. Connect {host} to optimize a private repository."
-            )
-        return None, f"{host} refused to list {repository}."
+        return None, refusal
     browser = RepoBrowser(
         provider=provider,
         token=token,

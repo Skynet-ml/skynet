@@ -375,7 +375,10 @@ class RepoBrowser:
             return run()
         except Exception as exc:  # a failed read is an observation, not a failed turn
             logger.info("Repository read failed for %s: %s", self.repository, exc)
-            return {"error": f"Could not read it: {exc}"}
+            text = f"Could not read it: {exc}"
+            if self.provider == github.PROVIDER and isinstance(exc, DomainError):
+                text = failure_text(exc, text, f"read {self.repository}", anonymous=self._token is None)
+            return {"error": text}
 
     def file_text(self, path: str, limit: int) -> RepoRead:
         """Read one repository file whole, as the base text of an edit.

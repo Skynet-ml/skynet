@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import shutil
 import stat
 import sys
 from collections.abc import AsyncGenerator
@@ -69,17 +68,18 @@ server.run()
 """
 
 
-def _fake_binary(tmp_path: Path) -> tuple[Path, Path]:
+def _fake_binary(tmp_path: Path, server: str = _FAKE_SERVER) -> tuple[Path, Path]:
     """Write an executable stand-in for ``github-mcp-server``.
 
     Args:
         tmp_path: Directory for the script and its record file.
+        server: The script.
 
     Returns:
         The executable and the file it records its launch in.
     """
     script = tmp_path / "fake_server.py"
-    script.write_text(_FAKE_SERVER)
+    script.write_text(server)
     record = tmp_path / "launch.json"
     binary = tmp_path / "github-mcp-server"
     binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "{record}" "$@"\n')
@@ -226,17 +226,21 @@ def test_long_file_bodies_and_part_lists_are_cut_with_a_clear_marker(tmp_path: P
     assert f"has {3 * part + 4} characters" in parts
 
 
-@pytest.mark.skipif(shutil.which("github-mcp-server") is None, reason="github-mcp-server is not installed")
-def test_real_server_offers_only_the_allow_listed_read_tools() -> None:
-    """The pinned server, started read-only, lists exactly the allow-listed read tools."""
+def test_a_server_with_every_tool_offers_only_the_allow_listed_read_tools(tmp_path: Path) -> None:
+    """Each allow-listed read tool of a server arrives, and none of its other tools."""
+    more = "".join(
+        f"\n@server.tool(annotations=read)\ndef {name}() -> str:\n    return ''\n"
+        for name in sorted(READ_TOOLS - {"search_repositories", "get_file_contents"})
+    )
+    binary, _ = _fake_binary(tmp_path, _FAKE_SERVER.replace("\nserver.run()", f"{more}\nserver.run()"))
 
     async def run() -> list[str]:
-        """List the real server's tools without calling one.
+        """List the server's tools without calling one.
 
         Returns:
             The tool names.
         """
-        async with github_repo_tools("github-mcp-server", TOKEN) as tools:
+        async with github_repo_tools(str(binary), TOKEN) as tools:
             return _names(tools)
 
     assert asyncio.run(run()) == sorted(READ_TOOLS)

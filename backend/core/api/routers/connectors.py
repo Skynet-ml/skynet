@@ -1350,11 +1350,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The new repository, its default branch and the first commit.
 
         Raises:
-            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked.
+            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked, and as :func:`_github_secret`.
             HTTPException: 409 for a taken name, 413 for oversized cases,
                 422 for a name GitHub refuses, 502 when GitHub refuses the request or the first push fails.
         """
-        token = _secret(user.username, github.PROVIDER).access_token
+        with _picker_limits():
+            token = _github_secret(user.username).access_token
         return _create_seeded(
             lambda files: create_repository_with_files(
                 token, body.name, files, private=body.private, description=body.description or None

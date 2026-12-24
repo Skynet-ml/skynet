@@ -53,8 +53,10 @@ BEST_BRANCH = "skynet/best"
 # Stricter than git's ref rules, so an id never needs escaping in a refspec.
 _REF_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 # Git names the HTTP status of a failed request; a failed connection has these words and no status.
-_GIT_HTTP_STATUS = re.compile(r"The requested URL returned error: (\d{3})")
+_GIT_HTTP_STATUS = re.compile(r"^(?:fatal|error): .*The requested URL returned error: (\d{3})", re.MULTILINE)
 _GIT_NO_ANSWER = re.compile(r"^(?:fatal: unable to access |error: RPC failed; curl )", re.MULTILINE)
+# Git goes on after a failed negotiation, so the words before this line never name the push's own failure.
+_GIT_PUSH_GOES_ON = re.compile(r"^warning: push negotiation failed; proceeding anyway with push$", re.MULTILINE)
 
 
 class RepoPublishError(RuntimeError):
@@ -267,7 +269,7 @@ def _push_failure(error: RepoFetchError) -> str:
         The message for the user; git's own words when they name neither a rate limit nor an outage.
     """
     detail = error.detail if isinstance(error, RepoGitError) else ""
-    # The last one: a failed negotiation before the push does not stop git.
+    detail = _GIT_PUSH_GOES_ON.split(detail)[-1]
     status = int((_GIT_HTTP_STATUS.findall(detail) or ["0"])[-1])
     # Without the status, these words can come from a path or a rule of the repository.
     if status == 429 or (status == 403 and "secondary rate limit" in detail.lower()):
