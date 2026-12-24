@@ -1167,7 +1167,8 @@ class ReactOnPi:
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         while True:
             try:
-                outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                call = functools.partial(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                outputs = await anyio.to_thread.run_sync(call, abandon_on_cancel=True, limiter=anyio.CapacityLimiter(1))
             except litellm.ContextWindowExceededError as error:
                 logger.warning("Forced submit failed: %s", error)
                 return
@@ -1272,7 +1273,9 @@ class ReactOnPi:
                 The LM's outputs.
             """
             async with send:
-                return await anyio.to_thread.run_sync(call)
+                # The wait for a model can take minutes. In the shared pool, one chat with many subagents
+                # would leave no thread for the API routes of other users.
+                return await anyio.to_thread.run_sync(call, limiter=anyio.CapacityLimiter(1))
 
         task = asyncio.ensure_future(run())
         # A turn that stops mid-stream closes the receive end, so the LM
