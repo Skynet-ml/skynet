@@ -97,7 +97,13 @@ Object.assign(globalThis, {
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = await answer(String(input), init);
-  if (body === undefined) throw new TypeError("offline");
+  if (body === undefined) {
+    // A chat on this Mac sends nothing until it knows the CLI accounts.
+    if (new URL(String(input), "http://x").pathname.endsWith("/local/host-cli/accounts")) {
+      return Response.json({ accounts: {}, chat: {} });
+    }
+    throw new TypeError("offline");
+  }
   if (body instanceof Response) return body;
   return new Response(JSON.stringify(body), {
     status: 200,
