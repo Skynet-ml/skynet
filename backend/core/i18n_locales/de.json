@@ -205,6 +205,8 @@
     "agent.approval.unknown_call_id": "Keine ausstehende Genehmigung für die angegebene call_id.",
     "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starte stattdessen einen neuen Chat.",
     "agent.cli.command_needs_code_mode": "Dieser Chat wurde im Code-Modus gestartet, daher wurde der Befehl nicht ausgeführt. Aktiviere den Code-Modus und verlasse den Modus „Automatisch“, oder sende zuerst eine normale Nachricht.",
+    "agent.cli.no_plan_mode": "Dieses Modell hat keinen Planmodus, daher wurde die Nachricht nicht gesendet. Bearbeite die Nachricht, um sie ohne Planmodus zu senden, oder wähle ein anderes Modell.",
+    "agent.cli.unknown_command": "{cli} hat keinen Befehl {command}, den Skynet hier ausführen kann. Es wurde nichts gesendet. Wenn es ein Befehl des {cli}-Terminals ist, öffne {cli} in einem Terminal und führe ihn dort aus.",
     "agent.cli.account_paused": "Das {cli}-Konto „{name}“ ist pausiert. Wählen Sie im Modellmenü ein anderes Konto oder setzen Sie dieses in den Einstellungen fort.",
     "agent.cli.account_removed": "Das {cli}-Konto dieses Chats wurde entfernt. Wählen Sie im Modellmenü ein anderes Konto.",
     "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > Anbieter an.",

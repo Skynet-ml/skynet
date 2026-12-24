@@ -180,6 +180,8 @@
     "agent.approval.unknown_call_id": "搵唔到指定 call_id 嘅待批核項目。",
     "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
     "agent.cli.command_needs_code_mode": "呢個對話係用程式碼模式開始嘅，所以指令冇執行。開啟「程式碼模式」同埋離開「自動」模式，或者先傳送一個普通訊息。",
+    "agent.cli.no_plan_mode": "呢個模型冇計劃模式，所以訊息未有傳送。編輯訊息就可以唔用計劃模式傳送，或者揀另一個模型。",
+    "agent.cli.unknown_command": "{cli} 冇 Skynet 可以喺呢度執行嘅 {command} 指令，所以冇傳送任何內容。如果佢係 {cli} 終端機嘅指令，請喺終端機開啟 {cli} 再執行。",
     "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度恢復佢。",
     "agent.cli.account_removed": "呢個對話嘅 {cli} 帳戶已經移除。請喺模型選單揀另一個帳戶。",
     "agent.cli.account_signed_out": "{cli} 帳戶「{name}」已登出。請喺 設定 > 供應商 登入。",

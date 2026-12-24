@@ -98,6 +98,7 @@ from core.local.cli_catalog import (
     parse_claude_catalog,
     parse_claude_models,
 )
+from core.local.cli_commands import CliCommand, clean
 from core.local.cli_login_folders import claude_login_token
 
 logger = logging.getLogger(__name__)
@@ -3838,6 +3839,59 @@ def _auto_mode_disabled() -> bool:
     return False
 
 
+async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
+    """Ask Claude Code for its commands in a folder, with no prompt and so no model call.
+
+    The answer leaves out what only the terminal can run. It also has no MCP prompts, because the user's MCP
+    servers do not start for a list.
+
+    Args:
+        folder: The folder.
+        env: The account's folder variable.
+
+    Returns:
+        The commands.
+
+    Raises:
+        OSError: When Claude Code does not start or gives no list.
+    """
+    binary = find_claude()
+    if binary is None:
+        raise OSError("claude is not installed")
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        *CLAUDE_LIST_ARGS,
+        cwd=folder,
+        env={**claude_env(), **env},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+        limit=_LINE_LIMIT,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    try:
+        request = {"type": "control_request", "request_id": "commands", "request": {"subtype": "initialize"}}
+        proc.stdin.write(f"{json.dumps(request)}\n".encode())
+        await proc.stdin.drain()
+        async for line in proc.stdout:
+            if b'"control_response"' not in line:
+                continue
+            response = json.loads(line).get("response") or {}
+            commands = (response.get("response") or {}).get("commands")
+            if not isinstance(commands, list):
+                break
+            return clean(
+                {**command, "hint": command.get("argumentHint")} for command in commands if isinstance(command, dict)
+            )
+        raise OSError("claude gave no command list")
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
@@ -3909,6 +3963,18 @@ class ClaudeCodeProviderFactory:
             ProviderModel(id=row.id, label=row.label, efforts=row.efforts, fast=row.fast) for row in rows.values()
         ]
         return SignedOutModels(models) if signed_out else models
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-claude-", ignore_cleanup_errors=True) as empty:
+            return await _list_commands(Path(empty), env)
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

@@ -814,3 +814,144 @@ test("each way that a hold ends or stays", async () => {
     "stop, hidden": any,
   });
 });
+
+/** A queue in a chat whose mode the test changes, and what it sent in which mode. */
+function modeSetup() {
+  const chat: { mode?: "default" | "plan" } = { mode: "default" };
+  const sent: [string, string | undefined][] = [];
+  const queue = new SteerQueue();
+  queue.setSend((text, _extra, mode) => void sent.push([text as string, mode]), () => chat.mode);
+  return { chat, sent, queue };
+}
+
+test("each follow-up goes in the mode it was written in, in any order", async () => {
+  const { chat, sent, queue } = modeSetup();
+  queue.setBusy(true);
+  queue.enqueue("change it");
+  chat.mode = "plan";
+  queue.enqueue("plan it");
+  chat.mode = "default";
+  const [change, plan] = queue.getSnapshot().queued.map((item) => item.id);
+  queue.reorderQueued([plan!, change!]);
+  chat.mode = "plan";
+  queue.setBusy(false);
+  await flush();
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, [["plan it", "plan"], ["change it", "default"]]);
+});
+
+test("a send now, a refused send and a move to another chat keep the mode", async () => {
+  const { chat, sent, queue } = modeSetup();
+  chat.mode = "plan";
+  queue.setBusy(true);
+  queue.interruptWith("plan it");
+  chat.mode = "default";
+  queue.setSend(() => false);
+  queue.setBusy(false);
+  await flush();
+  assert.equal(queue.getSnapshot().queued[0]?.mode, "plan");
+  queue.setSend((text, _extra, mode) => void sent.push([text as string, mode]));
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  assert.deepEqual(sent, [["plan it", "plan"]]);
+
+  const old = modeSetup();
+  old.chat.mode = "plan";
+  old.queue.setBusy(true);
+  old.queue.enqueue("later");
+  assert.deepEqual(old.queue.drain().map((item) => item.mode), ["plan"]);
+});
+
+test("a message written in plan mode does not join a turn that can change files", async () => {
+  const { chat, sent, queue } = modeSetup();
+  const channel = fakeChannel();
+  queue.setBusy(true);
+  queue.openTurn(channel);
+  chat.mode = "plan";
+  queue.steer("plan it");
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  await flush();
+  const { queued, steering } = queue.getSnapshot();
+  assert.deepEqual([queued.map((item) => item.text), steering.length, channel.posted.length], [["plan it"], 0, 0]);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, [["plan it", "plan"]]);
+});
+
+test("a plan message that cannot join the running turn keeps its place", async () => {
+  const { chat, queue } = modeSetup();
+  const channel = fakeChannel();
+  queue.setBusy(true);
+  queue.openTurn(channel);
+  chat.mode = "plan";
+  queue.enqueue("plan it");
+  chat.mode = "default";
+  queue.enqueue("change it");
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  await flush();
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["plan it", "change it"]);
+  assert.equal(channel.posted.length, 0);
+});
+
+// The tray does not show a hidden message, so only the server can refuse it where the user sees it.
+test("a long hidden message does not hold the queue, and a long visible one does", async () => {
+  for (const hidden of [true, false]) {
+    const sent: string[] = [];
+    const queue = new SteerQueue((text) => void sent.push(text as string), 5);
+    queue.setBusy(true);
+    queue.enqueue("too long", hidden ? { hidden: true } : undefined);
+    queue.enqueue("next");
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, hidden ? ["too long"] : []);
+    assert.equal(queue.getSnapshot().paused, !hidden);
+  }
+});
+
+test("only the item that the user sent from the marked tray goes without plan mode", async () => {
+  for (const act of ["promote", "interrupt"] as const) {
+    const calls: [string, boolean | undefined][] = [];
+    const queue = new SteerQueue();
+    queue.setSend((text, _extra, _mode, withoutPlan) => {
+      calls.push([text as string, withoutPlan]);
+      return Boolean(withoutPlan);
+    }, () => "plan");
+    queue.setBusy(true);
+    queue.enqueue("one");
+    queue.enqueue("two");
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one", "two"]);
+    queue[act](queue.getSnapshot().queued[1]!.id, true);
+    await flush();
+    assert.deepEqual(calls, [["one", false], ["two", true]]);
+    assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["one"]);
+  }
+});
+
+test("a steer that the turn did not read goes later in the mode it was written in", async () => {
+  const { chat, sent, queue } = modeSetup();
+  const channel = fakeChannel();
+  chat.mode = "plan";
+  queue.setBusy(true);
+  queue.openTurn({ ...channel, plans: true });
+  queue.steer("plan it");
+  assert.equal(queue.getSnapshot().steering[0]?.mode, "plan");
+  await flush();
+  chat.mode = "default";
+  queue.setBusy(false);
+  await flush();
+  await flush();
+  assert.deepEqual(sent, [["plan it", "plan"]]);
+});
+
+test("a follow-up with no stored mode goes in the chat's mode, as before", async () => {
+  const { chat, sent, queue } = modeSetup();
+  chat.mode = undefined;
+  queue.setBusy(true);
+  queue.enqueue("go");
+  assert.equal("mode" in queue.getSnapshot().queued[0]!, false);
+  queue.setBusy(false);
+  await flush();
+  assert.deepEqual(sent, [["go", undefined]]);
+});

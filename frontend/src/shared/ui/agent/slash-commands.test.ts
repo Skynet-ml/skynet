@@ -20,11 +20,13 @@ registerHooks({
 });
 
 const {
+  againCommands,
   completeSlash,
   labelsOnlyValue,
   optionsMenu,
   parseSlashCommand,
   resolveSlashOption,
+  sentCommand,
   slashEfforts,
   slashKeepsFast,
   slashMenu,
@@ -326,4 +328,23 @@ test("slashTokenLength marks only a draft that runs as an offered command", () =
   assert.equal(slashTokenLength("/usr/bin is a path", commands), 0);
   assert.equal(slashTokenLength(" /thinking", commands), 0);
   assert.equal(slashTokenLength("", commands), 0);
+});
+
+test("a rewound CLI command goes to the CLI again, and other commands stay this app's", () => {
+  const listed = [
+    { name: "compact", description: "" },
+    { name: "new", description: "" },
+    { name: "compact", description: "", cli: "Codex", send: true },
+    { name: "review", description: "", cli: "Codex", send: true },
+  ];
+  const typed = "/compact keep the API";
+  // Outside a rewind, this app runs its own command of the name.
+  assert.equal(parseSlashCommand("/compact", listed)?.command, listed[0]);
+  const again = againCommands(listed, typed);
+  assert.equal(parseSlashCommand(typed, again), null);
+  assert.equal(parseSlashCommand("/compact", again), null);
+  assert.equal(sentCommand(typed, again), listed[2]);
+  assert.equal(parseSlashCommand("/new", again)?.command.name, "new");
+  // A plain message changes nothing.
+  assert.deepEqual(againCommands(listed, "fix the bug"), listed);
 });

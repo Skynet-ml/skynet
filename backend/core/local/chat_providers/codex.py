@@ -28,7 +28,7 @@ import re
 import signal
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -42,6 +42,7 @@ from core.local.chat_providers.base import (
     Attachment,
     BackgroundEnded,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     GoalUpdated,
@@ -66,8 +67,18 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    planned_command_config,
 )
 from core.local.cli_accounts import AccountError, listing_env
+from core.local.cli_commands import (
+    CliCommand,
+    CliHook,
+    clean,
+    clean_hooks,
+    command_word,
+    resolve_command,
+    split_command,
+)
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
 PROVIDER_ID = "codex-cli"
@@ -131,7 +142,7 @@ _GOAL_STATUSES = {
     "complete": "complete",
 }
 _NO_GOAL = ("", "cleared")
-_GOAL_COMMAND = re.compile(r"^/goal(?:\s+([\s\S]*))?$")
+_GOAL_COMMAND = re.compile(r"^/goal(?:\s+([\s\S]*))?$", re.IGNORECASE)
 _PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
     "pending": "pending",
     "inProgress": "in_progress",
@@ -156,6 +167,21 @@ _PATCH_NEEDS_QUOTES = re.compile(r'["\\\x00-\x1f\x7f]')
 _EOF = object()
 # Put in the event queue when Codex starts a turn that nobody asked for.
 _SELF_TURN = object()
+
+
+# The app-server lists skills only. Skynet runs these built-ins of the terminal by their own requests, so they
+# do not depend on the text a model gets. ``init`` has no request; the terminal sends a stored prompt too.
+_BUILT_INS: tuple[dict[str, Any], ...] = (
+    {"name": "compact"},
+    {"name": "goal", "hint": "[objective|clear|edit|pause|resume]"},
+    {"name": "review", "hint": "[instructions]"},
+    {"name": "init"},
+)
+_INIT_PROMPT = (
+    "Write an AGENTS.md file in the root of this project for the coding agents that work here. Read the project "
+    "first. Say how to build, test and check it, how its files are arranged, and which rules its code follows. "
+    "Keep it short and use only facts from the project. If AGENTS.md exists, improve it and keep what is still right."
+)
 
 
 class CodexRpcError(RuntimeError):
@@ -277,23 +303,102 @@ def turn_input(text: str, attachments: Sequence[Attachment] = ()) -> list[dict[s
     return items
 
 
-def goal_command(prompt: str, attachments: Sequence[Attachment] = ()) -> tuple[str, str] | None:
+def goal_command(prompt: str) -> tuple[str, str] | None:
     """Read a ``/goal`` control message (T3 ``parseGoalCommand``).
 
     Args:
         prompt: The user's message.
-        attachments: The turn's files; a message with files is an ordinary prompt.
 
     Returns:
         ``(command, objective)`` with command ``show``, ``clear``, ``pause``, ``resume`` or ``set``;
         ``None`` for an ordinary prompt.
     """
-    match = None if attachments else _GOAL_COMMAND.match(prompt.strip())
+    match = _GOAL_COMMAND.match(prompt.strip())
     if match is None:
         return None
     argument = (match.group(1) or "").strip()
     command = {"": "show", "edit": "show", "clear": "clear", "pause": "pause", "resume": "resume"}
     return command.get(argument.lower(), "set"), argument
+
+
+def _skill_rows(result: Any) -> list[dict[str, Any]]:
+    """Read the enabled skills of a ``skills/list`` answer.
+
+    Args:
+        result: The answer, with one entry per folder.
+
+    Returns:
+        The skills.
+    """
+    entries = result.get("data") if isinstance(result, dict) else None
+    return [
+        skill
+        for entry in entries or []
+        if isinstance(entry, dict)
+        for skill in entry.get("skills") or []
+        if isinstance(skill, dict) and skill.get("name") and skill.get("enabled") is not False
+    ]
+
+
+def _hook_rows(result: Any) -> list[dict[str, Any]]:
+    """Read the hooks of a ``hooks/list`` answer.
+
+    Args:
+        result: The answer, with one entry per folder.
+
+    Returns:
+        The rows for :func:`clean_hooks`.
+
+    Raises:
+        CodexRpcError: If Codex could not read a hooks file and lists no hook.
+    """
+    entries = [
+        entry for entry in (result.get("data") if isinstance(result, dict) else None) or [] if isinstance(entry, dict)
+    ]
+    rows = []
+    for entry in entries:
+        for hook in entry.get("hooks") or []:
+            if not isinstance(hook, dict):
+                continue
+            kind = hook.get("handlerType")
+            runs = f"{hook.get('server')}: {hook.get('tool')}" if kind == "mcpTool" else kind
+            rows.append(
+                {
+                    "event": hook.get("eventName"),
+                    "matcher": hook.get("matcher"),
+                    "runs": hook.get("command") if kind == "command" else runs,
+                    "source": hook.get("sourcePath"),
+                    # Codex skips a hook that the user did not trust yet, or that changed after that.
+                    # An older Codex has no such field.
+                    "enabled": hook.get("enabled") is not False
+                    and hook.get("trustStatus") not in ("untrusted", "modified"),
+                }
+            )
+    if not rows and any(entry.get("errors") for entry in entries):
+        raise CodexRpcError("Codex could not read the hooks")
+    return rows
+
+
+def command_rows(skills: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    """List the built-ins that Skynet runs, and then the skills.
+
+    Args:
+        skills: The skills of :func:`_skill_rows`.
+
+    Returns:
+        The command rows. A skill with a built-in's name keeps Codex's own ``$name`` form, so both can run.
+    """
+    built_in = {row["name"] for row in _BUILT_INS}
+    return (
+        *_BUILT_INS,
+        *(
+            {
+                "name": f"${skill['name']}" if str(skill["name"]).lower() in built_in else skill["name"],
+                "description": skill.get("shortDescription") or skill.get("description"),
+            }
+            for skill in skills
+        ),
+    )
 
 
 def _goal_of(goal: Any) -> tuple[str, str] | None:
@@ -874,6 +979,7 @@ class CodexChatSession:
         self._streamed: dict[str, str] = {}
         self._final_items: list[str] = []
         self._final_texts: set[str] = set()
+        self._review = ""
         self._plans: dict[str, str] = {}
         self._file_kinds: dict[str, dict[str, Any]] = {}
         self._denials: dict[str, str] = {}
@@ -1276,6 +1382,10 @@ class CodexChatSession:
             text = str(item.get("text") or self._plans.pop(item_id, ""))
             if text.strip():
                 self._emit(ProposedPlan(text))
+        elif kind == "exitedReviewMode" and parent is None:
+            # Codex can repeat the result as an assistant message, which the retry dedupe then drops.
+            self._review = str(item.get("review") or "")
+            self._on_text_completed({**item, "text": self._review, "phase": "final_answer"}, None)
         elif kind == "contextCompaction" and parent is None:
             self._emit(ContextCompacted("manual" if self._compacting else "auto"))
         elif kind == "collabAgentToolCall":
@@ -1318,7 +1428,7 @@ class CodexChatSession:
             if item_id in self._final_items:
                 self._final_items.remove(item_id)
             duplicate = bool(self._final_texts) and (
-                not text or (phase == "final_answer" and text in self._final_texts)
+                not text or ((phase == "final_answer" or text == self._review) and text in self._final_texts)
             )
             if text:
                 self._final_texts.add(text)
@@ -1577,7 +1687,7 @@ class CodexChatSession:
         """
         await self._send({"id": rpc_id, "result": result})
 
-    async def _ensure_thread(self, config: SessionConfig) -> None:
+    async def _ensure_thread(self, config: SessionConfig, review: bool = False) -> None:
         """Start the process and open, resume or fork the thread, then roll it back.
 
         A fork copies ``resume_id`` without its turns (T3 ``forkThread``), so
@@ -1585,6 +1695,7 @@ class CodexChatSession:
 
         Args:
             config: The session config.
+            review: Whether the turn is a ``/review``.
         """
         self._mode = config.mode
         self._mcp_name = config.mcp.name
@@ -1604,7 +1715,9 @@ class CodexChatSession:
             **({"developerInstructions": config.system_prompt} if config.system_prompt else {}),
         }
         if not config.resume_id:
-            result = await self._request("thread/start", {**params, "threadSource": "user"})
+            # Unlike `turn/start`, `review/start` takes no permissions, so the thread must have the chat's.
+            load = load_permissions(config.mode) if review else {}
+            result = await self._request("thread/start", {**params, **load, "threadSource": "user"})
             self._thread_id = str(result["thread"]["id"])
             return
         try:
@@ -1704,6 +1817,46 @@ class CodexChatSession:
         if self._interrupting:
             await self._send_interrupt(self._turn_id)
 
+    async def _start_review(self, instructions: str) -> None:
+        """Start a review of the uncommitted changes, or of what the user asks for.
+
+        Args:
+            instructions: The text after ``/review``.
+        """
+        target = {"type": "custom", "instructions": instructions} if instructions else {"type": "uncommittedChanges"}
+        params = {"threadId": self._thread_id, "target": target, "delivery": "inline"}
+        result = await self._request("review/start", params)
+        self._turn_id = str(result["turn"]["id"])
+        if self._interrupting:
+            await self._send_interrupt(self._turn_id)
+
+    async def _skill_input(
+        self, config: SessionConfig, prompt: str
+    ) -> tuple[CommandsListed, list[dict[str, Any]] | None]:
+        """Turn a typed command that is no built-in into the input for its skill.
+
+        Args:
+            config: The session config.
+            prompt: The message, which starts with a slash.
+
+        Returns:
+            The command list, and the turn's input: the plain text for a file path, or ``None`` when Codex has no
+            such skill.
+        """
+        skills = _skill_rows(await self._request("skills/list", {"cwds": [str(config.cwd)]}))
+        rows = command_rows(skills)
+        text, known = resolve_command(clean(rows), prompt)
+        if known == "unknown":
+            return CommandsListed(rows), None
+        if known == "text":
+            return CommandsListed(rows), turn_input(prompt, config.attachments)
+        # Codex reads a skill from its `$name`; the extra item names the file, so it does not search for it.
+        text = f"${text.removeprefix('/').removeprefix('$')}"
+        name = text.split(maxsplit=1)[0][1:]
+        path = next((skill.get("path") for skill in skills if skill["name"] == name), None)
+        item = [{"type": "skill", "name": name, "path": path}] if path else []
+        return CommandsListed(rows), [*turn_input(text, config.attachments), *item]
+
     async def _goal_turn(
         self, command: str, objective: str
     ) -> tuple[list[GoalUpdated], str | None, list[dict[str, Any]] | None]:
@@ -1754,7 +1907,8 @@ class CodexChatSession:
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Send one user message and stream the turn's events.
 
-        ``/compact`` compacts the thread and ``/goal`` runs a goal command, as in T3.
+        ``/compact`` compacts the thread and ``/goal`` runs a goal command, as in T3. ``/review`` starts Codex's
+        own review, and the name of a skill runs the skill.
 
         Args:
             config: The session config.
@@ -1763,8 +1917,11 @@ class CodexChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        typed = split_command(prompt.strip())
+        command = typed[0].lower() if typed else ""
+        config = planned_command_config(config, prompt)
         try:
-            await self._ensure_thread(config)
+            await self._ensure_thread(config, command == "review")
             if self._interrupting:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._thread_id or config.resume_id, "interrupted")
@@ -1772,9 +1929,10 @@ class CodexChatSession:
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()
+            self._review = ""
             # A resumed thread can keep its older instructions, so the note also goes with the turn.
             note = turn_input(config.command_note)
-            goal = goal_command(prompt, config.attachments)
+            goal = goal_command(prompt)
             if goal is not None:
                 goal_events, reply, items = await self._goal_turn(*goal)
                 if items is None:
@@ -1784,13 +1942,28 @@ class CodexChatSession:
                         yield TextDelta(reply, "final")
                     yield TurnCompleted(self._thread_id)
                     return
-                await self._start_turn(config, items + note)
+                await self._start_turn(config, items + turn_input("", config.attachments) + note)
                 result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
                 for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
                     yield event
-            elif not config.attachments and prompt.strip().lower() == "/compact":
+            elif command == "compact":
+                if config.attachments:
+                    yield Notice("warning", "/compact takes no files, so the agent did not read them.")
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
+            elif typed and command == "review":
+                items = turn_input(typed[1], config.attachments)
+                await self._start_review(items[0]["text"] if items else "")
+            elif typed and command == "init":
+                text = f"{_INIT_PROMPT}\n\n{typed[1]}" if typed[1] else _INIT_PROMPT
+                await self._start_turn(config, turn_input(text, config.attachments) + note)
+            elif typed:
+                listed, items = await self._skill_input(config, prompt.strip())
+                yield listed
+                if items is None:
+                    yield TurnCompleted(self._thread_id, "error", unknown_command=command_word(prompt.strip()))
+                    return
+                await self._start_turn(config, items + note)
             else:
                 await self._start_turn(config, turn_input(prompt, config.attachments) + note)
         except (CodexRpcError, OSError, KeyError, TypeError) as exc:
@@ -2122,6 +2295,40 @@ class CodexChatSession:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
 
+    async def list_commands(self, folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
+        """Read the skills of a folder with ``skills/list``, and add the built-ins.
+
+        Args:
+            folder: The folder.
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        try:
+            await self._start(folder, {**codex_env(), **env})
+            return clean(command_rows(_skill_rows(await self._request("skills/list", {"cwds": [str(folder)]}))))
+        finally:
+            await self.close()
+
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Read the hooks of a folder with ``hooks/list``, which starts none of them.
+
+        Args:
+            folder: The project's folder. It goes as data only: the process runs in an empty folder, because a
+                CLI can run what its own folder holds.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        try:
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+                await self._start(Path(empty), {**codex_env(), **env})
+                return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
+        finally:
+            await self.close()
+
     async def list_models(self, account: str | None = None) -> list[ProviderModel]:
         """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
 
@@ -2236,6 +2443,30 @@ class _CodexFactory:
             The models, or ``[]``.
         """
         return await CodexChatSession().list_models(account)
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
+            return await CodexChatSession().list_commands(Path(empty), env)
+
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Return the hooks that the CLI has for a folder.
+
+        Args:
+            folder: The project's folder.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        return await CodexChatSession().list_hooks(folder, env)
 
     def create(self) -> CodexChatSession:
         """Return a new session.

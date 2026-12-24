@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Literal
@@ -26,6 +27,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 
+from core.local import cli_commands
 from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
@@ -39,11 +41,13 @@ from core.local.chat_providers.acp import (
     tool_changes,
 )
 from core.local.chat_providers.base import (
+    COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -89,6 +93,7 @@ models = json.loads(os.environ.get("FAKE_MODELS", "null"))
 late = json.loads(os.environ.get("FAKE_LATE_OPTIONS", "null"))
 modes = json.loads(os.environ.get("FAKE_MODES", "null"))
 info = json.loads(os.environ.get("FAKE_AGENT_INFO", "null"))
+commands = json.loads(os.environ.get("FAKE_COMMANDS", "null"))
 state = {}
 
 
@@ -144,6 +149,8 @@ for line in sys.stdin:
         if modes is not None:
             result["modes"] = modes
         send({"id": rpc_id, "result": result})
+        if commands is not None:
+            update({"sessionUpdate": "available_commands_update", "availableCommands": commands})
         if late is not None:
             options = options + late
             update({"sessionUpdate": "config_option_update", "configOptions": options})
@@ -156,6 +163,8 @@ for line in sys.stdin:
         if modes is not None:
             loaded["modes"] = modes
         send({"id": rpc_id, "result": loaded})
+        if commands is not None:
+            update({"sessionUpdate": "available_commands_update", "availableCommands": commands})
     elif method == "session/set_config_option" and params["value"] == os.environ.get("FAKE_SILENT_VALUE"):
         pass
     elif method == "session/set_config_option":
@@ -190,7 +199,7 @@ for line in sys.stdin:
                     {"optionId": "once", "name": "Allow", "kind": "allow_once"},
                     {"optionId": "no", "name": "Reject", "kind": "reject_once"},
                 ])}})
-        elif text.startswith("approve"):
+        elif text.startswith(("approve", "/approve")):
             _, kind, *paths = text.split()
             permission(kind, "Run ls" if kind == "execute" else "Edit", {"command": "ls"}, paths)
         elif text == "open-work":
@@ -260,14 +269,14 @@ for line in sys.stdin:
                 "requestedSchema": {"type": "object", "required": ["color"], "properties": {
                     "color": {"type": "string", "enum": ["red", "blue"]},
                     "count": {"type": "integer", "title": "Count"}}}}})
-        elif text == "steer-first":
+        elif "steer-first" in text:
             state["first"] = rpc_id
             chunk("agent_message_chunk", "started")
-        elif text == "steer-second":
+        elif "steer-second" in text:
             send({"id": state.pop("first"), "result": {"stopReason": "end_turn"}})
             chunk("agent_message_chunk", "steered")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
-        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/review")):
+        elif text.startswith(("<skynet_instructions>", "<conversation>", "hello\n\n", "/", "$style")):
             chunk("agent_message_chunk", "1. Do it")
             send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "devin-sub":
@@ -401,7 +410,7 @@ def _fake_env(**values: Any) -> dict[str, str]:
     """Build the session env that configures the fake agent.
 
     Args:
-        **values: ``caps``, ``options``, ``models`` or ``late_options``.
+        **values: ``caps``, ``options``, ``models``, ``commands`` or ``late_options``.
 
     Returns:
         The env for ``SessionConfig.env``.
@@ -1583,6 +1592,91 @@ async def test_a_required_plan_mode_that_the_agent_does_not_offer_stops_the_turn
     assert offers_plan or "no plan mode" in str(end.error)
 
 
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+@pytest.mark.parametrize("offered", ["none", "unknown", "mode", "option"])
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [("/deploy now", "/deploy now"), ("/$style a.py", "$style a.py"), ("/tmp/a.py fix it", None), ("fix it", None)],
+)
+async def test_a_command_goes_to_a_planning_agent_only_in_an_enforced_plan_mode(
+    factory: AcpProviderFactory, offered: str, typed: str, sent: str | None, agent: Path, tmp_path: Path
+) -> None:
+    """A command carries no plan instructions, so without a plan mode it never reaches the agent.
+
+    Args:
+        factory: The provider.
+        offered: How the agent offers its plan mode, if it does.
+        typed: The user's message.
+        sent: The command's text, or ``None`` for a message that carries the instructions.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    planner = {"unknown": [{"id": "special_planner"}], "mode": [{"id": "plan"}]}.get(offered, [])
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, *planner]}
+    values = [{"value": "build", "name": "Build"}, {"value": "plan", "name": "Plan"}]
+    option = {"id": "how", "category": "mode", "type": "select", "currentValue": "build", "options": values}
+    commands = [{"name": "deploy"}, {"name": "$style"}]
+    env = _fake_env(modes=modes, commands=commands, options=[option] * (offered == "option"))
+    provider = factory._session_class(str(agent))
+    try:
+        events = await asyncio.wait_for(_turn(provider, _config(tmp_path, env=env, interaction_mode="plan"), typed), 20)
+    finally:
+        await provider.close()
+    texts = [prompt["prompt"][0]["text"] for prompt in _requests(tmp_path, "session/prompt")]
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    if sent is None:
+        assert len(texts) == 1
+        assert acp._PLAN_INSTRUCTIONS in texts[0]
+        assert typed in texts[0]
+    elif offered in ("mode", "option"):
+        assert texts == [sent]
+    else:
+        assert texts == []
+        assert end.stop_reason == "error"
+        assert "no plan mode" in str(end.error)
+
+
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_command_in_plan_mode_asks_before_it_runs_a_tool(
+    factory: AcpProviderFactory, mode: ChatMode, agent: Path, tmp_path: Path
+) -> None:
+    """A command carries no plan instructions, so the chat's own mode must not answer its questions.
+
+    Args:
+        factory: The provider.
+        mode: The runtime mode.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}]}
+    env = _fake_env(modes=modes, commands=[{"name": "approve"}], options=[_AUTOPILOT_OPTION])
+    provider = factory._session_class(str(agent))
+    config = _config(tmp_path, mode, env=env, interaction_mode="plan")
+    try:
+        events = await asyncio.wait_for(_turn(provider, config, "/approve execute", ApprovalDecision.DECLINE), 20)
+    finally:
+        await provider.close()
+    assert any(isinstance(event, ApprovalRequested) for event in events)
+    autopilot = [r["value"] for r in _requests(tmp_path, "session/set_config_option") if r["configId"] == "autopilot"]
+    assert autopilot == (["off"] if factory is kiro.PROVIDER else [])
+
+
+async def test_a_planning_agent_with_no_command_list_gets_no_command(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command that no list could check is still a command, so it needs an enforced plan mode too."""
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+    provider = kiro.PROVIDER._session_class(str(agent))
+    try:
+        events = await _turn(provider, _config(tmp_path, env=_fake_env(), interaction_mode="plan"), "/gone x")
+    finally:
+        await provider.close()
+    assert _requests(tmp_path, "session/prompt") == []
+    assert "no plan mode" in str(events[-1].error)
+
+
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
     """A plan turn sets the plan mode; a resumed default turn leaves plan mode and says so (T3).
 
@@ -1739,6 +1833,32 @@ async def test_antigravity_steers_with_a_second_prompt(version: str, steers: boo
         assert events == [TextDelta("started"), TextDelta("steered"), TurnCompleted("s1")]
     else:
         assert events[-1] == TurnCompleted("s1", "interrupted")
+
+
+@pytest.mark.parametrize("planning", [True, False])
+async def test_a_steer_into_a_planning_turn_carries_the_plan_instructions(
+    planning: bool, agent: Path, tmp_path: Path
+) -> None:
+    """A steer is a prompt of its own, so a ``$name`` skill in it must not go to the agent alone.
+
+    Args:
+        planning: Whether the turn runs in plan mode.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    provider = antigravity.PROVIDER.create()
+    provider._binary = str(agent)
+    env = _fake_env(agent_info={"name": "agy", "version": "1.5.0"}, commands=[{"name": "$style"}])
+    config = _config(tmp_path, env=env, interaction_mode="plan" if planning else "default")
+    try:
+        async for event in provider.run_turn(config, "steer-first"):
+            if event == TextDelta("started"):
+                assert await provider.steer("$style steer-second") is True
+    finally:
+        await provider.close()
+    steered = _requests(tmp_path, "session/prompt")[1]["prompt"][0]["text"]
+    assert "$style steer-second" in steered
+    assert (acp._PLAN_INSTRUCTIONS in steered) is planning
 
 
 async def test_registry_flavor_failures_usage_and_subagents(agent: Path, tmp_path: Path) -> None:
@@ -1902,3 +2022,63 @@ def test_kiro_gives_a_new_model_the_levels_of_its_family(model: str, levels: tup
         levels: The expected levels.
     """
     assert kiro.model_efforts(model) == levels
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER])
+async def test_a_listed_command_goes_out_alone(
+    factory: AcpProviderFactory, resumed: bool, agent: Path, tmp_path: Path
+) -> None:
+    """The agent's own list reaches the chat, and a command of it is the whole first text, also in a resumed session."""
+    commands = [{"name": "deploy", "description": "Ship it", "input": {"hint": "target"}}, {"name": "$style"}]
+    env = _fake_env(commands=commands, caps={"loadSession": True, "sessionCapabilities": {"resume": {}}})
+    for typed, sent in (("/deploy prod now", "/deploy prod now"), ("/$style a.py", "$style a.py")):
+        provider = factory._session_class(str(agent))
+        config = _config(tmp_path, env=env, resume_id="s1" if resumed else None, command_note="Note")
+        events = await asyncio.wait_for(_turn(provider, config, typed), 20)
+        await provider.close()
+        listed = next(event for event in events if isinstance(event, CommandsListed))
+        assert [row["name"] for row in listed.rows] == ["deploy", "$style"]
+        assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == sent
+
+
+async def test_an_agent_never_gets_an_unknown_command(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a list, a name outside it ends the turn before a prompt; with no list, the user sees a notice."""
+    provider = kiro.PROVIDER._session_class(str(agent))
+    config = _config(tmp_path, env=_fake_env(commands=[{"name": "deploy"}]))
+    events = await asyncio.wait_for(_turn(provider, config, "/gone x"), 20)
+    assert events[-1] == TurnCompleted("s1", "error", unknown_command="gone")
+    assert _requests(tmp_path, "session/prompt") == []
+    # A wrong name stays a wrong name in plan mode, where this fake has no plan mode of its own.
+    events = await asyncio.wait_for(_turn(provider, replace(config, interaction_mode="plan"), "/gone x"), 20)
+    assert events[-1] == TurnCompleted("s1", "error", unknown_command="gone")
+    await _turn(provider, config, "/usr/bin is a path")
+    assert "/usr/bin is a path" in _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"]
+    await provider.close()
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.0)
+    silent = kiro.PROVIDER._session_class(str(agent))
+    events = await asyncio.wait_for(_turn(silent, _config(tmp_path, env=_fake_env()), "/gone x"), 20)
+    await silent.close()
+    assert COMMAND_LIST_MISSING in events
+    assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == "/gone x"
+
+
+async def test_antigravity_keeps_the_commands_of_a_model_listing(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``agy`` never starts for its commands; the model listing that the user started supplies them."""
+    monkeypatch.setattr(cli_commands, "_lists", type(cli_commands._lists)())
+    fake = tmp_path / "agy-with-commands"
+    commands = json.dumps([{"name": "goal"}])
+    fake.write_text(
+        f"#!/bin/sh\nexport FAKE_LOG={tmp_path}/log.jsonl FAKE_COMMANDS='{commands}'\nexec {agent} \"$@\"\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setattr(acp, "find_cli", lambda _name: str(fake))
+    assert await cli_commands.listing(antigravity.PROVIDER, None, {}) == []
+    assert not (tmp_path / "log.jsonl").exists()
+    await antigravity.PROVIDER.list_models()
+    assert [row["name"] for row in await cli_commands.listing(antigravity.PROVIDER, None, {})] == ["goal"]
+    assert _requests(tmp_path, "session/prompt") == []

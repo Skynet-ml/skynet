@@ -237,6 +237,39 @@ void test("a fork fills the draft of the chat it opens, and keeps text that is t
   await p.unmount();
 });
 
+void test("text for a chat that is not on screen goes before the draft that is there, with its tags", async () => {
+  const opus = { value: "a/opus", label: "Opus" };
+  const p = await mountPanel(chat(null));
+  await React.act(async () =>
+    p.drafts().changeDraft("@Opus half a thought", [{ ...opus, at: [[0, 5]] }], [[6, 10]]),
+  );
+  await p.show(chat("a"));
+  await React.act(async () => {
+    p.drafts().addToChat(null, {
+      text: "ask @Opus now",
+      modelTags: [{ ...opus, at: [[4, 9]] }],
+      modelParts: [[10, 13]],
+    });
+  });
+  assert.equal(p.drafts().draft, "");
+  await p.show(chat(null));
+  assert.equal(p.drafts().draft, "ask @Opus now\n\n@Opus half a thought");
+  assert.deepEqual(p.drafts().modelTags, [{ ...opus, at: [[4, 9], [15, 20]] }]);
+  assert.deepEqual(p.drafts().modelParts, [[10, 13], [21, 25]]);
+  await p.unmount();
+});
+
+void test("text for a chat with no draft is its draft", async () => {
+  const p = await mountPanel(chat("a"));
+  await React.act(async () => {
+    p.drafts().addToChat(null, { text: "ask now", modelTags: [], modelParts: [[0, 3]] });
+  });
+  await p.show(chat(null));
+  assert.equal(p.drafts().draft, "ask now");
+  assert.deepEqual(p.drafts().modelParts, [[0, 3]]);
+  await p.unmount();
+});
+
 void test("a queued message taken back after a chat change goes to its own chat", async () => {
   let give: (text: string) => void = () => {};
   const p = await mountPanel(chat("a"), {

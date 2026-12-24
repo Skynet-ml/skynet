@@ -34,7 +34,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -47,6 +47,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -72,6 +73,7 @@ from core.local.chat_providers.base import (
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
+from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
     STOPPED_REPORT,
@@ -145,6 +147,8 @@ _PI_MIN_NODE = (22, 19)
 _NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
+# Pi runs this built-in by a request, and ``get_commands`` leaves it out.
+_COMPACT = "compact"
 
 EXTENSION_SOURCE = r"""
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -1343,6 +1347,7 @@ class PiChatSession:
         self._subagents: dict[str, set[str]] = {}
         self._subagents_done: set[str] = set()
         self._compaction_reason: str | None = None
+        self._commands: list[dict[str, Any]] = []
         self._extension_errors: list[Notice] = []
         self._in_turn = False
         self._interrupting = False
@@ -1396,13 +1401,13 @@ class PiChatSession:
                 raise PiRpcError("pi closed its input") from exc
 
     async def _request(
-        self, command: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS, steer: bool = False
+        self, command: dict[str, Any], wait: float | None = _REQUEST_TIMEOUT_SECONDS, steer: bool = False
     ) -> Any:
         """Send a command and wait for its ``response``.
 
         Args:
             command: The command without ``id``.
-            wait: Seconds to wait.
+            wait: Seconds to wait, or ``None`` for no limit.
             steer: Whether the command is a steer, which holds an ``agent_settled`` until Pi answers it.
 
         Returns:
@@ -2012,6 +2017,38 @@ class PiChatSession:
             return replace(event, request_id=tag + event.request_id, questions=questions)
         return event if isinstance(event, Notice) else None
 
+    async def _read_commands(self) -> list[dict[str, Any]]:
+        """Ask Pi for its extension commands, prompt templates and skills.
+
+        Returns:
+            Pi's rows.
+        """
+        listed = await self._request({"type": "get_commands"})
+        rows = listed.get("commands") if isinstance(listed, dict) else None
+        self._commands = [row for row in rows or [] if isinstance(row, dict)]
+        return self._commands
+
+    def _command_rows(self) -> tuple[dict[str, Any], ...]:
+        """Return Pi's commands for the user, without the ones that only Skynet sends.
+
+        Returns:
+            ``/compact`` first, which Pi's list leaves out and runs by a request of its own, then Pi's rows.
+        """
+        own = (SUBAGENT_COMMAND, SERVICE_TIER_COMMAND)
+        rows = [{"name": row.get("name"), "description": row.get("description")} for row in self._commands]
+        return ({"name": _COMPACT}, *(row for row in rows if row["name"] not in own))
+
+    async def _compact(self, instructions: str) -> None:
+        """Compact the session with Pi's ``compact`` request, which has no turn.
+
+        Args:
+            instructions: What the summary must keep, or an empty text.
+
+        Raises:
+            PiRpcError: When Pi has nothing to compact, or a Stop ended it.
+        """
+        await self._request({"type": "compact", **({"customInstructions": instructions} if instructions else {})}, None)
+
     async def _offer_subagents(self, config: SessionConfig) -> None:
         """Register the ``skynet_subagent`` tool with the models and efforts this Pi has.
 
@@ -2023,13 +2060,9 @@ class PiChatSession:
         with contextlib.suppress(PiRpcError):
             # Pi sends an unregistered command to the model as a user prompt, a paid turn. A prompt
             # template or skill of the same name would expand into one too, so only the extension counts.
-            listed = await self._request({"type": "get_commands"})
-            commands = listed.get("commands") if isinstance(listed, dict) else None
             if not any(
-                isinstance(command, dict)
-                and command.get("name") == SUBAGENT_COMMAND
-                and command.get("source") == "extension"
-                for command in commands or []
+                command.get("name") == SUBAGENT_COMMAND and command.get("source") == "extension"
+                for command in await self._read_commands()
             ):
                 return
             data = await self._request({"type": "get_available_models"})
@@ -2230,6 +2263,7 @@ class PiChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        typed: tuple[str, str] | None = None
         try:
             await self._resume(config)
             await self._ensure_process(config)
@@ -2245,6 +2279,20 @@ class PiChatSession:
             self._stopped.intersection_update(self._children)
             if not self._child:
                 await self._offer_subagents(config)
+            # A subagent's task comes from a model, so it is never a command.
+            typed = None if self._child else split_command(prompt)
+            if typed:
+                await self._read_commands()
+                yield CommandsListed(self._command_rows())
+                prompt, known = resolve_command(clean(self._command_rows()), prompt)
+                typed = split_command(prompt) if known == "command" else None
+                if known == "unknown":
+                    yield TurnCompleted(
+                        self._session_file or config.resume_id, "error", unknown_command=command_word(prompt)
+                    )
+                    return
+            elif self._child and prompt.startswith("/"):
+                prompt = f" {prompt}"
             message, images = prompt_message(prompt, config.attachments)
             self._stop_reason = None
             self._error = None
@@ -2262,11 +2310,26 @@ class PiChatSession:
             self._extension_errors.clear()
             # T3 sends every prompt as `steer`, so one sent while Pi still streams joins that run.
             command = {"type": "prompt", "message": message, "streamingBehavior": "steer"}
-            await self._request({**command, "images": images} if images else command)
+            if typed and typed[0] == _COMPACT:
+                await self._compact(typed[1])
+                self._end_turn()
+            else:
+                answer = await self._request({**command, "images": images} if images else command)
+                # Pi before 0.99 answers a handled extension command without a disposition.
+                disposition = answer.get("disposition") if isinstance(answer, dict) else None
+                extension = typed and any(
+                    row.get("name") == typed[0] and row.get("source") == "extension" for row in self._commands
+                )
+                if disposition == "handled" or (disposition is None and extension):
+                    # Pi can settle nothing after such a command, so an idle Pi ends the turn.
+                    self._start_probe()
             if self._interrupting:
                 await self._abort()
         except (PiRpcError, OSError) as exc:
             self._in_turn = False
+            if self._interrupting and typed and typed[0] == _COMPACT:
+                yield await self._settle(config)
+                return
             failed = isinstance(exc, PiResumeError)
             resume_id = None if failed else self._session_file or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
@@ -2487,6 +2550,22 @@ class PiChatSession:
         # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
         return models if seen else SignedOutModels(models)
 
+    async def list_commands(self, folder: Path) -> list[CliCommand]:
+        """Read Pi's commands for a folder on a host without a session file.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            The commands.
+        """
+        try:
+            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, _env())
+            await self._read_commands()
+            return clean(self._command_rows())
+        finally:
+            await self.close()
+
 
 class _PiFactory:
     """The ``pi`` provider module hooks."""
@@ -2523,6 +2602,18 @@ class _PiFactory:
             The models, or ``[]``.
         """
         return await PiChatSession().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: Not used: Pi has one account.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as empty:
+            return await PiChatSession().list_commands(Path(empty))
 
     def create(self) -> PiChatSession:
         """Return a new session.

@@ -8,6 +8,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { File as NodeFile } from "node:buffer";
 import { JSDOM } from "jsdom";
+import { msg } from "@/shared/lib/messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { saveSuggestion, suggestSignature } from "./next-prompt";
 import { modelTokens, tagRecords, type TaggableModel } from "./model-tags";
@@ -1647,6 +1648,40 @@ for (const [name, { messages, steps, tags }] of Object.entries(RULE))
       assert.equal(composer.drafts.at(-1)?.slice(start, end), "@GPT-6", "place");
     await composer.unmount();
   });
+
+for (const noPlanMode of [true, false])
+  for (const streaming of [true, false])
+    void test(`the tray ${noPlanMode ? "marks" : "does not mark"} a plan message and its button sends it ${streaming ? "after a stop" : "at once"}`, async () => {
+      const sent: Array<[string, boolean | undefined]> = [];
+      let mode: "plan" | "default" = "plan";
+      const store = new SteerQueue();
+      store.setSend((text, _extra, _mode, withoutPlan) => {
+        sent.push([text as string, withoutPlan]);
+        return true;
+      }, () => mode);
+      store.setBusy(true);
+      store.enqueue("plan it");
+      mode = "default";
+      store.enqueue("change it");
+      if (!streaming) {
+        store.pause();
+        store.setBusy(false);
+      }
+      const composer = await mount("", streaming, undefined, undefined, {
+        noPlanMode,
+        midTurn: midTurnOf(() => store, store.getSnapshot()),
+        onStop: () => store.setBusy(false),
+      });
+      const form = composer.editor.closest("form")!;
+      const rows = [...form.querySelectorAll("li")].map((row) => row.textContent);
+      const mark = noPlanMode ? msg("agent.pending.no_plan_mode") : "";
+      assert.deepEqual(rows, [`${mark}plan it`, "change it"]);
+      await React.act(async () =>
+        form.querySelector<HTMLButtonElement>(`li [aria-label="${msg("agent.pending.steer")}"]`)!.click(),
+      );
+      assert.deepEqual(sent, [["plan it", noPlanMode]]);
+      await composer.unmount();
+    });
 
 // The keys that turn each formatting on and off, with Ctrl.
 const FORMATS: Record<string, KeyboardEventInit & { key: string }> = {

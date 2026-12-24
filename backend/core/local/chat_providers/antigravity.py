@@ -50,10 +50,12 @@ from core.local.chat_providers.base import (
     InputQuestion,
     McpEndpoint,
     PlanStep,
+    ProviderModel,
     SessionConfig,
     ToolKind,
     UsageUpdated,
 )
+from core.local.cli_commands import remember, version_stamp
 
 logger = logging.getLogger(__name__)
 
@@ -684,6 +686,18 @@ class AntigravityChatProvider(AcpChatProvider):
                 blocks.append({"type": "resource", "resource": {"uri": uri, "mimeType": mime_type, "text": decoded}})
         return blocks
 
+    async def list_models(self) -> list[ProviderModel]:
+        """Read the models, and keep the commands that the same session reported.
+
+        Returns:
+            The models.
+        """
+        stamp = await asyncio.to_thread(version_stamp, PROVIDER)
+        models = await super().list_models()
+        if self._commands.rows:
+            remember(PROVIDER, "", None, self._commands.rows, stamp)
+        return models
+
     async def steer(self, text: str) -> bool:
         """Send the message as another prompt, which agy 1.5.0 and later read as a steer.
 
@@ -700,4 +714,14 @@ class AntigravityChatProvider(AcpChatProvider):
         return self.steer_with_prompt(text)
 
 
-PROVIDER = AcpProviderFactory(AntigravityChatProvider, "Antigravity")
+class _AntigravityFactory(AcpProviderFactory):
+    """The ``PROVIDER`` hooks, without the hook that starts the CLI for its commands."""
+
+    # A signed-out ``agy acp`` opens a browser sign-in, so only a chat turn or a model listing that the user
+    # started can report the commands.
+    list_commands = None
+    # ``agy`` also runs a command that it finds inside a prompt, so quoted messages need marks.
+    commands_anywhere = True
+
+
+PROVIDER = _AntigravityFactory(AntigravityChatProvider, "Antigravity")

@@ -17,6 +17,7 @@ import {
   dropSlot,
   followView,
   isEmptyDraft,
+  joinDrafts,
   openSlot,
   patchDraft,
   restartSetup as restartSetupDraft,
@@ -72,6 +73,8 @@ export interface ComposerDrafts {
     conversationId: string | null,
     draft: ComposerDraft,
   ) => string | null;
+  /** Put text of the user in the draft of a chat; null is the new chat. Text that is there stays after it. */
+  addToChat: (conversationId: string | null, added: ComposerDraft) => void;
   /** The server gave the chat of this session its id. The chat can be off screen. */
   adoptChat: (sessionKey: string, conversationId: string) => void;
   /** A setup with no server id ended: the next setup does not show its draft. */
@@ -177,19 +180,32 @@ export function useComposerDrafts(
       !holdsMoreRef.current?.(id),
     [],
   );
+  const idOf = React.useCallback(
+    (conversationId: string | null) => {
+      const slot = conversationId ? chatSlot(conversationId) : NEW_CHAT_SLOT;
+      commit((s) => openSlot(s, slot, draftStorage()));
+      return latestRef.current.slots[slot]!;
+    },
+    [commit],
+  );
+  const addToChat = React.useCallback<ComposerDrafts["addToChat"]>(
+    (conversationId, added) => {
+      const id = idOf(conversationId);
+      commit((s) => patchDraft(s, id, (d) => (isEmptyDraft(d) ? added : joinDrafts(added, d))));
+    },
+    [commit, idOf],
+  );
   const { since } = state;
   const fillChat = React.useCallback<ComposerDrafts["fillChat"]>(
     (conversationId, draft) => {
       // Work that began before a sign-out holds the message of the user who left.
       if (latestRef.current.since !== since) return null;
-      const slot = conversationId ? chatSlot(conversationId) : NEW_CHAT_SLOT;
-      commit((s) => openSlot(s, slot, draftStorage()));
-      const id = latestRef.current.slots[slot]!;
+      const id = idOf(conversationId);
       if (!isEmpty(id)) return null;
       commit((s) => patchDraft(s, id, () => draft));
       return id;
     },
-    [commit, isEmpty, since],
+    [commit, idOf, isEmpty, since],
   );
   const adoptChat = React.useCallback(
     (sessionKey: string, id: string) => commit((s) => adoptDraft(s, sessionKey, id)),
@@ -221,6 +237,7 @@ export function useComposerDrafts(
     hasDraft,
     holdDraft,
     fillChat,
+    addToChat,
     adoptChat,
     dropSetup,
     restartSetup,

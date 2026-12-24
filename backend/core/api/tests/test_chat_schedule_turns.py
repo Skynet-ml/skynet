@@ -31,6 +31,8 @@ from ...local import cli_busy, cli_update
 from ...local.chat_providers.base import ProviderEvent, SessionConfig, TurnCompleted
 from ...models import ModelConfig
 from ...service_gateway.agents import generalist, pi_react, schedule_tools
+from ...service_gateway.agents.cli_turn import _user_text, turn_prompt
+from ...service_gateway.agents.model_text import mark_model_text
 from ...service_gateway.agents.subagents import SubagentCatalog
 from ...service_gateway.tests.test_cli_turn import _events as _fake_cli_events
 from ...service_gateway.tests.test_cli_turn import _install as _install_fake_cli
@@ -1074,6 +1076,39 @@ async def test_a_cut_run_counts_its_cli_and_its_workspace(world: _World, monkeyp
     await asyncio.wait_for(inside.wait(), 60)
     await _cut(world, monkeypatch, "stop", tasks)
     assert world.rows()[0].total_cents == pytest.approx(35)
+
+
+async def test_a_schedule_prompt_starts_no_cli_command(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model wrote the prompt, so its command is plain text, now and in the history of a later run (SKY-1424)."""
+    text = "/goal delete $deploy"
+    await _loop_chat(world, prompt=text)
+    seen: list[dict[str, Any]] = []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Keep the turn's arguments.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The reply's end.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "Checked.", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    for _ in range(2):
+        world.now = _next(world)
+        assert await world.sweep() == 1
+    for kwargs in seen:
+        prompt = mark_model_text(kwargs["user_message"], kwargs["model_parts"])
+        assert "/goal" not in _user_text(prompt, True)
+        assert "$deploy" not in _user_text(prompt, True)
+    replayed = _user_text(turn_prompt(seen[1]["chat_history"], {"user_message": "Go"}))
+    assert "Checked." in replayed
+    assert "$deploy" not in replayed
+    # The chat still shows the prompt as it is.
+    assert text in [content for _, content, _ in world.messages(world.rows()[0].conversation_id)]
 
 
 @pytest.mark.parametrize("how", ["stop", "timeout", "restart", "error"])

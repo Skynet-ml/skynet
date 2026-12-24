@@ -24,6 +24,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -352,6 +353,9 @@ _FAKE = textwrap.dedent(
             if running:
                 ok(message)
                 return
+            if message["message"].startswith("/ext"):
+                ok(message, {"disposition": "handled"})
+                return
             if scenario == "no_key":
                 send({"type": "response", "id": message["id"], "command": "prompt", "success": False,
                       "error": "No API key found for anthropic"})
@@ -367,6 +371,11 @@ _FAKE = textwrap.dedent(
         elif kind == "fork":
             SESSION = "/sessions/branch.jsonl"
             ok(message, {"text": "", "cancelled": False})
+        elif kind == "compact" and scenario == "nocompact":
+            send({"type": "response", "id": message["id"], "command": "compact", "success": False,
+                  "error": "Nothing to compact"})
+        elif kind == "compact":
+            ok(message, {"summary": "s"})
         elif kind == "set_thinking_level":
             ok(message)
         elif kind == "abort":
@@ -859,7 +868,7 @@ async def test_a_refused_steer_does_not_end_a_turn_that_still_streams() -> None:
     session._on_event("agent_settled", {"type": "agent_settled"})
     probes = []
 
-    async def fake_request(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+    async def fake_request(command: dict[str, Any], wait: float | None = 0, steer: bool = False) -> Any:
         """Answer get_state with a streaming Pi; the user sends steer B while the probe waits.
 
         Args:
@@ -894,7 +903,7 @@ async def test_a_compaction_after_a_held_settle_ends_the_turn_when_it_ends() -> 
     session._on_event("agent_settled", {"type": "agent_settled"})
     probes = []
 
-    async def fake_request(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+    async def fake_request(command: dict[str, Any], wait: float | None = 0, steer: bool = False) -> Any:
         """Answer get_state with an idle Pi.
 
         Args:
@@ -1372,7 +1381,7 @@ async def test_a_failed_probe_holds_the_settle_for_an_open_steer() -> None:
     session._settled_once = True
     session._open_steers.add("B")
 
-    async def fail(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+    async def fail(command: dict[str, Any], wait: float | None = 0, steer: bool = False) -> Any:
         """Fail the probe.
 
         Args:
@@ -2657,3 +2666,74 @@ async def test_with_the_switch_off_pi_starts_and_shows_rows_as_before_the_switch
         ),
         ToolFinished("t1", "denied", is_error=True),
     ]
+
+
+async def _typed(session: pi.PiChatSession, config: SessionConfig, prompt: str) -> list[Any]:
+    """Run one turn with a typed command.
+
+    Args:
+        session: The provider session.
+        config: The session config.
+        prompt: The user's message.
+
+    Returns:
+        The turn's events.
+    """
+
+    async def collect() -> list[Any]:
+        """Collect the turn's events.
+
+        Returns:
+            The events.
+        """
+        return [event async for event in session.run_turn(config, prompt)]
+
+    return await asyncio.wait_for(collect(), 30)
+
+
+async def test_typed_commands_of_pi(tmp_path: Path, fake_pi: Path) -> None:
+    """A template runs with its arguments, a handled extension command ends the turn, an unknown name stays here."""
+    session = pi.PiChatSession(str(fake_pi))
+    config = _config(tmp_path, "text")
+    rows = [
+        {"name": "deploy", "description": "Ship", "source": "prompt"},
+        {"name": "ext", "source": "extension"},
+        {"name": pi.SUBAGENT_COMMAND, "source": "extension"},
+        {"name": pi.SERVICE_TIER_COMMAND, "source": "extension"},
+    ]
+    config.env["FAKE_PI_COMMANDS"] = json.dumps(rows)
+    try:
+        events = await _typed(session, config, "/deploy prod now")
+        listed = next(event for event in events if isinstance(event, CommandsListed))
+        assert [row["name"] for row in listed.rows] == ["compact", "deploy", "ext"]
+        assert (await _typed(session, config, "/ext on"))[-1].stop_reason != "error"
+        assert (await _typed(session, config, "/gone x"))[-1].unknown_command == "gone"
+        assert (await _typed(session, config, f"/{pi.SUBAGENT_COMMAND} x"))[-1].unknown_command == pi.SUBAGENT_COMMAND
+        assert (await _typed(session, config, "/compact keep the names"))[-1].stop_reason != "error"
+    finally:
+        await session.close()
+    sent = [m["message"] for m in _commands(tmp_path, "prompt") if "skynet-" not in m["message"]]
+    assert sent == ["/deploy prod now", "/ext on"]
+    assert [m.get("customInstructions") for m in _commands(tmp_path, "compact")] == ["keep the names"]
+
+
+async def test_pi_says_why_it_did_not_compact(tmp_path: Path, fake_pi: Path) -> None:
+    """A refused ``compact`` request ends the turn with Pi's reason."""
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        end = (await _typed(session, _config(tmp_path, "nocompact"), "/compact"))[-1]
+    finally:
+        await session.close()
+    assert end.stop_reason == "error"
+    assert "Nothing to compact" in end.error
+
+
+async def test_a_child_task_is_never_a_command(tmp_path: Path, fake_pi: Path) -> None:
+    """A model wrote the subagent's task, so a leading slash is text for Pi (SKY-1424)."""
+    session = pi.PiChatSession(str(fake_pi))
+    session._child = True
+    try:
+        await _typed(session, _config(tmp_path, "text"), "/deploy prod")
+    finally:
+        await session.close()
+    assert [m["message"] for m in _commands(tmp_path, "prompt")][-1] == " /deploy prod"

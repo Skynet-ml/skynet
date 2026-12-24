@@ -67,6 +67,7 @@ import {
   slashPickAction,
   slashTokenLength,
   stepSlashMenu,
+  sentCommand,
   type SlashCommand,
 } from "./slash-commands";
 import type { AgentMessage, ModelTag } from "./types";
@@ -98,6 +99,8 @@ const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
 /** The part of a draft that the editor shows; the rest are cards. */
 const typedPart = (draft: string) => splitPastes(draft).text;
+/** The text after a command's name. */
+const afterName = (text: string) => text.replace(/^\s*\/\S+\s*/, "");
 /** A change of the typed text only; the cards stay after it. */
 const inTypedText = (change: (typed: string) => Message) => (draft: string) => {
   const parts = splitPastes(draft);
@@ -111,6 +114,9 @@ const COMPOSER_ACTION =
   "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
 
 const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1, inTag: false };
+
+/** A text of the user with the places of its model tags and of the words the user did not write. */
+export type TypedText = { text: string; modelTags: readonly ModelTag[]; modelParts: ModelParts };
 
 interface ComposerProps {
   /**
@@ -161,6 +167,8 @@ interface ComposerProps {
    *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers, unless Settings swaps them.
    *  Without it the composer locks while streaming. */
   midTurn?: MidTurnQueue;
+  /** The chat's model has no plan mode, so the tray marks the plan messages that wait. */
+  noPlanMode?: boolean;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
   acceptsMidTurn?: (message: Message) => boolean;
@@ -205,10 +213,11 @@ interface ComposerProps {
   dictation?: boolean;
   /** Opts the chat into slash commands: "/" lists `commands`, and a sent
    *  draft that calls one runs `run` instead of going out as a message.
-   *  `fromMenu` is true when `arg` is the value of a menu row, not typed text. */
+   *  `fromMenu` is true when `arg` is the value of a menu row, not typed text.
+   *  `typed` is the text after the name as the user typed it, with its tags. */
   slash?: {
     commands: readonly SlashCommand[];
-    run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+    run: (command: SlashCommand, arg: string, fromMenu: boolean, typed: TypedText) => void;
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -331,12 +340,16 @@ function SlashRow({
   );
 }
 
-function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+function GroupHeading({ children }: { children: React.ReactNode }) {
   return (
     <p aria-hidden className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground">
-      {msg(MENTION_HEADINGS[kind])}
+      {children}
     </p>
   );
+}
+
+function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+  return <GroupHeading>{msg(MENTION_HEADINGS[kind])}</GroupHeading>;
 }
 
 /** The cursor's block: its text, the cursor offset in it, and the block's start position. */
@@ -412,6 +425,7 @@ export function Composer({
   layout = "stacked",
   className,
   midTurn,
+  noPlanMode,
   acceptsMidTurn,
   claimsFile,
   onAttachFile,
@@ -469,6 +483,9 @@ export function Composer({
   };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
+  // The draft that a `prefix` command left. It goes out once it is on screen, so the host sends it
+  // with the setting that the command turned on.
+  const prefixDraft = React.useRef<string | null>(null);
   // The draft with the take's words, so the send waits until the host shows it.
   const takeDraft = React.useRef<string | null>(null);
   const dropTakeSend = () => {
@@ -593,10 +610,22 @@ export function Composer({
   // open next to the model menu or another popup.
   const [focused, setFocused] = React.useState(false);
   const plainDraft = !draft.pastes.length && !draft.files.length;
+  // The CLI's command that the user picked in the menu. A command of this app can have the same
+  // name, so the pick decides which one runs, until the first word changes.
+  const [cliPick, setCliPick] = React.useState<string | null>(null);
+  const cliPicked =
+    cliPick !== null &&
+    /^\S*/.exec(draft.text)![0] === `/${cliPick}` &&
+    !!slash?.commands.some((c) => c.send && c.name === cliPick);
+  React.useEffect(() => {
+    if (cliPick !== null && !cliPicked) setCliPick(null);
+  }, [cliPick, cliPicked]);
   // A draft that runs as a command marks "/name" as a token.
   const tokenLength =
     slash && ownSlash && !picking && plainDraft && !disabled && !locked
-      ? slashTokenLength(draft.text, slash.commands)
+      ? cliPicked
+        ? cliPick.length + 1
+        : slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
   const ready = models ?? NO_MODELS;
@@ -623,7 +652,7 @@ export function Composer({
     ? null
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
-      : ownSlash && slashDismissed !== draft.text
+      : ownSlash && !cliPicked && slashDismissed !== draft.text
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
@@ -718,6 +747,8 @@ export function Composer({
     // In a picker the draft is only the options' filter, not a message to keep.
     if (picker && onUpdate) updateLeft(() => "");
     setPicker(null);
+    setCliPick(null);
+    prefixDraft.current = null;
     setSlashIndex(0);
     setSlashDismissed(null);
     setMentionIndex(0);
@@ -807,8 +838,10 @@ export function Composer({
     }
   }, [dictationKind]);
 
+  const micRef = React.useRef<HTMLButtonElement>(null);
+
   /** Run the draft as a command, when the user wrote its name. */
-  const runDraft = () => ownSlash && runSlash(draft.text);
+  const runDraft = () => ownSlash && !cliPicked && runSlash(draft.text);
 
   /** Run a command that the user typed or picked. */
   React.useEffect(() => {
@@ -816,15 +849,43 @@ export function Composer({
   }, [focusKey]);
 
   const runSlash = (text: string, fromMenu = false): boolean => {
-    if (!slash || !plainDraft) return false;
+    if (!slash) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
+    const { command } = call;
+    // This app's own command takes no attachment, so with one it is a message. The CLI must never
+    // get its own command as a message when this app runs or refuses it.
+    if (!plainDraft && !command.cli && !command.claimed) return false;
+    if (command.notice) {
+      toast.info(command.notice);
+      return true;
+    }
+    // The isolates keep "/name" whole between right-to-left words.
+    const name = `\u2066/${command.name}\u2069`;
+    if (!plainDraft && (command.hidden || !command.prefix)) {
+      if (command.hidden) toast.error(msg("agent.slash.unavailable", { command: name }));
+      else toast.info(msg("agent.slash.no_attachments", { command: name }));
+      return true;
+    }
+    const typed: TypedText = {
+      text: afterName(draft.text),
+      modelTags: moveTags(draft.text, draftTags, afterName),
+      modelParts: movedParts(draft.text, draftParts, afterName),
+    };
+    if (command.prefix && !command.hidden && (call.arg || !plainDraft)) {
+      const next = joinPastes({ ...draft, text: typed.text });
+      prefixDraft.current = next;
+      putDraft(next, typed.modelTags, typed.modelParts);
+      slash.run(command, call.arg, fromMenu, typed);
+      return true;
+    }
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
     onChange("");
-    if (call.command.hidden)
-      // The isolates keep "/name" whole between right-to-left words.
-      toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
-    else slash.run(call.command, call.arg, fromMenu);
+    if (command.hidden || (command.as === "voice" && (!micRef.current || micRef.current.disabled)))
+      toast.error(msg("agent.slash.unavailable", { command: name }));
+    // The button owns the start of a take, so the command starts one only when the button can.
+    else if (command.as === "voice") micRef.current!.click();
+    else slash.run(command, call.arg, fromMenu, typed);
     setSlashIndex(0);
     setSlashDismissed(null);
     setPicking(null);
@@ -842,7 +903,11 @@ export function Composer({
     if (action === "options" && menu.kind === "commands") {
       setPicking(menu.items[index].name);
       onChange("");
-    } else onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
+    } else {
+      const picked = menu.kind === "commands" ? menu.items[index] : undefined;
+      if (picked?.send) setCliPick(picked.name);
+      onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
+    }
     setSlashIndex(0);
     refocus();
   };
@@ -927,7 +992,9 @@ export function Composer({
     if (mode === "steer" && onStop) {
       midTurn.interruptWith(message);
       onStop();
-    } else if (mode === "steer") midTurn.steer(message);
+    } else if (mode === "steer" && !(ownSlash && slash && sentCommand(draft.text, slash.commands)))
+      midTurn.steer(message);
+    // A CLI cannot run a command inside a turn, so a command waits for the turn's end.
     else midTurn.queue(message);
     onChange("");
   };
@@ -956,6 +1023,17 @@ export function Composer({
     // draft; a Send the host refuses keeps the draft and its height.
     onSubmit();
   };
+
+  const submitPrefixed = React.useEffectEvent(() => {
+    // Not a steer: the running turn keeps the setting that it started with.
+    if (streaming) sendMidTurn("queue");
+    else handleSubmit({ preventDefault() {} });
+  });
+  React.useEffect(() => {
+    const waiting = prefixDraft.current;
+    prefixDraft.current = null;
+    if (waiting !== null && waiting === value) submitPrefixed();
+  }, [value]);
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
   React.useEffect(() => {
@@ -1106,6 +1184,17 @@ export function Composer({
       }
       if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
         e.preventDefault();
+        const row = menu.kind === "commands" ? menu.items[slashRow] : undefined;
+        // A CLI's command typed to its end needs no fill, so one Enter sends it.
+        if (
+          e.key === "Enter" &&
+          row?.send &&
+          draft.text === `/${row.name}` &&
+          !parseSlashCommand(draft.text, slash?.commands ?? [])
+        ) {
+          handleSubmit(e);
+          return;
+        }
         // In a picker or a labels-only menu the draft is only a filter, so
         // Tab picks the row too; filling it would put a hidden value there.
         pickSlash(
@@ -1205,14 +1294,15 @@ export function Composer({
             Boolean(streaming && onStop) || midTurn.canSteer || (midTurn.paused && !streaming)
           }
           paused={midTurn.paused}
+          noPlanMode={noPlanMode}
           streaming={Boolean(streaming)}
           sendNowReason={headLength > maxLength ? tooLong(headLength) : undefined}
           onPromote={(id) => {
             // Steer interrupts: stop the answer, then send this message as the next turn.
             if (streaming && onStop) {
-              midTurn.interrupt(id);
+              midTurn.interrupt(id, noPlanMode);
               onStop();
-            } else midTurn.promote(id);
+            } else midTurn.promote(id, noPlanMode);
           }}
           onEdit={(id) => void editPending(id)}
           onRemove={midTurn.remove}
@@ -1311,9 +1401,9 @@ export function Composer({
                 {menu.kind === "commands"
                   ? menu.items.map((c, i) => {
                       const Icon = c.icon;
-                      return (
+                      const row = (
                         <SlashRow
-                          key={c.name}
+                          key={c.cli ? `${c.cli}/${c.name}` : c.name}
                           id={`${slashListId}-${i}`}
                           active={i === slashRow}
                           onPick={() => pickSlash(i, true)}
@@ -1321,11 +1411,16 @@ export function Composer({
                           icon={Icon ? <Icon className="size-4" /> : null}
                         >
                           {/* The name reads left to right inside a row that follows the page direction. */}
-                          <span className="shrink-0 text-start font-mono text-xs text-foreground">
+                          <span className="max-w-[60%] shrink-0 truncate text-start font-mono text-xs text-foreground">
                             <bdi dir="ltr">/{c.name}</bdi>
                           </span>
+                          {c.cli && c.argHint ? (
+                            <span className="max-w-[30%] shrink-0 truncate font-mono text-xs text-muted-foreground">
+                              <bdi dir="ltr">{c.argHint}</bdi>
+                            </span>
+                          ) : null}
                           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                            {c.description}
+                            <bdi dir="auto">{c.description}</bdi>
                           </span>
                           {c.options?.length && !c.picker ? (
                             <CaretRight
@@ -1334,6 +1429,16 @@ export function Composer({
                             />
                           ) : null}
                         </SlashRow>
+                      );
+                      return c.cli && c.cli !== menu.items[i - 1]?.cli ? (
+                        <React.Fragment key={`${c.cli}/${c.name}`}>
+                          <GroupHeading>
+                            <bdi dir="auto">{c.cli}</bdi>
+                          </GroupHeading>
+                          {row}
+                        </React.Fragment>
+                      ) : (
+                        row
                       );
                     })
                   : menu.items.map((o, i) => {
@@ -1776,6 +1881,7 @@ export function Composer({
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
+                    ref={micRef}
                     type="button"
                     size={null}
                     variant="ghost"

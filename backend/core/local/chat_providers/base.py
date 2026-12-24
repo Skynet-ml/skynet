@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -197,6 +197,24 @@ class SessionConfig:
     subagent: bool = False
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
+
+
+def planned_command_config(config: SessionConfig, prompt: str) -> SessionConfig:
+    """Return the config of a turn, with Supervised permissions for a command in plan mode.
+
+    A command can bring a task, an agent or tools of its own, so the plan instructions alone do not hold it back.
+    The chat's own mode could then let it change files with no question.
+
+    Args:
+        config: The turn's config.
+        prompt: The user's message.
+
+    Returns:
+        The config to run the turn with.
+    """
+    if config.interaction_mode == "plan" and prompt.lstrip().startswith(("/", "$")):
+        return replace(config, mode=ChatMode.SUPERVISED)
+    return config
 
 
 @dataclass(frozen=True)
@@ -443,6 +461,33 @@ COMMAND_NOTE_REFUSED = Notice(
 )
 
 
+# For a CLI that gave no command list, so Skynet cannot tell a command from plain text.
+COMMAND_LIST_MISSING = Notice(
+    "warning",
+    "This agent gave no command list, so it got your text as you typed it. It can read the text as a plain message.",
+)
+
+
+# For a command that opened a new session of the CLI: a command must be the whole message, so the chat's
+# earlier messages could not go with it.
+COMMAND_WITHOUT_HISTORY = Notice(
+    "info",
+    "The command ran in a new session, without the earlier messages of this chat. "
+    "The agent gets them with your next message.",
+)
+
+
+@dataclass(frozen=True)
+class CommandsListed:
+    """The CLI reported its slash commands: the whole list, in place of an earlier one.
+
+    ``rows`` are ``{name, description, hint, aliases}`` as the CLI wrote them, so they are untrusted text.
+    """
+
+    rows: tuple[dict[str, Any], ...]
+    type: Literal["commands_listed"] = "commands_listed"
+
+
 @dataclass(frozen=True)
 class UsageLimitReached:
     """The account's plan limit blocks the turn. ``resets_at`` is in epoch seconds, when the CLI gives it."""
@@ -516,6 +561,8 @@ class TurnCompleted:
     the session has more prompts than the caller sent.
     ``signed_out`` marks an error for which the CLI's own typed code says that
     nobody is signed in. It is never read from the error text.
+    ``unknown_command`` is the typed name of a slash command that the CLI does not have. The
+    provider ended the turn before the text could go to the model as a plain message.
     """
 
     resume_id: str | None
@@ -524,6 +571,7 @@ class TurnCompleted:
     resume_failed: bool = False
     joined: bool = False
     signed_out: bool = False
+    unknown_command: str = ""
     type: Literal["turn_completed"] = "turn_completed"
 
 
@@ -548,6 +596,7 @@ ProviderEvent = (
     | SessionTitled
     | ToolsListed
     | GoalUpdated
+    | CommandsListed
     | TurnCompleted
 )
 

@@ -205,6 +205,8 @@
     "agent.approval.unknown_call_id": "Aucune approbation en attente pour le call_id indiqué.",
     "agent.cli.rollback_unavailable": "Ce fournisseur ne permet pas d'annuler l'historique de la conversation. Démarrez plutôt une nouvelle conversation.",
     "agent.cli.command_needs_code_mode": "Cette discussion a commencé en mode code, la commande n’a donc pas été exécutée. Activez le Mode code et quittez le mode « Auto », ou envoyez d’abord un message normal.",
+    "agent.cli.no_plan_mode": "Ce modèle n'a pas de mode plan, le message n'a donc pas été envoyé. Modifiez le message pour l'envoyer sans mode plan, ou choisissez un autre modèle.",
+    "agent.cli.unknown_command": "{cli} n’a pas de commande {command} que Skynet peut exécuter ici, donc rien n’a été envoyé. Si c’est une commande du terminal de {cli}, ouvrez {cli} dans un terminal et exécutez-la là.",
     "agent.cli.account_paused": "Le compte {cli} « {name} » est en pause. Choisissez un autre compte dans le menu des modèles ou réactivez celui-ci dans les réglages.",
     "agent.cli.account_removed": "Le compte {cli} de cette conversation a été supprimé. Choisissez un autre compte dans le menu des modèles.",
     "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs.",

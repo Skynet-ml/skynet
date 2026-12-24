@@ -6,6 +6,7 @@ import {
   hostCliCapabilities,
   hostCliChatModes,
   hostCliTurnModel,
+  isHostCliModelId,
   localAgentEffort,
   localAgentModel,
   ModelNotSentError,
@@ -19,7 +20,7 @@ import { browserTimeZone } from "@/shared/lib/schedule-rule";
 import { composerSeed, readPref, rememberComposerPick } from "@/features/settings";
 import { listBackgroundShells, worksInBackground } from "@/features/artifacts/tabs/subagents-tab";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { I18N_KEY } from "@/shared/lib/i18n";
+import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { knownErrorCodeMessage } from "@/shared/lib/user-error";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -56,7 +57,13 @@ import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
-import { midTurnOf, SteerQueue, type MidTurnQueue, type QueuedTurn } from "@/shared/ui/agent/steer-queue";
+import {
+  midTurnOf,
+  SteerQueue,
+  type MidTurnQueue,
+  type PendingMessage,
+  type QueuedTurn,
+} from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
 import {
@@ -67,6 +74,7 @@ import {
   stopCliSubagent,
   stopTurn,
   submitUserInput,
+  type GeneralistAgentRequest,
   type ReconnectProgress,
   type SavedTimes,
   type SteerApplied,
@@ -105,6 +113,7 @@ import type {
   ChatMode,
   ChatTurn,
   GoalUpdate,
+  InteractionMode,
   PendingApprovalPayload,
   ProviderNotice,
   ToolEndPayload,
@@ -183,6 +192,9 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** Plan mode for the displayed chat's next turns, on a local CLI model with `plan_mode`. */
+  interactionMode: InteractionMode;
+  setInteractionMode: (mode: InteractionMode) => void;
   /** The CLI account the user picked in the displayed chat, by CLI provider; the next message uses it. */
   cliAccounts: Readonly<Record<string, string>>;
   setCliAccount: (provider: string, account: string) => void;
@@ -364,6 +376,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** Plan mode for the chat's next turns. */
+  interactionMode: InteractionMode;
   /** The picked CLI account by provider. The server keeps the one that ran; this is the user's newer choice. */
   cliAccounts: Record<string, string>;
 }
@@ -380,6 +394,7 @@ interface PendingRun {
   userIndex: number;
   wizardState: WizardState;
   trustMode: ChatMode;
+  interactionMode: InteractionMode;
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
@@ -421,7 +436,7 @@ interface SessionRuntime {
   /** Where the latest turn runs; its approval confirm goes to the same place. */
   source: ApiSource;
   /** A hidden send that came during a manual /compact; it runs when the compaction ends. */
-  afterCompact?: { message: Message; override?: WizardState } | null;
+  afterCompact?: { message: Message; override?: WizardState; mode: InteractionMode } | null;
   /** Instructions of a `/compact` typed during a reply; it runs when the reply ends. */
   compactAfterTurn?: string | null;
   /** An edit cancelled a /compact the server may still save; read its cost when the turn ends. */
@@ -475,6 +490,26 @@ function cutTail(text: string, count: number): string {
 /** Fast mode for a turn: OpenRouter's, or a local CLI's that declares `fast_mode`. */
 function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
+}
+
+/** Whether `model` has a plan mode; null while that is not known. Only a local CLI can have one. */
+function hasPlanMode(model: string | null): boolean | null {
+  const caps = hostCliCapabilities(model);
+  if (caps) return caps.has("plan_mode");
+  return model === null || isHostCliModelId(model) ? null : false;
+}
+
+/**
+ * The plan-mode field of a turn, sent only to a local CLI that declares `plan_mode`, or whose list
+ * does not say: the server refuses the turn when the CLI has no plan mode.
+ */
+export function cliTurnOptions(
+  sent: string | null,
+  mode: InteractionMode,
+): Pick<GeneralistAgentRequest, "interaction_mode"> {
+  return mode === "plan" && sent !== null && hasPlanMode(sent) !== false
+    ? { interaction_mode: "plan" }
+    : {};
 }
 
 /** The server's refusal of a turn while a scheduled run works, or whose history lacks that run's reply. */
@@ -547,6 +582,10 @@ function withUnsavedReply(shown: AgentMessage[], saved: AgentMessage[]): AgentMe
   return withStartSteps(shown, askedAt + 1, first, saved[startAt]?.startSteps);
 }
 
+/** A message sent again stays in plan mode, or takes the chat's mode: a request for a plan must not change files. */
+const keptMode = (m: AgentMessage): InteractionMode | undefined =>
+  m.interactionMode === "plan" ? "plan" : undefined;
+
 /**
  * The saved messages, plus the user turns at the chat's end that the server did not save: the user
  * stopped them early, or the server refused them for a scheduled run. Such a turn has no id and no
@@ -609,6 +648,7 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    interactionMode: "default",
     cliAccounts: {},
   };
 }
@@ -880,6 +920,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const dropLateInputs = React.useCallback(
     (key: string) => patchInputs(key, (inputs) => inputs.filter((entry) => entry.state !== "late")),
     [patchInputs],
+  );
+
+  const setInteractionMode = React.useCallback(
+    (next: InteractionMode) => {
+      // A chat that the user did not send in yet has no session; the choice starts it.
+      const key = activeKeyRef.current;
+      commit((draft) => {
+        draft.set(key, { ...(draft.get(key) ?? blankSession(key)), interactionMode: next });
+      });
+    },
+    [commit],
   );
 
   const patchApprovals = React.useCallback(
@@ -1242,7 +1293,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             { role: "assistant", content: "", toolCalls: [] }];
         });
       };
-      steerQueue.openTurn(agentSteerChannel(steerKey, applySteer, source));
+      steerQueue.openTurn({
+        ...agentSteerChannel(steerKey, applySteer, source),
+        plans: run.interactionMode === "plan",
+      });
       // The reply bubble closed by the latest applied steer, which the
       // finished turn's `assistant_message` may repeat.
       let replyBeforeSteer: string | null = null;
@@ -1266,6 +1320,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
+      const pickedMode = run.interactionMode;
       let turnLists: TurnLists | null = null;
       const listed = (lists: TurnLists) => (turnLists = lists);
       const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
@@ -1275,8 +1330,15 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       );
       void resolved.then(({ model: sentModel, refusal }) => {
         // A turn whose model is not known ends as a failed turn, so its message stays and can go again.
+        const turnOptions = cliTurnOptions(sentModel, pickedMode);
+        // In its normal mode the model could change the files that the user only wanted a plan for.
+        const cannotPlan = pickedMode === "plan" && !turnOptions.interaction_mode;
         const stream: typeof streamGeneralistAgent =
-          refusal === null ? streamGeneralistAgent : async (_request, handlers) => handlers.onError(refusal);
+          refusal !== null
+            ? async (_request, handlers) => handlers.onError(refusal)
+            : cannotPlan
+              ? async (_request, handlers) => handlers.onError("", I18N_KEY.AGENT_CLI_NO_PLAN_MODE)
+              : streamGeneralistAgent;
         return stream(
           {
             user_message: run.message,
@@ -1296,6 +1358,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               undefined,
             fast_mode: turnFastMode(pickedFast, sentModel) || undefined,
             ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
+            ...turnOptions,
             code_mode: readPref("agentCodeMode") || undefined,
             cli_account: pickedCliAccount(cliAccounts, sentModel),
             command_sandbox: readPref("agentCommandSandbox") || undefined,
@@ -1410,7 +1473,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onPlan: (text) => {
               if (ended()) return;
-              patchLast((last) => ({ ...last, plan: text }));
+              // The plan of a turn in plan mode is a proposal that the user can run.
+              const proposed = turnOptions.interaction_mode === "plan";
+              patchLast((last) => ({
+                ...last,
+                plan: text,
+                ...(proposed ? { proposedPlan: true } : {}),
+              }));
             },
             onStartSteps: (steps) => {
               if (ended()) return;
@@ -1747,6 +1816,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
+                        : code === I18N_KEY.AGENT_CLI_NO_PLAN_MODE
+                          ? tI18n(code)
                         : isChatGone(code)
                           ? msg("agent.tool.chat_tab.error.chat_not_found")
                         : code === "model_tools_unsupported"
@@ -1763,6 +1834,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 pendingApprovals: [],
                 inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? []),
                 compacting: null,
+                // The composer hides the plan chip for this model, so the user could not turn the mode off.
+                ...(code === I18N_KEY.AGENT_CLI_NO_PLAN_MODE && { interactionMode: "default" as const }),
               });
               // A retry of a saved message stays that message. Any other refused turn is only here.
               if (code === SCHEDULE_RUNNING_CODE && (!run.regenerate || run.editUserTurn)) {
@@ -1770,7 +1843,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 rt.unsavedEdit = null;
                 const editOf = run.editUserTurn ?? undefined;
                 patchMessages(key, (prev) =>
-                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf } : m)),
+                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf, interactionMode: pickedMode } : m)),
                 );
               }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1899,6 +1972,26 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     openChatsRef.current = open;
   }, [sessions]);
 
+  /** Whether the chat runs on the web account's side, which has no CLIs. */
+  const onWebSide = React.useCallback((key: string) => {
+    const savedId = sessionsRef.current.get(key)?.conversationId ?? null;
+    const saved = savedId ? parseSourceKey(savedId) : null;
+    return (saved ? saved.source : webPicked() ? "hosted" : "local") === "hosted";
+  }, []);
+
+  /** False when the chat's model is known to have no plan mode. */
+  const canPlan = React.useCallback(
+    (key: string) => !onWebSide(key) && hasPlanMode(hostCliTurnModel(modelRef.current)) !== false,
+    [onWebSide],
+  );
+
+  /** The mode of a message that the user writes now. The composer shows no plan chip for a model without plan mode. */
+  const modeOf = React.useCallback(
+    (key: string): InteractionMode =>
+      sessionsRef.current.get(key)?.interactionMode === "plan" && canPlan(key) ? "plan" : "default",
+    [canPlan],
+  );
+
   const requestRun = React.useCallback(
     (
       key: string,
@@ -1911,6 +2004,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
       modelTags: AgentMessage["modelTags"] = undefined,
+      interactionMode: InteractionMode = modeOf(key),
     ) => {
       const { text: userMessage, modelParts } = asWritten(message);
       // An edit may take a file out of the message; its original stays out too.
@@ -1934,6 +2028,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(media?.length ? { media } : {}),
         ...(modelTags?.length ? { modelTags } : {}),
         ...(modelParts.length ? { modelParts } : {}),
+        ...(interactionMode === "plan" ? { interactionMode } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1958,6 +2053,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         userIndex: history.length,
         wizardState: ws,
         trustMode: tm,
+        interactionMode,
         regenerate,
         editUserTurn,
         seen: rt.seen,
@@ -2006,26 +2102,39 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         });
       }
     },
-    [abortSession, commit, getRuntime, patchSession, startStream],
+    [abortSession, commit, getRuntime, modeOf, patchSession, startStream],
   );
 
   /**
    * Send one new or refused message as its own turn. A refused message at the chat's end goes
    * first, and this one waits in the chat's queue: at its end, or before the rest with `first`.
+   * A plan message for a model with no plan mode waits in the queue, first, until the user sends it.
+   * A hidden one is not in the tray, so it goes on and fails with the error that the user sees.
    */
   const sendTurn = React.useCallback(
-    (key: string, message: Message, turn?: QueuedTurn, first = false) => {
+    (key: string, message: Message, turn?: QueuedTurn, first = false, mode?: InteractionMode) => {
       const session = sessionsRef.current.get(key);
       let messages = session?.messages ?? [];
       const refused = messages.at(-1);
       const queue = steerQueueFor(key);
       queue.release(refused?.unsent || session?.status !== "error");
+      const waits = refused?.unsent ? refused.interactionMode === "plan" : mode === "plan" && !turn?.hidden;
+      if (waits && !canPlan(key)) {
+        queue.enqueue(message, turn, first || !refused?.unsent, mode);
+        if (refused?.unsent) {
+          patchMessages(key, (prev) => prev.slice(0, -1));
+          queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true, "plan");
+        }
+        patchSession(key, { status: "idle", error: null, errorCode: null });
+        return;
+      }
       if (refused?.unsent) {
         queue.setBusy(true);
-        queue.enqueue(message, turn, first);
+        queue.enqueue(message, turn, first, mode);
         messages = messages.slice(0, -1);
         message = messageOfTurn(refused);
         turn = queuedTurn(refused);
+        mode = refused.interactionMode;
       }
       // An edit cuts the chat before the message that it replaces, as the server does.
       const target = turn?.editOf;
@@ -2046,9 +2155,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         turn?.compaction,
         turn?.media,
         turn?.modelTags,
+        mode,
       );
     },
-    [requestRun, steerQueueFor],
+    [canPlan, patchMessages, patchSession, requestRun, steerQueueFor],
   );
 
   const send = React.useCallback(
@@ -2076,7 +2186,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // A hidden send (a wizard Back, a screen kickoff) is not the user's
         // to edit, so it waits on the runtime instead of in the queue.
         if (options?.hidden) {
-          getRuntime(key).afterCompact = { message: trimmed, override: wizardStateOverride };
+          getRuntime(key).afterCompact = { message: trimmed, override: wizardStateOverride, mode: modeOf(key) };
           return true;
         }
         const queue = steerQueueFor(key);
@@ -2107,10 +2217,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
       // model the chip shows, on the chat's side.
-      const savedId = sessionsRef.current.get(key)?.conversationId ?? null;
-      const saved = savedId ? parseSourceKey(savedId) : null;
-      const hosted = (saved ? saved.source : webPicked() ? "hosted" : "local") === "hosted";
-      if (!hosted && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
+      if (!onWebSide(key) && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
         toast.error(msg("agent.cli.rollback_unavailable"));
         return false;
       }
@@ -2123,7 +2230,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         steerQueueFor(key).release(true);
         if (options?.override) keepExtras(getRuntime(key), options.override);
         const { media } = options ?? edited;
-        sendTurn(key, trimmed, queuedTurn({ ...edited, hidden: false, media, modelTags: tags, wizardState: options?.override }));
+        const turn = queuedTurn({ ...edited, hidden: false, media, modelTags: tags, wizardState: options?.override });
+        sendTurn(key, trimmed, turn, false, keptMode(edited));
         if (carriesPicks(trimmed)) dropLateInputs(key);
         return;
       }
@@ -2139,7 +2247,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // The edit cuts the chat, so the refused message waits in the queue and goes after the edit.
         queue.release(true);
         queue.setBusy(true);
-        queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true);
+        queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true, refused.interactionMode);
       } else {
         queue.pause();
         queue.release(false);
@@ -2166,7 +2274,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (carriesPicks(trimmed)) dropLateInputs(key);
       if (held) rt.afterCompact = held;
     },
-    [dropLateInputs, getRuntime, patchMessages, requestRun, sendTurn, steerQueueFor],
+    [dropLateInputs, getRuntime, onWebSide, patchMessages, requestRun, sendTurn, steerQueueFor],
   );
 
   // Re-run the most recent user turn (used by the error-banner retry button
@@ -2189,6 +2297,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const lastUser = current[lastUserIndex];
     if (!lastUser) return;
     const truncated = current.slice(0, lastUserIndex);
+    const failed = sessionsRef.current.get(key)?.status === "error";
+    if (!lastUser.unsent && failed && keptMode(lastUser) && !canPlan(key)) {
+      // The server can hold this message, so it stays in the chat, where the user can edit it.
+      toast.error(tI18n(I18N_KEY.AGENT_CLI_NO_PLAN_MODE));
+      return;
+    }
     // The user can be away when the countdown retries, so waiting messages stay held.
     if (!automatic) steerQueueFor(key).release(true);
     const sent = messageOfTurn(lastUser);
@@ -2198,7 +2312,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (lastUser.unsent) {
       // The server has no copy of it, so it goes as a new one.
       patchMessages(key, () => truncated);
-      sendTurn(key, message, queuedTurn({ ...lastUser, modelTags }));
+      sendTurn(key, message, queuedTurn({ ...lastUser, modelTags }), false, keptMode(lastUser));
       if (carries) dropLateInputs(key);
       return;
     }
@@ -2218,9 +2332,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       lastUser.compaction,
       lastUser.media,
       modelTags,
+      // A new reply to a message that worked is a new choice, so the chat's mode decides there.
+      failed ? keptMode(lastUser) : undefined,
     );
     if (carries) dropLateInputs(key);
-  }, [dropLateInputs, patchMessages, requestRun, sendTurn, steerQueueFor]);
+  }, [canPlan, dropLateInputs, patchMessages, requestRun, sendTurn, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
@@ -2389,7 +2505,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           // purpose: it starts in the same commit that ends the compaction, so
           // the queue sees a busy chat. A wizard Back or a screen kickoff must
           // reach the agent before the replies that the user typed after it.
-          if (held && now && !chatGone) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
+          if (held && now && !chatGone) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }), false, held.mode);
         });
     },
     [getRuntime, patchMessages, patchSession, sendTurn],
@@ -2436,7 +2552,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const held = rt?.afterCompact;
       if (!rt || !held || isBusy(session) || session.status === "error") continue;
       rt.afterCompact = null;
-      sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }));
+      sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }), false, held.mode);
     }
   }, [sessions, sendTurn]);
 
@@ -2458,18 +2574,22 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // queue run its next follow-up.
   React.useEffect(() => {
     for (const [key, queue] of steerQueues) {
-      queue.setSend((message, turn) => {
+      const readMode = () => modeOf(key);
+      queue.setSend((message, turn, mode, withoutPlan) => {
         if (!sessionsRef.current.has(key)) return false;
-        sendTurn(key, message, turn, true);
+        const blocked = mode === "plan" && !canPlan(key);
+        // The message keeps its place and holds the ones behind it, until the user sends one from the tray.
+        if (blocked && !withoutPlan && !turn?.hidden) return false;
+        sendTurn(key, message, turn, true, blocked && withoutPlan ? "default" : mode);
         return true;
-      });
+      }, readMode);
       // Read from the ref: a /compact that the effect above just started holds the queue.
       const session = sessionsRef.current.get(key);
       // isBusy holds the queue during a manual /compact too; its end sends the next message.
       const busy = session ? isBusy(session) : false;
       queue.setBusy(busy, session?.status === "error");
     }
-  }, [sessions, steerQueues, sendTurn, activeKey]);
+  }, [canPlan, modeOf, sessions, steerQueues, sendTurn, activeKey]);
 
   /**
    * Drop background sessions that are safely re-openable: idle/done ones whose
@@ -2485,6 +2605,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (steerQueues.get(key)?.hasPending()) continue;
         // Only this session holds a late question or an answer on its way.
         if (session.inputs.length > 0) continue;
+        // Only this session knows that the chat is in plan mode.
+        if (session.conversationId !== null && session.interactionMode === "plan") continue;
         // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
         // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
@@ -2549,6 +2671,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           savedAt: options?.savedAt ?? null,
           messages: loaded,
           cliAccounts: options?.cliAccounts ?? {},
+          interactionMode: (options?.moveQueue && draft.get(activeKeyRef.current)?.interactionMode) || "default",
         });
         pruneInactive(draft, key);
       });
@@ -2556,8 +2679,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (moved.length === 0) return;
       // Held, as on the old chat, so no follow-up runs ahead of a resent turn.
       const queue = steerQueueFor(key);
-      for (const { extra, ...item } of moved)
-        queue.enqueue(asMessage({ text: item.text, modelParts: item.modelParts ?? NO_PARTS }), extra);
+      for (const { extra, mode, ...item } of moved)
+        queue.enqueue(asMessage({ text: item.text, modelParts: item.modelParts ?? NO_PARTS }), extra, false, mode);
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
@@ -2643,10 +2766,23 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     activeSteerQueue.getSnapshot,
     activeSteerQueue.getSnapshot,
   );
-  const midTurn = React.useMemo(
-    () => midTurnOf(() => activeSteerQueue, steerSnapshot),
-    [activeSteerQueue, steerSnapshot],
-  );
+  const midTurn = React.useMemo((): MidTurnQueue => {
+    const bound = midTurnOf(() => activeSteerQueue, steerSnapshot);
+    // The text goes back to the composer, so its plan mode goes on again: without it, a request
+    // for a plan could change files.
+    const back = (message: Message | null, item?: PendingMessage) => {
+      if (message !== null && item?.mode === "plan") patchSession(activeKey, { interactionMode: "plan" });
+      return message;
+    };
+    return {
+      ...bound,
+      edit: async (id) => {
+        const item = [...steerSnapshot.queued, ...steerSnapshot.steering].find((entry) => entry.id === id);
+        return back(await bound.edit(id), item);
+      },
+      recallLast: () => back(bound.recallLast(), steerSnapshot.queued.at(-1)),
+    };
+  }, [activeKey, activeSteerQueue, patchSession, steerSnapshot]);
 
   /** Send an approval answer; false when it did not arrive and the card is back. */
   const sendApproval = React.useCallback(
@@ -2922,6 +3058,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    interactionMode: active.interactionMode,
+    setInteractionMode,
     cliAccounts,
     setCliAccount,
     answerInput,

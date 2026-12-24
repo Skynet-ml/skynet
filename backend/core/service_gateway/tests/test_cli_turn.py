@@ -268,9 +268,9 @@ async def _turn(
 
 
 async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A slash command goes to the CLI with no wrapper, unless a new session must get the history first.
+    """A slash command goes to the CLI alone, and the next message brings the history that the session lacks.
 
-    The chat then stores no turn count, as the command may start no CLI turn.
+    The chat stores no turn count after a command, as the command may start no CLI turn.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -278,17 +278,118 @@ async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.Monk
     """
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
     history = [{"role": "user", "content": "earlier"}]
-    first: list[dict[str, Any]] = []
-    second: list[dict[str, Any]] = []
-    await _turn(_program(), tmp_path, first, history=history, message="/goal ship it")
-    await _turn(_program(), tmp_path, second, history=history, message="/compact")
-    wrapped, typed = (session.prompts[0] for session in factory.sessions)
-    assert "earlier" in wrapped
-    assert "<user_message>\n/goal ship it\n</user_message>" in wrapped
-    assert typed == "/compact"
-    # A slash command may start no CLI turn, so the chat keeps no turn count after it.
-    assert [event["event"] for event in first].count("cli_session") == 1
-    assert "cli_session" not in [event["event"] for event in second]
+    turns: list[list[dict[str, Any]]] = []
+    for message in ("/goal ship it", "/compact", "go on", "/compact", "more"):
+        turns.append([])
+        await _turn(_program(), tmp_path, turns[-1], history=history, message=message)
+    prompts = [session.prompts[0] for session in factory.sessions]
+    assert prompts[:2] == ["/goal ship it", "/compact"]
+    assert "earlier" in prompts[2]
+    assert "<user_message>\ngo on\n</user_message>" in prompts[2]
+    # The session holds the history now.
+    assert prompts[3] == "/compact"
+    assert "earlier" not in prompts[4]
+    names = [[event["event"] for event in events] for events in turns]
+    # Only the first command opened a session that lacks the chat, so only it tells the user.
+    assert [turn.count("provider_notice") for turn in names] == [1, 0, 0, 0, 0]
+    assert not any("cli_session" in turn for turn in (names[0], names[1], names[3]))
+
+
+@pytest.mark.parametrize("message", ["/Users/me/notes is the folder", "/tmp/a.txt"])
+async def test_a_path_brings_the_history_to_a_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str
+) -> None:
+    """A message that starts with a path is no command, so a new session gets the history with it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        message: The message.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], history=[{"role": "user", "content": "earlier"}], message=message)
+    assert "earlier" in factory.sessions[0].prompts[0]
+
+
+async def test_a_command_after_a_lost_session_runs_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A command whose session is gone runs alone in a new session, and the history follows.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Lose session "s", and answer in a new one.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id == "s":
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield TurnCompleted(resume_id=config.resume_id or "new", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], message="first")
+    factory.script = script
+    history = [{"role": "user", "content": "first"}]
+    events: list[dict[str, Any]] = []
+    await _turn(_program(), tmp_path, events, history=history, message="/review now")
+    await _turn(_program(), tmp_path, [], history=history, message="go on")
+    prompts = [prompt for session in factory.sessions[1:] for prompt in session.prompts]
+    assert prompts[:2] == ["/review now", "/review now"]
+    assert "<conversation>\nuser: first" in prompts[2]
+    assert "provider_notice" in [event["event"] for event in events]
+
+
+async def test_an_unknown_command_ends_with_a_clear_error_and_keeps_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command that the CLI does not have fails by name, and the next message resumes the same session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], message="first")
+    factory.script = _events(TurnCompleted(resume_id="s", stop_reason="error", unknown_command="gone"))
+    with pytest.raises(ServiceError) as raised:
+        await _turn(_program(), tmp_path, [], message="/gone x")
+    assert raised.value.code == "agent.cli.unknown_command"
+    assert raised.value.params == {"command": "\u2066/gone\u2069", "cli": "Fake CLI"}
+    factory.script = _events(TurnCompleted(resume_id="s", stop_reason="end_turn"))
+    await _turn(_program(), tmp_path, [], message="go on")
+    assert factory.sessions[-1].configs[0].resume_id == "s"
+
+
+async def test_the_history_holds_no_command_for_a_cli_that_runs_one_anywhere(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI that runs a command inside a message gets the earlier commands with marks.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    history = [
+        {"role": "user", "content": "/goal old one"},
+        {"role": "assistant", "content": "Try /plan next."},
+    ]
+    for anywhere in (True, False):
+        factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+        monkeypatch.setattr(factory, "commands_anywhere", anywhere, raising=False)
+        await _turn(_program(), tmp_path / str(anywhere), [], history=history, message="go on")
+        prompt = factory.sessions[0].prompts[0]
+        assert ("/goal" in prompt) is not anywhere
+        assert ("\\u002fgoal old one" in prompt) is anywhere
+        if anywhere:
+            assert "/plan" not in prompt
 
 
 async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -94,6 +94,11 @@ export interface AgentMessage {
   notices?: readonly ProviderNotice[];
   /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
   proposedPlan?: boolean;
+  /**
+   * The mode a user message was sent in, only on this screen: `plan`, or either mode on a message
+   * that the server refused. A retry after an error keeps it.
+   */
+  interactionMode?: "default" | "plan";
 }
 
 /** A model or CLI that a message tags, so the chat's agent gives it a part of the work. */
