@@ -23,7 +23,7 @@ from core.billing.vercel_usage import snapshot_storage_cents
 from core.config import app_env, settings
 from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.snapshots import BuiltSnapshot
-from core.service_gateway.agents import attachment_sandbox, chat_storage_hold
+from core.service_gateway.agents import attachment_sandbox, chat_storage_hold, chat_workspace
 from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHoldError, BoxUnpaidError
 from core.service_gateway.agents.chat_storage_hold import (
     PaidSnapshots,
@@ -41,6 +41,7 @@ from core.service_gateway.tests.chat_shell_box import (
     box_cents,
     chat_database,
     fund,
+    no_thread,
     open_holds,
     wait_for_deletes,
     wallet_charges,
@@ -286,18 +287,24 @@ def test_many_ends_of_one_image_charge_it_once(database: str, request: pytest.Fi
     image = PaidSnapshots(engine, "alice", Images()).take(cast(Any, None))
     _age(engine, 2)
     ready = threading.Barrier(4)
+    keepers = [PaidSnapshots(engine, "alice", Images()) for _ in range(4)]
 
-    def end() -> None:
-        """End the image at the same time as the other workers."""
+    def end(keeper: PaidSnapshots) -> None:
+        """End the image at the same time as the other workers.
+
+        Args:
+            keeper: The worker's keeper.
+        """
         ready.wait()
-        PaidSnapshots(engine, "alice", Images()).drop(image)
+        keeper.drop(image)
 
-    threads = [threading.Thread(target=end) for _ in range(4)]
+    threads = [threading.Thread(target=end, args=(keeper,)) for keeper in keepers]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    settle_storage(engine, image["id"], datetime.now(UTC) + timedelta(days=9))
+    assert sorted(keeper.take_cents() for keeper in keepers) == [0, 0, 0, _cents(2)]
+    assert settle_storage(engine, image["id"], datetime.now(UTC) + timedelta(days=9)) == 0
     settle_ended_storage(engine, datetime.now(UTC) + timedelta(days=9))
 
     assert _storage_charges(engine) == _cents(2)
@@ -739,23 +746,135 @@ def test_no_step_waits_for_the_delete_of_an_image(chat: RepoChat, monkeypatch: p
     assert (paid.take_cents(), paid.take_cents()) == (_cents(1), 0)
 
 
+@pytest.mark.parametrize("restart", [False, True])
 def test_an_image_that_the_chat_could_not_forget_shows_its_cost_once(
-    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, restart: bool
 ) -> None:
-    """Check that the next save deletes the image again without a second cost in the turn."""
+    """Check that the next save deletes the image again without a second cost, also in another backend process."""
     chat.run("echo x > repo/new.txt")
     chat.advance(IDLE_CLOSE_SECONDS)
     _age(chat.engine, 1)
     with monkeypatch.context() as patch:
         patch.setattr(WorkspaceStore, "forget_image", _fail)
         chat.run("echo y > repo/new.txt")
+    keepers: list[Any] = [chat.runner._snapshots]
+    if restart:
+        chat.runner.shutdown()
+        chat.runner = chat.open_runner()
+        chat.select("dev")
+        keepers.append(chat.runner._snapshots)
     chat.run("echo z > repo/new.txt")
 
     assert chat.snapshots.events == ["take", "drop snap-1", "drop snap-1"]
-    paid: Any = chat.runner._snapshots
-    assert paid.take_cents() == _storage_charges(chat.engine) == _cents(1)
+    assert sum(keeper.take_cents() for keeper in keepers) == _storage_charges(chat.engine) == _cents(1)
     chat.run("echo last > repo/new.txt")
     assert len(chat.snapshots.events) == 3
+
+
+@pytest.mark.parametrize("size", [SIZE, 0])
+@pytest.mark.parametrize("step", ["a command ends", "the box is idle", "the image does not open"])
+def test_a_delete_that_cannot_start_changes_no_step(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, step: str, size: int
+) -> None:
+    """Check that the step works as usual and calls the delete itself; the fake provider needs no thread.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Pytest monkeypatch fixture.
+        step: What makes the image useless.
+        size: The image's bytes; one with no known size has no hold, so the usage job never sees it.
+    """
+    chat.snapshots.size = size
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    if step == "the box is idle":
+        chat.run("true")
+        (chat.boxes[-1].root / "repo/new.txt").write_text("y\n")
+        # The close keeps no new image, so only its save can end the old one.
+        chat.snapshots.fails = True
+    elif step == "the image does not open":
+        shutil.rmtree(chat.snapshots.root / "snap-1")
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    if step == "the box is idle":
+        chat.advance(IDLE_CLOSE_SECONDS)
+        assert chat.open_boxes == []
+    elif step == "a command ends":
+        assert "Error" not in chat.run("echo y > repo/new.txt")
+    else:
+        assert "x\n" in chat.run("cat repo/new.txt")
+
+    assert failed
+    assert "drop snap-1" in chat.snapshots.events
+    assert (_storage_holds(chat.engine), _kept(chat)) == (0, 0)
+
+
+@pytest.mark.parametrize("size", [SIZE, None])
+@pytest.mark.parametrize("owner", ["a deleted account", "a deleted or moved chat"])
+def test_a_delete_that_nothing_repeats_runs_without_a_thread(
+    engine: Engine, provider: Images, monkeypatch: pytest.MonkeyPatch, owner: str, size: int | None
+) -> None:
+    """Check that the caller deletes the images when the delete thread cannot start; the fake provider needs none.
+
+    Args:
+        engine: The database.
+        provider: The provider that a delete without a keeper uses.
+        monkeypatch: Pytest monkeypatch fixture.
+        owner: Who had the images; an account delete released their holds before.
+        size: The bytes of each image.
+    """
+    provider.size = size
+    monkeypatch.setattr(chat_workspace, "VercelSnapshots", lambda: provider)
+    paid = PaidSnapshots(engine, "alice", provider)
+    made = [paid.take(cast(Any, None)) for _ in range(2)]
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    assert drop_snapshots(made, None if owner == "a deleted account" else paid) is None
+
+    assert failed
+    assert provider.kept == set()
+
+
+@pytest.mark.parametrize("lost", ["every read after the charge", "the answer of the charge"])
+def test_the_shown_cost_is_the_charge_when_the_database_goes_away(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """Check that a charge which reached the wallet shows once, and that a retry adds nothing."""
+    paid = PaidSnapshots(engine, "alice", Images())
+    image = paid.take(cast(Any, None))
+    _age(engine, 1)
+    settle, calls = BudgetService.settle, []
+
+    def charge(service: BudgetService, *args: Any, **kwargs: Any) -> Any:
+        """Charge the wallet, then lose the database.
+
+        Args:
+            service: The wallet's budgets.
+            *args: The operation and its owner.
+            **kwargs: The charge.
+
+        Returns:
+            What the wallet answers.
+
+        Raises:
+            ConnectionError: When the answer of the first charge is lost.
+        """
+        answer = settle(service, *args, **kwargs)
+        calls.append(kwargs)
+        if lost == "every read after the charge":
+            patch.setattr(chat_storage_hold, "Session", _fail)
+        elif len(calls) == 1:
+            raise ConnectionError("no answer")
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BudgetService, "settle", charge)
+        paid.drop(image)
+    assert calls
+    paid.drop(image)
+
+    assert _storage_charges(engine) == _cents(1)
+    assert (paid.take_cents(), paid.take_cents()) == (_cents(1), 0)
 
 
 def test_the_job_leaves_a_newer_image_that_the_chat_took_during_the_delete(

@@ -1444,6 +1444,27 @@ def test_one_user_never_holds_every_git_slot(tmp_path: Path, monkeypatch: pytest
         pass
 
 
+def test_git_does_not_run_without_its_time_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git whose timer cannot start is stopped at once, because nothing would end it later."""
+    monkeypatch.setattr(threading.Timer, "start", _no_thread)
+    begin = time.monotonic()
+    with pytest.raises(RepoFetchError, match="Try again"):
+        github_repo.limited_git(["-c", "alias.wait=!sleep 5", "wait"], tmp_path, dict(os.environ))
+    assert time.monotonic() - begin < 4
+
+
+def _no_thread(_timer: threading.Timer) -> None:
+    """Fail as a process at its thread limit does.
+
+    Args:
+        _timer: The timer.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("can't start new thread")
+
+
 def test_a_stopped_git_leaves_no_child(tmp_path: Path) -> None:
     """The time limit ends the processes that git started too."""
     late = tmp_path / "late"

@@ -58,6 +58,7 @@ from ...storage.tree_store import (
     is_git_part,
     object_id_of,
 )
+from .background_thread import start_thread
 
 logger = logging.getLogger(__name__)
 
@@ -1173,14 +1174,17 @@ def drop_snapshots(
         forget: Gets the id of each image that nobody pays for any more.
 
     Returns:
-        The started thread, or None when there is nothing to delete.
+        The started thread, or None when there are no images or the thread did not start. Then this call tries the
+        delete itself, because the usage job never sees an image with no hold: one of a deleted account or of unknown
+        size. The provider call still needs the sandbox bridge thread. If that cannot start either, the error is
+        logged and the image stays until it expires.
     """
     if not snapshots:
         return None
     drop = (keeper or VercelSnapshots()).drop
 
     def run() -> None:
-        """Delete each image; the usage job ends what fails here."""
+        """Delete each image; the usage job ends a charge that fails here."""
         for snapshot in snapshots:
             try:
                 if drop(snapshot) and forget is not None:
@@ -1189,8 +1193,7 @@ def drop_snapshots(
                 logger.warning("An old image was not deleted: %s", type(error).__name__)
 
     thread = threading.Thread(target=run, name="chat-snapshot-delete", daemon=True)
-    thread.start()
-    return thread
+    return thread if start_thread(thread, or_run=True) else None
 
 
 @dataclass

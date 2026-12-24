@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -236,6 +237,36 @@ class ShellBox:
         if on_output is not None and stdout + stderr:
             on_output("stdout", stdout + stderr)
         return ExecResult(exit_code=done.returncode, stdout=stdout, stderr=stderr)
+
+
+def no_thread(monkeypatch: pytest.MonkeyPatch, name: str) -> list[str]:
+    """Fail the start of each thread with a name, as a process at its thread limit does.
+
+    Args:
+        monkeypatch: Replaces the start.
+        name: The name.
+
+    Returns:
+        The names of the threads that did not start.
+    """
+    start, failed = threading.Thread.start, []
+
+    def refuse(thread: threading.Thread) -> None:
+        """Start only a thread with another name.
+
+        Args:
+            thread: The thread.
+
+        Raises:
+            RuntimeError: For the refused name.
+        """
+        if thread.name == name:
+            failed.append(name)
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    return failed
 
 
 class FolderSnapshots:

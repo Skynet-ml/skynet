@@ -54,6 +54,7 @@ from core.service_gateway.tests.chat_shell_box import (
     box_cents,
     chat_database,
     fund,
+    no_thread,
     open_holds,
     wait_for_deletes,
     wallet_charges,
@@ -402,6 +403,24 @@ def test_the_setup_runs_first_and_a_second_chat_starts_from_its_copy(tmp_path: P
     assert [box.as_root != [] for box in rig.boxes][:1] == [True]
     assert [options["snapshot_id"] for options in rig.options] == [None, "snap-1", "snap-1"]
     assert not (rig.boxes[1].root / ".skynet-setup.sh").exists()
+    first.close()
+    second.close()
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_setup_that_cannot_start_a_thread_still_keeps_its_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user paid for the script, so the next chat starts from its copy and runs it no second time."""
+    rig = Rig(tmp_path, script="echo ran >> tool.txt")
+    failed = no_thread(monkeypatch, "chat-box-work")
+    first, second = rig.runner(), rig.runner()
+
+    assert "ran\n" in run(first, "cat tool.txt")
+    assert run(second, "cat tool.txt").count("ran") == 1
+
+    assert failed
+    assert [options["snapshot_id"] for options in rig.options] == [None, "snap-1", "snap-1"]
     first.close()
     second.close()
     assert open_holds(rig.engine) == 0

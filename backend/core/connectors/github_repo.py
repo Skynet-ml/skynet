@@ -612,8 +612,12 @@ def limited_git(
                     stop()
 
                 timer = threading.Timer(_LIST_TIMEOUT_SECONDS if seconds is None else seconds, expire)
-                timer.start()
                 try:
+                    try:
+                        timer.start()
+                    except RuntimeError as error:
+                        # Nothing would end git at its time limit, so it does not run.
+                        raise RepoFetchError("Skynet is busy. Try again in a minute.") from error
                     while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
                         output += chunk
                         ends += chunk.count(b"\0")

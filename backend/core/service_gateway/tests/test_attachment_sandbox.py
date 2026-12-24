@@ -36,14 +36,14 @@ from core.service_gateway.agents.attachment_sandbox import (
     command_tools,
     rewrite_paths,
 )
-from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHold
+from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     _needs_approval,
     _wrap_tool_with_approval,
     chat_rule_allowed,
 )
-from core.service_gateway.tests.chat_shell_box import chat_database, fund, wallet_charges
+from core.service_gateway.tests.chat_shell_box import chat_database, fund, no_thread, wallet_charges
 from core.storage.models import Base, ChatMediaModel
 
 on_mac = pytest.mark.skipif(
@@ -375,8 +375,8 @@ def test_box_reopens_near_its_end_and_keeps_old_cents(wallet: Engine) -> None:
     assert boxes[0].stopped
     assert boxes[1].written == {"attachments/m1/a.txt": b"a"}
     clock.now = lifetime
-    # No timer ran in this test, so the wallet held only the first interval of the first box.
-    assert runner.take_charge_cents() == _cents(HOLD_SECONDS) + _cents(60)
+    # No timer ran in this test, so the end of the first box takes the time after its first interval too.
+    assert runner.take_charge_cents() == _cents(lifetime - 60) + _cents(60)
     runner.close()
 
 
@@ -513,8 +513,10 @@ def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     assert not module.local_workspace("chat-1").exists()
 
 
-def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
+@pytest.mark.parametrize("refused", ["", "chat-sandbox-sweep"])
+def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch, refused: str) -> None:
+    """Check that a web chat's runner leaves memory and stops its box after a lifetime, also when no thread starts."""
+    no_thread(monkeypatch, refused)
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     monkeypatch.setattr(module, "_RUNNERS_USED", {})

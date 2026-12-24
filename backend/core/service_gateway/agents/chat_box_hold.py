@@ -44,6 +44,7 @@ from ...storage.models import (
     ExecutionBudgetModel,
     ExecutionOperationModel,
 )
+from .background_thread import start_thread
 from .chat_workspace import WorkspaceError
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,9 @@ class BoxUnpaidError(BoxHoldError):
 def in_thread(work: Callable[[], Any]) -> Future[Any]:
     """Start blocking work in its own thread, so the caller can pay for its box meanwhile.
 
+    Without a thread the work runs here: a lost image costs the user more than the minutes that nobody holds, and
+    the last settle takes those.
+
     Args:
         work: The work.
 
@@ -90,7 +94,7 @@ def in_thread(work: Callable[[], Any]) -> Future[Any]:
         except BaseException as error:
             future.set_exception(error)
 
-    threading.Thread(target=run, name="chat-box-work", daemon=True).start()
+    start_thread(threading.Thread(target=run, name="chat-box-work", daemon=True), or_run=True)
     return future
 
 
