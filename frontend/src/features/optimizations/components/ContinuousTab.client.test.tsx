@@ -239,7 +239,50 @@ void test("a one-time plan that missed its time says Ended and can take a new on
   });
   assert.match(container.textContent ?? "", /Ended/);
   assert.doesNotMatch(container.textContent ?? "", /Completed|Did not start/);
+  assert.match(container.textContent ?? "", /It missed its time\. Resume it to run soon\./);
   assert.ok(button(container, "Run now"));
+  assert.ok(button(container, "Edit"));
+  await unmount();
+});
+
+void test("a one-time plan without a result says why, and the switch resumes it", async () => {
+  const reasons = {
+    check_failed: /The run failed\./,
+    allowance: /The monthly limit is spent\. Resume it next month\./,
+    funds: /The balance is too low\. Add funds, then resume it\./,
+  } as const;
+  for (const [reason, words] of Object.entries(reasons)) {
+    sent = [];
+    const { container, unmount } = await open({
+      ...plan,
+      status: "ended",
+      pause_reason: reason as keyof typeof reasons,
+      schedule: { ...plan.schedule, frequency: "once", extra: ["2026-12-23T09:00"] },
+      next_check_at: null,
+      upcoming_checks: [],
+    });
+    const text = container.textContent ?? "";
+    assert.match(text, /Ended/);
+    assert.match(text, words);
+    assert.doesNotMatch(text, /Did not start/);
+    assert.ok(button(container, "Edit"));
+    const toggle = container.querySelector<HTMLElement>("[role=switch]")!;
+    assert.equal(toggle.getAttribute("aria-checked"), "false");
+    await click(toggle);
+    assert.deepEqual(sent, ["POST /continuous/p1/resume"], reason);
+    await unmount();
+  }
+});
+
+void test("a one-time plan says Running now until its run has a result", async () => {
+  const { container, unmount } = await open({
+    ...plan,
+    schedule: { ...plan.schedule, frequency: "once", extra: ["2026-12-23T09:00"] },
+    next_check_at: null,
+    upcoming_checks: [],
+    cycles: [cycle],
+  });
+  assert.match(container.textContent ?? "", /Running now/);
   assert.ok(button(container, "Edit"));
   await unmount();
 });

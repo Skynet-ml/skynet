@@ -81,14 +81,12 @@ function PresetChooser({
   value,
   onPick,
   label,
-  presets,
   placeholder,
   compact,
 }: {
   value: SchedulePreset | null;
   onPick: (preset: SchedulePreset) => void;
   label: string;
-  presets: readonly SchedulePreset[];
   placeholder?: string;
   compact: boolean;
 }) {
@@ -96,7 +94,7 @@ function PresetChooser({
   const [fits, setFits] = useState(false);
   const focused = useRef(false);
   const closing = useRef(false);
-  const names = presets.map((preset) => msg(PRESET_KEYS[preset]));
+  const names = PRESETS.map((preset) => msg(PRESET_KEYS[preset]));
   const text = names.join("|");
   // The names differ by a factor of two between languages, so no fixed screen width tells
   // whether they fit. The probe has the segments' own type and spacing and is never cut.
@@ -151,7 +149,7 @@ function PresetChooser({
           size="sm"
           className="w-full"
           segmentClassName="px-1"
-          options={presets.map((preset, i) => ({ value: preset, label: names[i]! }))}
+          options={PRESETS.map((preset, i) => ({ value: preset, label: names[i]! }))}
         />
       ) : (
         <Select
@@ -169,7 +167,7 @@ function PresetChooser({
               closing.current = false;
             }}
           >
-            {presets.map((preset, i) => (
+            {PRESETS.map((preset, i) => (
               <SelectItem key={preset} value={preset}>
                 {names[i]}
               </SelectItem>
@@ -191,7 +189,6 @@ export function ScheduleEditor({
   onChange,
   idPrefix,
   words,
-  presets = PRESETS,
   compact = false,
   keeps,
 }: {
@@ -199,8 +196,6 @@ export function ScheduleEditor({
   onChange: (rule: ScheduleRule) => void;
   idPrefix: string;
   words: ScheduleWords;
-  /** The choices that fit this schedule; a single one shows no chooser. */
-  presets?: readonly SchedulePreset[];
   /** For a place that is narrow on a wide screen too, such as a chat. */
   compact?: boolean;
   /**
@@ -240,16 +235,13 @@ export function ScheduleEditor({
             describeSchedule(value)
           )}
         </p>
-        {presets.length > 1 && (
-          <PresetChooser
-            value={keeps ? null : showCustom ? "custom" : preset}
-            onPick={pickPreset}
-            label={words.label}
-            presets={presets}
-            placeholder={keeps}
-            compact={compact}
-          />
-        )}
+        <PresetChooser
+          value={keeps ? null : showCustom ? "custom" : preset}
+          onPick={pickPreset}
+          label={words.label}
+          placeholder={keeps}
+          compact={compact}
+        />
         {!keeps && <ScheduleCalendar value={value} onChange={onChange} words={words} />}
       </div>
 

@@ -7,6 +7,7 @@ import type { ScheduleRule } from "@/shared/types/continuous";
 
 const REASONS = [
   "user",
+  "missed",
   "busy",
   "hour_limit",
   "usage_limit",

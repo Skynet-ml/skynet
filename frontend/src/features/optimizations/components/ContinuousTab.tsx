@@ -125,6 +125,14 @@ const PAUSE_KEYS: Partial<Record<NonNullable<ContinuousPlan["pause_reason"]>, Me
   failing: "continuous_tab.paused.failing",
 };
 
+// Why a one-time check ended without a result; the switch starts it again.
+const END_KEYS: Partial<Record<NonNullable<ContinuousPlan["pause_reason"]>, MessageKey>> = {
+  missed: "schedule.ended.missed",
+  check_failed: "chat_schedule.reason.failed",
+  allowance: "schedule.ended.allowance",
+  funds: "schedule.ended.balance",
+};
+
 // While one of these goes on, a second check would have to wait for it.
 const OPEN_CYCLES: ReadonlySet<ContinuousCycle["status"]> = new Set([
   "checking",
@@ -302,7 +310,8 @@ function ContinuousPanel({
     );
   }
   const { status, pause_reason: why } = state.plan;
-  if (status === "waiting" || (status === "ended" && why !== "completed" && why !== "missed")) {
+  const started = why === "completed" || (why !== null && why in END_KEYS);
+  if (status === "waiting" || (status === "ended" && !started)) {
     return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
   }
   return (
@@ -382,7 +391,13 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
   const ended = plan.status === "ended";
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
-  const pauseKey = paused && plan.pause_reason ? PAUSE_KEYS[plan.pause_reason] : undefined;
+  const completed = ended && plan.pause_reason === "completed";
+  // A one-time plan has no next time until its run has a result.
+  const running =
+    plan.cycles.some((cycle) => cycle.status === "optimizing") ||
+    (plan.status === "active" && !plan.next_check_at);
+  const why = plan.pause_reason;
+  const pauseKey = why && (paused ? PAUSE_KEYS[why] : ended ? END_KEYS[why] : undefined);
   return (
     <Card className="mt-4 overflow-hidden py-0">
       <CardContent className="divide-y divide-border/50 p-0">
@@ -400,18 +415,20 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
 
         <div className="space-y-2 p-5 sm:p-6">
           <ScheduleState
-            tone={paused || ended ? "muted" : "success"}
+            tone={!running && (paused || ended) ? "muted" : "success"}
             label={msg(
-              ended
-                ? plan.pause_reason === "missed"
-                  ? "chat_schedule.status.ended"
-                  : "continuous_tab.status.completed"
-                : paused
-                  ? "continuous_tab.status.paused"
-                  : "continuous_tab.status.active",
+              running
+                ? "chat_schedule.running"
+                : completed
+                  ? "continuous_tab.status.completed"
+                  : ended
+                    ? "chat_schedule.status.ended"
+                    : paused
+                      ? "continuous_tab.status.paused"
+                      : "continuous_tab.status.active",
             )}
             hint={
-              paused || ended
+              paused || ended || !plan.next_check_at
                 ? null
                 : formatMsg("continuous_tab.next_check_on", {
                     when: formatWhen(plan.next_check_at),
@@ -425,9 +442,9 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
                   void act(() => runContinuousNow(plan.id, source), "continuous_tab.toast.run_now")
                 }
               />
-              {!ended && (
+              {!completed && (
                 <Switch
-                  checked={!paused}
+                  checked={!paused && !ended}
                   disabled={busy}
                   onCheckedChange={(on) =>
                     act(

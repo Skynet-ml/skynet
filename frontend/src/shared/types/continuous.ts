@@ -82,7 +82,8 @@ export interface ContinuousPlan {
    * While paused: `user` (the owner paused it). Older plans can still hold
    * `allowance` (monthly limit spent), `funds` (wallet too low) or `failing`
    * (checks failed in a row).
-   * While ended: `completed` (the one-time check is done), `missed` (its time passed too long ago), the first run's status (`failed`, `cancelled`, `stopped`), `missing`,
+   * While ended: `completed` (the one-time check is done); `missed` (its time passed too long ago),
+   * `check_failed`, `allowance` or `funds`, which Resume starts again; or it never started: the first run's status (`failed`, `cancelled`, `stopped`), `missing`,
    * or `no_test_split` (the run kept no test cases apart).
    */
   pause_reason:
@@ -97,6 +98,7 @@ export interface ContinuousPlan {
     | "no_test_split"
     | "completed"
     | "missed"
+    | "check_failed"
     | null;
   schedule: ScheduleRule;
   next_check_at: string | null;

@@ -8,14 +8,7 @@ import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import {
-  browserTimeZone,
-  defaultRule,
-  localSlot,
-  onceRule,
-  REPEATING_PRESETS,
-  type SchedulePreset,
-} from "@/shared/lib/schedule-rule";
+import { browserTimeZone, defaultRule, localSlot, onceRule } from "@/shared/lib/schedule-rule";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import {
   ArrowSquareOut,
@@ -58,6 +51,7 @@ const INTERVAL_KEYS = {
 
 const REASON_KEYS: Record<ScheduleReason, MessageKey> = {
   user: "chat_schedule.reason.user",
+  missed: "schedule.ended.missed",
   busy: "chat_schedule.reason.busy",
   hour_limit: "chat_schedule.reason.hour_limit",
   usage_limit: "chat_schedule.reason.usage_limit",
@@ -81,8 +75,6 @@ const OUTCOME_KEYS: Partial<Record<string, MessageKey>> = {
   busy: "chat_schedule.outcome.busy",
   skipped: "continuous_tab.cycle.skipped",
 };
-
-const ONCE_ONLY: readonly SchedulePreset[] = ["once"];
 
 const STATUS_KEYS = {
   active: "chat_schedule.status.active",
@@ -150,11 +142,18 @@ function runError(error: string): string {
   return msg("chat_schedule.error.other");
 }
 
+/** Nothing tries a schedule that ended again by itself, so these say what the user can do. */
+const END_KEYS: Partial<Record<ScheduleReason, MessageKey>> = {
+  balance: "schedule.ended.balance",
+  usage_limit: "schedule.ended.usage_limit",
+};
+
 /** What the schedule does now: it runs, waits for its next time, or says why it stopped. */
 export function stateText(schedule: ChatSchedule): string {
   if (schedule.running) return msg("chat_schedule.running");
   const reason = scheduleReason(schedule);
-  const why = reason ? msg(REASON_KEYS[reason]) : null;
+  const key = reason && ((schedule.status === "ended" && END_KEYS[reason]) || REASON_KEYS[reason]);
+  const why = key ? msg(key) : null;
   if (schedule.status !== "active") return why ?? msg(STATUS_KEYS[schedule.status]);
   const next = schedule.next_at ? nextText(schedule.next_at) : null;
   return [why, next].filter(Boolean).join(" ") || msg("chat_schedule.status.active");
@@ -185,12 +184,10 @@ function failed(error: unknown) {
 /**
  * What the time editor starts from; null when the times cannot change. The
  * agent alone sets a fixed interval, which no rule can show, so a change of one
- * starts from the default times. A one-time run takes a new time also after it ran.
+ * starts from the default times. A one-time run takes new times also after it ran.
  */
 function editableRule(schedule: ChatSchedule): ScheduleRule | null {
-  if (schedule.kind === "once") {
-    return schedule.running ? null : oneTimeRule(schedule);
-  }
+  if (schedule.kind === "once") return oneTimeRule(schedule);
   if (schedule.status === "ended") return null;
   if (schedule.kind === "interval") return defaultRule(browserTimeZone());
   if (schedule.kind !== "calendar" || !schedule.rule) return null;
@@ -412,7 +409,6 @@ export function ScheduleItem({
           keeps={schedule.kind === "interval" ? repeatText(schedule) : undefined}
           busy={write.busy}
           idPrefix={`chat-schedule-${schedule.id}`}
-          presets={schedule.kind === "once" ? ONCE_ONLY : REPEATING_PRESETS}
           compact
           onSave={(rule, close) =>
             write.run(

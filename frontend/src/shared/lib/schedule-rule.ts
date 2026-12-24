@@ -73,9 +73,6 @@ export const PRESETS: readonly SchedulePreset[] = [
   "custom",
 ];
 
-/** The choices for a schedule that must go on repeating. */
-export const REPEATING_PRESETS = PRESETS.filter((preset) => preset !== "once");
-
 /** A weekly check on Monday at 09:00 in the viewer's zone. */
 export function defaultRule(timezone: string): ScheduleRule {
   return { frequency: "weekly", every: 1, time: "09:00", weekdays: [0], month_day: 1, timezone };

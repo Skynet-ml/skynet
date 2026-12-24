@@ -9,7 +9,7 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { scheduleProblem, type SchedulePreset } from "@/shared/lib/schedule-rule";
+import { scheduleProblem } from "@/shared/lib/schedule-rule";
 import { cn } from "@/shared/lib/utils";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -237,7 +237,6 @@ export function ScheduleTimes({
   busy,
   onSave,
   idPrefix,
-  presets,
   compact = false,
 }: {
   words: ScheduleWords;
@@ -250,7 +249,6 @@ export function ScheduleTimes({
   /** Save a changed rule and call `close` once it is saved. */
   onSave: (rule: ScheduleRule, close: () => void) => void;
   idPrefix: string;
-  presets?: readonly SchedulePreset[];
   compact?: boolean;
 }) {
   const [start, setStart] = React.useState<ScheduleRule | null>(null);
@@ -287,7 +285,6 @@ export function ScheduleTimes({
             onChange={setEditing}
             idPrefix={idPrefix}
             words={words}
-            presets={presets}
             compact={compact}
             keeps={kept ? keeps : undefined}
           />

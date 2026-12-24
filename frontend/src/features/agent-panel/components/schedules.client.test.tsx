@@ -363,6 +363,16 @@ void test("the card and the strip name the permission mode", async () => {
 void test("a low balance promises only the next run, not a resume", async () => {
   const text = await cardText({ ...loop, reason: "balance" } as ChatSchedule);
   assert.match(text, /The balance is too low\. Add funds; it tries again at the next run\./);
+  const ended = { ...loop, kind: "once", status: "ended", next_at: null } as ChatSchedule;
+  assert.match(
+    await cardText({ ...ended, reason: "balance" }),
+    /The balance is too low\. Add funds, then resume it\./,
+  );
+  assert.match(await cardText({ ...ended, reason: "missed" }), /It missed its time\./);
+  assert.match(
+    await cardText({ ...ended, reason: "usage_limit" }),
+    /The usage limit is reached\. Resume it later\./,
+  );
 });
 
 void test("the last error shows as plain words, never as a code", async () => {
@@ -458,6 +468,30 @@ void test("the pencil opens the shared editor, and Save sends the rule", async (
   ]);
   assert.ok(button(container, "Edit"), "the editor closes after the answer");
   await unmount();
+});
+
+void test("a schedule switches between one time and a repeat in the same editor", async () => {
+  const once = {
+    ...loop,
+    kind: "once",
+    interval_seconds: null,
+    ends_at: null,
+    next_at: "2099-01-02T10:00:00Z",
+  } as ChatSchedule;
+  for (const [schedule, pick, frequency] of [
+    [once, "Daily", "daily"],
+    [daily, "Once", "once"],
+  ] as const) {
+    server = [schedule];
+    sent = [];
+    await refreshSchedules("local");
+    const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
+    await click(button(container, "Edit"));
+    await pickRepeat(container, pick);
+    await click(button(container, "Save schedule"));
+    assert.equal((sent[0]?.body as { frequency: string }).frequency, frequency);
+    await unmount();
+  }
 });
 
 void test("a refused time stays open in the editor", async () => {
@@ -595,7 +629,7 @@ void test("the hourly limit and the end of a loop have their own words", async (
   );
 });
 
-void test("a finished one-time run takes a new time, and nothing but one", async () => {
+void test("a finished one-time run takes a new time", async () => {
   const once = {
     ...loop,
     kind: "once",
@@ -610,7 +644,6 @@ void test("a finished one-time run takes a new time, and nothing but one", async
   await refreshSchedules("local");
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: once })} />);
   await click(button(container, "Edit"));
-  assert.ok(!container.querySelector("[role=combobox][aria-label='Schedule']"));
   await click(button(container, "Next month"));
   const day = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => b.textContent?.trim() === "15" && !b.disabled,
