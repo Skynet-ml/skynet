@@ -10,7 +10,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 
-from dagger import ExecError, check, function, object_type
+from dagger import check, function, object_type
 from dagger_clients.core import (
     Container,
     Directory,
@@ -20,7 +20,7 @@ from dagger_clients.core import (
     core,
 )
 
-from .pytest_output import failure_lines
+from .causes import describe, failure_lines
 
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
@@ -58,21 +58,6 @@ SOURCE_EXCLUDE = [
     "**/id_rsa*",
     "**/*credentials*.json",
 ]
-
-
-def _describe(error: BaseException) -> str:
-    """Return an error's text and, for a failed command, the end of its output.
-
-    Args:
-        error: The error of a check or of one part of a check.
-
-    Returns:
-        The text for the report.
-    """
-    if not isinstance(error, ExecError):
-        return str(error)
-    output = f"{error.stdout}\n{error.stderr}".splitlines()
-    return "\n".join([str(error), " ".join(error.command), *output[-30:]])
 
 
 @object_type
@@ -216,10 +201,11 @@ class SkynetCi:
         shard_run = self._core_shard(shard)
         exit_code = await shard_run.exit_code()
         if exit_code != 0:
-            stdout = await shard_run.stdout()
-            causes = failure_lines(stdout, await shard_run.stderr())
+            causes = failure_lines(
+                await shard_run.stdout(), await shard_run.stderr(), exit_code
+            )
             raise RuntimeError(
-                "\n".join([*causes, *stdout.splitlines()[-1:]]) + "\n"
+                "\n".join(causes) + "\n"
                 f"core shard {shard} failed: pytest exit code {exit_code}."
                 f" Run `dagger call skynet-ci summary --shard {shard}` for the failed tests."
                 " The local engine caches this result. To run the shard again,"
@@ -444,7 +430,7 @@ class SkynetCi:
         )
         errors = [result for result in results if isinstance(result, BaseException)]
         if errors:
-            raise RuntimeError("\n".join(_describe(error) for error in errors))
+            raise RuntimeError("\n".join(describe(error) for error in errors))
 
     def _collected(self) -> Container:
         """Collect the full core suite without a shard filter."""
@@ -519,7 +505,8 @@ class SkynetCi:
             One line per check with its result and its seconds.
 
         Raises:
-            RuntimeError: One or more checks failed.
+            RuntimeError: One or more checks failed, or the lists below do not
+                hold each check of this module once.
         """
         # The slowest checks start first, so they do not end last.
         checks: list[Callable[[], Awaitable[None]]] = [
@@ -536,6 +523,22 @@ class SkynetCi:
             self.locale_drift,
             self.backend_run_once,
         ]
+        # These run alone, after the others. ESLint takes up to 6.4 GB. The unit
+        # tests start one Node process per CPU, and their client tests have a 60
+        # second limit that they miss beside the core shards or the build.
+        alone = [self.frontend_lint, self.frontend_unit]
+        # A check cannot guard its own place in the lists, so this is no test.
+        # The attribute is the mark that Dagger's `check` decorator sets.
+        listed = sorted(run_check.__name__ for run_check in [*checks, *alone])
+        marked = sorted(
+            name
+            for name, member in vars(type(self)).items()
+            if getattr(member, "__dagger_check__", False)
+        )
+        if listed != marked:
+            text = f"run_all lists {listed}, but the checks are {marked}"
+            print(f"CAUSE run-all: {text}", flush=True)
+            raise RuntimeError(text)
         slots = asyncio.Semaphore(parallel)
         lines: list[str] = []
         errors: list[str] = []
@@ -550,23 +553,24 @@ class SkynetCi:
             async with slots:
                 start = time.monotonic()
                 result = "PASS"
+                cause = ""
                 # One failure must not hide the results of the other checks.
                 try:
                     await run_check()
                 except Exception as error:  # noqa: BLE001
                     result = "FAIL"
-                    errors.append(f"--- {name} ---\n{_describe(error)}")
+                    cause = describe(error)
+                    errors.append(f"--- {name} ---\n{cause}")
                 line = f"{result} {name} {time.monotonic() - start:.0f}s"
                 lines.append(line)
-                print(line, flush=True)
+                # `just ci` shows only these lines of the log.
+                causes = [f"CAUSE {name}: {text}" for text in cause.splitlines()]
+                print("\n".join([line, *causes]), flush=True)
 
         start = time.monotonic()
         await asyncio.gather(*(run(run_check) for run_check in checks))
-        # These run alone. ESLint takes up to 6.4 GB. The unit tests start one
-        # Node process per CPU, and their client tests have a 60 second limit
-        # that they miss beside the core shards or the build.
-        await run(self.frontend_lint)
-        await run(self.frontend_unit)
+        for run_check in alone:
+            await run(run_check)
         lines.append(
             f"{len(lines)} checks, {len(errors)} failed, {time.monotonic() - start:.0f}s"
         )
