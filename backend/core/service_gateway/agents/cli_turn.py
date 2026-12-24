@@ -125,6 +125,7 @@ from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import local_workspace, path_name
+from .browser_tools import CONCURRENT_BROWSER_TOOLS
 from .deferred_tools import (
     CALL_TOOL,
     CORE_TOOLS,
@@ -347,6 +348,10 @@ class _ToolServer:
             CORE_TOOLS - _CLI_OWN_TOOLS if tool_search else CORE_TOOLS,
         )
         self._lock = asyncio.Lock()
+        # The browser calls that run side by side now; ``_no_shared`` is set when there is none.
+        self._shared = 0
+        self._no_shared = asyncio.Event()
+        self._no_shared.set()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
         # The calls that run now, by the caller's path and JSON-RPC id. The MCP server is stateless,
@@ -430,6 +435,7 @@ class _ToolServer:
         Calls run one at a time, as on the Pi loop: the approval wrappers
         expect one pending call per turn. ``subagent`` calls run side by side,
         also as on the Pi loop: each one waits for a whole turn of its own.
+        So do the browser calls that need no order, see :meth:`_place`.
 
         Args:
             name: The tool name.
@@ -452,6 +458,36 @@ class _ToolServer:
             if self._requests.get(key) is request:
                 del self._requests[key]
 
+    @contextlib.asynccontextmanager
+    async def _place(self, name: str) -> AsyncGenerator[None]:
+        """Hold a call's place among the turn's calls.
+
+        A browser call that needs no order waits for the calls before it, then lets the next one start.
+        Any other call runs alone, after all of those end. ``subagent`` calls take no place.
+
+        Args:
+            name: The tool name.
+
+        Yields:
+            Nothing; the call runs inside.
+        """
+        if name in CONCURRENT_BROWSER_TOOLS:
+            async with self._lock:
+                self._shared += 1
+                self._no_shared.clear()
+            try:
+                yield
+            finally:
+                self._shared -= 1
+                if not self._shared:
+                    self._no_shared.set()
+        elif name in CONCURRENT_TOOLS:
+            yield
+        else:
+            async with self._lock:
+                await self._no_shared.wait()
+                yield
+
     async def _run_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
         """Run one tool call under the caller's stop and request.
 
@@ -469,7 +505,7 @@ class _ToolServer:
                 return _result(search_text(self._deferred.search(args, self._hidden(subagent)), schemas=True))
             if name == CALL_TOOL:
                 name, args = proxied_call(args)
-        async with contextlib.nullcontext() if name in CONCURRENT_TOOLS else self._lock:
+        async with self._place(name):
             served = self._served(subagent)
             if name not in served:
                 # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).

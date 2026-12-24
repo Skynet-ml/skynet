@@ -125,6 +125,7 @@ class ElectronTab implements PageTab {
   private viewport: Size | null = null;
   private colorScheme: string | null = null;
   private readonly siteIcon: TabIcon;
+  private loadError = "";
 
   constructor(ses: Session, onChange: () => void, onPopup: (url: string, opener: string) => void, blockedOrigins: () => readonly string[]) {
     this.view = new WebContentsView({
@@ -167,14 +168,19 @@ class ElectronTab implements PageTab {
       wc.on(name as "did-stop-loading", onChange);
     }
     this.siteIcon = new TabIcon(iconNetwork(ses, blockedOrigins), onChange);
-    wc.on("did-navigate", (_event, url) => this.siteIcon.navigated(url));
+    wc.on("did-navigate", (_event, url) => {
+      this.loadError = "";
+      this.siteIcon.navigated(url);
+    });
     wc.on("page-favicon-updated", (_event, urls) => this.siteIcon.offered(urls));
     // A page can also end without `close`: it closes itself, or a crash destroys it.
     wc.on("destroyed", () => this.siteIcon.stop());
     wc.on("did-stop-loading", () => this.siteIcon.loaded());
-    wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    wc.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
       // -3 is a load that stopped (a download, a new address): the old page is still there.
-      if (isMainFrame && code !== -3) this.siteIcon.failed();
+      if (!isMainFrame || code === -3) return;
+      this.loadError = description || `error ${code}`;
+      this.siteIcon.failed();
     });
     wc.debugger.on("message", (_event, method, params: Record<string, unknown>) => this.onCdp(method, params));
     wc.debugger.on("detach", () => (this.attached = null));
@@ -252,6 +258,9 @@ class ElectronTab implements PageTab {
   }
   loading(): boolean {
     return this.view.webContents.isLoading();
+  }
+  failed(): string {
+    return this.loadError;
   }
   canGoBack(): boolean {
     return this.view.webContents.navigationHistory.canGoBack();

@@ -239,12 +239,16 @@ describe("setupAgentBrowser", () => {
     page.emit("did-fail-load", {}, -3, "", "https://docs.test/file", true);
     page.emit("did-fail-load", {}, -105, "", "https://ads.test/", false);
     expect(await icons()).not.toEqual([null]);
-    page.emit("did-fail-load", {}, -105, "", "https://docs.test/", true);
+    const failed = async () => /"failed": "(\w+)"/.exec(JSON.stringify(await tool("tabs_context", {})).replaceAll("\\", ""))?.[1];
+    expect(await failed()).toBeUndefined();
+    page.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", "https://docs.test/", true);
     expect(await icons()).toEqual([null]);
+    expect(await failed()).toBe("ERR_NAME_NOT_RESOLVED");
     // The answer is over the limit: the request stops and the tab keeps no icon.
     answer.chunks = Array.from({ length: 5 }, () => Buffer.alloc(40_000));
     abort.mockClear();
     page.emit("did-navigate", {}, "https://docs.test/");
+    expect(await failed()).toBeUndefined();
     page.emit("did-stop-loading");
     await vi.waitFor(() => expect(abort).toHaveBeenCalled());
     expect(fake.request.mock.lastCall?.[0]).toMatchObject({ url: "https://docs.test/favicon.ico" });

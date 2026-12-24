@@ -64,6 +64,7 @@ from dspy.utils.exceptions import format_error_for_lm
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
 from .approval_choices import approval_comments
+from .browser_tools import CONCURRENT_BROWSER_TOOLS
 from .code import ModelToolsUnsupportedError, _extract_reasoning_token
 from .code_mode import RUN_CODE_TOOL, CodeMode
 from .code_mode_text import plain
@@ -91,7 +92,7 @@ _TOOL_STOP_WAIT_SECONDS = 10.0
 # Tools whose calls in one reply run at the same time. Pi runs a reply's calls one at a time when
 # any of them is another tool. ``subagent_tasks`` waits for them, so it must not hold the tool lock.
 # The names are subagents.SUBAGENT_TOOL and SUBAGENT_TASKS_TOOL; that module imports this one.
-CONCURRENT_TOOLS = READ_ONLY_TOOLS | {"subagent", "subagent_tasks"}
+CONCURRENT_TOOLS = READ_ONLY_TOOLS | {"subagent", "subagent_tasks"} | CONCURRENT_BROWSER_TOOLS
 _DELIVERED = "Delivered to the user."
 _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
