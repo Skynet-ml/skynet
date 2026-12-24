@@ -24,7 +24,7 @@ login keychain cannot be read, but the names of other items stay visible. The se
 The line of the protection: everything that Claude Code protects, plus what Skynet itself claims in its texts and
 in this file. Claude Code's part is ``DANGEROUS_FILES``, the dangerous folders, ``.git/hooks`` and ``.git/config`` in
 runtime 0.0.84. Skynet's part is the names in ``TOOL_PROJECT_FILES``, the git folder, and the places that a link or a
-git config names. A place there that belongs to the user but that nobody can read stops each command: the rules
+git config names. A place there that belongs to the user but that the app cannot read stops each command: the rules
 cannot name what is in it.
 
 These cases stay open. The rules of the runtime, which Claude Code uses, leave each of them open too:
@@ -54,9 +54,12 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
   often that each of the ``_MAX_READS`` reads misses it. The rules of each command close the protected names themselves,
   also in a new folder.
 
-One limit is on normal work: git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
+Two limits are on normal work. git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
 case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
 files in one that is there.
+
+On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
+nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
 
 A read of the disk that fails never counts as "nothing is there". ``_load``, ``_follow`` and ``_list`` stop the
 command, or close the place when no command can open it. The questions of ``_may_be`` get the answer that closes more.
@@ -65,6 +68,7 @@ command, or close the place when no command can open it. The questions of ``_may
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import errno
 import fnmatch
 import functools
@@ -479,9 +483,10 @@ def _load(path: str) -> bytes:
         # One open for the check and the read, so that no other file comes between them. A pipe must not block it.
         handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except PermissionError as error:
-        if _follow(path)[2] or not stat.S_ISREG(_mode(path)):
+        # The user's own git can read a place that macOS closes only for this app, so only EACCES can mean nothing.
+        if (error.errno == errno.EACCES and _follow(path)[2]) or not _may_be(stat.S_ISREG, path):
             return b""
-        raise _unreadable(path) from error
+        raise _unreadable(path, error) from error
     except OSError as error:
         # macOS opens no socket.
         if error.errno in (*_MISSING, errno.EOPNOTSUPP):
@@ -520,23 +525,22 @@ def _worktree_common_dir(folder: Path) -> Path | None:
         OSError: When a part of the way cannot be read.
     """
     place = f"{folder}/.git"
-    links, git, common = _git_folders(place, [str(folder)])
-    if git == place or place in links:
+    _, git, common = _git_folders(place, [str(folder)])
+    if git == place or os.path.dirname(git) != f"{common}/worktrees":  # noqa: PTH120
         return None
-    back = _text(f"{git}/gitdir")
-    if os.path.dirname(git) != f"{common}/worktrees" or not back:  # noqa: PTH120
-        return None
-    return Path(common) if _follow(os.path.join(git, back))[1] == place else None  # noqa: PTH118
+    back = os.path.join(git, _text(f"{git}/gitdir"))  # noqa: PTH118
+    return Path(common) if _follow(back)[1] == place else None
 
 
 def _closed_git_names(work_names: Sequence[str]) -> list[str]:
     """Build the patterns for each name in a git folder that starts as none of the work names.
 
     The runtime has no pattern for "all but", so each pattern takes the names that leave the work names at one
-    letter. A name that starts with another sign than a letter, a digit or _ stays open: git has none.
+    letter. macOS compares them without case. A name that starts with another sign than a letter, a digit or _ stays
+    open: git has none.
 
     Args:
-        work_names: The starts of the names that stay open, in lower case.
+        work_names: The starts of the names that stay open, in lower case. None is the start of another one.
 
     Returns:
         The patterns, relative to the git folder.
@@ -544,11 +548,11 @@ def _closed_git_names(work_names: Sequence[str]) -> list[str]:
     starts = sorted({name[:end] for name in work_names for end in range(len(name))})
     rules = []
     for start in starts:
-        next_letters = {name[len(start)] for name in work_names if name.startswith(start) and name != start}
+        next_letters = {name[len(start)] for name in work_names if name.startswith(start)}
         # The letters between two next letters are one range: macOS refuses a rule with a long set.
         gaps = re.split(f"[{''.join(next_letters)}]", string.ascii_lowercase)
         ranges = "".join(f"{gap[0]}-{gap[-1]}" for gap in gaps if gap)
-        rules.append(f"{start}[0-9_{ranges}{ranges.upper()}]*")
+        rules.append(f"{start}[0-9_{ranges}]*")
     return rules
 
 
@@ -613,16 +617,31 @@ def _is_root(path: str, roots: Iterable[str]) -> bool:
     return _key(path) in map(_key, roots)
 
 
-def _unreadable(path: str) -> OSError:
-    """Return the error for a place that nobody can read now.
+def _unreadable(path: str, error: OSError) -> OSError:
+    """Return the error for a place that cannot be read now, with the step that helps.
 
     Args:
         path: The place.
+        error: Why it cannot be read. EPERM comes from macOS itself, and EACCES from the rights of the place.
     """
-    return OSError(
-        f"{path} cannot be read, so the sandbox cannot protect what is in it. "
-        "Give yourself the right to read it (chmod u+rwx) and try again."
-    )
+    step = "Try again, or run the command outside the sandbox."
+    if error.errno == errno.EPERM:
+        step = (
+            "macOS does not let this app read it. Allow it in System Settings > Privacy & Security > Files and Folders "
+            "(or Full Disk Access), or run the command outside the sandbox."
+        )
+    else:
+        with contextlib.suppress(OSError):
+            info = os.stat(path)  # noqa: PTH116
+            rights = stat.S_IRUSR | (stat.S_IXUSR if stat.S_ISDIR(info.st_mode) else 0)
+            if info.st_uid != os.getuid():
+                step = (
+                    "It belongs to another user. Ask the owner for the right to read it, remove the setting that "
+                    "names it, or run the command outside the sandbox."
+                )
+            elif info.st_mode & rights != rights:
+                step = "Give yourself the right to read it (chmod u+rwx) and try again."
+    return OSError(f"{path} cannot be read, so the sandbox cannot protect what is in it. {step}")
 
 
 def _check_hidden(path: str, error: OSError) -> None:
@@ -655,7 +674,7 @@ def _check_hidden(path: str, error: OSError) -> None:
     if info.st_gid in os.getgroups():
         rights <<= 3
     if info.st_uid == os.getuid() or info.st_mode & rights == rights:
-        raise _unreadable(path) from error
+        raise _unreadable(path, error) from error
 
 
 def _follow(path: str, roots: Collection[str] = ()) -> tuple[list[str], str, bool]:
@@ -712,18 +731,34 @@ class _Listing(NamedTuple):
     bare: bool
 
 
-# The entries of each folder that did not change during the read, by its numbers on the disk and the times of its last
-# change. No program can set the second time back.
-_LISTINGS: dict[tuple[int, int, int, int], _Listing] = {}
+# The entries of each folder on an APFS disk that did not change during the read, by its ``_version``.
+_LISTINGS: dict[tuple[int, int, int], _Listing] = {}
+_LIBC = ctypes.CDLL(None)
 
 
-def _version(info: os.stat_result) -> tuple[int, int, int, int]:
-    """Return what tells one state of a folder from each other state and folder.
+def _version(info: os.stat_result) -> tuple[int, int, int]:
+    """Return what tells one state of a folder on an APFS disk from each other state and folder.
+
+    Each change of the entries sets ``st_ctime``, and no program can set it back, as ``rsync`` does with ``st_mtime``.
 
     Args:
         info: What the disk says about the folder.
     """
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _has_exact_times(handle: int) -> bool:
+    """Tell whether two changes of a folder always give two times: only APFS is known to do that.
+
+    HFS+ keeps whole seconds and exFAT steps of 10 ms. A server can have any step, also behind times that look exact,
+    and a clock of its own, so the age of a time proves nothing there.
+
+    Args:
+        handle: The open folder.
+    """
+    info = ctypes.create_string_buffer(4096)
+    # f_fstypename in struct statfs of sys/mount.h.
+    return _LIBC.fstatfs(handle, info) == 0 and info.raw[72:77] == b"apfs\0"
 
 
 def _read_entries(handle: int) -> set[tuple[str, bool, bool]]:
@@ -769,7 +804,8 @@ def _list(folder: str) -> _Listing | None:
 
     One handle gives the version and the entries, so the entries always belong to the folder that they are kept for.
     One read can miss an entry that gets a new name during it. So a folder that changes is read again, and when it
-    never becomes quiet, each entry that one of the reads saw counts. Only a quiet read is kept.
+    never becomes quiet, each entry that one of the reads saw counts. Only a quiet read is kept. Where the times are not
+    exact, no read is known to be quiet.
 
     Args:
         folder: The path, with no links.
@@ -781,10 +817,7 @@ def _list(folder: str) -> _Listing | None:
         OSError: When the folder cannot be read.
     """
     try:
-        info = os.lstat(folder)
-        if not stat.S_ISDIR(info.st_mode):
-            return None
-        if known := _LISTINGS.get(_version(info)):
+        if known := _LISTINGS.get(_version(os.lstat(folder))):
             return known
         handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as error:
@@ -792,11 +825,12 @@ def _list(folder: str) -> _Listing | None:
             return None
         raise
     try:
+        exact = _has_exact_times(handle)
         seen = set()
         for _ in range(_MAX_READS):
             version = _version(os.fstat(handle))
             entries = _read_entries(handle)
-            if _version(os.fstat(handle)) == version:
+            if exact and _version(os.fstat(handle)) == version:
                 if len(_LISTINGS) >= _MAX_FOLDERS:
                     _LISTINGS.clear()
                 listing = _LISTINGS[version] = _listing(entries)
@@ -853,7 +887,6 @@ def _every_path(names: Iterable[str], roots: Sequence[str], deep: bool = True) -
             entries = _list(path)
         except OSError as error:
             _check_hidden(path, error)
-            paths.add(path)
             continue
         if entries:
             todo += [(f"{path}/{name}", True) for name in entries.links]
@@ -874,7 +907,7 @@ def _place(base: str, name: str) -> str:
         base: The folder of a relative name.
         name: The name, which can start with ~.
     """
-    return os.path.join(base, os.path.expanduser(name.strip()))  # noqa: PTH111, PTH118 - Path.expanduser raises for an unknown user.
+    return os.path.join(base, os.path.expanduser(name))  # noqa: PTH111, PTH118 - Path.expanduser raises for an unknown user.
 
 
 def _config_values(files: Collection[str]) -> dict[str, list[tuple[str, str]]]:
@@ -976,22 +1009,22 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
 
     Returns:
         Each existing file whose path is in the value. Also each word that looks like a path to a missing
-        file, which a command could make, and each folder that is an argument (``x ./tools``). After an
+        file, which a command could make, and each folder in it (``x ./tools``). After an
         interpreter, each word: which one it starts depends on its options. A place that cannot be read
         counts too: ``_every_path`` decides about it.
     """
     words, parts = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
     places = [place for text in words | parts if _may_be(stat.S_ISREG, place := _place(worktree, text))]
-    if key.startswith(("branch.", "user.")):
+    if key.startswith(("branch.", "safe.", "user.")):
         return places
-    # One word that is a folder is data, such as safe.directory. The user starts an alias by its name.
-    command = len(words) > 1 and not key.startswith("alias.")
+    # The user starts an alias by its name.
+    command = not key.startswith("alias.")
     if command and (match := _INTERPRETER.search(value)):
         later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])} - {""}
         places += [_place(worktree, word) for word in later]
     for word in words:
-        # A word with a colon is a URL or a refspec.
-        if ":" in word or not re.search(r"[/.]", word):
+        # A URL has a colon before its first slash. A refspec has one after refs/.
+        if re.match(r"[^/]*:|\+?refs/.*:", word) or not re.search(r"[/.]", word):
             continue
         place = _place(worktree, word)
         if (command and "/" in word) or _may_be(_is_no_folder, place):
@@ -1064,14 +1097,10 @@ def _git_folders(place: str, roots: Sequence[str]) -> tuple[list[str], str, str]
         OSError: When a part of the way cannot be read.
     """
     links, git, _ = _follow(place, roots)
-    pointed = (text := _text(git)).startswith("gitdir:")
-    if pointed:
+    if (text := _text(git)).startswith("gitdir:"):
         more, git, _ = _follow(os.path.join(os.path.dirname(place), text.removeprefix("gitdir:").strip()), roots)  # noqa: PTH118, PTH120
         links += more
     more, common, _ = _follow(os.path.join(git, _text(f"{git}/commondir")), roots)  # noqa: PTH118
-    # The user's own git can read a place that macOS closes only for this app.
-    if pointed and _follow(f"{common}/config")[2]:
-        raise _unreadable(common)
     return links + more, git, common
 
 
@@ -1163,13 +1192,13 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
     # The names that the rules above close, unless they are links or have links in them.
     known = [*github, *(tool for tool in tools if tool.casefold() != f"{top}/.github".casefold())]
     # The user's own startup files can be links into this folder.
-    known += [f"{home}/{name}" for name in _TOOL_NAMES if "*" not in name]
+    known += [f"{home}/{name}" for name in _TOOL_NAMES]
     named: list[str] = []
     configs = [(f"{entry}/config.worktree", top) for git in shared_git for entry in _worktree_entries(git)]
     # git takes a folder with HEAD, objects and refs for a repository, also with no .git in it. HEAD is no folder there,
     # and the rule for a name in such a folder keeps the folder in place.
     rules.append(f"{top}/HEAD" if _may_be(_is_no_folder, f"{top}/HEAD", follow=False) else f"{top}/HEAD/.git")
-    worktrees = {top, *bare}
+    worktrees = set(bare)
     for repository in bare:
         # git starts the programs of a bare repository in it.
         configs += [(f"{repository}/{name}", repository) for name in ("config", "config.worktree")]
@@ -1183,8 +1212,8 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[lis
         worktree = place.removesuffix("/.git") or "/"
         links, git, common = _git_folders(place, roots)
         named += links
-        if place not in above and _may_be(_is_no_folder, place, follow=False):
-            # This file or link names the git folder, and so does one that a command makes.
+        if _may_be(_is_no_folder, place):
+            # This file names the git folder, and so does one that a command makes. A link is in named.
             rules.append(place)
         for part in {git, common}:
             known += [f"{part}/{name}" for name in _GIT_FILES]
@@ -1221,10 +1250,6 @@ def _write_settings(policy: dict[str, object]) -> Path:
     folder = Path(settings.local_state_dir) / "os-sandbox"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder / f"{hashlib.sha256(text.encode()).hexdigest()}.json"
-    oldest = time.time() - _SETTINGS_MAX_AGE_S
-    for file in folder.iterdir():
-        if file != target and file.stat().st_mtime < oldest:
-            file.unlink(missing_ok=True)
     try:
         os.utime(target)
     except FileNotFoundError:
@@ -1233,4 +1258,10 @@ def _write_settings(policy: dict[str, object]) -> Path:
         with os.fdopen(handle, "w") as out:
             out.write(text)
         Path(name).replace(target)
+    oldest = time.time() - _SETTINGS_MAX_AGE_S
+    for file in folder.iterdir():
+        # A parallel command can take a file away or rename it here.
+        with contextlib.suppress(FileNotFoundError):
+            if file.stat().st_mtime < oldest:
+                file.unlink()
     return target

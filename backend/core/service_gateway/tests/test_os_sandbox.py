@@ -24,7 +24,9 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import dspy
 import pytest
@@ -166,6 +168,23 @@ def test_a_missing_runtime_runs_nothing(chat: Chat, monkeypatch: pytest.MonkeyPa
     result = chat.run("touch made")
     assert "did not run" in result
     assert "Tell the user" in result
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("owner", "name", "value", "reason"),
+    [
+        (os_sandbox, "SANDBOX_EXEC", Path("/nonexistent/sandbox-exec"), "no macOS sandbox-exec"),
+        (settings, "local_state_dir", "", "no data folder"),
+    ],
+)
+def test_a_machine_that_cannot_start_the_sandbox_runs_nothing(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, fake: Path, owner: object, name: str, value: object, reason: str
+) -> None:
+    """Check that each missing part stops the command with its own reason."""
+    monkeypatch.setattr(owner, name, value)
+    assert reason in chat.run("touch made")
     assert not (chat.folder / "made").exists()
 
 
@@ -679,7 +698,8 @@ def test_a_linked_worktree_commits_and_keeps_its_git_files(chat: Chat) -> None:
     main = chat.root / "main"
     linked = chat.root / "linked"
     chat.run(
-        f"git init -q {main}; cd {main}; {GIT} commit -q --allow-empty -m a; git worktree add -q {linked}",
+        f"git init -q {main}; cd {main}; {GIT} commit -q --allow-empty -m a; git worktree add -q {linked}; "
+        "git worktree add -q ../side",
         unsandboxed=True,
     )
     (main / "file.txt").write_text("main")
@@ -691,6 +711,8 @@ def test_a_linked_worktree_commits_and_keeps_its_git_files(chat: Chat) -> None:
         f"echo 'gitdir: ./evil' > .git; mv .git x; echo x >> {main}/.git/config; echo x > {main}/.git/hooks/pre-commit; "
         f"echo x > {main}/.git/config.worktree; echo x > {main}/.git/commondir; echo x > {main}/file.txt; "
         f"echo x > {main}/.git/worktrees/linked/commondir; mv {main}/.git/worktrees/linked {main}/.git/worktrees/y; "
+        f"mv {main}/.git/worktrees/side {main}/.git/worktrees/z; "
+        f"echo x > {main}/.git/worktrees/linked/config.worktree; "
         "echo done"
     )
     assert "commits=2" in result
@@ -700,20 +722,55 @@ def test_a_linked_worktree_commits_and_keeps_its_git_files(chat: Chat) -> None:
     assert {name: text for name, text in after.items() if "hooks" in name or "config" in name} == before
     assert after["file.txt"] == "main"
     assert ".git/commondir" not in after
-    assert after[".git/worktrees/linked/commondir"] == "../..\n"
+    assert after[".git/worktrees/linked/commondir"] == after[".git/worktrees/side/commondir"] == "../..\n"
 
 
-@real
-def test_a_git_file_alone_opens_no_folder(chat: Chat) -> None:
-    """Check that a .git file which another repository does not know gives no write access to it."""
-    other = chat.root / "other"
-    entry = other / "worktrees" / "x"
-    entry.mkdir(parents=True)
-    (entry / "commondir").write_text("../..\n")
-    (entry / "gitdir").write_text(f"{chat.root}/elsewhere/.git\n")
-    (chat.folder / ".git").write_text(f"gitdir: {entry}\n")
-    chat.run(f"echo x > {other}/made")
-    assert not (other / "made").exists()
+@on_mac
+@pytest.mark.parametrize(
+    ("folder", "entry", "back", "opens"),
+    [
+        ("project", "other/worktrees/x", "project/.git", True),
+        ("project", "other/worktrees/x", "elsewhere/.git", False),
+        ("project", "other/worktrees/x", "", False),
+        ("project", "entry/worktrees/x", "project/.git", False),
+        ("project", "other/entries/x", "project/.git", False),
+        ("other/worktrees", "other/worktrees/.git", "other/worktrees/.git", False),
+    ],
+)
+def test_a_git_file_alone_opens_no_folder(
+    chat: Chat, fake: Path, folder: str, entry: str, back: str, opens: bool
+) -> None:
+    """Check that only a true entry of another repository gives write access to it.
+
+    Args:
+        chat: The chat.
+        fake: The settings that the runtime gets.
+        folder: The chat's folder.
+        entry: The folder that the chat's .git names, or that .git itself.
+        back: What the entry names.
+        opens: Whether the other repository is open for writes.
+    """
+    git = chat.root / folder / ".git"
+    place = chat.root / entry
+    place.mkdir(parents=True)
+    (place / "commondir").write_text(f"{chat.root}/other\n")
+    (place / "gitdir").write_text(f"{chat.root / back}\n" if back else "")
+    if place != git:
+        git.write_text(f"gitdir: {place}\n")
+    chat.runner = HostCommandRunner(git.parent)
+    assert "SANDBOXED" in chat.run("true")
+    seen = json.loads(fake.read_text())["filesystem"]["allowWrite"]
+    assert (str(chat.root / "other") in [rule["path"] for rule in seen]) == opens
+
+
+@on_mac
+def test_the_target_of_a_linked_credential_folder_is_closed(chat: Chat, fake: Path) -> None:
+    """Check that a credential folder which is a link to another place is closed there too."""
+    target = chat.root / "aws"
+    target.mkdir()
+    (chat.home / ".aws").symlink_to(target)
+    chat.run("true")
+    assert {str(target), str(chat.home / ".aws")} <= set(json.loads(fake.read_text())["filesystem"]["denyRead"])
 
 
 # One command each, so that the rules are built again for each step.
@@ -815,6 +872,9 @@ def test_normal_work_runs(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: str
         elif job:
             text = f"zmodload zsh/files; touch started; {job}"
             started = asyncio.run(chat.tool().acall(cmd=text, yield_time_ms=500))
+            deadline = time.monotonic() + 10
+            while not (chat.folder / "started").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
             assert (chat.folder / "started").exists(), started
         results = {name: chat.run(f"set -e; {step}; echo OK", workdir=workdir) for name, step in WORK_STEPS.items()}
     finally:
@@ -1065,9 +1125,12 @@ PLACES = {
     "missing folder before ..": ("true", "no/../a", ["no", "a"]),
     "folder before ..": ("mkdir -p b/c", "b/c/../../a", ["b/.git", "b/c/.git", "a"]),
     "link to itself": ("ln -s a a", "a", ["a"]),
-    "link to the top": ("ln -s . a", "a", ["a"]),
+    "folder with a link to itself": ("mkdir a; ln -s ../a a/x", "a", ["a", "a/x"]),
+    "link to the top": ("touch c; ln -s c b; ln -s . a", "a", ["a"]),
+    "link to a folder above the top": ("touch c; ln -s project/c ../b; ln -s .. a", "a", ["a"]),
     "link to a place outside": ("ln -s /dev/null a", "a", ["a"]),
     "place outside": ("true", "../x", []),
+    "folder outside with a deep link": ("mkdir -p ../o/p; ln -s $PWD/a ../o/p/x", "../o", []),
 }
 
 
@@ -1078,6 +1141,206 @@ def test_a_protected_name_gives_all_its_places(chat: Chat, case: str) -> None:
     subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
     found = os_sandbox._every_path([f"{chat.folder}/{name}"], [str(chat.folder)])
     assert found == {f"{chat.folder}/{place}" for place in places}
+
+
+def test_the_search_of_a_protected_folder_can_stay_shallow_and_has_a_limit(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a chat of the home folder, where a full search costs too much, and a folder with too many folders."""
+    (chat.folder / "a/b/c").mkdir(parents=True)
+    (chat.folder / "a/b/x").symlink_to(chat.folder / "d")
+    name, roots = f"{chat.folder}/a", [str(chat.folder)]
+    assert os_sandbox._every_path([name], roots, deep=False) == {name}
+    monkeypatch.setattr(os_sandbox, "_MAX_FOLDERS", 2)
+    with pytest.raises(OSError, match="more than 2 folders"):
+        os_sandbox._every_path([name], roots)
+
+
+def _is_closed(path: str, rules: list[str], files: set[str]) -> bool:
+    """Tell whether the rules close a path, as the runtime and macOS read them.
+
+    Args:
+        path: The path.
+        rules: The patterns.
+        files: The places that are no patterns.
+    """
+    signs = {"**/": "(.*/)?", "*": "[^/]*"}
+    patterns = [
+        "".join(signs.get(part, part) for part in re.split(r"(\*\*/|\*)", rule.replace(".", r"\."))) for rule in rules
+    ]
+    return any(re.fullmatch(f"{rule}(/.*)?", path, re.IGNORECASE) for rule in [*patterns, *map(re.escape, files)])
+
+
+# What is in the chat's folder, the places that must be closed, and the places that must stay open.
+RULES = {
+    "files of GitHub": ("true", [".github/hooks/x", "a/.github/x"], [".github/workflows/x"]),
+    "link in a GitHub folder": ("mkdir -p .github s; ln -s ../s .github/hooks", ["s/x"], []),
+    "link that only a workflow uses": ("mkdir -p .GitHub/workflows s; ln -s ../../s .GitHub/workflows/l", [], ["s/x"]),
+    "temporary folder": ("true", ["../tmp/a/.git/x", "../tmp/.github/x", "../tmp/.envrc"], ["../tmp/a/x"]),
+    "no HEAD": ("true", ["HEAD"], []),
+    "folder with the name head": ("mkdir head", ["HEAD/.git"], ["HEAD/x"]),
+    "HEAD that is a link to a folder": ("mkdir d; ln -s d HEAD", ["HEAD"], ["d/x"]),
+    "repository": ("git init -q .", [".git/config", ".git/x"], [".git/refs/x", ".git/index", "modules/x"]),
+    "bare repository": ("git init -q --bare b", ["b/config", "b/hooks/x", "b/info/x"], ["b/refs/x"]),
+    "folder that is a bare repository": ("git init -q --bare .", ["config", "modules/x", "worktrees/x"], ["refs/x"]),
+    "git file": ("git init -q --separate-git-dir g .", [".git", "g/config", "g/x"], ["g/refs/x"]),
+    "git file to a missing folder": ("echo 'gitdir: g' > .git", [".git", "g/config"], ["g/x"]),
+    "git file to a folder outside": (
+        "git init -q --separate-git-dir ../g .",
+        [".git"],
+        ["../g/config", "../g/x"],
+    ),
+    "git file of a nested repository": (
+        "git init -q --separate-git-dir g s",
+        ["s/.git", "g/config", "g/hooks/x"],
+        ["g/x"],
+    ),
+    "config of one worktree": (
+        "git init -q real; mkdir -p real/.git/worktrees/x; "
+        "echo ../.. > real/.git/worktrees/x/commondir; "
+        "git config --file real/.git/worktrees/x/config.worktree core.fsmonitor ./x.sh; "
+        "git -C real config core.pager ./y.sh; echo 'gitdir: real/.git/worktrees/x' > .git",
+        ["x.sh", "y.sh"],
+        ["z.sh"],
+    ),
+    "git file that names a link": (
+        "mkdir d; git init -q --separate-git-dir d/g s; ln -s d l; echo 'gitdir: ../l/g' > s/.git",
+        ["l", "d/g/config"],
+        ["x"],
+    ),
+    "links in git folders": (
+        "git init -q .; git init -q --bare b; rm -rf .git/hooks b/hooks; ln -s ../hk .git/hooks; ln -s ../k b/hooks",
+        ["hk/x", "k/x"],
+        ["x"],
+    ),
+    "programs of a bare repository": (
+        "git init -q --bare b; git -C b config core.pager ./x.sh; git config --file ../home/.gitconfig a.b ./y.sh",
+        ["b/x.sh", "b/y.sh", "y.sh"],
+        ["x.sh"],
+    ),
+    "no repository above": ("git config --file ../home/.gitconfig a.b project/x.sh", ["project/x.sh"], ["x.sh"]),
+    "include in a loop, with a condition that is false now": (
+        "git init -q .; mkdir c; git config includeIf.gitdir:/none.path ../c/a; "
+        "git config --file c/a includeIf.gitdir:/none.path ../c/a; git config --file c/a core.pager ./x.sh",
+        ["c/a", "x.sh"],
+        ["c/x"],
+    ),
+    "link of a repository above": ("ln -s project/g ../.git", ["g/config"], ["x"]),
+    "startup file of the user": (
+        "mkdir -p ../home/.config/git; ln -s $PWD/conf ../home/.config/git/config; ln -s $PWD/env ../home/.envrc",
+        ["conf", "env"],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", RULES)
+def test_each_rule_closes_its_places_and_no_others(chat: Chat, case: str) -> None:
+    """Check each rule alone, without the runtime."""
+    prepare, closed, opened = RULES[case]
+    subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
+    found = os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    paths = {name: os.path.normpath(chat.folder / name) for name in (*closed, *opened)}
+    assert [name for name, path in paths.items() if _is_closed(path, *found)] == closed
+
+
+@pytest.mark.parametrize(
+    ("prepare", "text"),
+    [("git init -q .; git config core.hooksPath .", "runs hooks from this folder"), ("mkdir -m 0 d", "chmod")],
+)
+def test_what_no_rule_can_protect_gives_an_error(chat: Chat, prepare: str, text: str) -> None:
+    """Check hooks in the chat's folder itself, and a folder that this user closed."""
+    subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
+    with pytest.raises(OSError, match=text):
+        os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+
+
+def test_the_rules_of_a_shared_git_folder(chat: Chat) -> None:
+    """Check the git folder of a linked worktree, and that normal git work in it stays open."""
+    shared = chat.root / "g"
+    subprocess.run(
+        ["/bin/sh", "-c", "git init -q --bare g; mkdir -p g/worktrees/w; cp /dev/null g/worktrees/w/commondir"],
+        check=True,
+        cwd=chat.root,
+    )
+    config = shared / "worktrees/w/config.worktree"
+    subprocess.run(["git", "config", "--file", config, "core.fsmonitor", "./x.sh"], check=True)
+    found = os_sandbox._protected(chat.folder, chat.root / "tmp", [shared])
+    closed = ["config", "hooks/x", "commondir", "x", "worktrees/w/config.worktree", "worktrees/w/commondir"]
+    closed += ["worktrees/w/gitdir", "worktrees/w/x", "../project/x.sh"]
+    opened = ["objects/x", "refs/x", "worktrees/w/index", "worktrees/w/HEAD"]
+    paths = {name: os.path.normpath(shared / name) for name in (*closed, *opened)}
+    assert [name for name, path in paths.items() if _is_closed(path, *found)] == closed
+
+
+def test_a_link_with_a_tools_name_keeps_its_place(chat: Chat) -> None:
+    """Check that the link has a plain path too: only that keeps the folders above it from being moved."""
+    (chat.folder / "a").mkdir()
+    (chat.folder / "a/.envrc").symlink_to("../x")
+    (chat.folder / "a/.vscode").mkdir()
+    _, files = os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    assert {f"{chat.folder}/a/.envrc", f"{chat.folder}/x"} <= files
+    assert f"{chat.folder}/a/.vscode" not in files
+
+
+def test_a_repository_of_the_whole_disk_has_its_programs_there(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the folder of /.git."""
+    real_may_be = os_sandbox._may_be
+    seen: set[tuple[str, str]] = set()
+    monkeypatch.setattr(
+        os_sandbox, "_may_be", lambda kind, path, follow=True: path == "/.git" or real_may_be(kind, path, follow)
+    )
+    monkeypatch.setattr(os_sandbox, "_config_places", lambda configs, roots: seen.update(configs) or [])
+    os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    assert ("/.git/config", "/") in seen
+
+
+@pytest.mark.parametrize("folder", ["home", "."])
+def test_the_hidden_files_of_the_home_folder_are_closed(chat: Chat, folder: str) -> None:
+    """Check a chat of the home folder, and of a folder above it. A search reads only a few levels there."""
+    top = (chat.root / folder).resolve()
+    for name in ("a/.git", "a/b/.git", "a/b/c/.git"):
+        (top / name).mkdir(parents=True)
+    rules, files = os_sandbox._protected(top, chat.root / "tmp", [])
+    for name in (".zshrc", "Library/x"):
+        assert _is_closed(f"{chat.home}/{name}", rules, files)
+    assert not _is_closed(f"{chat.home}/x", rules, files)
+
+
+def test_a_chat_of_the_home_folder_does_not_search_all_of_a_protected_folder(chat: Chat) -> None:
+    """Check a link with a tool's name and a hooks folder: a folder of the user can be very large."""
+    for name in ("d/s", "hk/s"):
+        (chat.home / name).mkdir(parents=True)
+        (chat.home / name / "l").symlink_to(chat.home / "deep")
+        (chat.home / name).with_name("l").symlink_to(chat.home / f"near-{name[0]}")
+    (chat.home / ".envrc").symlink_to("d")
+    (chat.home / ".gitconfig").write_text("[core]\nhooksPath = ~/hk\n")
+    _, files = os_sandbox._protected(chat.home.resolve(), chat.root / "tmp", [])
+    assert {f"{chat.home}/{name}" for name in ("near-d", "near-h")} <= files
+    assert f"{chat.home}/deep" not in files
+
+
+def test_the_search_reads_what_a_command_can_change(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the levels, the closed folders of the home folder, and a folder that goes away during the search."""
+    top, home = str(chat.folder), str(chat.home)
+    for name in ("a/.git", ".x/r/.git", "Library/r/.git", "a/.x/.git", "a/b/c/.git"):
+        (chat.folder / name).mkdir(parents=True)
+
+    def gits(home: str, levels: float) -> set[str]:
+        """Return the repositories that a search finds.
+
+        Args:
+            home: The home folder.
+            levels: The levels to read.
+        """
+        return {place.removeprefix(f"{top}/") for place in os_sandbox._search(top, home, levels, [top])[1]}
+
+    assert gits(home, 1) == {"a/.git"}
+    assert gits(home, 9) == {"a/.git", ".x/r/.git", "Library/r/.git", "a/.x/.git", "a/b/c/.git"}
+    assert gits(top, 9) == {"a/.git", "a/.x/.git", "a/b/c/.git"}
+    real_list = os_sandbox._list
+    monkeypatch.setattr(os_sandbox, "_list", lambda path: None if path.endswith("/b") else real_list(path))
+    assert gits(top, 9) == {"a/.git", "a/.x/.git"}
 
 
 CONFIG_PLACES = {
@@ -1091,6 +1354,21 @@ CONFIG_PLACES = {
         "git config --file shared/main include.path extra; git config --file conf/extra core.fsmonitor ./x.sh",
         ["conf/main", "shared/main", "conf/extra", "x.sh"],
     ),
+    "place from the home folder": ("git init -q .; git config core.hooksPath '~/../project/hk'", ["hk"]),
+    "nested repository": (
+        "git init -q n; git -C n config core.fsmonitor ./x.sh",
+        ["n/x.sh", "n/.git/config"],
+    ),
+    "empty hooks path": ("git init -q .; git config core.hooksPath ''", []),
+    "path of a program": (
+        "git init -q .; echo '[ -f x ] && [' > tool.sh; git config difftool.x.path ./tool.sh",
+        ["tool.sh"],
+    ),
+    "link to the shared git folder": (
+        "git init -q real; mkdir g; echo 'gitdir: g' > .git; echo ../l > g/commondir; ln -s real/.git l",
+        ["l"],
+    ),
+    "name with a space at its start": ("git init -q .; git config core.hooksPath ' hk'", [" hk"]),
 }
 
 
@@ -1171,8 +1449,9 @@ def test_includes_end(chat: Chat, fake: Path) -> None:
 @on_mac
 def test_a_folder_that_is_too_large_runs_nothing(chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the limit of the search."""
-    monkeypatch.setattr(os_sandbox, "_MAX_FOLDERS", 20)
-    for number in range(30):
+    # Above the number of names in the home folder, which have a search of their own.
+    monkeypatch.setattr(os_sandbox, "_MAX_FOLDERS", 200)
+    for number in range(201):
         (chat.folder / f"d{number}").mkdir()
     assert "too many to protect" in chat.run("touch made")
     assert not (chat.folder / "made").exists()
@@ -1217,9 +1496,11 @@ def test_many_nested_repositories_cost_one_git_and_no_second_search(
     os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
     monkeypatch.setattr(os_sandbox.subprocess, "run", count_run)
     monkeypatch.setattr(os_sandbox.os, "scandir", count_scandir)
-    _, files = os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
+    rules, files = os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
     assert calls == ["git"]
     assert f"{chat.folder}/p/r39/x39.sh" in files
+    # The rule for .git closes these, so they need no rule each.
+    assert not {f"{chat.folder}/p/r39/.git/info"} & {*rules, *files}
     (chat.folder / "p/r7/.git/config").write_text("[core]\n\tfsmonitor = ./y.sh\n")
     new = chat.folder / "p/new/.git"
     new.mkdir(parents=True)
@@ -1690,6 +1971,124 @@ def test_a_folder_that_never_becomes_quiet_is_read_each_time(chat: Chat, monkeyp
     assert not os_sandbox._LISTINGS
 
 
+def _change_stat(monkeypatch: pytest.MonkeyPatch, change: Callable[[os.stat_result], dict[str, int]]) -> None:
+    """Change what the disk says about each place.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        change: Returns the fields to replace.
+    """
+
+    def changed(real_call: Callable[..., os.stat_result], place: Any) -> SimpleNamespace:
+        """Return the changed answer.
+
+        Args:
+            real_call: The real call.
+            place: The path or the handle.
+        """
+        info = real_call(place)
+        fields = {name: getattr(info, name) for name in ("st_mode", "st_dev", "st_ino", "st_mtime_ns", "st_ctime_ns")}
+        return SimpleNamespace(**fields | change(info))
+
+    for name in ("lstat", "fstat"):
+        monkeypatch.setattr(os_sandbox.os, name, functools.partial(changed, getattr(os, name)))
+
+
+@pytest.mark.parametrize("step", [10_000_000, 1_000_000_000, 2_000_000_000])
+@pytest.mark.parametrize("ahead", [0, -3600, 3600])
+def test_a_disk_with_coarse_times_gives_no_old_entries(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, step: int, ahead: int
+) -> None:
+    """Check changes in one step of the clock of exFAT, HFS+ and FAT, also of a server with another time.
+
+    The change can come after the read, and it can hide an entry from one read.
+    """
+    now = (time.time_ns() // step + ahead * 1_000_000_000 // step) * step
+    _change_stat(monkeypatch, lambda info: {"st_mtime_ns": now, "st_ctime_ns": now})
+    monkeypatch.setattr(os_sandbox, "_has_exact_times", lambda handle: False)
+    folder = chat.folder / "a"
+    folder.mkdir()
+    assert os_sandbox._list(str(folder)) == ((), (), (), False, False)
+    (folder / ".envrc").symlink_to("x")
+    (folder / ".git").mkdir()
+    listing = os_sandbox._list(str(folder))
+    assert listing
+    assert listing.links == (".envrc",)
+    assert listing.git
+
+    real_scandir = os.scandir
+    passes = 0
+
+    def scandir(place: str | int) -> Any:
+        """Miss the link in the first read.
+
+        Args:
+            place: The folder.
+        """
+        nonlocal passes
+        passes += 1
+        with real_scandir(place) as entries:
+            return contextlib.nullcontext([entry for entry in entries if passes > 1 or entry.name != ".envrc"])
+
+    monkeypatch.setattr(os_sandbox.os, "scandir", scandir)
+    listing = os_sandbox._list(str(folder))
+    assert listing
+    assert listing.links == (".envrc",)
+
+
+@on_mac
+def test_only_apfs_counts_as_a_disk_with_exact_times(chat: Chat) -> None:
+    """Check the disk of the test, which is APFS on each new Mac, and the one of /dev, which is not."""
+    for place, exact in ((chat.folder, True), ("/dev", False)):
+        handle = os.open(place, os.O_RDONLY)
+        try:
+            assert os_sandbox._has_exact_times(handle) is exact
+        finally:
+            os.close(handle)
+
+
+@pytest.mark.parametrize("field", ["st_dev", "st_ino", "st_ctime_ns"])
+def test_folders_that_differ_in_one_number_have_their_own_entries(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """Check two folders for which the disk gives the same numbers and times but one."""
+    first, second = chat.folder / "a", chat.folder / "b"
+    first.mkdir()
+    second.mkdir()
+    (second / "link").symlink_to("x")
+    inode = second.stat().st_ino
+    same = {"st_dev": 1, "st_ino": 1, "st_mtime_ns": 1, "st_ctime_ns": 1}
+    _change_stat(monkeypatch, lambda info: same | {field: 1 + (info.st_ino == inode)})
+    monkeypatch.setattr(os_sandbox, "_has_exact_times", lambda handle: True)
+    monkeypatch.setattr(os_sandbox, "_LISTINGS", {})
+    listings = [os_sandbox._list(str(folder)) for folder in (first, second)]
+    assert [listing and listing.links for listing in listings] == [(), ("link",)]
+
+
+def test_a_folder_with_its_old_time_set_back_is_read_again(chat: Chat) -> None:
+    """Check a copy that gives the folder its old time after it adds a link, as rsync -a and tar do."""
+    folder = chat.folder / "a"
+    folder.mkdir()
+    os_sandbox._list(str(folder))
+    old = folder.stat()
+    (folder / ".envrc").symlink_to("x")
+    os.utime(folder, ns=(old.st_atime_ns, old.st_mtime_ns))
+    listing = os_sandbox._list(str(folder))
+    assert listing
+    assert listing.links == (".envrc",)
+
+
+def test_the_kept_entries_have_a_limit(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the app's memory does not grow with each change of a folder."""
+    monkeypatch.setattr(os_sandbox, "_has_exact_times", lambda handle: True)
+    monkeypatch.setattr(os_sandbox, "_LISTINGS", {})
+    monkeypatch.setattr(os_sandbox, "_MAX_FOLDERS", 3)
+    for number in range(5):
+        (chat.folder / f"new{number}").mkdir()
+        os_sandbox._list(str(chat.folder))
+        assert len(os_sandbox._LISTINGS) == number % 3 + 1
+
+
 def test_a_link_in_place_of_a_folder_is_no_folder(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check a folder that a link replaces after the first check: its target has other places for the rules."""
     folder = chat.folder / "a"
@@ -1840,12 +2239,134 @@ def test_a_shared_git_folder_that_macos_closes_stops_commands(
         os_sandbox._protected(chat.folder, chat.root / "tmp", [])
 
 
+def test_a_git_folder_of_another_user_above_does_not_stop_commands(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a .git above the chat's folder that this user cannot open: git cannot read it either."""
+    git = chat.folder.parent / ".git"
+    git.mkdir()
+    (git / "config").write_text("[core]\nfsmonitor = ./x.sh\n")
+    git.chmod(0o000)
+    user = os.getuid()
+    try:
+        monkeypatch.setattr(os_sandbox.os, "getuid", lambda: user + 1)
+        real_lstat = os.lstat
+
+        def lstat(path: Any) -> os.stat_result:
+            """Return the folder with the owner and the group of another user.
+
+            Args:
+                path: The path.
+            """
+            info = real_lstat(path)
+            return os.stat_result((*info[:4], user + 2, -1, *info[6:])) if str(path) == str(git) else info
+
+        monkeypatch.setattr(os_sandbox.os, "lstat", lstat)
+        os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    finally:
+        git.chmod(0o755)
+
+
+def test_only_a_right_that_is_missing_can_mean_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check another error at a closed place of another user, and a folder that this user can only list."""
+    place = chat.folder / "place"
+    place.mkdir()
+    owner = os.getuid()
+    monkeypatch.setattr(os_sandbox.os, "getuid", lambda: owner + 1)
+    monkeypatch.setattr(os_sandbox.os, "getgroups", list)
+    for mode in (0o700, 0o704):
+        place.chmod(mode)
+        os_sandbox._check_hidden(str(place), PermissionError(errno.EACCES, "no"))
+        with pytest.raises(OSError, match="broken"):
+            os_sandbox._check_hidden(str(place), OSError(errno.EIO, "broken"))
+
+
+CHMOD, PRIVACY, OWNER = "chmod u+rwx", "System Settings > Privacy & Security", "belongs to another user"
+
+
+@pytest.mark.parametrize(
+    ("code", "mode", "other_user", "step"),
+    [
+        (errno.EACCES, 0o000, False, CHMOD),
+        (errno.EACCES, 0o000, True, OWNER),
+        # An access list, or a folder above that was closed for a moment.
+        (errno.EACCES, 0o644, False, "Try again, or run"),
+        (errno.EPERM, 0o644, False, PRIVACY),
+        (errno.EPERM, 0o000, False, PRIVACY),
+        (errno.EPERM, 0o644, True, PRIVACY),
+    ],
+)
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_the_text_names_the_step_that_helps(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, code: int, mode: int, other_user: bool, step: str, kind: str
+) -> None:
+    """Check that the text for a closed place names a cause only when the error and the rights prove it."""
+    place = chat.folder / "closed"
+    if kind == "folder":
+        place.mkdir()
+        mode |= mode >> 2 & 0o111
+    else:
+        place.touch()
+    user = os.getuid()
+    monkeypatch.setattr(os_sandbox.os, "getuid", lambda: user + other_user)
+    place.chmod(mode)
+    try:
+        text = str(os_sandbox._unreadable(str(place), PermissionError(code, "no")))
+    finally:
+        place.chmod(0o755)
+    assert text.startswith(f"{place} cannot be read, so the sandbox cannot protect what is in it. ")
+    assert [part for part in (CHMOD, PRIVACY, OWNER, "Try again, or run") if part in text] == [step]
+
+
+def test_a_folder_that_gives_only_the_right_to_list_needs_chmod(chat: Chat) -> None:
+    """Check a folder of the user with no right to open what is in it."""
+    folder = chat.folder / "closed"
+    folder.mkdir(mode=0o600)
+    error = PermissionError(errno.EACCES, "no")
+    assert CHMOD in str(os_sandbox._unreadable(str(folder), error))
+    # Here the rights stay unknown, so the text names no cause.
+    assert "Try again, or run" in str(os_sandbox._unreadable(f"{folder}/a/b", error))
+
+
+@pytest.mark.parametrize("calls", [("open",), ("open", "readlink", "stat", "lstat")])
+def test_a_git_config_that_macos_closes_stops_commands(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, calls: tuple[str, ...]
+) -> None:
+    """Check an include in a folder like Documents: the user's git reads it, also when the app sees nothing there."""
+    closed = chat.home / "Documents"
+    closed.mkdir()
+    (closed / "gitconfig").write_text("[core]\nfsmonitor = ./tools/x.sh\n")
+    (chat.home / ".gitconfig").write_text(f"[include]\npath = {closed}/gitconfig\n")
+
+    def refuse(real_call: Callable[..., Any], path: Any, *args: Any, **options: Any) -> Any:
+        """Fail in the closed folder as macOS does.
+
+        Args:
+            real_call: The real call.
+            path: The path.
+            *args: The other arguments.
+            **options: The options.
+        """
+        if str(path).startswith(f"{closed}/"):
+            raise PermissionError(errno.EPERM, "no", path)
+        return real_call(path, *args, **options)
+
+    for name in calls:
+        monkeypatch.setattr(os_sandbox.os, name, functools.partial(refuse, getattr(os, name)))
+    with pytest.raises(OSError, match=r"gitconfig cannot be read.*System Settings"):
+        os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+
+
 def test_the_temporary_folder_of_another_user_runs_nothing(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a folder that another user made first is not used."""
     owner = os.getuid()
     monkeypatch.setattr(os_sandbox.os, "getuid", lambda: owner + 1)
     with pytest.raises(OSError, match="not a private folder"):
         os_sandbox._private_tmp()
+
+
+def test_the_small_checks_of_a_path(chat: Chat) -> None:
+    """Check a chat of the whole disk, and a shared git folder whose worktrees go away during the check."""
+    assert os_sandbox._inside("/a", ["/"])
+    assert os_sandbox._worktree_entries(chat.folder / "none") == []
 
 
 def test_a_place_that_cannot_be_read_counts_as_each_kind(chat: Chat) -> None:
@@ -1860,7 +2381,80 @@ def test_a_place_that_cannot_be_read_counts_as_each_kind(chat: Chat) -> None:
     long = f"{chat.folder}/{'x' * 300}"
     assert not os_sandbox._may_be(bool, long)
     assert os_sandbox._load(long) == b""
-    assert os_sandbox._every_path([f"{long}/y", f"{chat.folder}/z"], [str(chat.folder)]) == {f"{chat.folder}/z"}
+    deep = f"{chat.folder}/{'/'.join(['x' * 200] * 6)}"
+    assert os_sandbox._every_path([f"{long}/y", deep, f"{chat.folder}/z"], [str(chat.folder)]) == {f"{chat.folder}/z"}
+
+
+def test_an_error_that_a_command_can_switch_is_never_an_answer(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a folder that this user closed, at the end of a path and on the way, and an error of the disk."""
+    hidden = chat.root / "hid"
+    hidden.mkdir(mode=0o000)
+    try:
+        with pytest.raises(OSError, match="chmod"):
+            os_sandbox._every_path([str(hidden)], [str(chat.folder)])
+        with pytest.raises(OSError, match="chmod"):
+            os_sandbox._follow(f"{hidden}/x")
+        with pytest.raises(OSError, match="chmod"):
+            os_sandbox._search(str(hidden), str(chat.home), 9, [])
+    finally:
+        hidden.chmod(0o755)
+    monkeypatch.setattr(os, "open", Mock(side_effect=OSError(errno.EIO, "bad disk")))
+    with pytest.raises(OSError, match="bad disk"):
+        os_sandbox._load(f"{hidden}/x")
+
+
+def test_a_folder_that_never_becomes_quiet_gives_each_entry_of_all_reads(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a disk with no exact times: a link that only the first read saw counts."""
+    reads = iter([{("l", True, False)}, *[{("a", False, True)}] * 9])
+    monkeypatch.setattr(os_sandbox, "_has_exact_times", lambda handle: False)
+    monkeypatch.setattr(os_sandbox, "_read_entries", lambda handle: next(reads))
+    found = os_sandbox._list(str(chat.folder))
+    assert found
+    assert (found.links, found.folders) == (("l",), ("a",))
+
+
+def test_the_entries_of_a_folder_give_what_the_rules_need() -> None:
+    """Check each kind of entry: git reads HEAD from a file or a link, and .git has a search of its own."""
+    folders = [(name, False, True) for name in ("a", ".vscode", ".git")]
+    links = [("l", True, False), (".envrc", True, False)]
+    files = [(name, False, False) for name in ("f", ".mcp.json")]
+    found = os_sandbox._listing([*folders, *links, *files])
+    assert found == (("a", ".vscode"), ("l", ".envrc"), (".vscode", ".envrc"), True, False)
+    head, objects = ("HEAD", True, False), ("objects", False, True)
+    assert os_sandbox._listing([head, objects]).bare
+    assert not any(
+        os_sandbox._listing(entries).bare for entries in ([head], [objects], [("head", False, True), objects])
+    )
+
+
+def test_the_text_names_the_bad_config(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check configs in one read of git: one with a byte order mark, a bad one, and none, which needs no git."""
+    good, bad = str(chat.folder / "good"), str(chat.folder / "bad")
+    Path(good).write_bytes(b"\xef\xbb\xbf[a]\nb = c\n")
+    Path(bad).write_text("[a\n")
+    assert os_sandbox._config_values([bad + "x", good]) == {bad + "x": [], good: [("a.b", "c")]}
+    with pytest.raises(OSError, match=f"git cannot read {bad}, "):
+        os_sandbox._config_values([good, bad])
+    limits = []
+
+    def run(*args: object, timeout: float, **options: object) -> None:
+        """Stand for a git that never ends.
+
+        Args:
+            *args: The command.
+            timeout: The limit.
+            **options: The other options.
+        """
+        limits.append(timeout)
+        raise subprocess.TimeoutExpired("git", timeout)
+
+    monkeypatch.setattr(os_sandbox.subprocess, "run", run)
+    assert os_sandbox._config_values([bad + "x"]) == {bad + "x": []}
+    with pytest.raises(OSError, match="did not read the git settings"):
+        os_sandbox._config_values([good])
+    assert limits == [10]
 
 
 def test_only_a_file_gives_a_config(chat: Chat) -> None:
@@ -1895,19 +2489,68 @@ def test_each_word_after_an_interpreter_is_closed(chat: Chat, value: str, exists
     assert f"{chat.folder}/tools" in os_sandbox._named_places("core.fsmonitor", value, str(chat.folder))
 
 
+def test_a_folder_that_a_program_gets_as_a_path_is_closed(chat: Chat) -> None:
+    """Check a program that can load files from the folder."""
+    (chat.folder / "tools").mkdir()
+    places = os_sandbox._named_places("core.fsmonitor", "x ./tools", str(chat.folder))
+    assert f"{chat.folder}/tools" in map(os.path.normpath, places)
+
+
+@pytest.mark.parametrize(
+    ("value", "place", "exists"),
+    [
+        ("$X/x.sh", "x.sh", True),
+        ("run --hook=./x.sh", "x.sh", False),
+        ("run `./x.sh`", "x.sh", False),
+        ("run a;./x.sh", "x.sh", False),
+        ("run ./a@b.sh", "a@b.sh", False),
+        ("run a#b ./x.sh", "x.sh", False),
+        ("it's my\\ x.sh", "my x.sh", True),
+        ("!./x.sh", "x.sh", False),
+        ("run $HOME/x.sh", "../home/x.sh", False),
+        ("run 'ho'ok", "hook", True),
+        ("run ./tools", "tools", True),
+        ("x.sh", "x.sh", False),
+        ("sh 'later on'", "later", False),
+        ("sh --dir=later", "later", False),
+        ("./a:b.sh", "a:b.sh", False),
+    ],
+)
+def test_each_form_of_a_path_in_a_git_value_is_closed(chat: Chat, value: str, place: str, exists: bool) -> None:
+    """Check the signs of the shell around a path to a file, and to one that a command could make."""
+    if exists:
+        (chat.folder / place).touch()
+    places = os_sandbox._named_places("core.fsmonitor", value, str(chat.folder))
+    assert os.path.normpath(chat.folder / place) in map(os.path.normpath, places)
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("alias.b", "!bun run build"),
+        ("branch.main.merge", "refs/heads/build"),
+        ("remote.origin.url", "git@host.com:a/build"),
+        ("remote.origin.fetch", "+refs/heads/build:refs/build"),
+        ("safe.directory", "./build"),
+        ("user.name", "build"),
+        ("alias.c", "!run ./build"),
+        ("core.editor", "missing"),
         ("difftool.x.cmd", "sh -c 'build --wait'"),
         ("filter.x.clean", "./gen.sh build"),
         ("core.pager", "less build"),
+        ("core.pager", "sh 'x'"),
+        ("core.pager", "run ."),
     ],
 )
 def test_a_word_that_is_no_program_stays_open(chat: Chat, key: str, value: str) -> None:
     """Check that a normal folder does not close because a git config has its name."""
     (chat.folder / "build").mkdir()
-    assert f"{chat.folder}/build" not in os_sandbox._named_places(key, value, str(chat.folder))
+    places = os_sandbox._named_places(key, value, str(chat.folder))
+    assert not {os.path.normpath(chat.folder / name) for name in (".", "build", "missing")} & set(
+        map(os.path.normpath, places)
+    )
+    # Each folder can have many of these, and a rule for each would cost time.
+    if key.startswith("remote."):
+        assert not places
 
 
 @real
@@ -2089,15 +2732,19 @@ def test_a_background_job_prints_no_priority_message(chat: Chat) -> None:
 
 @on_mac
 def test_old_settings_files_go_away(chat: Chat, fake: Path) -> None:
-    """Check that the settings of old commands do not stay, and that a file in use does."""
+    """Check that the settings of old commands do not stay, and that a file in use and a new one do."""
     folder = chat.state / "os-sandbox"
     chat.run("true")
     (used,) = folder.iterdir()
     (folder / "old.json").write_text("{}")
     for path in folder.iterdir():
         os.utime(path, (1, 1))
+    (folder / "new.json").write_text("{}")
+    # A file that goes away during the check. A link to nothing gives the same error.
+    (folder / "gone.json").symlink_to("none")
     chat.run("true")
-    assert list(folder.iterdir()) == [used]
+    (folder / "gone.json").unlink()
+    assert set(folder.iterdir()) == {used, folder / "new.json"}
 
 
 def test_the_tool_text_fits_the_sandbox(chat: Chat) -> None:
