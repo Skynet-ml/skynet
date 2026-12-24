@@ -6,7 +6,11 @@ calls ``dagger check <name>``; developers run the same command locally.
 
 from __future__ import annotations
 
-from dagger import check, function, object_type
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+
+from dagger import ExecError, check, function, object_type
 from dagger_clients.core import (
     Container,
     Directory,
@@ -26,6 +30,9 @@ CORE_SHARD_COUNT = 6
 # (SKY-1351). Four and two per shard still did. One per shard keeps the six
 # shards parallel with memory to spare.
 CORE_SHARD_WORKERS = 1
+# Checks that run_all runs at the same time: the six core shards, the backend
+# gates and one frontend check. More checks fill the memory of the engine VM.
+RUN_ALL_PARALLEL = 8
 
 SOURCE_EXCLUDE = [
     "**/.git",
@@ -185,9 +192,13 @@ class SkynetCi:
         Raises:
             RuntimeError: pytest exited with a non-zero code.
         """
-        exit_code = await self._core_shard(shard).exit_code()
+        shard_run = self._core_shard(shard)
+        exit_code = await shard_run.exit_code()
         if exit_code != 0:
+            output = (await shard_run.stdout()).splitlines()
+            failed = [line for line in output if line.startswith(("FAILED", "ERROR"))]
             raise RuntimeError(
+                "\n".join([*failed, *output[-1:]]) + "\n"
                 f"core shard {shard} failed: pytest exit code {exit_code}."
                 f" Run `dagger call skynet-ci summary --shard {shard}` for the failed tests."
                 " The local engine caches this result. To run the shard again,"
@@ -281,7 +292,22 @@ class SkynetCi:
             .with_env_variable("POSTGRES_PASSWORD", "budget_test")
             .with_env_variable("POSTGRES_DB", "budget_test")
             .with_exposed_port(5432)
-            .as_service(use_entrypoint=True)
+            # The database lives for one check, so it needs no crash safety.
+            # The small WAL limit saves up to 1 GB of engine disk.
+            .as_service(
+                args=[
+                    "postgres",
+                    "-c",
+                    "fsync=off",
+                    "-c",
+                    "synchronous_commit=off",
+                    "-c",
+                    "full_page_writes=off",
+                    "-c",
+                    "max_wal_size=128MB",
+                ],
+                use_entrypoint=True,
+            )
         )
         # requirements.txt is the pip install path's copy of uv.lock. When only
         # one of the two moves, the pip-path image ships a dependency set that
@@ -297,9 +323,9 @@ class SkynetCi:
             "  exit 1\n"
             "fi\n"
         )
-        await (
-            self._backend()
-            .with_exec(["uv", "run", "ruff", "check", "."])
+        backend = self._backend()
+        static = (
+            backend.with_exec(["uv", "run", "ruff", "check", "."])
             .with_exec(["uv", "run", "ty", "check"])
             .with_exec(["bash", "../infra/terraform/scripts/tests/test-image-key.sh"])
             .with_exec(
@@ -338,7 +364,10 @@ class SkynetCi:
                     "GHSA-rr9w-vmjp-9cg9",
                 ]
             )
-            .with_service_binding("postgres", postgres)
+        )
+        # Both suites use the same database, so they run one after the other.
+        postgres_tests = (
+            backend.with_service_binding("postgres", postgres)
             .with_env_variable(
                 "SKYNET_BUDGET_TEST_DB_URL",
                 "postgresql+psycopg2://budget_test:budget_test@postgres:5432/budget_test",
@@ -370,12 +399,11 @@ class SkynetCi:
                     "uv run pytest $files -q -rs",
                 ]
             )
-            .with_exec(["uv", "run", "pytest", "../.agents", "-q"])
-            .with_exec(
-                ["uv", "run", "pytest", "tests/unit/test_load_test_slo.py", "-q"]
-            )
-            .sync()
         )
+        other_tests = backend.with_exec(
+            ["uv", "run", "pytest", "../.agents", "-q"]
+        ).with_exec(["uv", "run", "pytest", "tests/unit/test_load_test_slo.py", "-q"])
+        await asyncio.gather(static.sync(), postgres_tests.sync(), other_tests.sync())
 
     def _collected(self) -> Container:
         """Collect the full core suite without a shard filter."""
@@ -409,6 +437,110 @@ class SkynetCi:
 
     @function
     @check
+    async def backend_run_once(self) -> None:
+        """Verify that each collected core test ran in exactly one shard.
+
+        GitHub Actions compares the exported files of its shard jobs. Here the
+        shards of the same session serve their files from cache. Alone, this
+        check runs all six shards.
+
+        Raises:
+            RuntimeError: A test ran in no shard, in two shards, or was not collected.
+        """
+        contents = await asyncio.gather(
+            self.collected().contents(),
+            *(self.dispatched(shard).contents() for shard in range(CORE_SHARD_COUNT)),
+        )
+        collected, *shards = [content.splitlines() for content in contents]
+        ran = sorted(nodeid for shard in shards for nodeid in shard)
+        if ran != sorted(set(collected)) or len(collected) != len(set(collected)):
+            missing = sorted(set(collected) - set(ran))
+            extra = sorted(set(ran) - set(collected))
+            repeated = len(ran) - len(set(ran))
+            raise RuntimeError(
+                f"shards differ from the collection: {len(collected)} collected,"
+                f" {len(ran)} ran, {repeated} repeated,"
+                f" missing={missing[:10]}, extra={extra[:10]}"
+            )
+        print(f"{len(ran)} collected core tests ran exactly once")
+
+    @function
+    async def run_all(self, parallel: int = RUN_ALL_PARALLEL) -> str:
+        """Run every check in one session and report the time of each check.
+
+        One session installs the dependencies once. With one ``dagger check``
+        call per check, the engine can prune them between the calls.
+
+        Args:
+            parallel: The number of checks that run at the same time.
+
+        Returns:
+            One line per check with its result and its seconds.
+
+        Raises:
+            RuntimeError: One or more checks failed.
+        """
+        # The slowest checks start first, so they do not end last.
+        checks: list[Callable[[], Awaitable[None]]] = [
+            self.backend_core_0,
+            self.backend_core_1,
+            self.backend_core_2,
+            self.backend_core_3,
+            self.backend_core_4,
+            self.backend_core_5,
+            self.backend_gates,
+            self.frontend_build,
+            self.frontend_typecheck,
+            self.backend_shard_coverage,
+            self.locale_drift,
+            self.backend_run_once,
+        ]
+        slots = asyncio.Semaphore(parallel)
+        lines: list[str] = []
+        errors: list[str] = []
+
+        async def run(run_check: Callable[[], Awaitable[None]]) -> None:
+            """Run one check and record its result.
+
+            Args:
+                run_check: The check method.
+            """
+            name = run_check.__name__.replace("_", "-")
+            async with slots:
+                start = time.monotonic()
+                result = "PASS"
+                # One failure must not hide the results of the other checks.
+                try:
+                    await run_check()
+                except Exception as error:  # noqa: BLE001
+                    result = "FAIL"
+                    errors.append(f"--- {name} ---\n{error}")
+                    if isinstance(error, ExecError):
+                        output = f"{error.stdout}\n{error.stderr}".splitlines()
+                        errors.append(
+                            "\n".join([" ".join(error.command), *output[-30:]])
+                        )
+                line = f"{result} {name} {time.monotonic() - start:.0f}s"
+                lines.append(line)
+                print(line, flush=True)
+
+        start = time.monotonic()
+        await asyncio.gather(*(run(run_check) for run_check in checks))
+        # These run alone. ESLint takes up to 6.4 GB. The unit tests start one
+        # Node process per CPU, and their client tests have a 60 second limit
+        # that they miss beside the core shards or the build.
+        await run(self.frontend_lint)
+        await run(self.frontend_unit)
+        lines.append(
+            f"{len(lines)} checks, {len(errors)} failed, {time.monotonic() - start:.0f}s"
+        )
+        report = "\n".join([*errors, *lines])
+        if errors:
+            raise RuntimeError(report)
+        return report
+
+    @function
+    @check
     async def frontend_typecheck(self) -> None:
         """Run the frontend TypeScript check."""
         await self._frontend().with_exec(["npm", "run", "typecheck"]).sync()
@@ -423,7 +555,17 @@ class SkynetCi:
     @check
     async def frontend_unit(self) -> None:
         """Run the frontend unit tests."""
-        await self._frontend().with_exec(["npm", "run", "test:unit"]).sync()
+        await (
+            self._frontend()
+            # The client tests compile their files with jiti, which names each
+            # cached file by the hash of its content.
+            .with_mounted_cache(
+                "/src/frontend/node_modules/.cache/jiti",
+                core().cache_volume("skynet-jiti"),
+            )
+            .with_exec(["npm", "run", "test:unit"])
+            .sync()
+        )
 
     @function
     @check
