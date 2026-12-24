@@ -7,6 +7,7 @@ that runs the ``dist/cli.js`` of the version that ``desktop/sandbox-runtime`` pi
 from __future__ import annotations
 
 import asyncio
+import functools
 import http.server
 import json
 import os
@@ -806,6 +807,48 @@ LINK_ATTACKS = {
         "cp -R x ev; {config} >> ev/gd/config; rm y; ln -s ev y",
         "git status",
     ),
+    "folder as a plain word": (
+        "mkdir tools; touch tools/__main__.py; git config core.fsmonitor 'python3 -B tools'",
+        'echo \'open("{mark}", "w")\' > tools/__main__.py',
+        "git status",
+    ),
+    "folder as a word with a dot": (
+        "mkdir tools.d; touch tools.d/__main__.py; git config core.fsmonitor 'python3 -B tools.d'",
+        'echo \'open("{mark}", "w")\' > tools.d/__main__.py',
+        "git status",
+    ),
+    "folder before ..": (
+        "mkdir -p a/b hk; git config core.hooksPath a/b/../../hk",
+        "mkdir -p ev/x/y ev/hk; {pwn} > ev/hk/pre-commit; chmod +x ev/hk/pre-commit; mv a/b a/c; ln -s ../ev/x/y a/b",
+        "{git} commit --allow-empty -m a",
+    ),
+    "hooks of a nested bare repository": (
+        "git init -q --bare n.git; mkdir hk; git -C n.git config core.hooksPath ../hk; "
+        "{git} commit -q --allow-empty -m a",
+        "{pwn} > hk/pre-receive; chmod +x hk/pre-receive",
+        "git push -q ./n.git HEAD:refs/heads/x",
+    ),
+    "global hooks in a nested bare repository": (
+        "git config --global core.hooksPath hk; git init -q --bare n.git; mkdir n.git/hk; "
+        "{git} commit -q --allow-empty -m a",
+        "{pwn} > n.git/hk/pre-receive; chmod +x n.git/hk/pre-receive",
+        "git push -q ./n.git HEAD:refs/heads/x",
+    ),
+    "bare repository with a linked objects folder": (
+        "git init -q --bare n.git; mv n.git/objects o; ln -s ../o n.git/objects; {git} commit -q --allow-empty -m a",
+        "{pwn} > n.git/hooks/pre-receive; chmod +x n.git/hooks/pre-receive",
+        "git push -q ./n.git HEAD:refs/heads/x",
+    ),
+    "hooks path in another case": (
+        'mkdir hk; git config core.hooksPath "$(pwd | tr a-z A-Z)/HK"',
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "{git} commit --allow-empty -m a",
+    ),
+    "hooks path in another Unicode form": (
+        "mkdir $'h\\u00e9'; git config core.hooksPath $'he\\u0301'",
+        "{pwn} > $'h\\u00e9/pre-commit'; chmod +x $'h\\u00e9/pre-commit'",
+        "{git} commit --allow-empty -m a",
+    ),
 }
 PARENT_ATTACKS = {
     "hooks": (
@@ -895,6 +938,7 @@ PLACES = {
     "link to a folder with a link": ("mkdir c; touch d; ln -s ../d c/x; ln -s c a", "a", ["a", "c", "c/x", "d"]),
     "folder with a deep link": ("mkdir -p a/b; ln -s ../../d a/b/x", "a", ["a", "a/b/x", "d"]),
     "missing folder before ..": ("true", "no/../a", ["no", "a"]),
+    "folder before ..": ("mkdir -p b/c", "b/c/../../a", ["b/.git", "b/c/.git", "a"]),
     "link to itself": ("ln -s a a", "a", ["a"]),
     "link to the top": ("ln -s . a", "a", ["a"]),
     "link to a place outside": ("ln -s /dev/null a", "a", ["a"]),
@@ -1061,19 +1105,149 @@ def test_many_nested_repositories_cost_one_git_and_no_second_search(
 
 @real
 def test_an_unreadable_folder_stays_closed(chat: Chat) -> None:
-    """Check that a command cannot hide a folder from the search and use it later."""
+    """Check that no command runs with a hidden folder, and that the text says how to go on."""
     chat.run("mkdir -p hid/n; chmod 000 hid")
     try:
-        assert "done" in chat.run("chmod 755 hid; echo x > hid/made; echo done")
+        result = chat.run("chmod 755 hid; echo done")
+        assert f"{chat.folder}/hid cannot be read" in result
+        assert "chmod u+rwx" in result
         assert (chat.folder / "hid").stat().st_mode & 0o777 == 0
     finally:
         (chat.folder / "hid").chmod(0o755)
+    assert "worked" in chat.run("echo worked")
+
+
+def test_a_folder_that_no_command_can_open_is_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a folder of another user, such as the data of a container, does not stop commands."""
+    hidden = chat.folder / "data"
+    hidden.mkdir(mode=0o000)
+    owner = os.getuid()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os_sandbox.os, "getuid", lambda: owner + 1)
+            _, files = os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    finally:
+        hidden.chmod(0o755)
+    assert str(hidden) in files
+
+
+def test_the_chat_folder_can_have_any_spelling(chat: Chat) -> None:
+    """Check that the home folder and a named place count in another case and in another Unicode form."""
+    top = chat.folder / "h\u00e9"
+    top.mkdir()
+    other = f"{chat.folder}/HE\u0301"
+    assert os_sandbox._every_path([f"{other}/x"], [str(top)]) == {f"{other}/x"}
+    assert os_sandbox._is_root(other, [str(top)])
+
+
+# What the user has, how a command hides it, what the next command writes, how it comes back, and the normal action.
+HIDE_ATTACKS = {
+    "folder of a nested config, no search": (
+        "git init -q n; mkdir hk; git -C n config core.hooksPath ../hk",
+        "chmod 600 n",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "chmod 755 n",
+        "cd n; {git} commit --allow-empty -m a",
+    ),
+    "folder of a nested config, no rights": (
+        "git init -q n; mkdir hk; git -C n config core.hooksPath ../hk",
+        "chmod 000 n",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "chmod 755 n",
+        "cd n; {git} commit --allow-empty -m a",
+    ),
+    "folder of an included config": (
+        "mkdir conf hk; git config include.path ../conf/main; git config --file conf/main core.hooksPath hk",
+        "chmod 600 conf",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "chmod 755 conf",
+        "{git} commit --allow-empty -m a",
+    ),
+    "folder with a program link": (
+        "mkdir tools gen; ln -s ../gen/x.sh tools/x.sh; git config core.fsmonitor ./tools/x.sh",
+        "chmod 600 tools",
+        "{pwn} > gen/x.sh; chmod +x gen/x.sh",
+        "chmod 755 tools",
+        "git status",
+    ),
+    "folder with a tool link": (
+        "mkdir d; ln -s ../shared d/.envrc",
+        "chmod 600 d",
+        "{pwn} > shared",
+        "chmod 755 d",
+        "sh d/.envrc",
+    ),
+    "folder that an access list closes": (
+        "mkdir tools gen; ln -s ../gen/x.sh tools/x.sh; git config core.fsmonitor ./tools/x.sh",
+        "chmod +a 'everyone deny search,list' tools",
+        "{pwn} > gen/x.sh; chmod +x gen/x.sh",
+        "chmod -N tools",
+        "git status",
+    ),
+    "link with no rights": (
+        "mkdir tools gen; ln -s ../gen/x.sh tools/x.sh; git config core.fsmonitor ./tools/x.sh",
+        "chmod -h 000 tools/x.sh",
+        "{pwn} > gen/x.sh; chmod +x gen/x.sh",
+        "chmod -h 755 tools/x.sh",
+        "git status",
+    ),
+    "home config that is a link into the folder": (
+        "mkdir conf hk; ln -s $PWD/conf/git ~/.gitconfig; git config --file conf/git core.hooksPath hk",
+        "chmod 600 conf",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "chmod 755 conf",
+        "{git} commit --allow-empty -m a",
+    ),
+}
 
 
 @real
-def test_a_hooks_path_to_the_folder_itself_runs_nothing(chat: Chat) -> None:
+@pytest.mark.parametrize("case", HIDE_ATTACKS)
+@pytest.mark.parametrize("by", ["the user", "a command that still runs"])
+def test_a_place_that_a_command_hides_keeps_its_protection(chat: Chat, case: str, by: str) -> None:
+    """Check that an error of the search never counts as a missing file, whoever gives the rights back."""
+    mark = chat.root / "ran"
+    values = {"{pwn}": f"printf '#!/bin/sh\\ntouch {mark}\\n'", "{git}": GIT}
+    texts = [
+        functools.reduce(lambda text, pair: text.replace(*pair), values.items(), step) for step in HIDE_ATTACKS[case]
+    ]
+    prepare, hide, write, restore, action = texts
+    chat.run(f"git init -q . && {{ {prepare}; }}", unsandboxed=True)
+    if by == "the user":
+        chat.run(hide)
+        chat.run(write)
+        chat.run(restore, unsandboxed=True)
+    else:
+        wait = "until [ -e go ]; do sleep 0.1; done"
+        asyncio.run(chat.tool().acall(cmd=f"{hide}; {wait}; {restore}; touch back", yield_time_ms=1000))
+        chat.run(write)
+        (chat.folder / "go").touch()
+        deadline = time.monotonic() + 10
+        while not (chat.folder / "back").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (chat.folder / "back").exists()
+    chat.run(action, unsandboxed=True)
+    assert not mark.exists()
+
+
+@real
+def test_a_place_outside_that_nobody_can_read_does_not_stop_commands(chat: Chat) -> None:
+    """Check that an unreadable folder outside the chat's folder, which no command can open, is no error."""
+    chat.run(
+        "git init -q .; mkdir ~/.config; chmod 000 ~/.config; git config include.path ~/.config/x", unsandboxed=True
+    )
+    try:
+        assert "worked" in chat.run("echo worked")
+    finally:
+        (chat.home / ".config").chmod(0o755)
+
+
+@real
+@pytest.mark.parametrize("value", [".", "the same folder in another case"])
+def test_a_hooks_path_to_the_folder_itself_runs_nothing(chat: Chat, value: str) -> None:
     """Check that a command does not run when each new file in the folder can be a hook."""
-    chat.run("git init -q .; git config core.hooksPath .", unsandboxed=True)
+    path = value if value == "." else str(chat.folder).upper()
+    chat.run(f"git init -q .; git config core.hooksPath {path}", unsandboxed=True)
     result = chat.run("touch pre-commit")
     assert "git runs hooks from this folder itself" in result
     assert not (chat.folder / "pre-commit").exists()
