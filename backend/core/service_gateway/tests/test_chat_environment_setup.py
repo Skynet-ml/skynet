@@ -33,7 +33,6 @@ from core.service_gateway.agents.chat_box_hold import (
     HOLD_SECONDS,
     BoxHold,
     BoxHoldError,
-    BoxUnpaidError,
     settle_lost_holds,
 )
 from core.service_gateway.agents.chat_box_image import ChatBoxImages
@@ -1054,28 +1053,9 @@ def test_the_user_pays_the_transfer_of_a_setup(
     assert open_holds(rig.engine) == 0
 
 
-@pytest.mark.parametrize(("cents", "stays"), [(10_000, True), (100, False)])
-def test_a_chat_box_closes_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path, cents: int, stays: bool) -> None:
-    """The wallet funds the transfer in steps, and the box ends with the last step that it can pay."""
-    rig = Rig(tmp_path, script="", cents=cents)
-    rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
-    runner = rig.runner()
-    run(runner, "true")
-    rig.boxes[0].transferred = 5 * GB
-
-    runner._on_timer()
-
-    assert rig.boxes[0].stopped is not stays
-    if not stays:
-        assert "Tell the user to add credit" in run(runner, "true")
-        assert sum(wallet_charges(rig.engine)) <= cents
-    runner.close()
-    assert open_holds(rig.engine) == 0
-
-
-def test_a_setup_stops_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path) -> None:
-    """A download that is larger than the credit does not run on."""
-    rig = Rig(tmp_path, script="sleep 5", cents=100)
+def test_a_setup_stops_when_its_reserved_transfer_is_used_up(tmp_path: Path) -> None:
+    """A download above the reserve does not run on, and the user pays the reserve and no more."""
+    rig = Rig(tmp_path, script="sleep 5")
     rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
     rig.transferred = 5 * GB
 
@@ -1084,9 +1064,10 @@ def test_a_setup_stops_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path) -
         rig.seconds += 1
         return rig.seconds
 
-    with pytest.raises(BoxUnpaidError, match="add credit"):
+    with pytest.raises(SetupFailedError, match="2 GB of network traffic"):
         rig.setup(clock=clock).prepare()
 
     assert rig.boxes[0].stopped
     assert rig.row().saved_copy is None
     assert open_holds(rig.engine) == 0
+    assert 0 < sum(wallet_charges(rig.engine)) <= box_cents(rig.seconds, vcpus=8, transferred=2 * GB)

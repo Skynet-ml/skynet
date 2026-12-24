@@ -142,7 +142,8 @@ class BoxHold:
         self._end: Decimal | None = None
         # The live seconds that the wallet covers now.
         self.covered = 0.0
-        # The transfer that the wallet covers now, in bytes; 0 for a box with no network.
+        # The transfer that is reserved for the box, in bytes; 0 for a box with no network. It never grows, so the
+        # user pays no more transfer than this, and the box closes when it is used up.
         self.network_covered = 0
         self._transferred = 0
         # The most that the hold can pay, in cents.
@@ -163,7 +164,7 @@ class BoxHold:
         live = min(seconds, self.covered)
         if live <= 0:
             return Decimal(0)
-        return min(self._price(live, self._transferred if self.network_covered else 0), self._bound)
+        return min(self._price(live, min(self._transferred, self.network_covered)), self._bound)
 
     def _price(self, seconds: float, transferred: int) -> Decimal:
         """Price live time and transfer at the rates of a run's box.
@@ -192,19 +193,13 @@ class BoxHold:
             seconds: The box's live time.
 
         Returns:
-            True when the funded time or the funded transfer is near its end.
+            True when the funded time is near its end.
         """
-        return (self.covered < self._lifetime and seconds >= self.covered - HOLD_MARGIN_SECONDS) or self._transfer_due()
+        return self.covered < self._lifetime and seconds >= self.covered - HOLD_MARGIN_SECONDS
 
-    def overrun(self) -> bool:
-        """Tell whether the box moved more than its hold can pay."""
-        return self._transferred > self.network_covered > 0
-
-    def _transfer_due(self) -> bool:
-        """Tell whether the box used more than half of the last funded step of transfer."""
-        return bool(self.network_covered) and (
-            self._transferred > self.network_covered - SANDBOX_NETWORK_BYTES_CAP // 2
-        )
+    def transfer_spent(self) -> bool:
+        """Tell whether the box used all the transfer that is reserved for it."""
+        return 0 < self.network_covered <= self._transferred
 
     def open(self, *, network: bool = False, builder: str = "") -> None:
         """Hold the first interval, before the box starts.
@@ -329,17 +324,16 @@ class BoxHold:
         self._billed = snapshot.budget.billed_cents
 
     def cover(self, seconds: float) -> None:
-        """Pay the use so far, and hold the next interval and the next step of transfer.
+        """Pay the use so far, and hold the next interval.
 
         Args:
             seconds: The box's live time.
 
         Raises:
-            BoxUnpaidError: When the balance cannot pay for them.
+            BoxUnpaidError: When the balance cannot pay for it.
         """
         until = max(min(seconds + HOLD_SECONDS, self._lifetime), self.covered)
-        network = self._transferred + SANDBOX_NETWORK_BYTES_CAP if self._transfer_due() else self.network_covered
-        if until == self.covered and network == self.network_covered:
+        if until == self.covered:
             return
         if not self._live():
             raise BoxUnpaidError(UNPAID_TEXT)
@@ -347,10 +341,10 @@ class BoxHold:
             self.settle(seconds)
         except (BudgetInsufficientError, BudgetInFlightError, BudgetFundingLostError, BudgetConflictError) as error:
             raise BoxUnpaidError(UNPAID_TEXT) from error
-        self._extend(until, network)
+        self._extend(until, self.network_covered)
 
     def open_network(self, seconds: float) -> None:
-        """Hold the first step of transfer, before the network of a running box opens.
+        """Reserve the transfer, before the network of a running box opens.
 
         Args:
             seconds: The box's live time.
@@ -402,15 +396,12 @@ class BoxHold:
             return
         if self._end is None:
             seconds = min(seconds, self._lifetime)
-            if seconds > 0 and (seconds > self.covered or self.overrun()) and self._live():
-                # The box lived longer or moved more than its funds cover, for example while the wallet did not
-                # answer. The user pays as far as the balance goes, and Skynet pays the rest.
+            if seconds > self.covered and self._live():
+                # The box lived longer than its funds cover, for example while the wallet did not answer. The user
+                # pays as far as the balance goes, and Skynet pays the rest. Skynet also pays all transfer above the
+                # reserve, which the provider can report late.
                 with contextlib.suppress(BoxUnpaidError):
-                    self._extend(
-                        max(seconds, self.covered),
-                        max(self._transferred, self.network_covered) if self.network_covered else 0,
-                        up_to_funds=True,
-                    )
+                    self._extend(seconds, self.network_covered, up_to_funds=True)
             # A retry sends the same amount, so an answer that was lost cannot make a second charge.
             self._end = self._cents(seconds)
         if self._live():

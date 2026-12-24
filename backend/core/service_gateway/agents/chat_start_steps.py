@@ -71,3 +71,17 @@ class StartSteps:
             self._listener({"event": START_STEPS_EVENT, "data": {"steps": [dict(s) for s in self._steps.values()]}})
         except Exception as error:
             logger.info("The start steps of a chat were not shown: %s", type(error).__name__)
+
+
+def tell_traffic_stop(listener: StepListener | None) -> None:
+    """Show the user that the sandbox stopped because it used its reserved network traffic.
+
+    Args:
+        listener: Takes each event of the turn; None shows nothing.
+    """
+    if listener is None:
+        return
+    try:
+        listener({"event": START_STEPS_EVENT, "data": {"steps": [{"id": "traffic", "state": "failed"}]}})
+    except Exception as error:
+        logger.info("The traffic stop of a chat was not shown: %s", type(error).__name__)

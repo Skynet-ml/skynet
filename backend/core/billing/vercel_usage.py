@@ -37,7 +37,7 @@ _CREATION_USD = Decimal("0.0000006")
 _NETWORK_GB_USD = Decimal("0.15")
 _BYTES_PER_GB = Decimal(1_000_000_000)
 # Vercel cannot cap a box's transfer, so this is the most a networked box is
-# funded for; a box that moves more stays pending for manual reconciliation.
+# funded for and the most its user pays; Skynet pays what the box moves above it.
 SANDBOX_NETWORK_BYTES_CAP = 2_000_000_000
 # The only hosts a repository's setup may reach, and only from the parent's
 # scorer box before any version runs in it. Beyond the named registries:
@@ -331,7 +331,7 @@ def vercel_actual_usd(
 
     Returns:
         Creation plus measured CPU and provisioned memory at the regional rate, plus
-        transfer when the admission allowed named hosts.
+        transfer up to the reserve when the admission allowed named hosts.
 
     Raises:
         SessionNotStoppedError: When the receipt does not yet show the session as stopped.
@@ -374,8 +374,8 @@ def vercel_actual_usd(
         )
     # A networked box pays for every byte, control plane included: Vercel's
     # counters do not separate the two, and undercharging is the worse error.
-    if network_cap and ingress + egress > network_cap:
-        raise UsagePendingError("Cloud sandbox transfer exceeded the admitted network allowance.")
+    # Nobody pays above the reserve, so transfer above it leaves no open charge.
+    billed_bytes = min(ingress + egress, network_cap)
     try:
         regional = rates[region]
         cpu_rate = exact_nonnegative(regional["cpu_hour_usd"])
@@ -396,7 +396,7 @@ def vercel_actual_usd(
         creation
         + Decimal(cpu_ms) * cpu_rate / _MS_PER_HOUR
         + Decimal(_memory_ms(stopped - started) * vcpus * 2) * memory_rate / _MS_PER_HOUR
-        + (Decimal(ingress + egress) * network_rate / _BYTES_PER_GB if network_cap else Decimal(0))
+        + (Decimal(billed_bytes) * network_rate / _BYTES_PER_GB if network_cap else Decimal(0))
     )
 
 

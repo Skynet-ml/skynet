@@ -262,12 +262,19 @@ def test_allowlisted_box_is_funded_for_its_transfer_cap_and_charged_per_byte() -
     assert moved - idle == Decimal("0.15")
 
 
-def test_transfer_beyond_the_admitted_cap_stays_pending() -> None:
-    """Never settle a networked box that moved more than its admission funded."""
+def test_transfer_beyond_the_admitted_cap_is_never_billed() -> None:
+    """Settle a networked box at its reserve, whatever it moved."""
     snapshot = quote_vercel_sandbox(NETWORKED).price_snapshot
-    receipt = {**RECEIPT, "networkTransfer": {"ingress": SANDBOX_NETWORK_BYTES_CAP, "egress": 1}}
-    with pytest.raises(UsagePendingError, match="allowance"):
-        vercel_actual_usd(receipt, session_id="session-one", vcpus=2, price_snapshot=snapshot)
+    at_cap, above = (
+        vercel_actual_usd(
+            {**RECEIPT, "networkTransfer": {"ingress": SANDBOX_NETWORK_BYTES_CAP, "egress": egress}},
+            session_id="session-one",
+            vcpus=2,
+            price_snapshot=snapshot,
+        )
+        for egress in (0, 5 * SANDBOX_NETWORK_BYTES_CAP)
+    )
+    assert above == at_cap
 
 
 @pytest.mark.parametrize(

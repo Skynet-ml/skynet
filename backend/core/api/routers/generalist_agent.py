@@ -59,6 +59,7 @@ from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
 from ...service_gateway.agents.attachment_sandbox import (
+    SandboxCommandRunner,
     attachment_path,
     charge_chat_sandbox,
     chat_command_tools,
@@ -4078,6 +4079,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
                 # same cached runner here, so its shown cost holds the box time it debits.
                 file_runner = None if guest else chat_runner(engine, owner, conversation_id)
+            if isinstance(file_runner, SandboxCommandRunner):
+                file_runner.start_turn()
             agent_message = _with_media_references(
                 rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
             )

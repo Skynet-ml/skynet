@@ -497,7 +497,7 @@ async def test_snapshotted_box_with_an_unstopped_receipt_closes_quietly(caplog: 
 
 async def test_snapshotted_box_still_raises_a_usage_anomaly(caplog: pytest.LogCaptureFixture) -> None:
     """Check that a pending usage anomaly of a snapshot builder, not a late receipt, still warns and raises."""
-    anomaly = UsagePendingError("Cloud sandbox transfer exceeded the admitted network allowance.")
+    anomaly = UsagePendingError("The cloud sandbox returned inconsistent session timestamps.")
     env = await _snapshotted_env_whose_settle_raises([], anomaly)
     with pytest.raises(UsagePendingError) as raised:
         await env.stop()

@@ -26,6 +26,7 @@ from uuid import uuid4
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
@@ -345,6 +346,7 @@ class EnvironmentSetup:
         Raises:
             SetupStoppedError: When nobody waits any more.
             BoxUnpaidError: When the balance ran out while the script ran.
+            SetupFailedError: When the script used the traffic that is reserved for it.
             Exception: What the step raised.
         """
         try:
@@ -411,6 +413,11 @@ class EnvironmentSetup:
             if sign and box.hold.network_covered:
                 sync_bridge.run(box.env.read_network_use)
                 box.hold.count(box.env.network_use().transferred)
+                if box.hold.transfer_spent():
+                    raise SetupFailedError(
+                        f"it used the {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of network traffic that Skynet reserves "
+                        "for a setup, so Skynet stopped it"
+                    )
             if box.hold.due(live):
                 box.hold.cover(live)
         elif sign and box.hold.due(live):
