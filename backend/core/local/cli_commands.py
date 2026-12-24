@@ -444,5 +444,9 @@ async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[s
     current = [listed for listed in known if listed.stamp == stamp] or known[:1]
     rows = [{**asdict(command), "aliases": list(command.aliases)} for listed in current for command in listed.commands]
     if folder:
-        rows += await asyncio.to_thread(read_project_commands, provider.provider_id, folder)
+        try:
+            rows += await asyncio.to_thread(read_project_commands, provider.provider_id, folder)
+        except Exception:
+            # Whatever a project holds, the CLI's own commands stay.
+            logger.warning("The project's %s commands cannot be read", provider.provider_id, exc_info=True)
     return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)]

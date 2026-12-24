@@ -2,12 +2,13 @@
 
 A CLI that starts in a folder can load the plugins, hooks and MCP servers of that folder. So a command list never
 starts a CLI there. These files give the project's commands before the user sends the first message: only for the
-CLIs whose documents describe the format, and with no code of the project. After a turn, the CLI's own list adds
-the rest.
+CLIs whose documents describe the format, and with no code of the project. After a turn, most CLIs send their own
+list, which adds the rest; Claude sends none, so its plugin commands work only when the user types them.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import stat
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 # A repository can hold any number of files of any size.
 _MAX_ENTRIES = 2000
@@ -131,7 +134,7 @@ def _head(path: str, root: str) -> dict[str, str] | None:
     match = _FRONTMATTER.match(text)
     try:
         return _fields(match.group(1)) if match else {}
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
         return {}
 
 
@@ -172,7 +175,8 @@ def _found(root: Path, files: _Files) -> Iterator[tuple[str, str, bool]]:
     # A linked folder can lead out of the project, so only a real one is read.
     for folder in files.skills:
         base = root / folder
-        if base.resolve() != base:
+        # `resolve()` raises on a link that leads to itself.
+        if os.path.realpath(base) != str(base):
             continue
         try:
             with os.scandir(base) as entries:
@@ -183,7 +187,7 @@ def _found(root: Path, files: _Files) -> Iterator[tuple[str, str, bool]]:
             yield str(base / name / "SKILL.md"), name, True
     for folder in files.commands:
         base = root / folder
-        if base.resolve() != base:
+        if os.path.realpath(base) != str(base):
             continue
         for entry in _walk(str(base), budget):
             if entry.name.endswith(".md"):
@@ -205,10 +209,15 @@ def read_project_commands(provider_id: str, folder: Path) -> list[dict[str, Any]
     files = _FILES.get(provider_id)
     if files is None:
         return []
-    root = folder.resolve()
+    root = Path(os.path.realpath(folder))
     rows: list[dict[str, Any]] = []
     for path, name, skill in islice(_found(root, files), _MAX_FILES):
-        fields = _head(path, str(root))
+        try:
+            fields = _head(path, str(root))
+        except Exception:
+            # The files belong to the project, so any fault costs only the file that has it.
+            logger.warning("A project command file cannot be read", exc_info=True)
+            continue
         if fields is None or fields.get("user-invocable", "").lower() in ("false", "no", "off"):
             continue
         given = fields.get("name") if skill else None

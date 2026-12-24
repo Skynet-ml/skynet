@@ -66,6 +66,8 @@ def stored_window(session: Session, conversation_id: str) -> tuple[list[dict[str
         turn: dict[str, Any] = {"role": row.role, "content": row.content, "id": row.id}
         if row.role == "assistant":
             turn["tool_calls"] = _tool_calls(row)
+        if row.role == "user" and meta.get("model_parts"):
+            turn["model_parts"] = meta["model_parts"]
         if media:
             turn["media"] = [{"name": item["name"], "kind": item["kind"]} for item in media]
         turns.append(turn)

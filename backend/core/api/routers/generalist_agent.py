@@ -5954,6 +5954,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             history, summary, workspace = await asyncio.to_thread(read_chat)
             req = GeneralistAgentRequest(
                 user_message=run.prompt,
+                # Only the agent's schedule tools write a prompt, so no command in it runs (SKY-1424).
+                model_parts=[(0, len(run.prompt))],
                 chat_history=history,
                 trust_mode=cast(TrustMode, run.trust_mode),
                 conversation_id=run.conversation_id,

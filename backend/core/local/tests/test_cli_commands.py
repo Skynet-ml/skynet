@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from .. import cli_busy, cli_commands, cli_update
+from .. import cli_busy, cli_commands, cli_update, project_commands
 from ..chat_providers import acp_registry, kept_clis, registry
 from ..chat_providers.base import ProviderFactory
 from ..cli_commands import CliCommand, LiveCommands, clean, resolve_command
@@ -281,6 +281,50 @@ async def test_a_list_starts_nothing_of_the_project(
         sent = " ".join(arg for arg in start["args"] if not arg.startswith("--port="))
         assert sent == _LIST_ARGUMENTS[provider_id]
     assert not (folder / "ran").exists()
+
+
+@pytest.mark.parametrize("fault", ["linked folder", "code point", "one file", "whole read"])
+async def test_a_bad_project_file_loses_only_its_own_rows(
+    fault: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI's own commands stay whatever is wrong in the project, and so do the project's good files."""
+    provider, _ = _install(tmp_path, monkeypatch, "claude-code")
+    project = tmp_path / "project"
+    commands = project / ".claude/commands"
+    commands.mkdir(parents=True)
+    (commands / "good.md").write_text("Go")
+    (commands / "odd.md").write_text("Go")
+    left = {"good", "odd"}
+    if fault == "linked folder":
+        (project / ".claude/skills").symlink_to(project / ".claude/skills")
+    elif fault == "code point":
+        (commands / "odd.md").write_text('---\ndescription: "\\UFFFFFFFF"\n---\n')
+    elif fault == "one file":
+        head = project_commands._head
+
+        def broken(path: str, root: str) -> dict[str, str] | None:
+            """Fail on one file in a way that nobody foresaw.
+
+            Args:
+                path: The file.
+                root: The project.
+
+            Returns:
+                The fields of the other files.
+
+            Raises:
+                LookupError: For the odd file.
+            """
+            if path.endswith("odd.md"):
+                raise LookupError(path)
+            return head(path, root)
+
+        monkeypatch.setattr(project_commands, "_head", broken)
+        left = {"good"}
+    else:
+        monkeypatch.setattr(project_commands, "_found", lambda *_a: 1 / 0)
+        left = set()
+    assert await _names(provider, project) == {"alpha", "beta"} | left
 
 
 @pytest.mark.parametrize(
