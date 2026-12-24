@@ -11,7 +11,7 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +48,7 @@ from core.billing.budget_amounts import CENT_SCALE, budget_wallet_hold
 from core.billing.budgets import BudgetService
 from core.billing.byok_vault import ProviderKeyVault
 from core.service_gateway.agents.background_calls import as_utc
+from core.storage import remote
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -5025,3 +5026,234 @@ def test_a_lost_check_and_a_full_hour_still_give_one_run(
         env.sweep(back + timedelta(minutes=minute))
     assert len([cycle for cycle in env.cycles() if cycle.optimization_id is not None]) == 1
     assert _due(env) == due + timedelta(days=4)
+
+
+def _work(env: _Env, optimization_id: str, began: datetime, seen: datetime | None, lease: datetime) -> None:
+    """Put a run on a worker.
+
+    Args:
+        env: Test environment.
+        optimization_id: The run.
+        began: When it began.
+        seen: When it wrote its only event; ``None`` for a run without one.
+        lease: When its worker's lease ends.
+    """
+    with Session(env.store.engine) as session:
+        job = session.get_one(JobModel, optimization_id)
+        job.status, job.started_at, job.lease_expires_at = "running", began, lease
+        if seen is not None:
+            session.add(ProgressEventModel(optimization_id=optimization_id, timestamp=seen))
+        session.commit()
+
+
+def _budget_reads(env: _Env, optimization_id: str) -> dict[str, Any]:
+    """Change what every later read of a run's budget reports; the budgets of other runs stay real.
+
+    Args:
+        env: Test environment.
+        optimization_id: The run.
+
+    Returns:
+        The snapshot fields to replace; a test fills and empties it.
+    """
+    budget_id = env.store.get_job(optimization_id).get("execution_budget_id")
+    original, fields = BudgetService.get, {}
+
+    def _get(self: BudgetService, asked: str, username: str, **kwargs: Any) -> Any:
+        """Report the real budget with the replaced fields.
+
+        Args:
+            self: The service.
+            asked: Budget to read.
+            username: Its owner.
+            **kwargs: Other read options.
+
+        Returns:
+            The snapshot.
+        """
+        snapshot = original(self, asked, username, **kwargs)
+        return replace(snapshot, **fields) if asked == budget_id else snapshot
+
+    env.monkeypatch.setattr(BudgetService, "get", _get)
+    return fields
+
+
+def _recover(env: _Env, now: datetime) -> None:
+    """Run the real sweep that resumes or ends the runs that lost their worker.
+
+    Args:
+        env: Test environment.
+        now: Sweep time.
+    """
+    _at(env, now)
+    env.monkeypatch.setattr(remote, "datetime", continuous.datetime)
+    env.store._checkpoints = remote.PostgresCheckpointBlobStore(env.store.engine)
+    env.store.recover_orphaned_jobs()
+
+
+# How the run of a daily check ends, and the status it has then. The last five lost their worker.
+_ENDS = {
+    "finished": "success",
+    "failed": "failed",
+    "stopped by the user": "cancelled",
+    "used its whole budget": "stopped",
+    "interrupted": "failed",
+    "no budget to resume": "stopped",
+    "waits for usage, then fails": "failed",
+    "waits for usage, then resumes": "running",
+    "dies before its first event": "failed",
+}
+
+
+@_both_databases
+@pytest.mark.parametrize("due_time", ["before the end", "in the outage", "in the recovery", "after the return"])
+@pytest.mark.parametrize("how", list(_ENDS))
+def test_each_end_of_a_run_gives_the_next_time_its_one_answer(env: _Env, how: str, due_time: str) -> None:
+    """A time during the work is skipped once; any other time gives one run, also when the service was away.
+
+    A run that resumes still works, so it skips the time in every column.
+
+    Args:
+        env: Test environment.
+        how: How the run of the first day ends.
+        due_time: When the time of the second day comes.
+    """
+    silent = how == "dies before its first event"
+    if silent and due_time == "before the end":
+        pytest.skip("Nothing shows that this run still worked.")
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    second = due + timedelta(days=1)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    ended = second + timedelta(seconds=30) if due_time == "before the end" else due + timedelta(minutes=2)
+    back = (
+        second
+        + {
+            "before the end": timedelta(hours=1),
+            "in the outage": timedelta(hours=1),
+            "in the recovery": -timedelta(minutes=5),
+            "after the return": -timedelta(hours=1),
+        }[due_time]
+    )
+    closed = how in ("finished", "failed", "stopped by the user", "used its whole budget")
+    seen = due + timedelta(minutes=1) if closed else ended
+    _work(env, job_id, due, None if silent else seen, ended + timedelta(minutes=2))
+    budget = _budget_reads(env, job_id)
+    if closed:
+        _finish(env, job_id, _ENDS[how], _result(0.9, 0.1) if how == "finished" else None, ended)
+        if how == "used its whole budget":
+            evidence = {"final_evaluation_reason": "budget_reached"}
+            env.store.update_job(job_id, stop_reason="budget_reached", terminal_evidence=evidence)
+    elif how == "no budget to resume":
+        budget["available_cents"] = 0
+    elif how.startswith("waits"):
+        budget["pending_operations"] = 1
+    else:
+        env.store.update_job(job_id, attempts=remote.settings.job_max_attempts)
+
+    minutes = {back + timedelta(minutes=minute) for minute in range(20)}
+    minutes |= {second + timedelta(minutes=minute) for minute in (*range(-2, 5), 23 * 60)}
+    for now in sorted(minute for minute in minutes if minute >= back):
+        if how == "waits for usage, then resumes" and now >= back + timedelta(minutes=8):
+            budget.clear()
+        _at(env, now)
+        env.sweep(now)
+        _recover(env, now)
+        if env.store.get_job(job_id)["status"] == "pending":
+            _work(env, job_id, now, now, now + timedelta(days=9))
+
+    assert env.store.get_job(job_id)["status"] == _ENDS[how]
+    runs = 0 if due_time == "before the end" or how == "waits for usage, then resumes" else 1
+    assert [trigger for trigger, _started_at in _starts(env)] == ["schedule"] * (1 + runs)
+    # One answer and no record for each sweep that waited for the recovery.
+    first, answer = env.cycles()
+    assert first.optimization_id == job_id
+    assert (answer.optimization_id is not None, answer.detail_code == "continuous.skip_busy") == (runs == 1, runs == 0)
+    assert _due(env) == due + timedelta(days=2)
+
+
+@_both_databases
+def test_a_plan_that_waits_for_a_recovery_holds_no_other_plan_back(env: _Env) -> None:
+    """The plan stays due and writes nothing, and the other plan starts in the same sweep.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    _enable(env, _incumbent(env, name="Second answers"), schedule=DAILY)
+    with Session(env.store.engine) as session:
+        # The sweep takes plans with the same time in this order.
+        waits, free = session.scalars(select(ContinuousPlanModel.id).order_by(ContinuousPlanModel.id)).all()
+    env.better()
+    assert env.client.post(f"/continuous/{waits}/run").status_code == 200
+    env.sweep(due - timedelta(minutes=30))
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _work(env, job_id, due - timedelta(minutes=30), None, due - timedelta(minutes=20))
+
+    env.sweep(due)
+    env.sweep(due + timedelta(minutes=1))
+
+    with Session(env.store.engine) as session:
+        times = [session.get_one(ContinuousPlanModel, key).next_check_at for key in (waits, free)]
+    slot = due - timedelta(seconds=1)
+    assert [at and as_utc(at) for at in times] == [slot, slot + timedelta(days=1)]
+    assert sorted(cycle.plan_id for cycle in env.cycles()) == sorted((waits, free))
+
+
+def test_a_run_that_recovery_ends_during_the_sweep_keeps_its_catch_up(env: _Env) -> None:
+    """The sweep saw the run open and then finds it ended, so the next sweep decides about the time.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    env.sweep(due)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _work(env, job_id, due, due + timedelta(minutes=1), due + timedelta(minutes=3))
+    env.catalog(**CURRENT_MODELS, stronger=(70.0, 1e-6))
+    back = due + timedelta(days=1, hours=1)
+    _at(env, back)
+    with env.monkeypatch.context() as patch_sweep:
+        # This step comes after the review of the open checks and before the due times.
+        patch_sweep.setattr(continuous, "_settle_waiting_plans", lambda *_args: _lose_run(env, job_id, back))
+        env.sweep(back)
+    assert len(env.cycles()) == 1
+    env.sweep(back + timedelta(minutes=1))
+    assert [trigger for trigger, _started_at in _starts(env)] == ["schedule", "schedule"]
+    assert _due(env) == due + timedelta(days=2)
+
+
+@_both_databases
+@pytest.mark.parametrize("submitting", [False, True])
+def test_a_check_that_is_tried_again_counts_in_the_hour_of_its_run(env: _Env, submitting: bool) -> None:
+    """The retry starts the run, so it takes a place of that hour; a check that is only closed takes none.
+
+    Args:
+        env: Test environment.
+        submitting: Whether the lost check may be paid already, so that it is not tried again.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.better()
+    with env.monkeypatch.context() as patch_check:
+        patch_check.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+        env.sweep(due)
+    if submitting:
+        env.edit_cycle(env.cycles()[0].id, started_at=due)
+    back = due + timedelta(hours=5)
+    _fill_hour(env, RUNS_PER_HOUR - 1, "schedule", back)
+    _at(env, back)
+    env.sweep(back)
+    assert _starts(env)[0] == ("schedule", due if submitting else back)
+    with Session(env.store.engine) as session:
+        room = next_room(session, "alice", back + timedelta(minutes=1))
+    assert (room is None) == submitting

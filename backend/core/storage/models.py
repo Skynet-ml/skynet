@@ -1453,6 +1453,8 @@ class JobModel(Base):
     )
 
 
+# The ``terminal_evidence`` key of a run that recovery ended: it did no work between its last event and that end.
+ENDED_WHILE_INTERRUPTED = "ended_while_interrupted"
 # An engine that replays its committed steps on a resume sends their progress
 # events again (SKY-808). A unique partial index keeps one row per job and
 # string value under this metrics key, so a replayed keyed event adds no row.
