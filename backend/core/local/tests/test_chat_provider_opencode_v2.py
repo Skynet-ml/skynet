@@ -648,5 +648,5 @@ async def test_list_models_waits_for_the_first_full_list(session: opencode.OpenC
     """
     assert await session.list_models() == [
         ProviderModel("opencode/ant", "Ant"),
-        ProviderModel("opencode/big-pickle", "Big Pickle"),
+        ProviderModel("opencode/big-pickle", "Big Pickle", ("high",)),
     ]

@@ -67,6 +67,62 @@ def test_bash_keeps_the_users_debug_trap(tmp_path: Path) -> None:
     assert _mark(nonce or "", "C") + "hi" in out.stdout
 
 
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_the_prompt_shows_the_environment_and_folder_in_bold(shell: str, tmp_path: Path) -> None:
+    """The prompt has the bold marks; a command sees the user's own prompt text.
+
+    Args:
+        shell: The shell's path.
+        tmp_path: The home folder.
+    """
+    zsh = shell.endswith("zsh")
+    plain = "(base) %1~ %# " if zsh else r"(base) \W \$ "
+    (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"PS1='{plain}'\n")
+    argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
+    script = """printf 'one=<%s>\\n' "$PS1"\nprintf 'two=<%s>\\n' "$PS1"\nexit\n"""
+    argv = [*argv, "-i"] if zsh else argv
+    done = subprocess.run(
+        argv, check=False, env=env, input=script, capture_output=True, text=True, timeout=30, cwd=tmp_path
+    )
+    shown = done.stdout + done.stderr
+    assert f"one=<{plain}>" in shown
+    assert f"two=<{plain}>" in shown
+    assert "\x1b[1m(base) \x1b[22m\x1b[1m" in shown
+
+
+@pytest.mark.parametrize(
+    ("shell", "line"),
+    [
+        (shell, line)
+        for shell, line in [
+            ("/bin/bash", r"PS1='\[\e]0;\w\a\]\W \$ '"),
+            ("/bin/zsh", r"PS1=$'%{\e]0;%~\a%}%1~ %# '"),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\e]0;%~\a")%}%1~ %# '"""),
+            ("/bin/zsh", r"""setopt prompt_subst; PS1='%{$(print -n "\033]0;%~\a")%}%1~ %# '"""),
+        ]
+        if shell in _SHELLS
+    ],
+)
+def test_a_window_title_in_the_prompt_stays_as_it_is(shell: str, line: str, tmp_path: Path) -> None:
+    """A folder inside a title sequence gets no bold marks, because they would end the title early.
+
+    Args:
+        shell: The shell's path.
+        line: The prompt line of the user's startup file.
+        tmp_path: The home folder.
+    """
+    zsh = shell.endswith("zsh")
+    (tmp_path / (".zshrc" if zsh else ".bash_profile")).write_text(f"{line}\n")
+    argv, env, _ = launch(shell, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "xterm"})
+    argv = [*argv, "-i"] if zsh else argv
+    done = subprocess.run(
+        argv, check=False, env=env, input="exit\n", capture_output=True, text=True, timeout=30, cwd=tmp_path
+    )
+    shown = done.stdout + done.stderr
+    assert "\x1b]0;~\x07" in shown
+    assert "\x1b[1m~" not in shown
+
+
 @pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
 def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
     """``/etc/zshrc`` reads HISTFILE from the hook folder; the tab points it back at the user's folder."""
@@ -287,6 +343,25 @@ def test_agent_close_keeps_the_ended_shell_for_the_tab(client: TestClient) -> No
     output = client.get("/local/terminal/chat-route/output")
     assert output.status_code == 200
     assert output.json()["status"] != "running"
+
+
+def test_the_agent_keeps_control_after_the_tab_starts_its_closed_shell_again(client: TestClient) -> None:
+    """The open tab starts a new shell at once, and the user typed nothing, so the agent may still stop it."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    client.post("/agent/terminal/stop", json={"conversation_id": "chat-route", "close": True})
+    assert client.post("/local/terminal/chat-route").json()["status"] == "running"
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
+    assert reply["status"] == "queued"
+    assert reply["terminal"]["phase"] == "idle"
+
+
+def test_a_shell_that_the_user_typed_in_starts_again_as_the_users(client: TestClient) -> None:
+    """After the user typed in the agent's shell, its replacement is the user's."""
+    first = app_terminal.ensure("chat-route", "agent")
+    first.user_typed = True
+    app_terminal.end("chat-route")
+    assert app_terminal.ensure("chat-route").opened_by == "user"
 
 
 def test_each_tab_has_its_own_shell(client: TestClient) -> None:

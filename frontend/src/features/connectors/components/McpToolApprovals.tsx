@@ -12,6 +12,7 @@ import {
   type McpToolApproval,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -186,19 +187,28 @@ function ToolText({ tool }: { tool: McpTool }) {
   );
 }
 
-/** The tool list while it loads: a totals bar and three bones in the shape of a tool row. */
-function ToolsSkeleton() {
+/** The tool list while it loads: a totals bar and bones in the shape of a tool row. */
+function ToolsSkeleton({ layoutKey }: { layoutKey: string }) {
+  const rows = useSkeletonRows(layoutKey, 48, 3);
   return (
     <div role="status" className="mt-2 border-t border-border/50 pt-2.5">
       <span className="sr-only">{msg("share.loading")}</span>
       <div aria-hidden="true" className="flex flex-col gap-1.5">
         <Skeleton height={32} borderRadius={8} />
         <ul className="flex flex-col divide-y divide-border/50 px-3">
-          {Array.from({ length: 3 }, (_, row) => (
+          {Array.from({ length: rows }, (_, row) => (
             <li key={row} className="flex items-center gap-4 py-2.5">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <Skeleton width="35%" height={12} />
-                <Skeleton width="70%" height={10} />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Skeleton
+                  width="35%"
+                  height={12}
+                  containerClassName="flex h-5 items-center"
+                />
+                <Skeleton
+                  width="70%"
+                  height={10}
+                  containerClassName="flex h-5 items-center"
+                />
               </div>
               <Skeleton width={96} height={22} borderRadius={11} />
             </li>
@@ -221,6 +231,8 @@ export function McpToolApprovals({
   onChange: (connection: McpConnection) => void;
 }) {
   const [tools, setTools] = React.useState<McpTool[] | null>(null);
+  const layoutKey = `connectors:tools:${connection.id}`;
+  useRememberedCount(layoutKey, tools ? tools.length : null);
   const [error, setError] = React.useState<string | null>(null);
   const [nonce, setNonce] = React.useState(0);
   // One save at a time, as in the local list: quick changes never send two PATCHes at once.
@@ -277,7 +289,7 @@ export function McpToolApprovals({
       </div>
     );
   }
-  if (tools === null) return <ToolsSkeleton />;
+  if (tools === null) return <ToolsSkeleton layoutKey={layoutKey} />;
   if (tools.length === 0) {
     return (
       <p className="mt-2 border-t border-border/50 pt-2 text-xs text-muted-foreground">

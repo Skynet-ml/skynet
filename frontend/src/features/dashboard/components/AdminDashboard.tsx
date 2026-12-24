@@ -2,16 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  ApiError,
-  getAdminDashboard,
-  type AdminDashboardResponse,
-} from "@/shared/lib/api";
+import { ApiError, getAdminDashboard, type AdminDashboardResponse } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Ghost } from "@/shared/ui/skeleton";
 import { AnimatedNumber, StaggerContainer, StaggerItem } from "@/shared/ui/motion";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
@@ -109,6 +106,67 @@ function growthLines(): readonly DailySeries[] {
       color: "var(--color-chart-5)",
     },
   ];
+}
+
+const KPI_LABELS = [
+  "dashboard.admin.kpi.signups",
+  "dashboard.admin.kpi.activated",
+  "dashboard.admin.kpi.active",
+  "dashboard.admin.kpi.runs",
+  "dashboard.admin.kpi.revenue",
+] as const;
+
+/** DashboardBody's own cards and panels with bones for the numbers and charts. */
+function DashboardSkeleton({ compact }: { compact: boolean }) {
+  const chart = <ChartSkeleton height={chartHeight(compact)} />;
+  return (
+    <SkeletonStatus>
+      <div className={compact ? "space-y-3" : "space-y-6"}>
+        <div
+          className={
+            compact
+              ? "grid auto-rows-fr grid-cols-3 gap-2"
+              : "grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4"
+          }
+        >
+          {KPI_LABELS.map((label) => (
+            <KpiCard
+              key={label}
+              label={msg(label)}
+              value={
+                <Ghost>
+                  <span className="rounded-sm">00</span>
+                </Ghost>
+              }
+              accent="default"
+              compact={compact}
+            />
+          ))}
+        </div>
+        <AnalyticsSection
+          title={msg("dashboard.admin.section.growth")}
+          className="border-border/60"
+          compact={compact}
+        >
+          {chart}
+        </AnalyticsSection>
+        <AnalyticsSection
+          title={msg("dashboard.admin.section.runs")}
+          className="border-border/60"
+          compact={compact}
+        >
+          <div className={compact ? "grid gap-4" : "grid gap-6 2xl:grid-cols-2"}>
+            {(["chart.runs", "section.failures"] as const).map((title) => (
+              <div key={title} className="min-w-0">
+                <PanelHeading className="mb-2">{msg(`dashboard.admin.${title}`)}</PanelHeading>
+                {chart}
+              </div>
+            ))}
+          </div>
+        </AnalyticsSection>
+      </div>
+    </SkeletonStatus>
+  );
 }
 
 /** The dashboard body for a loaded window. */
@@ -368,7 +426,7 @@ export function AdminDashboard({
         />
       </div>
 
-      {dashboard.kind === "loading" && <LoadingState className={compact ? "py-6" : "py-12"} />}
+      {dashboard.kind === "loading" && <DashboardSkeleton compact={compact} />}
       {dashboard.kind === "error" && (
         <InlineErrorRow
           message={msg("dashboard.admin.load_failed")}

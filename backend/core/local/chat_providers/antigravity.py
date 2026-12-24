@@ -385,7 +385,8 @@ class AntigravityChatProvider(AcpChatProvider):
     """One chat session on ``agy acp``."""
 
     provider_id = "antigravity"
-    capabilities = AcpChatProvider.capabilities | {"effort", "steer"}
+    capabilities = AcpChatProvider.capabilities | {"steer"}
+    probes_model_efforts = True
     # T3 sessionModeForPolicy: agy's ``mode`` option carries the permission policy, so plan mode does not restore it.
     sets_policy_mode = True
     binary = "agy"
@@ -531,6 +532,16 @@ class AntigravityChatProvider(AcpChatProvider):
         if not config.system_prompt or not supported:
             return None
         return {"antigravity": {"systemPrompt": {"append": config.system_prompt}}}
+
+    def supported_modes(self) -> tuple[ChatMode, ...]:
+        """Leave out Auto unless the session offers agy's native ``auto`` (T3 ``AntigravityProvider``).
+
+        Returns:
+            The modes.
+        """
+        option = next((o for o in self._config_options if isinstance(o, dict) and o.get("id") == "mode"), {})
+        native_auto = any(isinstance(v, dict) and v.get("value") == "auto" for v in option.get("options") or [])
+        return tuple(mode for mode in ChatMode if native_auto or mode is not ChatMode.AUTO)
 
     async def apply_mode(self, mode: ChatMode) -> None:
         """Set agy's ``mode`` option (T3 ``antigravityPermissionMode``).

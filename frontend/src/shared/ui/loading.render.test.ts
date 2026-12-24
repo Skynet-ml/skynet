@@ -4,18 +4,16 @@ import path from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
-// node --test only loads .ts, so the .tsx edit test runs in a jiti child.
-void it("EditMessageComposer client tests pass", () => {
+// node --test only loads .ts, so the .tsx tests run in a jiti child.
+void it("Shared loading states client tests pass", () => {
   const result = spawnSync(
     path.join(frontend, "node_modules/.bin/jiti"),
-    ["src/features/agent-panel/components/EditMessageComposer.client.test.tsx"],
+    ["src/shared/ui/loading.client.test.tsx"],
     {
       cwd: frontend,
       encoding: "utf8",
-      // A jsdom child can hang on a failed assert; a timeout makes it fail instead.
-      timeout: 120_000,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,

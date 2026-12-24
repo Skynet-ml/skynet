@@ -171,9 +171,9 @@ async def _rows(
         user_asked: Whether a user action needs this provider.
 
     Returns:
-        ``{value, label, provider, provider_label, reasoning_efforts, capabilities}`` rows;
-        ``capabilities`` is the provider's sorted feature list, so the UI hides the rest. Then
-        whether the CLI said that nobody is signed in to it.
+        ``{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}`` rows;
+        ``capabilities`` is the model's sorted feature list and ``modes`` its chat modes, so the
+        UI hides the rest. Then whether the CLI said that nobody is signed in to it.
     """
     try:
         if not await asyncio.to_thread(provider.available):
@@ -199,7 +199,8 @@ async def _rows(
             "provider_label": label or provider.label,
             # A CLI can name a level that no request accepts, as Codex's `persistent`.
             "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
-            "capabilities": capabilities,
+            "capabilities": [name for name in capabilities if model.fast or name != "fast_mode"],
+            "modes": [mode.value for mode in model.modes],
         }
         for model in models
     ]

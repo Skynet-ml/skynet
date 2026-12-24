@@ -100,6 +100,7 @@ from ...local.chat_providers.base import (
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -1567,6 +1568,8 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
         return {"event": "background_end", "data": background_end_data(event)}
     if isinstance(event, GoalUpdated):
         return {"event": "goal_update", "data": {"objective": event.objective, "status": event.status}}
+    if isinstance(event, ToolsListed):
+        return {"event": "tool_names", "data": {"names": list(event.names)}}
     return None
 
 
@@ -2942,6 +2945,8 @@ async def _run_host_cli_turn(
         note = "" if "attachments" in capabilities else _files_note(attachments)
         if note:
             attachments = ()
+        if server.names:
+            emit({"event": "tool_names", "data": {"names": server.names}})
         async with _serve(server) as url:
             # A session that cannot be resumed gives way to a new one; it gets the whole history.
             # A wake turn only streams the kept CLI's own turn; a new session has nothing to stream.

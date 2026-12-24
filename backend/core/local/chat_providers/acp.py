@@ -82,6 +82,9 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3's cancelBehavior "wait-for-prompt" bound: some agents never answer the cancelled prompt.
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
+# Together these stay below the registry's limit for the whole list, which drops every model.
+_EFFORT_PROBE_SECONDS = 8.0
+_MODEL_RESTORE_SECONDS = 3.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
 AUTH_REQUIRED = -32000
@@ -1101,6 +1104,21 @@ def find_config_option(options: list[Any], category: str) -> dict[str, Any] | No
     return None
 
 
+def effort_option(options: list[Any]) -> dict[str, Any] | None:
+    """Return the select option that sets the current model's thinking level.
+
+    Args:
+        options: The session's config options.
+
+    Returns:
+        The option, or ``None``.
+    """
+    for option in map(_record, options):
+        if option.get("type") == "select" and option.get("category") in ("thought_level", "thinking"):
+            return option
+    return None
+
+
 def session_models(config_options: list[Any], models: dict[str, Any]) -> list[ProviderModel]:
     """Read the session's models the way T3 does: the model option, else ``models.availableModels``.
 
@@ -1180,9 +1198,13 @@ class AcpChatProvider:
     reopens = False
     # T3 sends plan instructions to every ACP agent and switches its plan mode where it has one.
     # T3's ACP capabilities: canRollbackThread with no provider truncation, so a rollback replays the kept turns.
-    capabilities: frozenset[str] = frozenset({"attachments", "interrupt", "plan_mode", "replay_rollback", "user_input"})
+    capabilities: frozenset[str] = frozenset(
+        {"attachments", "effort", "interrupt", "plan_mode", "replay_rollback", "user_input"}
+    )
     # T3 ``sessionModeForPolicy``: a flavor whose chat mode picks the CLI's mode keeps it after plan mode.
     sets_policy_mode = False
+    # Whether ``list_models`` selects each model in its throwaway session to read that model's thinking levels.
+    probes_model_efforts = False
 
     def __init__(self, binary: str | None = None) -> None:
         """Prepare the session; the process starts on the first turn.
@@ -2049,10 +2071,9 @@ class AcpChatProvider:
         """
         if not effort:
             return
-        for option in map(_record, self._config_options):
-            if option.get("type") == "select" and option.get("category") in ("thought_level", "thinking"):
-                await self._set_option_value(str(option.get("id")), effort)
-                return
+        option = effort_option(self._config_options)
+        if option is not None:
+            await self._set_option_value(str(option.get("id")), effort)
 
     async def _apply_interaction_mode(self, interaction_mode: InteractionMode, required: bool = False) -> None:
         """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
@@ -2415,6 +2436,67 @@ class AcpChatProvider:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
+    def supported_modes(self) -> tuple[ChatMode, ...]:
+        """Return the chat modes this CLI can run, read after a session opened.
+
+        Returns:
+            The modes, strict to free.
+        """
+        return tuple(ChatMode)
+
+    def _current_model(self) -> str:
+        """Return the session's model.
+
+        Returns:
+            The model id, or ``""`` when the CLI reports none.
+        """
+        option = find_config_option(self._config_options, "model")
+        current = option.get("currentValue") if option is not None else self._models.get("currentModelId")
+        return str(current or "")
+
+    async def _with_efforts(self, models: list[ProviderModel]) -> list[ProviderModel]:
+        """Add the chat modes and the thinking levels to the listed models.
+
+        A session reports the levels of its current model only (T3 ``AntigravityDriver.publishCatalog``).
+
+        Args:
+            models: The session's models.
+
+        Returns:
+            The models. One whose levels are unknown, or not read in time, has none.
+        """
+
+        def levels() -> tuple[str, ...]:
+            """Read the current model's levels.
+
+            Returns:
+                The levels in the CLI's order.
+            """
+            option = effort_option(self._config_options)
+            return tuple(str(value["value"]) for value in _select_values(option)) if option is not None else ()
+
+        first = self._current_model()
+        efforts = {first: levels()}
+        modes = self.supported_modes()
+        if self.probes_model_efforts:
+            try:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(_EFFORT_PROBE_SECONDS):
+                        for model in models:
+                            if model.id == first:
+                                continue
+                            with contextlib.suppress(AcpError):
+                                await self._apply_model(model.id)
+                                if self._current_model() == model.id:
+                                    efforts[model.id] = levels()
+            finally:
+                # The CLI can save the last model as its default, also one whose answer never came.
+                self.always_set_model = True
+                with contextlib.suppress(AcpError, TimeoutError):
+                    async with asyncio.timeout(_MODEL_RESTORE_SECONDS):
+                        await self._apply_model(first)
+        return [replace(model, efforts=efforts.get(model.id, ()), modes=modes) for model in models]
+
     async def list_models(self) -> list[ProviderModel]:
         """Open a throwaway session in a temp folder and read its models.
 
@@ -2431,7 +2513,7 @@ class AcpChatProvider:
                 if self.model_option_arrives_late and find_config_option(self._config_options, "model") is None:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self._options_changed.wait(), _LATE_MODEL_OPTION_SECONDS)
-                return session_models(self._config_options, self._models)
+                return await self._with_efforts(session_models(self._config_options, self._models))
         except AcpError as exc:
             return SignedOutModels() if exc.code == AUTH_REQUIRED else []
         except (OSError, KeyError, TypeError):

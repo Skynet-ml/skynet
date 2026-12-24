@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -72,6 +72,7 @@ from .agent_history import (
     _fork_metadata,
     _forked_tool_calls,
     _media_ids,
+    _named_tools,
     _row_to_summary,
     conversation_detail,
     ends_on_question,
@@ -85,6 +86,63 @@ _GENERAL_ACCESS_VALUES = (GENERAL_ACCESS_RESTRICTED, GENERAL_ACCESS_ANYONE)
 # An editor continues the owner's real chat, and only a named grant allows that
 # (see ``may_continue``), so a chat link grants no more than ``viewer``.
 _CHAT_LINK_ROLES = (str(ShareRole.viewer),)
+
+
+def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> dict[str, Any] | None:
+    """Copy one row's ``router_metadata`` for another user's fork.
+
+    Args:
+        meta: The source row's ``router_metadata``.
+        held: A map from each source file id to the fork's copy of it.
+        named: The tools that the chat's text names in full; the other stored names go.
+
+    Returns:
+        The copy, or ``None`` when the source row has none.
+    """
+    copy = _fork_metadata(meta, held)
+    if copy:
+        copy.pop("tools_user", None)
+    if copy and copy.get("cli_tools"):
+        copy["cli_tools"] = [name for name in copy["cli_tools"] if name in named]
+    return copy
+
+
+def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
+    """Remove the connector tools that a chat's text does not name in full from its stored turns.
+
+    Args:
+        session: Open DB session; the caller commits.
+        conversation_id: The chat that gets a new owner.
+    """
+    # A turn's late labels and stats replace the same whole value, so each row stays locked until the commit.
+    msgs = session.scalars(
+        select(AgentMessageModel)
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    named = _named_tools(msgs, owner=None)
+
+    def kept(names: list[str]) -> list[str]:
+        """Keep the named tools and the tools that belong to no connector.
+
+        Args:
+            names: The stored tool names of one turn.
+
+        Returns:
+            The names that the new owner may see.
+        """
+        return [name for name in names if "__" not in name or name in named]
+
+    for m in msgs:
+        if m.allowed_tools:
+            m.allowed_tools = kept(m.allowed_tools)
+        meta = m.router_metadata
+        if isinstance(meta, dict) and meta.get("cli_tools"):
+            meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
+        if isinstance(meta, dict):
+            m.router_metadata = {key: value for key, value in meta.items() if key != "tools_user"}
 
 
 class ChatSharingMember(BaseModel):
@@ -451,7 +509,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         becomes an ``editor`` grant, and the new owner's grant is dropped.
         The previous owner's environment stays private: the transfer clears
         the repository or local-folder binding and the pane tabs, deletes
-        the chat's scratch files, and stops the chat's sandbox.
+        the chat's scratch files, removes the connector tools that the text
+        does not name, and stops the chat's sandbox.
 
         Args:
             conversation_id: Chat whose ownership moves.
@@ -501,6 +560,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
             session.execute(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == conversation_id))
+            # An owner's own chat also matches a connector's tool by its short name.
+            _drop_unnamed_connectors(session, conversation_id)
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
@@ -578,7 +639,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 role = ShareRole.editor
             else:
                 role = ShareRole.viewer
-            detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
+            detail = conversation_detail(session, row, own=role is ShareRole.owner).model_copy(
+                update={"workspace": None, "pane_tabs": None}
+            )
             return SharedChatResponse(
                 conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
             )
@@ -674,6 +737,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.add(row)
             session.flush()
             held = copy_chat_media(session, source.id, media_ids, current_user.username, row.id)
+            # The copy's owner must not learn the source owner's connectors from the stored tool lists.
+            named = _named_tools(msgs, owner=None)
             session.add_all(
                 AgentMessageModel(
                     conversation_id=row.id,
@@ -681,7 +746,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     content=rewrite_paths(m.content, held),
                     tool_calls=calls,
                     model=m.model,
-                    router_metadata=_fork_metadata(m.router_metadata, held),
+                    router_metadata=_shared_fork_metadata(m.router_metadata, held, named),
                     created_at=m.created_at,
                 )
                 for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs), strict=True)

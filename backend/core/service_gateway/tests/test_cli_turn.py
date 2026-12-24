@@ -320,6 +320,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     reply = await _turn(_program(_tool("list_jobs")), tmp_path, events, mode=ChatMode.AUTO)
     assert reply == "Done."
     assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "tool_names", "data": {"names": ["list_jobs"]}},
         {"event": "reasoning_patch", "data": {"chunk": "hm"}},
         {"event": "message_patch", "data": {"chunk": "Let me look."}},
         {"event": "message_reset", "data": {}},
@@ -1101,6 +1102,7 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "provider_label": "Fake CLI",
             "reasoning_efforts": ["low", "high"],
             "capabilities": [],
+            "modes": ["supervised", "auto_accept_edits", "auto", "full_access"],
         }
     ]
     assert registry.is_host_cli_model("fake/m1")

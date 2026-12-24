@@ -6,8 +6,7 @@
  * agent types into the same shell with `terminal_write`, so the user sees each
  * key and can take over (or press Ctrl+C) at any time. Only the Mac app has it.
  *
- * The user can open more shells as tabs. When a shell ends, a line under it shows
- * the exit code and offers a restart.
+ * The user can open more shells as tabs. When a shell ends, a new one starts in its place.
  */
 
 import * as React from "react";
@@ -16,8 +15,7 @@ import { toast } from "react-toastify";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
-import { ArrowClockwise, Terminal } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui/primitives/button";
+import { Terminal } from "@/shared/ui/icons";
 import {
   XtermView,
   type ShellChunk,
@@ -167,6 +165,10 @@ const draftOf = (paneChat: number) => {
   return key;
 };
 
+/** A shell that ends this soon after its start, this many times in a row, does not start again. */
+const QUICK_END_MS = 2000;
+const MAX_QUICK_ENDS = 3;
+
 const ADOPT_TRIES = 5;
 const ADOPT_RETRY_MS = 1000;
 
@@ -220,7 +222,7 @@ export function useMovedShells(
 }
 
 /**
- * One tab's shell, edge to edge. A line under it offers a restart after the shell ends.
+ * One tab's shell, edge to edge. A new shell starts when it ends.
  *
  * Args:
  *   chat: The chat, or its draft key.
@@ -233,11 +235,16 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
     "agent.terminal.start_failed" | "cli_accounts.terminal_refused" | null
   >(null);
   const control = React.useRef<XtermControl>(null);
+  // A shell whose start-up files make it exit would start again without end.
+  const quickEnds = React.useRef(0);
+  const openedAt = React.useRef(0);
 
   const open = React.useCallback(async () => {
     setFailed(null);
     try {
-      setState(await openTerminal(chat, tab));
+      const next = await openTerminal(chat, tab);
+      openedAt.current = Date.now();
+      setState(next);
     } catch (error) {
       setFailed(
         error instanceof AccountRefusedError ? "cli_accounts.terminal_refused" : "agent.terminal.start_failed",
@@ -248,6 +255,17 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
   React.useEffect(() => {
     void open();
   }, [open]);
+
+  const ended = state && state.status !== "running" ? state.id : null;
+  React.useEffect(() => {
+    if (!ended) return;
+    quickEnds.current = Date.now() - openedAt.current < QUICK_END_MS ? quickEnds.current + 1 : 0;
+    if (quickEnds.current < MAX_QUICK_ENDS) void open();
+    else {
+      quickEnds.current = 0;
+      setFailed("agent.terminal.start_failed");
+    }
+  }, [ended, open]);
 
   React.useEffect(() => {
     if (active) control.current?.focus();
@@ -290,29 +308,17 @@ function ChatTerminal({ chat, tab, active }: { chat: string; tab: number; active
       />
     );
   if (!state) return <div className="flex-1" />;
-  const running = state.status === "running";
   return (
     <div dir="ltr" className="flex min-h-0 flex-1 flex-col">
       <XtermView
         io={io}
-        running={running}
+        running={state.status === "running"}
         follow
         onChunk={onChunk}
         controlRef={control}
         label={tabName(tab)}
-        className="min-h-0 flex-1 px-3 py-2"
+        className="min-h-0 flex-1 [&_.xterm]:h-full [&_.xterm]:py-4 [&_.xterm]:pr-2 [&_.xterm]:pl-5"
       />
-      {!running && (
-        <div className="flex h-8 shrink-0 items-center gap-3 border-t border-border px-3 text-[12px] text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate" dir="auto">
-            {formatMsg("agent.terminal.exited", { code: state.exit_code ?? 0 })}
-          </span>
-          <Button size="xs" variant="ghost" className="h-6" onClick={() => void open()}>
-            <ArrowClockwise className="size-3" aria-hidden />
-            {msg("agent.terminal.restart")}
-          </Button>
-        </div>
-      )}
     </div>
   );
 }

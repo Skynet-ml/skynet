@@ -2,31 +2,26 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ChatText, Clock, type Icon, ListChecks, PencilSimple } from "@/shared/ui/icons";
+import { ChatText, Clock, type Icon, ListChecks } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
-import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
+import { RewindButton } from "./rewind-button";
 
 import { automaticTurnBody } from "./automatic-turn";
-import { TEXTAREA_SURFACE_CLASS } from "@/shared/ui/primitives/textarea";
-import { RichMarkdownEditor } from "./rich-markdown/editor";
-import { enterIsEditing } from "./rich-markdown/rules";
 
 import { CollapsibleMessage } from "./collapsible-message";
 import { MessageTime } from "./message-actions";
 import { PastedTextCard } from "./pasted-text-card";
-import { TileRow, type MediaAttachment } from "./media-attachments";
-import { FileTile } from "./file-tiles";
+import type { MediaAttachment } from "./media-attachments";
 import { SentAttachments } from "./sent-attachments";
 import type { ModelParts } from "./model-parts";
 import { typedParts, typedTags } from "./tagged-content";
 import type { ModelTag } from "./types";
-import { joinPastes, shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
-import { joinLineComments, splitLineComments, type LineComment } from "./line-comments";
+import { shouldAttachPaste, splitPastes, type SplitMessage } from "./pasted-text";
+import { splitLineComments, type LineComment } from "./line-comments";
 
 /** Opens a file in the Changes pane; null where no pane shows the draft. */
 export const LineCommentLinkContext = React.createContext<((path: string) => void) | null>(null);
@@ -75,16 +70,10 @@ const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m
   ssr: false,
 });
 
-/** Square button styles for the edit-and-resend row under a user message. */
-const USER_BUBBLE_EDIT_CANCEL_CLASS =
-  "text-[0.75rem] font-medium text-foreground/80 hover:text-foreground bg-card border border-border hover:bg-muted px-3.5 py-1.5 rounded-md transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-offset-1";
-const USER_BUBBLE_EDIT_SEND_CLASS =
-  "text-[0.75rem] font-medium text-primary-foreground bg-primary-fill hover:bg-primary-hover px-4 py-1.5 rounded-md transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100";
-
 interface UserBubbleProps {
   content: string;
-  onEdit?: () => void;
-  editable?: boolean;
+  /** Put this message back in the composer; no button without it. */
+  onRewind?: () => void;
   /** When the message was sent, in epoch ms. */
   createdAt?: number;
   /** Start a new chat from before this message; no button without it. */
@@ -101,8 +90,7 @@ interface UserBubbleProps {
 // at the start side with no bubble. Logical classes mirror both in RTL.
 export function UserBubble({
   content,
-  onEdit,
-  editable = true,
+  onRewind,
   createdAt,
   onFork,
   media,
@@ -168,7 +156,7 @@ export function UserBubble({
             </svg>
           </div>
         )}
-        {/* Copy, edit and the send time show on hover, like the assistant
+        {/* Copy, rewind and the send time show on hover, like the assistant
             reply's actions. */}
         <div
           className={cn(
@@ -186,16 +174,7 @@ export function UserBubble({
               copiedAriaLabel={msg("shared.agent.copied")}
               autoTooltip
             />
-            {editable && onEdit && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={onEdit}
-                aria-label={msg("shared.agent.edit_and_resend")}
-              >
-                <PencilSimple className="size-3.5" />
-              </Button>
-            )}
+            {onRewind && <RewindButton onRewind={onRewind} />}
             {onFork && <ForkButton onFork={onFork} />}
           </div>
           <MessageTime createdAt={createdAt} />
@@ -247,117 +226,6 @@ function AutomaticBubble({
         >
           <MessageTime createdAt={createdAt} />
         </span>
-      </div>
-    </div>
-  );
-}
-
-interface UserBubbleEditorProps {
-  value: string;
-  /** The models that `value` tags, with their places in it. */
-  tags?: readonly ModelTag[];
-  /** The places in `value` that the user did not write. */
-  parts?: ModelParts;
-  onChange: (v: string, tags: readonly ModelTag[], parts: ModelParts) => void;
-  onSubmit: () => void;
-  onCancel: () => void;
-  disabled?: boolean;
-}
-
-export function UserBubbleEditor({
-  value,
-  tags,
-  parts,
-  onChange,
-  onSubmit,
-  onCancel,
-  disabled,
-}: UserBubbleEditorProps) {
-  // Line comments stay on the message while the user edits its text.
-  const { rest, comments } = splitLineComments(value);
-  const draft = splitPastes(rest);
-  const draftTags = React.useMemo(() => typedTags(value, tags), [value, tags]);
-  // The typed text comes first in the message, so its places are the same in both.
-  const draftParts = React.useMemo(() => typedParts(value, parts), [value, parts]);
-  const change = (next: SplitMessage, nextTags = draftTags, nextParts = draftParts) =>
-    onChange(joinLineComments(joinPastes(next), comments), nextTags, nextParts);
-
-  return (
-    <div className="flex justify-end">
-      <div className="max-w-[80%] w-full space-y-2">
-        {draft.files.length > 0 && (
-          <div className="flex pt-2.5">
-            <TileRow>
-              {draft.files.map((file, i) => (
-                <FileTile
-                  key={`file-${i}`}
-                  name={file.name}
-                  text={file.text}
-                  onRemove={() =>
-                    change({ ...draft, files: draft.files.filter((_, j) => j !== i) })
-                  }
-                />
-              ))}
-            </TileRow>
-          </div>
-        )}
-        {draft.pastes.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {draft.pastes.map((paste, i) => (
-              <PastedTextCard
-                key={i}
-                text={paste}
-                onRemove={() =>
-                  change({
-                    ...draft,
-                    pastes: draft.pastes.filter((_, j) => j !== i),
-                  })
-                }
-              />
-            ))}
-          </div>
-        )}
-        <RichMarkdownEditor
-          value={draft.text}
-          tags={draftTags}
-          parts={draftParts}
-          onChange={(text, next, nextParts) => change({ ...draft, text }, next, nextParts)}
-          onKeyDown={(e, view) => {
-            // The composer's send key sends; plain Enter in a list or code edits the text.
-            const command = e.ctrlKey || e.metaKey;
-            const sends =
-              readDevicePrefs().sendKey === "mod-enter"
-                ? command
-                : !command && !enterIsEditing(view.state);
-            if (e.key === "Enter" && !e.shiftKey && !e.altKey && sends) {
-              onSubmit();
-              return true;
-            }
-            if (e.key === "Escape") {
-              onCancel();
-              return true;
-            }
-            return false;
-          }}
-          autoFocus
-          className={cn(
-            TEXTAREA_SURFACE_CLASS,
-            "block max-h-[120px] min-h-[40px] overflow-y-auto rounded-md focus:border-ring focus:ring-[3px] focus:ring-ring/50",
-          )}
-        />
-        <div className="flex justify-end gap-1.5">
-          <button type="button" onClick={onCancel} className={USER_BUBBLE_EDIT_CANCEL_CLASS}>
-            {msg("shared.agent.cancel")}
-          </button>
-          <button
-            type="button"
-            onClick={onSubmit}
-            disabled={!value.trim() || disabled}
-            className={USER_BUBBLE_EDIT_SEND_CLASS}
-          >
-            {msg("shared.agent.send")}
-          </button>
-        </div>
       </div>
     </div>
   );

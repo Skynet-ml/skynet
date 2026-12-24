@@ -13,6 +13,7 @@ import {
 import { HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
@@ -21,7 +22,7 @@ import {
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
-  hostCliModelCapabilities,
+  hostCliModeMap,
   hostCliProvider,
   inCliOrder,
   isHostCliModelId,
@@ -29,6 +30,7 @@ import {
   keyRetryDelayMs,
   localMenuModels,
   localRequestModel,
+  ofHostCliModel,
   openRouterKeyCatalog,
   replacedPickEffort,
   webAgentModel,
@@ -67,6 +69,7 @@ let hostCliNumber = 0;
 let antigravityList: CliListState = "ready";
 // What a model's CLI can do and the model's name do not depend on the account.
 let hostCliCaps: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+let hostCliModes: ReadonlyMap<string, readonly ChatMode[]> = new Map();
 const hostCliNames = new Map<string, string>();
 // The accounts of the chat on screen (`listAccountsOf`); null on the Web side and until they are known.
 let shownAccounts: string | null = null;
@@ -153,6 +156,7 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
     });
   }
   hostCliCaps = new Map([...hostCliCaps, ...hostCliCapabilityMap(body.models)]);
+  hostCliModes = new Map([...hostCliModes, ...hostCliModeMap(body.models)]);
   for (const row of body.models) hostCliNames.set(row.value, row.label);
 }
 
@@ -330,7 +334,12 @@ async function loadCustomEndpointModels(): Promise<CatalogModel[]> {
  * the local backend gave; null for any other model or one with no list.
  */
 export function hostCliCapabilities(model: string | null | undefined): ReadonlySet<string> | null {
-  return hostCliModelCapabilities(hostCliCaps, model) ?? null;
+  return ofHostCliModel(hostCliCaps, model) ?? null;
+}
+
+/** The chat modes that the CLI behind `model` can run; all of them for any other model. */
+export function hostCliChatModes(model: string | null | undefined): readonly ChatMode[] {
+  return ofHostCliModel(hostCliModes, model) ?? CHAT_MODES;
 }
 
 /**
@@ -517,7 +526,7 @@ export function useLocalAgentMenuModels(
     if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web", cancelAntigravity };
     const cliList = retryAccounts ? "failed" : hostCliState(listAccounts);
     const rows = localMenuModels(hostCliRowsOf(listAccounts), customModels, hostedModels, pick);
-    const own = hostCliModelCapabilities(hostCliCaps, pick);
+    const own = ofHostCliModel(hostCliCaps, pick);
     const listed = !!pick && rows.some((row) => row.value === pick);
     let refusal: ModelNotSentError | null = null;
     if (cliList === "failed" && !listed) refusal = new ModelNotSentError("cli_models.load_failed");

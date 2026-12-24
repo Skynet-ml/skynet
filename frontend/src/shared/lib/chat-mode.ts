@@ -35,6 +35,11 @@ export function normalizeChatMode(value: unknown): ChatMode {
   return knownChatMode(value) ?? DEFAULT_CHAT_MODE;
 }
 
+/** The mode a turn runs: `mode` when the CLI has it, else the CLI's strictest (as T3 Code does). */
+export function supportedChatMode(mode: ChatMode, modes: readonly ChatMode[]): ChatMode {
+  return modes.includes(mode) ? mode : (modes[0] ?? DEFAULT_CHAT_MODE);
+}
+
 // Thunks, not strings: `msg()` reads a catalog that is empty at module-eval on
 // the server, so an eager read would freeze the raw key and mismatch on hydrate.
 export const CHAT_MODE_LABEL: Record<ChatMode, () => string> = {

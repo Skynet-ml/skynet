@@ -2,13 +2,13 @@
 
 import type * as React from "react";
 
-import { Check, PencilSimple } from "@/shared/ui/icons";
+import { Check } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
-import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
+import { RewindButton } from "./rewind-button";
 import { TaggedText } from "./model-tag-token";
 import { shiftTags } from "./model-tags";
 import type { AnsweredItem, ModelTag } from "./types";
@@ -151,8 +151,7 @@ export function AnsweredList({
  *   note: Text the user typed after the answers; may be empty.
  *   text: The message as sent, for the copy button.
  *   declined: The user declined the questions; the card says so in their language.
- *   onEdit: Edit and resend the answer, as on the user's bubble.
- *   editable: False while the agent streams.
+ *   onRewind: Put the answer back in the composer; no button without it.
  *   onFork: Start a new chat from before this answer; no button without it.
  *   createdAt: When the user sent the answer, shown on hover.
  */
@@ -162,8 +161,7 @@ export function AnsweredQuestion({
   modelTags,
   text,
   declined = false,
-  onEdit,
-  editable = true,
+  onRewind,
   onFork,
   createdAt,
 }: {
@@ -173,8 +171,7 @@ export function AnsweredQuestion({
   modelTags?: readonly ModelTag[];
   text: string;
   declined?: boolean;
-  onEdit?: () => void;
-  editable?: boolean;
+  onRewind?: () => void;
   onFork?: () => void;
   createdAt?: number;
 }) {
@@ -217,16 +214,7 @@ export function AnsweredQuestion({
           copiedAriaLabel={msg("shared.agent.copied")}
           autoTooltip
         />
-        {editable && onEdit && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={onEdit}
-            aria-label={msg("shared.agent.edit_and_resend")}
-          >
-            <PencilSimple className="size-3.5" />
-          </Button>
-        )}
+        {onRewind && <RewindButton onRewind={onRewind} />}
         {onFork && <ForkButton onFork={onFork} />}
         <MessageTime createdAt={createdAt} />
       </div>

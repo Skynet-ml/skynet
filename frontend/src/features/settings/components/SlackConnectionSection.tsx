@@ -17,10 +17,12 @@ import {
   type SlackChannelOption,
   type SlackConnection,
 } from "@/shared/lib/api";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ArrowsClockwise, ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -34,6 +36,8 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+
+const CHANNELS_LAYOUT_KEY = "settings:slack-channels";
 
 interface SlackConnectionSectionProps {
   connection: SlackConnection;
@@ -55,6 +59,8 @@ export function SlackConnectionSection({
   onChange,
 }: SlackConnectionSectionProps) {
   const [channels, setChannels] = React.useState<SlackChannelOption[] | null>(null);
+  const channelBones = useSkeletonRows(CHANNELS_LAYOUT_KEY, 36, 4);
+  useRememberedCount(CHANNELS_LAYOUT_KEY, channels?.length ?? null);
   const [truncated, setTruncated] = React.useState(false);
   const [channelsError, setChannelsError] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -199,9 +205,12 @@ export function SlackConnectionSection({
               </SelectItem>
             ))}
             {channels === null && !channelsError && (
-              <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                {msg("notifications.slack.channels_loading")}
-              </div>
+              <RowsSkeleton
+                rows={channelBones}
+                label={msg("notifications.slack.channels_loading")}
+                rowClassName="gap-2 p-2"
+                icon={16}
+              />
             )}
             {channelsError && (
               <div role="alert" className="px-2 py-1.5 text-xs text-destructive">

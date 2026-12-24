@@ -15,6 +15,8 @@ import {
 } from "@/shared/lib/api";
 import { deleteConversation } from "@/features/agent-panel";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
@@ -62,6 +64,9 @@ export function StorageCategoryDrawer({
   const isRtl = getActiveDir() === "rtl";
   const [items, setItems] = React.useState<StorageItem[] | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const layoutKey = category ? `storage-items:${category}` : undefined;
+  const boneRows = useSkeletonRows(layoutKey, 60, 6);
+  useRememberedCount(layoutKey, !loading && items?.length ? items.length : null);
   const [pending, setPending] = React.useState<StorageItem | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -223,9 +228,15 @@ export function StorageCategoryDrawer({
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
             {loading ? (
-              <p className="px-2 py-6 text-center text-sm text-muted-foreground">
-                {msg("storage.quota.loading")}
-              </p>
+              <RowsSkeleton
+                rows={boneRows}
+                label={msg("storage.quota.loading")}
+                className="flex flex-col"
+                rowClassName="rounded-lg px-2 py-2.5"
+                icon={36}
+                meta
+                end={72}
+              />
             ) : list.length === 0 ? (
               <div className="py-6">
                 <EmptyState icon={HardDrive} iconWrap="tile" title={msg("storage.items.empty")} />

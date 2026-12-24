@@ -31,6 +31,7 @@ import {
 } from "@/shared/lib/mcp-desktop-finish";
 import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
@@ -832,26 +833,50 @@ function CustomServerForm({
   );
 }
 
-/** The connections while they load: two bones in the shape of a connection row. */
+const ROWS_KEY = "connectors:rows";
+const PRESETS_KEY = "connectors:presets";
+const PRESET_BONE_WIDTHS = [96, 112, 84, 104];
+
+/** The connections while they load: the rows and connect buttons that the page last showed. */
 export function ConnectionsSkeleton() {
+  const rows = useSkeletonRows(ROWS_KEY, 56, 2);
+  const presets = useSkeletonRows(PRESETS_KEY, 10, 0);
   return (
-    <div role="status">
+    <div role="status" className="flex flex-col gap-2.5">
       <span className="sr-only">{msg("share.loading")}</span>
-      <ul aria-hidden="true" className="flex flex-col gap-2.5">
-        {Array.from({ length: 2 }, (_, row) => (
+      <ul aria-hidden="true" className="flex flex-col gap-2.5 empty:hidden">
+        {Array.from({ length: rows }, (_, row) => (
           <li
             key={row}
             className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2.5"
           >
             <Skeleton width={20} height={20} borderRadius={4} />
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Skeleton width="35%" height={14} />
-              <Skeleton width="55%" height={12} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <Skeleton width="35%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="55%" height={12} containerClassName="flex h-4 items-center" />
             </div>
             <Skeleton width={32} height={18} borderRadius={9} />
           </li>
         ))}
       </ul>
+      {presets > 0 && (
+        <div aria-hidden="true" className="flex flex-col gap-1.5">
+          <PanelHeading className="mb-0">
+            <Skeleton width={96} />
+          </PanelHeading>
+          <ul className="flex flex-wrap gap-1.5">
+            {Array.from({ length: presets }, (_, i) => (
+              <li key={i} className="flex">
+                <Skeleton
+                  width={PRESET_BONE_WIDTHS[i % PRESET_BONE_WIDTHS.length]}
+                  height={32}
+                  containerClassName="leading-none"
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -1194,6 +1219,12 @@ export function McpConnectionsList({
     listShown && linksShown
       ? KEY_ONLY_PROVIDERS.filter((id) => !hasEntry(id)).map(providerMeta)
       : [];
+  const listsReady = listShown && linksShown && !linksFailed;
+  useRememberedCount(ROWS_KEY, listsReady ? shown.length + linkedOnly.length : null);
+  useRememberedCount(
+    PRESETS_KEY,
+    listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
+  );
   const formMeta = formFor ? providerMeta(formFor) : null;
   const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);

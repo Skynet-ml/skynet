@@ -10,6 +10,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { GitLab } from "@/shared/ui/brand-marks";
 import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -147,10 +148,12 @@ function RepoLink({
  * Loading rows at a listed repository's geometry: icon and name, in the list's
  * own gap, so the swap to real rows shifts nothing.
  */
-function RepoRowsSkeleton() {
+function RepoRowsSkeleton({ layoutKey }: { layoutKey: string }) {
+  // The list scrolls past six rows, so more bones are never seen.
+  const rows = Math.min(useSkeletonRows(layoutKey, 48, 3), 6);
   return (
     <div className="flex flex-col gap-1.5" aria-busy="true">
-      {[0, 1, 2].map((i) => (
+      {Array.from({ length: rows }, (_, i) => (
         <div
           key={i}
           className="flex min-h-14 items-center gap-3 rounded-xl border border-border/60 p-3 lg:min-h-12"
@@ -178,6 +181,8 @@ export function RepoPicker({
   host?: RepoHost;
 }) {
   const [repos, setRepos] = useState<GithubRepository[] | null>(null);
+  const layoutKey = `submit:repos:${host}`;
+  useRememberedCount(layoutKey, repos ? repos.length : null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState("");
@@ -319,7 +324,7 @@ export function RepoPicker({
         />
       ) : null}
       {failed && rows.length === 0 ? null : repos === null && !failed ? (
-        <RepoRowsSkeleton />
+        <RepoRowsSkeleton layoutKey={layoutKey} />
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />
       ) : rows.length === 0 ? (

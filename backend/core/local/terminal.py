@@ -198,7 +198,9 @@ class TerminalSession:
             # The status first: the shell's last output comes before its end, so none is lost.
             ended = self.status != "running"
             data, offset = self.read(since)
-            if data or ended or time.monotonic() >= deadline:
+            # An offset past the end comes from a reader of the shell before this one: answer now,
+            # so the reader sees the new shell's id at once.
+            if data or ended or since > offset or time.monotonic() >= deadline:
                 return data, offset
             await asyncio.sleep(_STREAM_TICK_SECONDS)
 

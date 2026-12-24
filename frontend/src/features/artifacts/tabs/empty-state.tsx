@@ -1,16 +1,19 @@
 "use client";
 
 /**
- * The loading line, the load error and the empty state that the artifact pane's list tabs
+ * The loading rows, the load error and the empty state that the artifact pane's list tabs
  * (Tasks, Data, Artifacts) share, so the three tabs look and act the same (SKY-1154).
  */
 
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { EmptyState as SharedEmptyState } from "@/shared/ui/empty-state";
 import type { Icon } from "@/shared/ui/icons";
+import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
 import { Button } from "@/shared/ui/primitives/button";
+import { Skeleton } from "@/shared/ui/skeleton";
 
 /**
  * Show an icon tile, one line and an optional action, centered in the tab as the Data tab shows its
@@ -51,12 +54,54 @@ export function EmptyState({
   );
 }
 
-/** Show the line a list tab shows before its first read ends. */
-export function TabLoading() {
+/**
+ * Show the row bones a list tab shows before its first read ends.
+ *
+ * Args:
+ *   rows: How many rows to draw, normally the count the list last showed.
+ *   variant: `titles` for one-line rows (Artifacts), `tasks` for the Tasks tabs' sort button and
+ *     rows with a menu, and `details` for a title with a small second line.
+ */
+export function TabLoading({
+  rows = 3,
+  variant = "details",
+}: {
+  rows?: number;
+  variant?: "details" | "titles" | "tasks";
+}) {
+  const tasks = variant === "tasks";
   return (
-    <p data-loading role="status" className="p-4 text-sm text-muted-foreground">
-      {msg("artifacts.loading")}
-    </p>
+    <div role="status">
+      <span data-loading className="sr-only">
+        {msg("artifacts.loading")}
+      </span>
+      {rows > 0 && (
+        <div aria-hidden="true" className="space-y-3 p-3">
+          {tasks && (
+            <div className="flex h-7 items-center justify-end px-2">
+              <Skeleton width={72} height={12} containerClassName="leading-none" />
+            </div>
+          )}
+          <ul className="space-y-2">
+            {Array.from({ length: rows }, (_, row) => (
+              <li key={row} className={cn("space-y-1.5", PANE_ROW_CLASS)}>
+                <div className={cn("flex items-center gap-2 text-sm", tasks && "h-7")}>
+                  {tasks && (
+                    <Skeleton width={14} height={14} containerClassName="shrink-0 leading-none" />
+                  )}
+                  <Skeleton width={row % 2 ? "42%" : "58%"} containerClassName="min-w-0 flex-1" />
+                </div>
+                {variant !== "titles" && (
+                  <div className="text-xs">
+                    <Skeleton width="34%" />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 

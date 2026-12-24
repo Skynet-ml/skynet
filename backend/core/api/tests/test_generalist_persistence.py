@@ -79,6 +79,7 @@ from ..routers.generalist_agent import (
     history_for_agent,
 )
 from .conftest import TEST_USER, bypass_auth
+from .message_reads import message_reads
 from .turn_ends import TURN_ERROR, TURN_KINDS, install_waiting_turn, quiet_background
 
 _SECRET = "test-secret"
@@ -574,6 +575,57 @@ async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Eng
     assert (meta["helpers"], meta["helper_notices"]) == (None, ["d" * 12])
     calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
     assert [call["payload"].get("uncollected") for call in calls] == [None, True]
+
+
+async def test_the_chat_gets_the_tool_names_and_keeps_the_clis_own(wrapper_engine: Engine) -> None:
+    """The stream carries names only, and the CLI's names are stored apart from the training data."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Send both tool lists, then a reply."""
+        yield {
+            "event": "turn_metadata",
+            "data": {"allowed_tools": ["read_file"], "tool_schema_hashes": {"read_file": "h"}},
+        }
+        yield {"event": "tool_names", "data": {"names": ["Read", "mcp__docs__search"]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), TurnEnd(owner="u"))
+    events = [event async for event in wrapped]
+    assert [event["data"] for event in events if event["event"] == "tool_names"] == [
+        {"names": ["read_file"]},
+        {"names": ["Read", "mcp__docs__search"]},
+    ]
+    assert "turn_metadata" not in [event["event"] for event in events]
+    with Session(wrapper_engine) as session:
+        reply = session.query(AgentMessageModel).filter_by(conversation_id=_CONV_ID, role="assistant").one()
+        assert reply.allowed_tools == ["read_file"]
+        assert reply.router_metadata is not None
+        assert reply.router_metadata["cli_tools"] == ["Read", "mcp__docs__search"]
+        assert reply.router_metadata["tools_user"] == "u"
+
+
+def test_late_saves_lock_the_message_that_they_rewrite(wrapper_engine: Engine) -> None:
+    """Each saver replaces the whole metadata value, so it must read the row again under a lock."""
+    store = _StubStore(wrapper_engine)
+    with Session(wrapper_engine) as session:
+        owner = session.get_one(AgentConversationModel, _CONV_ID).username
+        row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="q")
+        session.add(row)
+        session.commit()
+        row_id = row.id
+    saves = (
+        lambda: agent_mod._save_late_metadata(store, row_id, {"thinking": []}),
+        lambda: agent_mod._save_compaction(store, _CONV_ID, owner, row_id, {"summary": "s"}, None),
+        lambda: agent_mod._add_side_cents(store, _CONV_ID, owner, 1.0, row_id),
+    )
+    for save in saves:
+        with message_reads() as reads:
+            save()
+        # A compaction then reads the chat for its author; that read replaces nothing.
+        assert reads[0] == (True, True)
+        assert (False, True) not in reads
+    assert set(_user_meta(wrapper_engine, row_id)) == {"thinking", "compaction", "side_cents"}
 
 
 async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine: Engine) -> None:

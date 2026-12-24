@@ -63,7 +63,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   keepStepsOpen: false,
   showThinking: false,
   reduceMotion: "system",
-  cursorStyle: "block",
+  cursorStyle: "bar",
   cursorBlink: true,
   scrollback: 5000,
   copyOnSelect: false,

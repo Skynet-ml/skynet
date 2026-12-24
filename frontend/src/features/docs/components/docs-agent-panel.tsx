@@ -7,6 +7,8 @@ import { Plus, SidebarSimple } from "@/shared/ui/icons";
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { RewindMarker } from "@/shared/ui/agent/chat-notices";
+import { useRewind } from "@/shared/ui/agent/use-rewind";
 import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
 import { asWritten, type Message } from "@/shared/ui/agent/model-parts";
@@ -20,6 +22,7 @@ import {
   MinimizedPill,
   ToolCallRow,
   dispatchGeneralistEvent,
+  useToolNames,
   type GeneralistAgentHandlers,
 } from "@/features/agent-panel";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
@@ -32,7 +35,7 @@ import {
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
 import { cn } from "@/shared/lib/utils";
-import type { AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
 import type { SuggestFetcher } from "@/shared/ui/agent/use-next-prompt";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
 import {
@@ -95,6 +98,9 @@ function saveHistory(messages: DocsAgentMessage[]): void {
   }
 }
 
+// The docs chat has no model tags. One array, so the rewind hook sees no change.
+const NO_TAGS: readonly ModelTag[] = [];
+
 /**
  * The docs agent: the app's agent side panel and agent pill, built from the
  * same shared chat parts as the generalist panel, answering from the docs.
@@ -135,6 +141,8 @@ export function DocsAgentPanel({
   const [streaming, setStreaming] = React.useState(false);
   const [notice, setNotice] = React.useState<DocsAskNotice>(null);
   const [draft, setDraft] = React.useState("");
+  // Counts the chats, so a rewind of the old chat leaves the composer of a new one.
+  const [chatCount, setChatCount] = React.useState(0);
   const [mounted, setMounted] = React.useState(false);
   const messagesRef = React.useRef<DocsAgentMessage[]>([]);
   const abortRef = React.useRef<AbortController | null>(null);
@@ -342,6 +350,7 @@ export function DocsAgentPanel({
     abortRef.current = null;
     setStreaming(false);
     setNotice(null);
+    setChatCount((count) => count + 1);
     update([]);
     saveHistory([]);
   };
@@ -358,6 +367,23 @@ export function DocsAgentPanel({
     [streaming, ask],
   );
 
+  const transcript = React.useMemo(() => toTranscript(messages), [messages]);
+  const toolNames = useToolNames(messages);
+  const {
+    index: rewoundTo,
+    rewind,
+    undo: undoRewind,
+    finish: finishRewind,
+    focusKey,
+  } = useRewind({
+    messages: transcript,
+    chatKey: chatCount,
+    busy: streaming,
+    draft,
+    modelTags: NO_TAGS,
+    changeDraft: setDraft,
+  });
+
   const submit = () => {
     if (streaming || !draft.trim()) return;
     // Keep the draft so the reader can shorten it.
@@ -365,7 +391,8 @@ export function DocsAgentPanel({
       setNotice("tooLong");
       return;
     }
-    void ask(draft);
+    void ask(draft, rewoundTo === null ? undefined : messagesRef.current.slice(0, rewoundTo));
+    finishRewind();
     setDraft("");
   };
 
@@ -379,7 +406,6 @@ export function DocsAgentPanel({
     void ask(content, messagesRef.current.slice(0, index));
   };
 
-  const transcript = React.useMemo(() => toTranscript(messages), [messages]);
   // The docs route keeps the signed-out access, limits and budget of the ask
   // route; the generalist's endpoint needs sign-in and bills the user.
   const fetchSuggestion = React.useCallback<SuggestFetcher>(
@@ -493,32 +519,40 @@ export function DocsAgentPanel({
               >
                 <UiActionsContext.Provider value={uiActions}>
                   <ChatTranscript
-                    messages={transcript}
+                    toolNames={toolNames}
+                    messages={rewoundTo === null ? transcript : transcript.slice(0, rewoundTo)}
                     streaming={streaming}
                     editAndResend={editAndResend}
+                    onRewind={streaming ? undefined : rewind}
+                    // Regenerate would delete the hidden turns too.
+                    editable={rewoundTo === null}
                     allowLink={isDocsHref}
                     renderToolCall={renderToolCall}
                     isStepCall={isStepCall}
                     stepKind={stepKind}
                     animatePairs
-                    trailing={() =>
-                      notice && (
-                        <ChatErrorBanner
-                          message={
-                            notice === "rate"
-                              ? labels.agentRateLimited
-                              : notice === "tooLong"
-                                ? fillChrome(labels.agentTooLong, { limit: MAX_QUESTION_CHARS.toLocaleString(locale) })
-                                : labels.agentError
-                          }
-                        />
-                      )
+                    trailing={
+                      <>
+                        {rewoundTo !== null && <RewindMarker onUndo={undoRewind} />}
+                        {notice && (
+                          <ChatErrorBanner
+                            message={
+                              notice === "rate"
+                                ? labels.agentRateLimited
+                                : notice === "tooLong"
+                                  ? fillChrome(labels.agentTooLong, { limit: MAX_QUESTION_CHARS.toLocaleString(locale) })
+                                  : labels.agentError
+                            }
+                          />
+                        )}
+                      </>
                     }
                   />
                 </UiActionsContext.Provider>
               </AgentThread>
 
               <Composer
+                focusKey={focusKey}
                 value={draft}
                 onChange={setDraft}
                 onSubmit={submit}

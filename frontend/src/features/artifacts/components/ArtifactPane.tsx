@@ -3,6 +3,8 @@
 import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useAfterPaint } from "@/shared/lib/use-after-paint";
+import { cn } from "@/shared/lib/utils";
 import type { EdgeCaseNode } from "@/shared/types/hardening";
 import { fillWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { Warning } from "@/shared/ui/icons";
@@ -117,7 +119,26 @@ function Notice({ children, action }: { children: React.ReactNode; action?: Reac
 }
 
 /**
- * One artifact's view: the header, the old-version and error notices, and
+ * One of the two stacked views. The change is a fade only, and `visibility`
+ * hides the covered one: `display: none` would resize a running page to zero.
+ */
+function Layer({ on, className, children }: { on: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <div
+      inert={!on}
+      className={cn(
+        "absolute inset-0 transition-[opacity,visibility] duration-150 ease-out",
+        !on && "invisible",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * One artifact's view: the header, the error notice, and
  * the Preview or Code body. While the agent writes, Code shows the text so
  * far and Preview shows a loading cover of the same size.
  */
@@ -142,12 +163,15 @@ export function ArtifactPane({
   const [load, retry] = useArtifact(tab.id, tab.reload, tab.saved);
   const [view, setView] = React.useState<ArtifactView>("preview");
   const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
+  // The content whose other view stays mounted under this one, so going back is instant.
+  // Only a view the user opened is kept: a preview never runs before its first look.
+  const [kept, setKept] = React.useState<string | null>(null);
 
   const artifact = load.status === "ready" ? load.artifact : null;
   const versions = load.status === "ready" ? load.versions : [];
   const setup = load.status === "ready" ? load.setup : null;
   const latest = artifact?.latest_version ?? 0;
-  // Only a loaded artifact knows its latest version, so no notice shows while it loads or fails.
+  // Only a loaded artifact knows its latest version, so no old version shows while it loads or fails.
   // A version that the list does not have shows the latest.
   const picked =
     !tab.writing && artifact && tab.version !== null && tab.version < latest
@@ -167,22 +191,29 @@ export function ArtifactPane({
   React.useEffect(() => {
     if (loadedTitle) onTitleRef.current?.(loadedTitle);
   }, [loadedTitle]);
+  // Another version leaves no kept view: both would draw again, one of them out of sight.
+  if (kept !== null && kept !== content) setKept(null);
+  // The header follows a version click at once; the body comes one paint later,
+  // because a page runs its script on the app's own thread.
+  const drawn = useAfterPaint(content);
   const shownError = error && error.content === content ? error.message : null;
   const reportError = React.useCallback(
     (message: string) => {
-      if (content !== null) setError({ content, message });
+      if (drawn !== null) setError({ content: drawn, message });
     },
-    [content],
+    [drawn],
   );
 
-  let body: React.ReactNode;
+  const pending = setup?.state === "pending";
+  let body: React.ReactNode = null;
+  let preview: React.ReactNode = null;
+  let code: React.ReactNode = null;
   if (tab.writing) {
-    body =
-      view === "code" && content !== null ? (
-        <ArtifactCode content={content} kind={kind ?? "code"} title={title} />
-      ) : (
-        <FrameLoading label={msg("artifacts.writing")} />
-      );
+    if (view === "code" && content !== null) {
+      code = <ArtifactCode content={content} kind={kind ?? "code"} title={title} />;
+    } else {
+      body = <FrameLoading label={msg("artifacts.writing")} />;
+    }
   } else if (tab.failed) {
     body = (
       <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
@@ -201,17 +232,19 @@ export function ArtifactPane({
         </Button>
       </div>
     );
-  } else if (content === null || !kind) {
-    body = <FrameLoading label={msg("artifacts.loading")} />;
-  } else if (view === "code") {
-    body = <ArtifactCode content={content} kind={kind} title={title} />;
-  } else if (setup?.state === "pending") {
-    // The code view stays open, so the receiver can read the code before it runs.
-    body = <SetupStage setup={setup} onConfirmed={retry} />;
+  } else if (content === null || drawn === null || !kind) {
+    body = <FrameLoading />;
   } else {
-    body = (
-      <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
-    );
+    const both = kept === drawn;
+    if (view === "code" || both) code = <ArtifactCode content={drawn} kind={kind} title={title} />;
+    if (pending) {
+      // The code view stays open, so the receiver can read the code before it runs.
+      if (view === "preview") preview = <SetupStage setup={setup} onConfirmed={retry} />;
+    } else if (view === "preview" || both) {
+      preview = (
+        <ArtifactPreview content={drawn} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
+      );
+    }
   }
 
   return (
@@ -222,14 +255,20 @@ export function ArtifactPane({
         content={content}
         view={view}
         onView={(next) => {
-          // A preview that mounts again reports its own errors again.
-          if (next !== view) setError(null);
+          if (next === view) return;
+          if (next === "code" && shownError) {
+            // A preview that failed mounts again on return, and reports its own errors again.
+            setError(null);
+            setKept(null);
+          } else {
+            setKept(pending || tab.writing ? null : content);
+          }
           setView(next);
         }}
         onBack={onBack}
         actions={
           // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Share.
-          artifact && !tab.writing && setup?.state !== "pending" ? (
+          artifact && !tab.writing && !pending ? (
             <HeaderActions artifact={artifact} onChange={retry} />
           ) : null
         }
@@ -245,17 +284,6 @@ export function ArtifactPane({
           ) : null
         }
       />
-      {old !== null && (
-        <Notice
-          action={
-            <Button variant="outline" size="xs" onClick={() => onVersion(null)}>
-              {msg("artifacts.show_latest")}
-            </Button>
-          }
-        >
-          {formatMsg("artifacts.old_version", { n: old, latest })}
-        </Notice>
-      )}
       {shownError && (
         <Notice
           action={
@@ -287,7 +315,18 @@ export function ArtifactPane({
           </span>
         </Notice>
       )}
-      <div className="relative min-h-0 flex-1">{body}</div>
+      <div className="relative min-h-0 flex-1">
+        {body}
+        {preview && <Layer on={view === "preview"}>{preview}</Layer>}
+        {code && (
+          <Layer
+            on={view === "code"}
+            className={cn("bg-background", view === "code" ? "starting:opacity-0" : "opacity-0")}
+          >
+            {code}
+          </Layer>
+        )}
+      </div>
     </div>
   );
 }

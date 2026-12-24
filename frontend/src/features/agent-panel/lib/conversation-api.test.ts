@@ -280,3 +280,24 @@ test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);
 });
+
+test("a loaded or shared chat notes its tool names under its own id only", async (t) => {
+  const { knownTools } = await import("./known-tools.ts");
+  const chat = (id: string, tool: string) => ({
+    ...ROW,
+    id,
+    messages: [
+      { role: "assistant", content: "x", tool_calls: [{ id: "t", tool: `old_${id}`, status: "done" }], created_at: ROW.created_at },
+    ],
+    tool_names: [tool],
+  });
+  const replies = [chat("tools-a", "tool_a"), { role: "viewer", owner: "bob", conversation: chat("tools-b", "tool_b") }];
+  t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift()));
+  const { detail } = await loadConversation("tools-a");
+  const shared = await getSharedChat("token");
+  assert.deepEqual([...knownTools("tools-a").keys()], ["tool_a"]);
+  assert.deepEqual([...knownTools("tools-b").keys()], ["tool_b"]);
+  // An old chat's stored calls stay in its messages, where the panel reads their tools.
+  assert.equal(detail?.messages[0]?.toolCalls?.[0]?.tool, "old_tools-a");
+  assert.equal(shared?.conversation.messages[0]?.toolCalls?.[0]?.tool, "old_tools-b");
+});

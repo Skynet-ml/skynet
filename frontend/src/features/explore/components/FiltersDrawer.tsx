@@ -8,6 +8,7 @@ import { CaretDown, Check, MagnifyingGlass, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 import { modelDisplayName } from "@/shared/lib/formatters";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -501,6 +502,10 @@ function FacetField({
   const listId = React.useId();
   const optionId = (index: number) => `${listId}-${index}`;
   const searching = query.trim().length > 0;
+  const layoutKey = `explore:filters:${dimension}`;
+  useRememberedCount(layoutKey, open && !loading && !searching ? rows.length : null);
+  // The list scrolls past eight rows. While it loads it keeps at least one bone.
+  const bones = Math.min(Math.max(useSkeletonRows(layoutKey, 36, 5), 1), 8);
   const numberFormat = useNumberFormat();
   // On a phone, focusing the search box on expand would raise the keyboard
   // over the very list the user opened; the top values are usually enough.
@@ -642,7 +647,7 @@ function FacetField({
           ))}
           {rows.length === 0 &&
             (loading ? (
-              Array.from({ length: 5 }, (_, index) => (
+              Array.from({ length: bones }, (_, index) => (
                 <li
                   key={index}
                   className="flex h-11 items-center gap-2.5 px-3 lg:h-9"

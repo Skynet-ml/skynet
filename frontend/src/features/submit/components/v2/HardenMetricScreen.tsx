@@ -23,6 +23,8 @@ import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -369,6 +371,52 @@ function SettingsForm({
   );
 }
 
+/** The bones of `SettingsForm`: its known labels are real, its values are not known yet. */
+function SettingsFormSkeleton({ t }: { t: T }) {
+  return (
+    <SkeletonStatus>
+      <div className="space-y-4">
+        <p className="text-sm">
+          <Skeleton width="70%" />
+        </p>
+        <div className="grid gap-3 rounded-xl border border-border/60 p-4 sm:grid-cols-2">
+          {(["rounds", "cap", "attacker", "judge"] as const).map((field) => (
+            <div key={field} className="space-y-1 text-sm">
+              <span className="text-muted-foreground">{t(`submit.v2.harden.${field}`)}</span>
+              <Skeleton height={36} borderRadius={12} containerClassName="block leading-none" />
+            </div>
+          ))}
+          <div className="space-y-1 text-sm sm:col-span-2">
+            <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
+            <div className="flex gap-2">
+              {(["black_box", "white_box"] as const).map((v) => (
+                <Ghost key={v}>
+                  <Button size="sm" tabIndex={-1}>
+                    {t(`submit.v2.harden.view.${v}`)}
+                  </Button>
+                </Ghost>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Ghost>
+            <Button tabIndex={-1}>
+              <ShieldCheck aria-hidden />
+              {t("submit.v2.harden.start")}
+            </Button>
+          </Ghost>
+          <Ghost>
+            <Button variant="ghost" tabIndex={-1}>
+              {t("submit.v2.harden.skip")}
+            </Button>
+          </Ghost>
+        </div>
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 function ModelSelect({
   label,
   value,
@@ -501,7 +549,7 @@ export function HardenMetricScreen({
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <Spinner className="size-5 text-muted-foreground" />
+          <SettingsFormSkeleton t={t} />
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}

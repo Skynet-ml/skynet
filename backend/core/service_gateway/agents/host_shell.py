@@ -423,9 +423,9 @@ one short line that asks them to pick it."""
 
 NO_FOLDER_SHELL_PROMPT = """\
 Commands: this chat has no folder of the user's yet. exec_command, when it is \
-listed, works only in this chat's workspace. When you need to run a command in the user's project \
-(git, npm, a script), ask for the folder as above. The Terminal tab, \
-when its tools are listed, is for a step that needs the user's hands."""
+listed, works only in this chat's workspace. When the task needs a command (git, npm, a script) \
+and no other tool can do it, ask for the folder as above. The Terminal tab, when its tools are \
+listed, does not replace exec_command: it is only for a step that the user must do or watch."""
 
 
 class HostCommandRunner(LocalCommandRunner):

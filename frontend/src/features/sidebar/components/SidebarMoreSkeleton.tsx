@@ -47,9 +47,10 @@ export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: numbe
 /**
  * The run list while its first page loads: the date groups and row counts it
  * last showed (see `sidebarRunGroups`), or one generic group on a cold visit.
+ * An empty list that is remembered draws nothing.
  */
 export function SidebarRunsSkeleton({ groups }: { groups?: number[] }) {
-  const sizes = Array.isArray(groups) && groups.length > 0 ? sidebarRunGroups(groups) : [3];
+  const sizes = Array.isArray(groups) ? sidebarRunGroups(groups) : [3];
   return (
     <div aria-hidden="true">
       {sizes.map((rows, i) => (

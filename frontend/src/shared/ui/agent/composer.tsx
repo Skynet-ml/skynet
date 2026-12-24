@@ -209,12 +209,6 @@ interface ComposerProps {
   slash?: {
     commands: readonly SlashCommand[];
     run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
-    /** The text a command leaves in the draft; empty without it. */
-    rest?: string;
-    /** The models that `rest` tags. */
-    restTags?: readonly ModelTag[];
-    /** The places in `rest` that the user did not write. */
-    restParts?: ModelParts;
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -230,14 +224,8 @@ interface ComposerProps {
    *  with effort levels. A full name that the user types is a tag too. `onChange` gives the tags.
    *  Keep one array while the list is the same. */
   models?: readonly ModelMention[];
-  /** Set while this composer edits a sent message in the transcript: it takes focus, shows
-   *  Cancel, and Escape cancels. Its menus open down, as the message can sit at the top. */
-  onCancel?: () => void;
-}
-
-/** A menu that opens under an edited message can start below the fold. */
-function revealMenu(menu: HTMLElement | null) {
-  menu?.scrollIntoView?.({ block: "nearest" });
+  /** A new number gives the composer focus. */
+  focusKey?: number;
 }
 
 /** The "@" menu's second step: a slider for the effort of one model tag. The positions are in the document. */
@@ -442,12 +430,11 @@ export function Composer({
   mentions,
   skills,
   models,
-  onCancel,
+  focusKey = 0,
   modelTags = NO_TAGS,
   modelParts = NO_PARTS,
 }: ComposerProps) {
   const inline = layout === "inline";
-  const menuSide = onCancel ? "origin-top top-full mt-2" : "origin-bottom bottom-full mb-2";
   const hasBar = Boolean(barStart || barEnd);
   const editorRef = React.useRef<RichEditorHandle | null>(null);
   const { locale } = useLocale();
@@ -824,12 +811,16 @@ export function Composer({
   const runDraft = () => ownSlash && runSlash(draft.text);
 
   /** Run a command that the user typed or picked. */
+  React.useEffect(() => {
+    if (focusKey) refocus();
+  }, [focusKey]);
+
   const runSlash = (text: string, fromMenu = false): boolean => {
     if (!slash || !plainDraft) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
-    onChange(slash.rest ?? "", slash.restTags, slash.restParts);
+    onChange("");
     if (call.command.hidden)
       // The isolates keep "/name" whole between right-to-left words.
       toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
@@ -1141,12 +1132,6 @@ export function Composer({
       dismissSuggestion();
       return;
     }
-    if (onCancel && e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onCancel();
-      return;
-    }
     // In a list, a heading or code, Enter and Tab edit the draft instead of sending it.
     if (bareKey && e.key === "Enter" && enterIsEditing(view.state)) return;
     if (bareKey && e.key === "Tab" && tabIsEditing(view)) return;
@@ -1293,13 +1278,11 @@ export function Composer({
           {menu && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
-              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               // A click on the header, padding or scrollbar must not blur the textarea and close the menu.
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu absolute inset-x-0 z-20",
-                menuSide,
+                "bui-menu absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom",
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1395,12 +1378,10 @@ export function Composer({
           )}
           {step && (
             <div
-              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu absolute inset-x-0 z-20",
-                menuSide,
+                "bui-menu absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom",
                 "isolate max-w-xs border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1440,12 +1421,10 @@ export function Composer({
           {mention && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
-              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu absolute inset-x-0 z-20",
-                menuSide,
+                "bui-menu absolute inset-x-0 bottom-full z-20 mb-2 origin-bottom",
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1643,7 +1622,6 @@ export function Composer({
               <RichMarkdownEditor
                 key={chatKey}
                 handleRef={editorRef}
-                autoFocus={Boolean(onCancel)}
                 value={draft.text}
                 tags={draftTags}
                 parts={draftParts}
@@ -1795,11 +1773,6 @@ export function Composer({
               </div>
             )}
             <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
-              {onCancel && !dictating && (
-                <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-                  {msg("shared.agent.cancel")}
-                </Button>
-              )}
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button

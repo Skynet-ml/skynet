@@ -262,6 +262,8 @@ describe("AgentComputer access", () => {
     expect(byPid.state().pending).toEqual([]);
     const dev = { name: "Electron", bundleId: "com.skynet.desktop.dev", pid: 9, running: true, path: "/w/node_modules/electron/dist/Electron.app" };
     expect(isOwnApp(dev, { ownBundleIds: ["com.skynet.desktop.dev"] })).toBe(true);
+    expect(isOwnApp({ ...dev, bundleId: "com.skynet.desktop.dev.1a2b3c4d" }, { ownBundleIds: ["com.skynet.desktop.dev"] })).toBe(true);
+    expect(isOwnApp({ ...dev, bundleId: "com.skynet.desktop.developer" }, { ownBundleIds: ["com.skynet.desktop.dev"] })).toBe(false);
     expect(isOwnApp({ ...dev, bundleId: "com.github.Electron" }, { ownPath: appBundlePath("/w/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron") })).toBe(true);
     expect(isOwnApp({ ...dev, bundleId: "com.github.Electron", path: "/Applications/Other.app" }, { ownPath: "/w/node_modules/electron/dist/Electron.app", ownPid: 1 })).toBe(false);
     expect(appBundlePath("/usr/bin/node")).toBeUndefined();

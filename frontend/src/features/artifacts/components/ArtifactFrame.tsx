@@ -6,6 +6,7 @@ import { apiUrl, listDatasets } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 
 import {
@@ -28,7 +29,7 @@ import {
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 function newToken(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -40,6 +41,14 @@ function newToken(): string {
 const READY_WAIT_MS = 2000;
 // A document that reloads itself says it loaded again; a page that never ends its load does not.
 const LEAVE_WAIT_MS = 5000;
+// A new version stays behind the old one until its page is ready, for at most this long.
+const SWAP_WAIT_MS = 600;
+// A little longer than the fade, so the old frame goes only when the new one covers it.
+const SWAP_FADE_MS = 200;
+// The cover holds this long over a loaded page, for the first paint. Matches its delay class.
+const COVER_HOLD_MS = 100;
+
+const ignoreError = () => {};
 
 /**
  * Ask in the chat which of the user's own datasets the artifact uses.
@@ -123,19 +132,37 @@ export function ArtifactFrame({
   // A new document gets a new token, so a late error from the old one does not attach to it.
   const token = React.useMemo(newToken, [kind, content]);
   const frame = React.useMemo(() => frameDocument(kind, content, token), [kind, content, token]);
+  // The last frame that was on screen. It stays under a new version until that one is ready,
+  // so a version change shows no loading cover. Another artifact's frame never stays.
+  const [last, setLast] = React.useState<{
+    token: string;
+    frame: NonNullable<typeof frame>;
+    artifactId: string | null;
+    api: BridgeApi;
+  } | null>(null);
   if (!frame) return null;
+  const under =
+    last && last.token !== token && last.artifactId === artifactId && last.api === api ? last : null;
   // A new document gets a new iframe, so its sandbox and its counts start fresh.
+  // The old frame comes first in the list: a frame that moves in the DOM loads again.
   return (
-    <LiveFrame
-      key={token}
-      doc={frame.doc}
-      scripts={frame.scripts}
-      token={token}
-      title={title}
-      onError={onError}
-      artifactId={artifactId}
-      api={api}
-    />
+    <div className="relative h-full min-h-0 w-full">
+      {[...(under ? [under] : []), { token, frame, artifactId, api }].map((item) => (
+        <LiveFrame
+          key={item.token}
+          doc={item.frame.doc}
+          scripts={item.frame.scripts}
+          token={item.token}
+          title={title}
+          onError={item === under ? ignoreError : onError}
+          artifactId={artifactId}
+          api={api}
+          covered={item === under}
+          over={under !== null && item !== under}
+          onSettled={item === under ? undefined : () => setLast(item)}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -148,6 +175,9 @@ function LiveFrame({
   onError,
   artifactId,
   api,
+  covered = false,
+  over = false,
+  onSettled,
 }: {
   doc: string;
   scripts: boolean;
@@ -156,6 +186,12 @@ function LiveFrame({
   onError: (message: string) => void;
   artifactId: string | null;
   api: BridgeApi;
+  /** An old version that a new one replaces: it shows but takes no clicks or keys. */
+  covered?: boolean;
+  /** This frame replaces an old version, so it fades in once it has something to show. */
+  over?: boolean;
+  /** Called once this frame fully shows. */
+  onSettled?: () => void;
 }) {
   const ref = React.useRef<HTMLIFrameElement | null>(null);
   // The sandbox lets a frame move itself to another page, and the policy covers only
@@ -248,9 +284,39 @@ function LiveFrame({
       if (scripts ? now.loads > now.lefts : now.loads > 0) return move();
       if (live.current) setLoads(++now.loads);
     }, 0);
-  if (moved) return <div className="h-full min-h-0 w-full bg-white" />;
+  const [late, setLate] = React.useState(false);
+  React.useEffect(() => {
+    if (!over) return;
+    const timer = setTimeout(() => setLate(true), SWAP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [over]);
+  const visible = !over || shown || moved || late;
+  const settled = over ? visible : shown;
+  const onSettledRef = React.useRef(onSettled);
+  React.useEffect(() => {
+    onSettledRef.current = onSettled;
+  });
+  React.useEffect(() => {
+    if (!settled) return;
+    const timer = setTimeout(() => onSettledRef.current?.(), SWAP_FADE_MS);
+    return () => clearTimeout(timer);
+  }, [settled]);
+  // The page first paints a moment after it loads, and until then its frame is white.
+  // So the cover stays over that first paint and fades out, and a dark page never flashes.
+  const [uncovered, setUncovered] = React.useState(false);
+  React.useEffect(() => {
+    if (!shown) return setUncovered(false);
+    const timer = setTimeout(() => setUncovered(true), COVER_HOLD_MS + SWAP_FADE_MS);
+    return () => clearTimeout(timer);
+  }, [shown]);
+  if (moved) return <div className="absolute inset-0 bg-white" />;
   return (
-    <div className="relative h-full min-h-0 w-full bg-white">
+    <div
+      className={cn(
+        "absolute inset-0 bg-white transition-opacity duration-150 ease-out",
+        !visible && "opacity-0",
+      )}
+    >
       <iframe
         ref={ref}
         title={title}
@@ -259,23 +325,32 @@ function LiveFrame({
         referrerPolicy="no-referrer"
         className="absolute inset-0 size-full border-0"
         // A page under the cover gets no clicks or keys.
-        inert={!shown}
+        inert={!shown || covered}
         onLoad={onLoad}
       />
-      {!shown && <FrameLoading label={msg("artifacts.loading")} />}
+      {!uncovered && (!over || late) && <FrameLoading leaving={shown} />}
     </div>
   );
 }
 
 /** A loading cover the size of the preview, so the layout does not move. */
-export function FrameLoading({ label }: { label: string }) {
+export function FrameLoading({
+  label,
+  leaving = false,
+}: {
+  /** What takes the time, such as a build. A plain load shows the ring alone. */
+  label?: string;
+  /** The page is ready under the cover, so the cover fades out. */
+  leaving?: boolean;
+}) {
   return (
     <div
-      role="status"
-      className="absolute inset-0 flex items-center justify-center gap-2 bg-background text-sm text-muted-foreground"
+      className={cn(
+        "absolute inset-0 bg-background",
+        leaving && "pointer-events-none opacity-0 transition-opacity delay-100 duration-200 ease-out",
+      )}
     >
-      <Spinner className="size-4" />
-      {label}
+      {!leaving && <LoadingState label={label} srLabel={msg("artifacts.loading")} className="h-full py-0" />}
     </div>
   );
 }
@@ -453,16 +528,18 @@ export function AppFrame({
   }
   if (view.kind === "frame") {
     return (
-      <LiveFrame
-        key={view.token}
-        doc={view.doc}
-        scripts
-        token={view.token}
-        title={title}
-        onError={onError}
-        artifactId={artifactId}
-        api={bridgeApi}
-      />
+      <div className="relative h-full min-h-0 w-full">
+        <LiveFrame
+          key={view.token}
+          doc={view.doc}
+          scripts
+          token={view.token}
+          title={title}
+          onError={onError}
+          artifactId={artifactId}
+          api={bridgeApi}
+        />
+      </div>
     );
   }
   if (view.kind === "wait") {

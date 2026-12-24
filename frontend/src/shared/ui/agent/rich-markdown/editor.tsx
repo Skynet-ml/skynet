@@ -178,7 +178,6 @@ interface RichMarkdownEditorProps {
   onBlur?: () => void;
   placeholder?: string;
   disabled?: boolean;
-  autoFocus?: boolean;
   paint?: EditorPaint;
   /** ARIA and data attributes for the editable element. */
   attributes?: Record<string, string | undefined>;
@@ -512,7 +511,6 @@ export function RichMarkdownEditor({
   onBlur,
   placeholder,
   disabled,
-  autoFocus,
   paint,
   attributes,
   className,
@@ -644,10 +642,6 @@ export function RichMarkdownEditor({
     setState(view.state);
     // Tests and devtools reach the view from its element, as Tiptap does.
     (view.dom as HTMLElement & { pmView?: EditorView }).pmView = view;
-    if (autoFocus) {
-      view.focus();
-      view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)));
-    }
     return () => {
       const state = view.state.reconfigure({ plugins: KEPT_PLUGINS });
       props.current.onClose?.({ state, ...emitted.current, modelsSeen: modelsSeen.current });

@@ -48,6 +48,7 @@ from core.local.chat_providers.base import (
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -106,7 +107,10 @@ scoped = json.loads(os.environ.get("FAKE_MODEL_SCOPED", "[]"))
 out({"type": "control_response", "response": {"subtype": "success", "request_id": probe["request_id"],
      "response": {"rate_limits_available": True, "rate_limits": {"model_scoped": scoped}}}})
 _first_message = read()
-out({"type": "system", "subtype": "init", "session_id": "sess-1"})
+init = {"type": "system", "subtype": "init", "session_id": "sess-1"}
+if scenario == "text":
+    init["tools"] = ["Read", "mcp__docs__search"]
+out(init)
 
 def delta(kind, key, text, parent=None):
     out({"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": parent,
@@ -732,7 +736,7 @@ async def test_launch_args_per_mode(fake_cli: Path, tmp_path: Path, mode: ChatMo
     assert "--include-partial-messages" in argv
     assert argv[argv.index("--prompt-suggestions") + 1] == "true"
     assert "--thinking=adaptive" in argv
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"showThinkingSummaries": True}
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"fastMode": False, "showThinkingSummaries": True}
     assert "--effort" not in argv
     assert "--resume" not in argv
     assert not any("tok-secret" in arg for arg in argv)
@@ -760,6 +764,7 @@ async def test_text_and_reasoning(fake_cli: Path, tmp_path: Path) -> None:
     events = await _collect(session, _config(tmp_path, "text"))
     await session.close()
     assert events == [
+        ToolsListed(("Read", "mcp__docs__search")),
         ReasoningDelta(text="hmm"),
         TextDelta(text="Hel"),
         TextDelta(text="lo"),
@@ -1195,17 +1200,22 @@ async def test_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     assert events[0].stop_reason == "error"
 
 
-async def test_list_models_match_host_cli_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_models_match_host_cli_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Models use the Claude Code CLI ids that a ``claude-code/<model>`` composer pick names.
 
     Args:
+        tmp_path: A config folder with no saved catalog.
         monkeypatch: Replaces ``find_claude`` so that no CLI is asked for its sign-in.
     """
     monkeypatch.setattr(claude, "find_claude", lambda: None)
+    monkeypatch.setattr(claude, "_config_dir", lambda env: tmp_path)
     models = await claude.PROVIDER.list_models()
-    assert models[0].id == "claude-opus-5-5"
-    assert models[0].label == "Opus 5.5"
+    assert models[0].id == "claude-opus-5-6"
+    assert models[0].label == "Opus 5.6"
     assert models[0].efforts == ("low", "medium", "high", "xhigh", "max")
+    by_id = {model.id: model for model in models}
+    assert by_id["claude-opus-4-6"].efforts == ("low", "medium", "high", "max")
+    assert (by_id["claude-opus-5-5"].fast, by_id["claude-opus-4-6"].fast) == (True, False)
     assert claude.PROVIDER.provider_id == "claude-code"
 
 
@@ -1236,11 +1246,66 @@ async def test_list_models_says_when_nobody_is_signed_in(
     fake.chmod(0o755)
     monkeypatch.setattr(claude, "find_claude", lambda: str(fake))
     monkeypatch.setattr(claude, "claude_login_token", lambda settings: token)
+    monkeypatch.setattr(claude, "_config_dir", lambda env: tmp_path)
     # A slow shell start under load must not read as a silent CLI.
     monkeypatch.setattr(claude, "_AUTH_STATUS_SECONDS", 0.5 if "sleep" in body else 30.0)
     models = await claude.PROVIDER.list_models()
     assert isinstance(models, SignedOutModels) is signed_out
-    assert models[0].id == "claude-opus-5-5"
+    assert models[0].id == "claude-opus-5-6"
+
+
+async def test_list_models_come_from_the_installed_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI's answer is first, its saved catalog adds models, and an update reads the list again.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Installs the fake CLI and its config folder.
+    """
+
+    def install(model: str) -> None:
+        """Write a fake CLI that names one model and counts its list reads.
+
+        Args:
+            model: The model id.
+        """
+        row = {"value": "default", "resolvedModel": model, "supportedEffortLevels": ["low", "max"]}
+        answer = json.dumps({"type": "control_response", "response": {"response": {"models": [row]}}})
+        fake.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = "auth" ] && exec echo \'{"loggedIn": true}\'\n'
+            f"read -r line\necho \"$line\" >> '{tmp_path}/reads'\necho '{answer}'\nread -r more\n"
+        )
+        fake.chmod(0o755)
+
+    fake = tmp_path / "claude"
+    saved = [
+        {"id": "claude-opus-6-1", "name": "Opus 6.1", "fast_mode": {"tier": 1}},
+        {"id": "claude-fable-6", "name": "Fable 6", "runtime": {"effort_levels": ["high"]}},
+        {"id": "claude-sonnet-4-6", "name": "Sonnet 4.6", "disabled": True},
+    ]
+    folder = tmp_path / "cache" / "model-catalog"
+    folder.mkdir(parents=True)
+    (folder / "org-cc.json").write_text(json.dumps({"catalog": {"config": {"models": saved}}}))
+    monkeypatch.setattr(claude, "find_claude", lambda: str(fake))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: None)
+    monkeypatch.setattr(claude, "_config_dir", lambda env: tmp_path)
+
+    install("claude-opus-6-1[1m]")
+    models = await claude.PROVIDER.list_models()
+    assert [(m.id, m.label, m.efforts, m.fast) for m in models[:2]] == [
+        ("claude-opus-6-1", "Opus 6.1", ("low", "max"), True),
+        ("claude-fable-6", "Fable 6", ("high",), False),
+    ]
+    ids = [model.id for model in models]
+    assert "claude-opus-5-5" in ids
+    assert "claude-sonnet-4-6" not in ids
+    await claude.PROVIDER.list_models()
+    reads = (tmp_path / "reads").read_text().splitlines()
+    assert [json.loads(line)["request"] for line in reads] == [{"subtype": "initialize"}]
+
+    install("claude-opus-6-2")
+    os.utime(fake, (1, 1))
+    assert (await claude.PROVIDER.list_models())[0].id == "claude-opus-6-2"
 
 
 @pytest.mark.parametrize("binary", [None, "gone"])
@@ -1283,6 +1348,39 @@ async def test_an_added_accounts_list_uses_its_own_sign_in(tmp_path: Path, monke
     for name, signed_out in (("in", False), ("out", True)):
         models = await claude.PROVIDER.list_account_models({"CLAUDE_CONFIG_DIR": str(tmp_path / name)})
         assert isinstance(models, SignedOutModels) is signed_out
+
+
+async def test_an_added_account_lists_its_own_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each account gets its own answer and saved catalog, and an added one never gets Skynet's token.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Installs the fake CLI and the account signed in to Skynet.
+    """
+    fake = tmp_path / "claude"
+    fake.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = "auth" ] && exec echo \'{"loggedIn": true}\'\n'
+        'name="${CLAUDE_CONFIG_DIR##*/}"\nread -r line\n'
+        f"echo \"$name:$CLAUDE_CODE_OAUTH_TOKEN\" >> '{tmp_path}/reads'\n"
+        'echo "{\\"type\\":\\"control_response\\",\\"response\\":{\\"response\\":{\\"models\\":'
+        '[{\\"value\\":\\"default\\",\\"resolvedModel\\":\\"claude-$name-9-1\\"}]}}}"\nread -r more\n'
+    )
+    fake.chmod(0o755)
+    for name in ("first", "added"):
+        catalog = tmp_path / name / "cache" / "model-catalog"
+        catalog.mkdir(parents=True)
+        saved = [{"id": f"claude-{name}-8-1", "name": f"{name} 8.1"}]
+        (catalog / "org-cc.json").write_text(json.dumps({"catalog": {"config": {"models": saved}}}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "first"))
+    monkeypatch.setattr(claude, "find_claude", lambda: str(fake))
+    monkeypatch.setattr(claude, "claude_login_token", lambda settings: "skynet-account")
+
+    for _ in range(2):
+        for name, folder in (("first", {}), ("added", {"CLAUDE_CONFIG_DIR": str(tmp_path / "added")})):
+            models = await claude.PROVIDER.list_account_models(folder)
+            assert [model.id for model in models[:2]] == [f"claude-{name}-9-1", f"claude-{name}-8-1"]
+    assert (tmp_path / "reads").read_text().split() == ["first:skynet-account", "added:"]
 
 
 def test_claude_env_offers_todo_write() -> None:
@@ -3616,6 +3714,7 @@ async def test_a_wake_turn_with_no_woken_cli_fails_without_a_start(
 
 
 _CODE_MODE_SETTINGS = {
+    "fastMode": False,
     "showThinkingSummaries": True,
     "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
     "useAutoModeDuringPlan": False,
@@ -3637,9 +3736,9 @@ async def test_the_code_mode_switch_goes_only_to_the_settings_of_the_started_cli
         await session.close()
     off, on = _log(fake_cli, "argv")
     place = off.index("--settings") + 1
-    assert json.loads(off[place]) == {"showThinkingSummaries": True}
+    assert json.loads(off[place]) == {"fastMode": False, "showThinkingSummaries": True}
     assert json.loads(on[place]) == _CODE_MODE_SETTINGS
-    assert claude.claude_settings(_config(tmp_path, "text")) == {"showThinkingSummaries": True}
+    assert claude.claude_settings(_config(tmp_path, "text")) == {"fastMode": False, "showThinkingSummaries": True}
 
 
 async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
@@ -3657,7 +3756,7 @@ async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, 
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
     first, second = _log(fake_cli, "argv")
-    assert json.loads(first[first.index("--settings") + 1]) == {"showThinkingSummaries": True}
+    assert json.loads(first[first.index("--settings") + 1]) == {"fastMode": False, "showThinkingSummaries": True}
     assert json.loads(second[second.index("--settings") + 1]) == _CODE_MODE_SETTINGS
     assert second[second.index("--resume") + 1] == "sess-1"
     assert await _gone(pid)
@@ -3735,7 +3834,9 @@ def test_auto_mode_never_turns_code_mode_on(tmp_path: Path, interaction_mode: st
         settings = claude.claude_settings(
             _config(tmp_path, "text", code_mode=True, mode=mode, interaction_mode=interaction_mode)
         )
-        assert settings == ({"showThinkingSummaries": True} if mode is ChatMode.AUTO else _CODE_MODE_SETTINGS)
+        assert settings == (
+            {"fastMode": False, "showThinkingSummaries": True} if mode is ChatMode.AUTO else _CODE_MODE_SETTINGS
+        )
 
 
 def _answer(session: claude.ClaudeCodeSession, decision: ApprovalDecision) -> Any:
@@ -3946,7 +4047,7 @@ async def test_with_the_switch_off_a_claude_chat_is_the_same_as_before_the_switc
         "-p",
         *("--output-format", "stream-json", "--verbose", "--input-format", "stream-json"),
         *("--thinking=adaptive", "--thinking-display", "summarized"),
-        *("--settings", '{"showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
+        *("--settings", '{"fastMode": false, "showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
         *("--permission-prompt-tool=stdio", "--allowedTools", "mcp__skynet__*", "--mcp-config", "mcp.json"),
         *("--permission-mode", "default", "--include-partial-messages", "--prompt-suggestions", "true"),
     ]

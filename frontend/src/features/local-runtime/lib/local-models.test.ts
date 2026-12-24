@@ -32,6 +32,7 @@ const {
   otherSidePick,
   hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliModeMap,
   hostCliProvider,
   isHostCliModelId,
   isOpenRouterModelId,
@@ -566,6 +567,16 @@ test("host CLI capabilities gate effort and fast mode, and an older backend keep
   const caps = hostCliCapabilityMap(rows);
   assert.deepEqual([...(caps.get("codex-cli/gpt-6") ?? [])], ["effort", "fast_mode", "plan_mode"]);
   assert.equal(caps.has("kiro/model"), false);
+});
+
+test("a host CLI model keeps only the known chat modes that its CLI lists", () => {
+  const row = { label: "Kiro", provider: "kiro", reasoning_efforts: [] };
+  const modes = hostCliModeMap([
+    { ...row, value: "kiro/a", modes: ["full_access", "supervised", "other"] },
+    { ...row, value: "kiro/old" },
+  ]);
+  assert.deepEqual(modes.get("kiro/a"), ["supervised", "full_access"]);
+  assert.equal(modes.has("kiro/old"), false);
 });
 
 test("the picker lists a registry agent and names a CLI by the backend's label", () => {

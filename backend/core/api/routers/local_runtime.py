@@ -144,9 +144,10 @@ def create_local_runtime_router() -> APIRouter:
                 ``antigravity`` here starts that CLI; the list of all has what it answered last.
 
         Returns:
-            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
+            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
+            ``modes`` is the list of chat modes that the model takes.
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
             ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
             what it answered before.

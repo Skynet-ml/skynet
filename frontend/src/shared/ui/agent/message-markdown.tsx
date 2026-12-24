@@ -27,6 +27,7 @@ import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { FileLinkMenu } from "./file-actions";
 import type { CodeToken } from "./markdown-highlight";
@@ -74,6 +75,12 @@ import { useSkillHover } from "./skill-hover-card";
 import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
+import {
+  splitToolNames,
+  ToolNamesContext,
+  ToolNameToken,
+  type ToolNameLookup,
+} from "./tool-names";
 import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
 import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
 
@@ -780,6 +787,38 @@ function rehypeModelTokens(places: readonly ModelToken[]) {
   };
 }
 
+/** Wrap each tool name in a `data-tool` span: in plain text, and as a whole inline code. */
+function rehypeToolNames(lookup: ToolNameLookup, streaming: boolean) {
+  const tool = (name: string): HastNode => ({
+    type: "element",
+    tagName: "span",
+    properties: { dataTool: name },
+    children: [{ type: "text", value: name }],
+  });
+  return () => (tree: HastNode) => {
+    // While the reply streams, its last text can still grow into a longer name.
+    let tail: HastNode | undefined = streaming ? tree : undefined;
+    while (tail?.children?.length) tail = tail.children.at(-1);
+    const walk = (node: HastNode) => {
+      if (node.type === "element" && ["pre", "a"].includes(node.tagName ?? "")) return;
+      node.children = node.children?.flatMap((child) => {
+        if (child.type === "text")
+          return splitToolNames(child.value ?? "", lookup, child === tail).map((piece) =>
+            piece.tool ? tool(piece.text) : { type: "text", value: piece.text },
+          );
+        if (child.tagName === "code") {
+          const text = child.children?.[0];
+          const name = child.children?.length === 1 && text !== tail ? text?.value : undefined;
+          return name && lookup(name, true) ? [tool(name)] : [child];
+        }
+        walk(child);
+        return [child];
+      });
+    };
+    walk(tree);
+  };
+}
+
 /** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
 function SkillToken({ name }: { name: string }) {
   return (
@@ -873,15 +912,7 @@ const urlTransform: UrlTransform = (url, key, node) => {
 };
 
 function VisualizationNote({ text }: { text: string }) {
-  return (
-    <div
-      role="status"
-      className="md-visualization flex h-60 items-center justify-center gap-2 text-sm text-muted-foreground"
-    >
-      <Spinner size="sm" />
-      {text}
-    </div>
-  );
+  return <LoadingState srLabel={text} className="md-visualization h-60 py-0" />;
 }
 
 /**
@@ -955,7 +986,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
     <MathFormula tex={code} display onError={onMathError} />
   ) : language.toLowerCase() === "mermaid" && !mermaidFailed ? (
     // A diagram Mermaid cannot parse shows its source, as in Codex.
-    <React.Suspense fallback={<div className="h-24" aria-busy="true" />}>
+    <React.Suspense fallback={<LoadingState className="h-24 py-0" />}>
       <MarkdownMermaid code={code} onError={onMermaidError} />
     </React.Suspense>
   ) : undefined;
@@ -1011,6 +1042,8 @@ const COMPONENTS: Components = {
   span: ({ node: _node, ...props }) => {
     const skill = (props as Record<string, unknown>)["data-skill"];
     if (typeof skill === "string") return <SkillToken name={skill} />;
+    const tool = (props as Record<string, unknown>)["data-tool"];
+    if (typeof tool === "string") return <ToolNameToken name={tool} />;
     const model = (props as Record<string, unknown>)["data-model-tag"];
     if (typeof model === "string") return <ModelTagToken {...JSON.parse(model)} />;
     const hex = (props as Record<string, unknown>)["data-hex"];
@@ -1077,6 +1110,11 @@ export interface MessageMarkdownProps {
    * meant as a chart, so they show as code.
    */
   visualizations?: boolean;
+  /**
+   * Draw the chat's tool names with their icon and readable name. Only the
+   * agent's own words opt in, not files, tool output or pasted text.
+   */
+  toolNames?: boolean;
 }
 
 /** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
@@ -1104,6 +1142,10 @@ const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a
 const NO_TAGS: readonly ModelTag[] = [];
 const NO_PLACES: ModelToken[] = [];
 
+// The parse is the slow part of a message, so it runs again only for new text or
+// options, and not each time something around the chat draws.
+const MarkdownBody = React.memo(ReactMarkdown);
+
 export function MessageMarkdown({
   content,
   className,
@@ -1114,6 +1156,7 @@ export function MessageMarkdown({
   headingLevelOffset = 0,
   uiBlocks = false,
   visualizations = false,
+  toolNames = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
   const { source, places } = React.useMemo(() => {
@@ -1147,6 +1190,8 @@ export function MessageMarkdown({
     [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
+  const chatTools = React.useContext(ToolNamesContext);
+  const toolLookup = toolNames && !userTone ? chatTools : null;
   const hoverCards = React.useMemo(
     () => (places.length ? [...skills, ...modelTagCards(places.map(({ tag }) => tag))] : skills),
     [skills, places],
@@ -1168,8 +1213,9 @@ export function MessageMarkdown({
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
+      ...(toolLookup ? [rehypeToolNames(toolLookup, Boolean(streaming))] : []),
     ],
-    [userTone, skills, places, galleryImages, allowLink],
+    [userTone, skills, places, galleryImages, allowLink, toolLookup, streaming],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
@@ -1223,7 +1269,7 @@ export function MessageMarkdown({
           onPointerOut={skillHover.onPointerOut}
           onDoubleClick={selectSnippet}
         >
-          <ReactMarkdown
+          <MarkdownBody
             remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
             rehypePlugins={rehypePlugins}
             components={components}
@@ -1231,7 +1277,7 @@ export function MessageMarkdown({
             remarkRehypeOptions={footnoteIds}
           >
             {source}
-          </ReactMarkdown>
+          </MarkdownBody>
           {skillHover.card}
         </div>
         <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />

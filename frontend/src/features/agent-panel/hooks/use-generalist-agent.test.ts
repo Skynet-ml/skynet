@@ -21,6 +21,7 @@ const stubs: Record<string, string> = {
     "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
+    "export const hostCliChatModes = () => ['supervised', 'auto_accept_edits', 'auto', 'full_access'];" +
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
@@ -3597,3 +3598,23 @@ for (const [how, { act, sent }] of Object.entries(CAPACITY_EXITS)) {
     }
   });
 }
+test("a background chat's tool names go to that chat, not to the one on screen", async () => {
+  const { knownTools } = await import("../lib/known-tools.ts");
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => void agent().send("one"));
+    await act(() => calls[0]!.handlers.onConversationMeta!({ conversation_id: "names-1", title: "one" }));
+    await act(() => agent().newSession());
+    await act(() => void agent().send("two"));
+    // No id yet: the names have no chat to go to.
+    await act(() => calls[1]!.handlers.onToolNames!(["too_early"]));
+    await act(() => calls[1]!.handlers.onConversationMeta!({ conversation_id: "names-2", title: "two" }));
+    await act(() => calls[0]!.handlers.onToolNames!(["tool_one"]));
+    await act(() => calls[1]!.handlers.onToolNames!(["tool_two"]));
+    assert.equal(agent().conversationId, "names-2");
+    assert.deepEqual([...knownTools("names-1").keys()], ["tool_one"]);
+    assert.deepEqual([...knownTools("names-2").keys()], ["tool_two"]);
+  } finally {
+    await unmount();
+  }
+});

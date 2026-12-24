@@ -1,7 +1,9 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { toast } from "react-toastify";
 import {
@@ -46,7 +48,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { importFailure, type ImportFailure } from "./import-failure";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
 import { providerMeta } from "./providers";
@@ -161,7 +163,7 @@ export function ConnectorImportDialog({
   onPick,
 }: ConnectorImportDialogProps) {
   const meta = providerMeta(provider);
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   // Checked fresh on every open (null until then), so a link made in Settings
   // since the last open is seen and a stale "unlinked" never bounces the user.
   const [connected, setConnected] = React.useState<boolean | null>(null);
@@ -348,6 +350,18 @@ export function ConnectorImportDialog({
     };
   }, [provider, selected]);
 
+  const boneRows = Math.min(useSkeletonRows("connector-browse", 48, 6), 8);
+  useRememberedCount("connector-browse", entries.length > 0 ? entries.length : null);
+  const listBones = (
+    <RowsSkeleton
+      rows={boneRows}
+      className={BROWSE_LIST_CLASS}
+      rowClassName="min-h-[48px] px-3.5 py-2.5"
+      icon={16}
+      end={48}
+    />
+  );
+
   const visibleEntries = React.useMemo(() => {
     const needle = trimmedQuery.toLowerCase();
     const matches =
@@ -437,7 +451,13 @@ export function ConnectorImportDialog({
         </DialogHeader>
 
         {!connected ? (
-          <LoadingState className="py-14" />
+          <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
+            <div className="mb-3 flex h-8 items-center ps-2 text-xs" aria-hidden="true">
+              <Skeleton width={110} containerClassName="leading-none" />
+            </div>
+            <Skeleton height={36} borderRadius={10} containerClassName="block leading-none" />
+            <div className="mt-3 max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
+          </div>
         ) : selected === null ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
             <div className="mb-3 flex min-w-0 items-center gap-1.5">
@@ -603,7 +623,9 @@ export function ConnectorImportDialog({
                     );
                   })}
                 </ul>
-              ) : null}
+              ) : (
+                listBones
+              )}
             </div>
           </div>
         ) : (

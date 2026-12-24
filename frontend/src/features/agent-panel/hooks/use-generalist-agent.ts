@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   hostCliCapabilities,
+  hostCliChatModes,
   hostCliTurnModel,
   localAgentEffort,
   localAgentModel,
@@ -24,6 +25,7 @@ import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey, type ApiSource } from "@/shared/lib/api-route";
+import { supportedChatMode } from "@/shared/lib/chat-mode";
 import { liveEffort, sentFastMode } from "@/shared/lib/effort-slider";
 import {
   appendReasoning,
@@ -82,6 +84,7 @@ import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/comp
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
+import { noteTools } from "../lib/known-tools";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   CHAT_DELETED,
@@ -1209,7 +1212,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             user_message: run.message,
             chat_history: run.chatHistory,
             wizard_state: run.wizardState,
-            trust_mode: run.trustMode,
+            trust_mode: supportedChatMode(run.trustMode, hostCliChatModes(sentModel)),
             conversation_id: saved?.id ?? null,
             regenerate: run.regenerate,
             edit_user_text: run.editUserTurn?.text,
@@ -1423,6 +1426,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               const id = pendingRows.get(index);
               if (id) appendToolContent(key, id, chunk);
+            },
+            onToolNames: (names) => {
+              // The chat's id comes first. A turn that the server does not save has none, and
+              // then only the calls in its messages count.
+              const id = sessionsRef.current.get(key)?.conversationId;
+              if (id) noteTools(id, names);
             },
             onToolStart: (ev) => {
               if (ended()) return;
@@ -2769,7 +2778,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (!current || !sent || !hostCliCapabilities(sent)) return;
       void prewarmHostCli({
         model: sent,
-        trust_mode: trustMode,
+        trust_mode: supportedChatMode(trustMode, hostCliChatModes(sent)),
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
         code_mode: readPref("agentCodeMode") || undefined,

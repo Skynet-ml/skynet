@@ -10,6 +10,22 @@ export const MARK_OSC = 6973;
 /** A failed command's rail covers at most this many output lines, the last ones. */
 export const RAIL_LINES = 200;
 
+/** xterm.js draws a rail again each time it scrolls into view; only a rail this new fades in. */
+const NEW_RAIL_MS = 500;
+
+/**
+ * Fade an element in once, unless the user asked for less motion.
+ *
+ * Args:
+ *   element: The element to show.
+ */
+export function fadeIn(element: HTMLElement): void {
+  // Test DOMs can lack `animate`.
+  if (typeof element.animate !== "function") return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "ease-out" });
+}
+
 /** One prompt mark: a command starts (`C`), or the prompt shows with the last exit code (`P`). */
 type Mark = { nonce: string; kind: "C" } | { nonce: string; kind: "P"; exit: number };
 
@@ -78,7 +94,7 @@ export interface CommandTracker {
  */
 function railStyle(element: HTMLElement): void {
   element.style.width = "2px";
-  element.style.marginLeft = "-8px";
+  element.style.marginLeft = "-10px";
   element.style.background = "var(--danger)";
   element.style.pointerEvents = "none";
 }
@@ -103,6 +119,7 @@ export function trackCommands(term: CommandTerm): CommandTracker {
   const cursorLine = () => term.buffer.active.baseY + term.buffer.active.cursorY;
 
   const drawRail = (from: number, to: number) => {
+    const drawnAt = Date.now();
     for (let y = Math.max(from, to - RAIL_LINES); y < to; y++) {
       const marker = term.registerMarker(y - cursorLine());
       if (!marker) continue;
@@ -111,7 +128,12 @@ export function trackCommands(term: CommandTerm): CommandTracker {
         marker.dispose();
         continue;
       }
-      rail.onRender(railStyle);
+      let fresh = true;
+      rail.onRender((element) => {
+        railStyle(element);
+        if (fresh && Date.now() - drawnAt < NEW_RAIL_MS) fadeIn(element);
+        fresh = false;
+      });
       rails.push(rail);
     }
   };

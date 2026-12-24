@@ -9,7 +9,7 @@ const jiti = createJiti(import.meta.url, {
   alias: { "@/": `${path.join(process.cwd(), "src")}/` },
 });
 
-const { linkedSettingsTab, searchSettingsTabs, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
+const { linkedSettingsTab, settingsSearchEntries, SETTINGS_TABS, visibleSettingsTabs } = await jiti.import<
   typeof import("./tabs")
 >("./tabs");
 
@@ -25,33 +25,6 @@ void test("an old connectors link that names a secret opens the Secrets tab", ()
   assert.equal(linkedSettingsTab("connectors", new URLSearchParams("connector_error=x")), "connectors");
   assert.equal(linkedSettingsTab("secrets", new URLSearchParams("secret=MAPS_KEY")), "secrets");
   assert.equal(linkedSettingsTab("billing", new URLSearchParams()), "billing");
-});
-
-void test("the rail search finds a tab by its name or by a row in it", async () => {
-  const { buildActiveCatalog } = await jiti.import<
-    typeof import("../../../shared/lib/messages.server")
-  >("../../../shared/lib/messages.server");
-  const { msg } = await jiti.import<typeof import("../../../shared/lib/messages")>(
-    "../../../shared/lib/messages",
-  );
-  const page = (localMode: boolean) =>
-    Object.assign(globalThis, {
-      window: { __APP_MESSAGES__: buildActiveCatalog("en"), __APP_ENV__: { localMode } },
-    });
-  try {
-    page(false);
-    const tabs = visibleSettingsTabs(false);
-    assert.deepEqual(searchSettingsTabs(tabs, "  "), tabs);
-    assert.deepEqual(searchSettingsTabs(tabs, "qqzzxx"), []);
-    assert.ok(searchSettingsTabs(tabs, msg("settings.tab.privacy")).includes("privacy"));
-    assert.ok(searchSettingsTabs(tabs, msg("settings.chat.send_key")).includes("chat"));
-    const home = msg("settings.chat.browser_home");
-    assert.equal(searchSettingsTabs(tabs, home).includes("chat"), false, "a Mac-only row");
-    page(true);
-    assert.ok(searchSettingsTabs(tabs, home).includes("chat"));
-  } finally {
-    Reflect.deleteProperty(globalThis, "window");
-  }
 });
 
 type Tab = keyof typeof SETTINGS_TABS;
@@ -155,8 +128,14 @@ void test("every row title in Settings is a search key of its tab", () => {
       }
       const known = new Set<string>(
         tabs.flatMap((tab) => {
-          const { rowKeys = [], macRowKeys = [], webRowKeys = [] } = SETTINGS_TABS[tab];
-          return [...rowKeys, ...macRowKeys, ...webRowKeys];
+          const meta = SETTINGS_TABS[tab];
+          return [
+            ...(meta.rowKeys ?? []),
+            ...(meta.macRowKeys ?? []),
+            ...(meta.webRowKeys ?? []),
+            ...(meta.linkedRowKeys ?? []),
+            ...(meta.wordKeys ?? []),
+          ];
         }),
       );
       const computed = COMPUTED_TITLES[file] ?? [];
@@ -171,28 +150,49 @@ void test("every row title in Settings is a search key of its tab", () => {
   assert.deepEqual(problems, []);
 });
 
-void test("each row title finds its tab, in English and Hebrew, only where the row shows", async () => {
+void test("the global search lists each tab and row, only where it shows", async () => {
   const { buildActiveCatalog } = await jiti.import<
     typeof import("../../../shared/lib/messages.server")
   >("../../../shared/lib/messages.server");
   const { msg } = await jiti.import<typeof import("../../../shared/lib/messages")>(
     "../../../shared/lib/messages",
   );
+  const { fuzzyScoreEntry } = await jiti.import<typeof import("../../../shared/lib/fuzzy-score")>(
+    "../../../shared/lib/fuzzy-score",
+  );
   try {
     for (const locale of ["en", "he"] as const)
-      for (const localMode of [false, true]) {
-        Object.assign(globalThis, {
-          window: { __APP_MESSAGES__: buildActiveCatalog(locale), __APP_ENV__: { localMode } },
-        });
-        const tabs = visibleSettingsTabs(true);
-        for (const tab of tabs) {
-          const { rowKeys = [], macRowKeys = [], webRowKeys = [] } = SETTINGS_TABS[tab];
-          for (const key of [...rowKeys, ...(localMode ? macRowKeys : webRowKeys)])
-            assert.ok(searchSettingsTabs(tabs, msg(key)).includes(tab), `${locale} ${tab} ${key}`);
+      for (const localMode of [false, true])
+        for (const linked of localMode ? [false, true] : [true]) {
+          Object.assign(globalThis, {
+            window: { __APP_MESSAGES__: buildActiveCatalog(locale), __APP_ENV__: { localMode } },
+          });
+          const where = `${locale} local=${localMode} linked=${linked}`;
+          const entries = settingsSearchEntries(true, linked);
+          assert.equal(new Set(entries.map((entry) => entry.id)).size, entries.length, where);
+          const tabs = visibleSettingsTabs(true, linked);
+          assert.deepEqual([...new Set(entries.map((entry) => entry.tab))], tabs, where);
+          const row = (tab: Tab, key: Parameters<typeof msg>[0]) =>
+            entries.some(
+              (entry) =>
+                entry.tab === tab &&
+                entry.label === msg(key) &&
+                entry.description === msg(SETTINGS_TABS[tab].labelKey),
+            );
+          for (const tab of tabs) {
+            const meta = SETTINGS_TABS[tab];
+            for (const key of meta.rowKeys ?? []) assert.ok(row(tab, key), `${where} ${key}`);
+            // A title that shows only in some states finds its tab.
+            const own = entries.find((entry) => entry.id === tab)!;
+            for (const key of meta.wordKeys ?? [])
+              assert.ok(fuzzyScoreEntry(msg(key), own.label, own.keywords) > 0, `${where} ${key}`);
+          }
+          assert.equal(row("chat", "settings.chat.browser_home"), localMode, where);
+          assert.equal(row("wizard", "settings.setup_billing.label"), !localMode, where);
+          assert.equal(row("privacy", "settings.privacy.copy_email.label"), linked, where);
+          assert.equal(tabs.includes("billing"), linked, where);
         }
-        const billed = searchSettingsTabs(tabs, msg("settings.setup_billing.label"));
-        assert.equal(billed.includes("wizard"), !localMode, "a web-only row");
-      }
+    assert.ok(!settingsSearchEntries(false, true).some((entry) => entry.tab === "admin"));
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }

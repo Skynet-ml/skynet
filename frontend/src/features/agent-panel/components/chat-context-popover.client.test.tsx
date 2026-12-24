@@ -107,18 +107,14 @@ void test("thresholds: warning from 75%, critical from 90%, and the overflow ove
   assert.ok(!over.rows.some((r) => r.id === "free_space" || r.id === "autocompact_buffer"));
 });
 
-void test("auto-compact line: soon within 30,000 of the threshold, else the distance", () => {
-  assert.deepEqual(contextPanel(report())!.autoCompact, { soon: false, tokens: 117_000 });
-  assert.deepEqual(contextPanel(report({ usedTokens: 137_000, rows: [] }))!.autoCompact, {
-    soon: true,
-  });
+void test("auto-compact line: the distance, hidden within 30,000 of the threshold", () => {
+  assert.deepEqual(contextPanel(report())!.autoCompact, { tokens: 117_000 });
+  assert.equal(contextPanel(report({ usedTokens: 137_000, rows: [] }))!.autoCompact, null);
   assert.deepEqual(contextPanel(report({ usedTokens: 136_999, rows: [] }))!.autoCompact, {
-    soon: false,
     tokens: 30_001,
   });
   // The buffer alone also gives the threshold.
   assert.deepEqual(contextPanel(report({ autoCompactThreshold: null }))!.autoCompact, {
-    soon: false,
     tokens: 117_000,
   });
 });
@@ -290,7 +286,7 @@ void test("from 50% the compact button shows; each block disables it with its ow
   assert.equal(button.disabled, false);
   await React.act(async () => button.click());
   assert.equal(calls, 1);
-  assert.equal(open.q("context-autocompact")?.textContent, "Auto-compacts soon");
+  assert.equal(open.q("context-autocompact"), null);
   await open.cleanup();
 
   const messages: Record<string, string | undefined> = {

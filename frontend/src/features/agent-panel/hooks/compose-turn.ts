@@ -18,8 +18,8 @@ interface ComposedTurn {
 }
 
 /**
- * What a composer's draft sends, for a new message and for an edited one. Null
- * when the draft must wait, which a toast explains, or has nothing to send.
+ * What a composer's draft sends. Null when the draft must wait, which a
+ * toast explains, or has nothing to send.
  */
 export function composeTurn({
   draft,

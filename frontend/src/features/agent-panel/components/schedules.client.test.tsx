@@ -324,10 +324,10 @@ void test("the strip shows this chat's schedules only, and Stop while one runs",
 
 void test("a turn that a schedule started is labelled and is not the user's message", async () => {
   const { container, unmount } = await mount(
-    <UserBubble content="Check the build" scheduled={{ title: "Build check" }} editable />,
+    <UserBubble content="Check the build" scheduled={{ title: "Build check" }} onRewind={() => {}} />,
   );
   assert.ok(container.textContent?.includes("Scheduled: Build check"));
-  assert.ok(!button(container, "Edit"));
+  assert.equal(container.querySelector('[aria-label="Rewind to here"]'), null);
   await unmount();
 });
 

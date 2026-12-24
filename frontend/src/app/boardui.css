@@ -4,7 +4,7 @@
 
 .bui-tooltip[data-state="delayed-open"],
 .bui-tooltip[data-state="instant-open"] {
-  animation: bui-tooltip-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: bui-tooltip-in var(--duration-base) cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bui-tooltip[data-state="closed"] {
   animation: bui-tooltip-out 100ms ease-in forwards;
@@ -28,26 +28,26 @@
    in order. The panel and rows are square; the menu chosen in December 2026
    pairs this with one sliding hover fill (.bui-menu-highlight). */
 .bui-menu[data-state="open"] {
-  animation: bui-menu-unroll-down 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: bui-menu-unroll-down var(--duration-menu-in) cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bui-menu[data-state="closed"] {
-  animation: bui-menu-out 120ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: bui-menu-out var(--duration-menu-out) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 .bui-menu[data-side="top"][data-state="open"],
 .bui-menu.origin-bottom[data-state="open"] {
   animation-name: bui-menu-unroll-up;
 }
 .bui-menu[data-state="open"] > :not(.bui-menu-highlight) {
-  animation: bui-menu-row 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: bui-menu-row var(--duration-menu-in) cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 .bui-menu[data-state="open"] > :nth-child(3) {
-  animation-delay: 30ms;
+  animation-delay: var(--menu-row-step);
 }
 .bui-menu[data-state="open"] > :nth-child(4) {
-  animation-delay: 60ms;
+  animation-delay: calc(var(--menu-row-step) * 2);
 }
 .bui-menu[data-state="open"] > :nth-child(n + 5) {
-  animation-delay: 90ms;
+  animation-delay: calc(var(--menu-row-step) * 3);
 }
 /* A menu that opens upward unrolls from its bottom edge, so its rows rise
    and settle from the bottom row up; rows that drop in from the top fight
@@ -57,13 +57,13 @@
   animation-delay: 0ms;
 }
 .bui-menu:is([data-side="top"], .origin-bottom)[data-state="open"] > :nth-last-child(2) {
-  animation-delay: 30ms;
+  animation-delay: var(--menu-row-step);
 }
 .bui-menu:is([data-side="top"], .origin-bottom)[data-state="open"] > :nth-last-child(3) {
-  animation-delay: 60ms;
+  animation-delay: calc(var(--menu-row-step) * 2);
 }
 .bui-menu:is([data-side="top"], .origin-bottom)[data-state="open"] > :nth-last-child(n + 4) {
-  animation-delay: 90ms;
+  animation-delay: calc(var(--menu-row-step) * 3);
 }
 @keyframes bui-menu-row-up {
   from {
@@ -109,10 +109,10 @@
 
 /* The chat model picker keeps the earlier entrance: a short scale and blur. */
 .bui-menu-classic[data-state="open"] {
-  animation: bui-menu-classic-in 150ms ease-out;
+  animation: bui-menu-classic-in var(--duration-menu-in) ease-out;
 }
 .bui-menu-classic[data-state="closed"] {
-  animation: bui-menu-classic-out 150ms ease-in forwards;
+  animation: bui-menu-classic-out var(--duration-menu-out) ease-in forwards;
 }
 @keyframes bui-menu-classic-in {
   from {
@@ -139,14 +139,14 @@
   pointer-events: none;
   background: var(--accent);
   opacity: 0;
-  transition: opacity 120ms ease-out;
+  transition: opacity var(--duration-fast) ease-out;
 }
 .bui-menu-highlight[data-live] {
   transition:
-    translate 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    width 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    height 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 120ms ease-out;
+    translate var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+    width var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+    height var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+    opacity var(--duration-fast) ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .bui-menu-highlight,
@@ -218,7 +218,7 @@ html[dir="rtl"] .react-loading-skeleton::after {
   }
   /* Keep the open state readable without the unroll or the row movement. */
   .bui-menu[data-state="open"] {
-    animation: bui-menu-fade 120ms ease-out !important;
+    animation: bui-menu-fade var(--duration-fast) ease-out !important;
   }
   .bui-menu[data-state="open"] > * {
     animation: none !important;

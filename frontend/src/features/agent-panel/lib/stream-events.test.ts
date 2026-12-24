@@ -22,6 +22,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
       onToolArgsPatch: record("toolArgsPatch"),
+      onToolNames: record("toolNames"),
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
@@ -746,4 +747,10 @@ test("a subagent's wait for memory reaches its handler, one with no call never",
       ["subagentWaiting", { id: "a1", waiting: false }],
     ],
   );
+});
+
+test("the agent's tool names go to the chat's handlers", () => {
+  assert.deepEqual(dispatch([["tool_names", { names: ["Bash", "mcp__docs__fetch_page"] }]]), [
+    ["toolNames", ["Bash", "mcp__docs__fetch_page"]],
+  ]);
 });

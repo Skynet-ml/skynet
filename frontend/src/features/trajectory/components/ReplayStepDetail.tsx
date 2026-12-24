@@ -11,11 +11,14 @@ import {
   type ReplayTreeDiff,
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { ChangeCounts, DiffView } from "@/shared/ui/repo-files/repo-files";
 import { countChanges, fullDiffRows, numberRows } from "@/shared/ui/repo-files/diff-rows";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { shortTreeId, stepCategory } from "../lib/replay";
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -122,6 +125,32 @@ function FileRow({ file, open, onToggle }: { file: ReplayFileChange; open: boole
   );
 }
 
+const FILES_LAYOUT_KEY = "replay-files";
+
+/** The bones of closed `FileRow`s. */
+function FileRowsSkeleton() {
+  const rows = useSkeletonRows(FILES_LAYOUT_KEY, 34, 2);
+  return (
+    <SkeletonStatus label={msg("replay.files.loading")}>
+      {rows > 0 && (
+        <ul className="overflow-hidden rounded-lg border border-border/60">
+          {Array.from({ length: rows }, (_, row) => (
+            <li
+              key={row}
+              className="flex items-center gap-2 border-b border-border/50 px-3 py-2 text-xs last:border-b-0"
+            >
+              <Skeleton width={12} height={12} containerClassName="shrink-0 leading-none" />
+              <Skeleton width={48} height={17} containerClassName="shrink-0 leading-none" />
+              <Skeleton width={row % 2 ? "45%" : "60%"} containerClassName="min-w-0 flex-1" />
+              <Skeleton width={36} containerClassName="shrink-0" />
+            </li>
+          ))}
+        </ul>
+      )}
+    </SkeletonStatus>
+  );
+}
+
 /**
  * The files a step changed. The diff loads when the step shows, and the
  * cache keeps it, so autoplay does not load a tree pair twice.
@@ -165,6 +194,7 @@ function FileChanges({
 
   const current = loaded?.key === key ? loaded : null;
   const diff = current?.diff ?? null;
+  useRememberedCount(FILES_LAYOUT_KEY, diff ? diff.files.length : null);
   // The first file opens by itself until the user picks one.
   const shownPath = openPath === undefined ? (diff?.files[0]?.path ?? null) : openPath;
 
@@ -200,7 +230,7 @@ function FileChanges({
           </TooltipButton>
         </span>
       </Label>
-      {current === null && <p className="text-xs text-muted-foreground">{msg("replay.files.loading")}</p>}
+      {current === null && <FileRowsSkeleton />}
       {current?.failed && <p className="text-xs text-destructive">{msg("replay.files.failed")}</p>}
       {diff !== null && (
         <>

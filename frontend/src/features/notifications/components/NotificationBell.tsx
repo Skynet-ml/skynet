@@ -5,8 +5,9 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import type { NotificationItem, NotificationTab } from "@/shared/lib/api";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -188,11 +189,12 @@ function ClearAllButton({
   );
 }
 
-function SkeletonRows() {
+function SkeletonRows({ layoutKey }: { layoutKey: string }) {
+  const rows = useSkeletonRows(layoutKey, 56, 16);
   return (
-    // Enough rows to fill the tallest panel (the phone sheet); the rest clip.
+    // On a first visit, enough rows to fill the tallest panel (the phone sheet); the rest clip.
     <ul className="flex h-full flex-col overflow-hidden" aria-busy="true">
-      {Array.from({ length: 16 }, (_, i) => (
+      {Array.from({ length: rows }, (_, i) => (
         <li key={i} className="flex items-start gap-3 px-4 py-3">
           <Skeleton width={16} height={16} borderRadius={4} />
           <span className="flex flex-1 flex-col gap-1.5">
@@ -240,6 +242,8 @@ function PanelBody({
   onOpenSettings: () => void;
 }) {
   const reduceMotion = useReducedMotion();
+  const layoutKey = `notifications:${tab}`;
+  useRememberedCount(layoutKey, inbox.status === "ready" ? inbox.items.length : null);
   const unreadHere = tab === "focused" ? inbox.counts.focused : inbox.counts.everything;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -317,7 +321,7 @@ function PanelBody({
 
       <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {inbox.status === "loading" ? (
-          <SkeletonRows />
+          <SkeletonRows layoutKey={layoutKey} />
         ) : inbox.status === "error" ? (
           <InlineErrorRow
             className="m-4"
@@ -384,7 +388,7 @@ export function NotificationBell({ className }: { className?: string }) {
   const { status } = useSession();
   const router = useRouter();
   const isPhone = useIsPhone();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const [open, setOpen] = React.useState(false);
   const [tab, setTab] = React.useState<NotificationTab>("focused");
   const inbox = useInbox({ enabled: status === "authenticated", open, tab });

@@ -57,7 +57,7 @@ export function WizardStepper({
                     style={{ background: "var(--gradient-progress)" }}
                     initial={{ width: 0 }}
                     animate={{ width: segmentDone ? "100%" : "0%" }}
-                    transition={{ duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
+                    transition={{ duration: 0.25, ease: [0.2, 0.8, 0.2, 1] }}
                   />
                 </div>
               ) : null}
@@ -68,7 +68,7 @@ export function WizardStepper({
                 aria-label={s.label}
                 aria-current={active ? "step" : undefined}
                 className={cn(
-                  "relative z-10 flex items-center justify-center rounded-full transition-all duration-300",
+                  "relative z-10 flex items-center justify-center rounded-full transition-all duration-200",
                   locked ? "cursor-default" : "cursor-pointer",
                   "size-[44px] text-sm font-semibold",
                   active

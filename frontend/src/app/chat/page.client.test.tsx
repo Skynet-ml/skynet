@@ -864,8 +864,8 @@ for (const kind of Object.keys(DRAFT_CONTENT)) {
   });
 }
 
-/** Open chat "a" with a tag, a file and a comment in its draft, then edit its message. */
-async function openEdit() {
+/** Open chat "a" with a tag, a file and a comment in its draft, then rewind it to its message. */
+async function openRewind() {
   const p = await renderDraft("model tags", "chat=a");
   const deleted: string[] = [];
   const answers = answer;
@@ -880,90 +880,101 @@ async function openEdit() {
   await pick(p.container, new File([new Uint8Array(3)], "own.png", { type: "image/png" }));
   await DRAFT_CONTENT["a line comment"]!.put(p.container);
   await wait(100);
-  const own = {
-    stored: storedTexts(),
-    comments: JSON.stringify(wizard.lineComments),
-  };
+  const own = { stored: storedTexts(), comments: JSON.stringify(wizard.lineComments) };
   assert.match(own.stored, /@Model One/);
-  const forms = () => [...p.container.querySelectorAll("form")].filter((f) => editor(f));
-  const editForm = () => (forms().length > 1 ? forms()[0]! : null);
-  await press("Edit and resend", p.container);
+  await press("Rewind to here", p.container);
   await wait(50);
-  assert.ok(editForm(), "the edit has its own composer");
-  assert.equal(editor(editForm()!).textContent, "hello a", "it opens with the message alone");
-  assert.doesNotMatch(editForm()!.innerHTML, /own\.png|Rename it|Model One/);
-  await type(editForm()!, " edited");
-  await pick(editForm()!, new File([new Uint8Array(3)], "edit.png", { type: "image/png" }));
-  await wait(100);
-  assert.match(editForm()!.innerHTML, /edit\.png/);
+  assert.match(editor(p.container).textContent ?? "", /^hello a.*Model One/);
+  assert.match(p.held(), /own\.png/);
+  assert.match(p.held(), /Rename it/);
   return {
     ...p,
-    deleted,
-    editForm,
-    /** The draft of "a" is on screen and stored as it was before the edit. */
+    rewound: () => /Undo rewind/.test(p.container.textContent ?? ""),
+    /** The draft of "a" is on screen and stored as it was before the rewind. */
     checkOwn: () => {
-      const form = forms().at(-1)!;
-      assert.equal(editor(form).textContent?.includes("Model One"), true);
-      assert.match(form.innerHTML, /own\.png/);
-      assert.match(form.innerHTML, /Rename it/);
-      assert.doesNotMatch(form.innerHTML, /edited|edit\.png/);
+      assert.match(editor(p.container).textContent ?? "", /Model One/);
+      assert.match(p.held(), /own\.png/);
+      assert.doesNotMatch(editor(p.container).textContent ?? "", /hello a/);
       assert.equal(JSON.stringify(wizard.lineComments), own.comments);
-      assert.ok(storedTexts().includes(own.stored));
-      assert.ok(!deleted.some((path) => path.includes("file-1")), "the draft's file stays");
+      assert.equal(storedTexts(), own.stored);
+      assert.deepEqual(deleted, [], "the draft's file stays");
+      assert.equal(p.turns.length, 0);
     },
   };
 }
 
-for (const end of ["Cancel", "Save"]) {
-  void test(`an edit of a message leaves the chat's draft as it was after ${end}`, async () => {
-    const p = await openEdit();
-    try {
-      p.checkOwn();
-      if (end === "Cancel") {
-        await React.act(async () => {
-          editor(p.editForm()!).dispatchEvent(
-            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-          );
-        });
-      } else await send(p.editForm()!);
+void test("Undo of a rewind leaves the chat's draft as it was", async () => {
+  const p = await openRewind();
+  try {
+    assert.ok(p.rewound());
+    const undo = [...p.container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Undo rewind",
+    );
+    await React.act(async () => undo!.click());
+    await wait(100);
+    assert.ok(!p.rewound());
+    p.checkOwn();
+  } finally {
+    await p.close();
+  }
+});
+
+void test("a send after a rewind replaces the message and takes the draft with it", async () => {
+  const p = await openRewind();
+  try {
+    await type(p.container, " edited");
+    await pick(p.container, new File([new Uint8Array(3)], "new.png", { type: "image/png" }));
+    await wait(100);
+    await send(p.container);
+    await wait(100);
+    assert.equal(p.turns.length, 1);
+    const turn = JSON.parse(p.turns[0]!) as Record<string, unknown>;
+    assert.equal(turn.edit_user_text, "hello a");
+    assert.match(String(turn.user_message), /^hello a[^]*Model One[^]*edited[^]*Rename it/);
+    assert.match(p.turns[0]!, /openai\/one/);
+    assert.deepEqual(turn.media_ids, ["file-1", "file-2"]);
+    assert.ok(!p.rewound());
+    assert.equal(editor(p.container).textContent, "");
+    assert.deepEqual(storedDrafts(), []);
+  } finally {
+    await p.close();
+  }
+});
+
+for (const changed of [false, true]) {
+  void test(`a chat switch during a rewind mixes no draft, ${changed ? "changed" : "same"} text`, async () => {
+    const p = await openRewind();
+    const open = async (id: string) => {
+      await p.show(`chat=${id}`);
       await wait(100);
-      assert.equal(p.editForm(), null, "the edit closed");
-      p.checkOwn();
-      assert.equal(p.turns.length, end === "Save" ? 1 : 0);
-      if (end === "Save") {
-        assert.match(p.turns[0]!, /hello a edited/);
-        assert.match(p.turns[0]!, /file-2/);
-        assert.doesNotMatch(p.turns[0]!, /file-1|Rename it|Model One|openai\/one/);
-      } else assert.ok(p.deleted.some((path) => path.includes("file-2")), "its new file goes");
+    };
+    try {
+      if (changed) await type(p.container, " edited");
+      await open("b");
+      assert.ok(!p.rewound(), "b opens with no rewind");
+      assert.equal(editor(p.container).textContent, "");
+      assert.doesNotMatch(p.held(), /edited|hello a|own\.png|Rename it|Model One/);
+      await type(p.container, "only b");
+      await open("a");
+      assert.ok(!p.rewound(), "the switch ended the rewind");
+      if (changed) {
+        assert.match(editor(p.container).textContent ?? "", /^hello a.*Model One.*edited/);
+        assert.match(p.held(), /own\.png/);
+        assert.match(p.held(), /Rename it/);
+      } else {
+        assert.match(editor(p.container).textContent ?? "", /Model One/);
+        assert.doesNotMatch(editor(p.container).textContent ?? "", /hello a/);
+        assert.match(p.held(), /own\.png/);
+        assert.match(p.held(), /Rename it/);
+      }
+      assert.equal(p.turns.length, 0);
+      await open("b");
+      assert.equal(editor(p.container).textContent, "only b");
     } finally {
       await p.close();
     }
   });
 }
-
-void test("a chat switch during an edit mixes no draft with the edit", async () => {
-  const p = await openEdit();
-  const open = async (id: string) => {
-    await p.show(`chat=${id}`);
-    await wait(100);
-  };
-  try {
-    await open("b");
-    assert.equal(p.editForm(), null, "b opens with no edit");
-    assert.equal(editor(p.container).textContent, "");
-    assert.doesNotMatch(p.held(), /edited|edit\.png|own\.png|Rename it|Model One/);
-    await type(p.container, "only b");
-    await open("a");
-    assert.equal(p.editForm(), null, "the switch ended the edit");
-    p.checkOwn();
-    assert.doesNotMatch(storedTexts(), /edited/);
-    assert.equal(p.turns.length, 0);
-    await open("b");
-    assert.equal(editor(p.container).textContent, "only b");
-  } finally {
-    await p.close();
-  }
-});
 
 const deleteOwnAccount = async () => {
   await press("Delete account");
@@ -1102,3 +1113,86 @@ for (const [name, extra, signOut] of [
     }
   });
 }
+// The real panel: rewind, undo, and a send that replaces the right one of two equal messages.
+void test("a rewind hides the turns until the send replaces the stored turn", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const chat = {
+    id: "chat-1",
+    title: "Fix it",
+    pinned: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+  };
+  const turns: Array<Record<string, unknown>> = [];
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (typeof init?.body === "string" && init.body.includes('"user_message"'))
+      turns.push(JSON.parse(init.body) as Record<string, unknown>);
+    if ((init?.method ?? "GET") !== "GET") return undefined;
+    if (pathname.endsWith("/agent/conversations/chat-1"))
+      return {
+        ...chat,
+        messages: [
+          { role: "user", content: "fix it", created_at: at },
+          { role: "assistant", content: "first answer", created_at: at },
+          {
+            role: "user",
+            content: "fix it",
+            created_at: at,
+            media: [{ id: "shot", name: "shot.png", kind: "image" }],
+          },
+          { role: "assistant", content: "second answer", created_at: at },
+        ],
+        pane_tabs: { tabs: [{ id: "changes", kind: "changes" }], active: "changes" },
+      };
+    if (pathname.endsWith("/agent/conversations")) return [chat];
+    if (pathname.endsWith("/wizard/setup-draft"))
+      return { revision: 1, changed: true, draft: null };
+    return undefined;
+  };
+  const { container, root } = await renderChat("chat=chat-1");
+  const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
+  const chatPane = () => container.querySelector('section[aria-label="Chat"]')!;
+  const text = () => chatPane().textContent ?? "";
+  const editor = () => chatPane().querySelector<HTMLElement>("form .ProseMirror")!;
+  const click = async (button: HTMLElement | null | undefined) => {
+    assert.ok(button);
+    await React.act(async () => button.click());
+    await wait(50);
+  };
+  const rewinds = () => [
+    ...chatPane().querySelectorAll<HTMLElement>('[aria-label="Rewind to here"]'),
+  ];
+  try {
+    await wait(800);
+    assert.equal(rewinds().length, 2);
+    await click(rewinds()[1]);
+    assert.equal(editor().textContent, "fix it");
+    assert.match(text(), /first answer/);
+    assert.doesNotMatch(text(), /second answer/);
+    assert.equal(chatPane().querySelector('[aria-label="Regenerate"]'), null);
+    assert.equal(turns.length, 0, "the rewind itself sends nothing");
+
+    const undo = [...chatPane().querySelectorAll("button")].find(
+      (b) => b.textContent === "Undo rewind",
+    );
+    await click(undo);
+    assert.match(text(), /second answer/);
+    assert.equal(editor().textContent, "");
+
+    await click(rewinds()[1]);
+    await click(chatPane().querySelector<HTMLElement>('form button[type="submit"]'));
+    await wait(100);
+    assert.deepEqual(
+      turns.map((t) => [t.user_message, t.edit_user_text, t.edit_user_occurrence, t.media_ids]),
+      [["fix it", "fix it", 1, ["shot"]]],
+      "the send replaces the second of the two equal messages",
+    );
+    assert.equal(editor().textContent, "");
+    assert.doesNotMatch(text(), /second answer|Undo rewind/);
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});

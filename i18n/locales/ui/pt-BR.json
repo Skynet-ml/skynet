@@ -62,7 +62,6 @@
   "auto.features.agent.panel.lib.tool.renderers.template.39": "Parando execuções de {p1}…",
   "auto.features.agent.panel.lib.tool.renderers.template.6": "Excluindo {p1} {p2}…",
   "auto.features.agent.panel.lib.tool.renderers.template.7": "Excluindo {p1}…",
-  "auto.features.dashboard.components.analyticstab.1": "Carregando gráficos…",
   "auto.features.dashboard.components.deletedialogs.template.1": "Excluindo {p1}",
   "auto.features.dashboard.components.deletedialogs.template.2": "Excluindo {p1}",
   "auto.features.optimizations.components.logstab.1": " registros",

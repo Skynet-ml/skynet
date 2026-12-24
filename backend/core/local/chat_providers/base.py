@@ -488,6 +488,14 @@ class SessionTitled:
 
 
 @dataclass(frozen=True)
+class ToolsListed:
+    """Every tool the CLI offers its model, by the CLI's own names. The chat draws these names in the agent's text."""
+
+    names: tuple[str, ...]
+    type: Literal["tools_listed"] = "tools_listed"
+
+
+@dataclass(frozen=True)
 class GoalUpdated:
     """The session's goal changed (Codex goals). ``status`` is the CLI's own word."""
 
@@ -537,6 +545,7 @@ ProviderEvent = (
     | PromptSuggestions
     | BackgroundEnded
     | SessionTitled
+    | ToolsListed
     | GoalUpdated
     | TurnCompleted
 )
@@ -550,6 +559,10 @@ class ProviderModel:
     label: str
     # The effort levels the CLI takes for this model, lowest first; empty hides the effort control.
     efforts: tuple[str, ...] = ()
+    # Whether the CLI takes fast mode for this model, when the provider has ``fast_mode`` at all.
+    fast: bool = True
+    # The chat modes the CLI can run, strict to free (T3 ``supportedRuntimeModes``).
+    modes: tuple[ChatMode, ...] = tuple(ChatMode)
 
 
 class SignedOutModels(list[ProviderModel]):

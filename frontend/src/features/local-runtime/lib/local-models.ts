@@ -12,6 +12,7 @@ import {
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
 import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
@@ -302,6 +303,8 @@ export interface HostCliModel {
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
+  /** The chat modes the CLI can run, strict to free; absent from an older backend. */
+  modes?: string[];
 }
 
 /**
@@ -314,14 +317,11 @@ export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, Readonly
   );
 }
 
-/** What the CLI of `model` can do. A saved Antigravity model that is not listed yet has those of the default. */
-export function hostCliModelCapabilities(
-  caps: ReadonlyMap<string, ReadonlySet<string>>,
-  model: string | null | undefined,
-): ReadonlySet<string> | undefined {
+/** The capabilities or modes of `model`'s CLI. A saved Antigravity model that is not listed yet has those of the default. */
+export function ofHostCliModel<T>(byModel: ReadonlyMap<string, T>, model: string | null | undefined): T | undefined {
   if (!model) return undefined;
-  const own = caps.get(model);
-  return own ?? (hostCliProvider(model) === ANTIGRAVITY ? caps.get(ANTIGRAVITY_DEFAULT) : undefined);
+  const own = byModel.get(model);
+  return own ?? (hostCliProvider(model) === ANTIGRAVITY ? byModel.get(ANTIGRAVITY_DEFAULT) : undefined);
 }
 
 /** Whether `rows` have models that Antigravity itself listed. */
@@ -331,6 +331,16 @@ function antigravityListed(rows: readonly CatalogModel[]): boolean {
       hostCliProvider(row.value) === ANTIGRAVITY &&
       row.value !== ANTIGRAVITY_DEFAULT &&
       !unlistedPickRows.has(row),
+  );
+}
+
+/** The chat modes of each host CLI model that lists them, strict to free. */
+export function hostCliModeMap(rows: HostCliModel[]): Map<string, readonly ChatMode[]> {
+  return new Map(
+    rows.flatMap((row) => {
+      const modes = CHAT_MODES.filter((mode) => row.modes?.includes(mode));
+      return modes.length > 0 ? [[row.value, modes] as const] : [];
+    }),
   );
 }
 

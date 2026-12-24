@@ -110,6 +110,10 @@ class FakeTab implements PageTab {
   closed = false;
   cdpCalls: [string, unknown][] = [];
   pageCalls: string[] = [];
+  /** The order of the cursor calls, the mouse events and the captures. */
+  steps: string[] = [];
+  /** The answer to each cursor call. */
+  onCursor: (fn: string) => unknown = (fn) => (fn === "move" ? { x: 10, y: 20, ms: 1 } : null);
   bodyText = "Hello";
   pageTitle = "Fake";
   found: string[] = [];
@@ -147,11 +151,17 @@ class FakeTab implements PageTab {
   stop() {}
   async cdp(method: string, params?: Record<string, unknown>) {
     this.cdpCalls.push([method, params]);
+    this.steps.push(String(params?.type ?? method));
     await this.onCdp(method);
     if (method === "Runtime.evaluate") return { result: { value: 42 } };
     return {};
   }
   async isolated(code: string) {
+    const cursor = /globalThis\.__skynetCursor\["(\w+)"\]\(\.\.\.(.*)\);$/s.exec(code);
+    if (cursor) {
+      this.steps.push(`cursor ${cursor[1]}`);
+      return this.onCursor(cursor[1]);
+    }
     const call = /globalThis\.__skynetPage\[("\w+")\]\(\.\.\.(.*)\);$/s.exec(code);
     const fn = JSON.parse(call?.[1] ?? '""') as string;
     const args = JSON.parse(call?.[2] ?? "[]") as unknown[];
@@ -177,6 +187,7 @@ class FakeTab implements PageTab {
     }
   }
   async capture() {
+    this.steps.push("capture");
     return "UE5H";
   }
   consoleEntries = [{ level: "error", text: "boom", source: "a.js:1" }, { level: "info", text: "hi", source: "" }];
@@ -196,6 +207,7 @@ function makeBrowser() {
   const tabs: FakeTab[] = [];
   const shown: (PageTab | null)[] = [];
   const emulated: unknown[] = [];
+  const pane = { visible: false };
   const host: TabHost = {
     create: () => {
       const tab = new FakeTab();
@@ -203,11 +215,12 @@ function makeBrowser() {
       return tab;
     },
     show: (tab) => shown.push(tab),
+    visible: () => pane.visible,
     emulate: async (_tab, size, scheme) => {
       emulated.push([size, scheme]);
     },
   };
-  return { browser: new AgentBrowser(host, () => BLOCKED), tabs, shown, emulated };
+  return { browser: new AgentBrowser(host, () => BLOCKED), tabs, shown, emulated, pane };
 }
 
 const textOf = (result: { content: { type: string; text?: string }[] }) => result.content.map((c) => c.text ?? "").join("\n");
@@ -436,6 +449,95 @@ describe("tab group, take over and stop", () => {
     expect(await isStopped()).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(await isStopped()).toBe(false);
+  });
+});
+
+describe("the agent's cursor", () => {
+  afterEach(() => vi.useRealTimers());
+
+  async function start() {
+    const made = makeBrowser();
+    made.pane.visible = true;
+    await made.browser.run(CHAT, "navigate", { url: "https://example.com" });
+    const [tab] = made.tabs;
+    tab.steps = [];
+    return { ...made, tab };
+  }
+
+  it("is at the target before a click, a hover, a scroll, a drag, a key and a fill", async () => {
+    const { browser, tab } = await start();
+    const steps = async (name: string, input: Record<string, unknown>) => {
+      tab.steps = [];
+      expect((await browser.run(CHAT, name, input)).isError).toBeUndefined();
+      return tab.steps;
+    };
+    expect(await steps("computer", { action: "left_click", ref: "ref_1" })).toEqual(["cursor move", "mouseMoved", "cursor press", "mousePressed", "mouseReleased"]);
+    expect(await steps("computer", { action: "hover", coordinate: [5, 5] })).toEqual(["cursor move", "mouseMoved"]);
+    expect(await steps("computer", { action: "scroll", scroll_direction: "down" })).toEqual(["cursor move", "mouseWheel"]);
+    expect(await steps("computer", { action: "left_click_drag", start_coordinate: [5, 5], coordinate: [50, 50] })).toEqual([
+      "cursor move", "mouseMoved", "cursor press", "mousePressed", "cursor move", "mouseMoved", "mouseReleased",
+    ]);
+    expect(await steps("computer", { action: "type", text: "hi" })).toEqual(["cursor move", "Input.insertText"]);
+    expect(await steps("form_input", { ref: "ref_1", value: "x" })).toEqual(["cursor move"]);
+  });
+
+  it("is off the page for a screenshot, and comes back also when the capture fails", async () => {
+    const { browser, tab } = await start();
+    await browser.run(CHAT, "computer", { action: "screenshot" });
+    expect(tab.steps).toEqual(["capture"]);
+    await browser.run(CHAT, "computer", { action: "hover", coordinate: [5, 5] });
+    tab.steps = [];
+    await browser.run(CHAT, "computer", { action: "zoom", region: [0, 0, 50, 50] });
+    expect(tab.steps).toEqual(["cursor hide", "capture", "cursor show"]);
+    tab.steps = [];
+    tab.capture = async () => {
+      throw new Error("nothing to show");
+    };
+    expect(await browser.run(CHAT, "computer", { action: "screenshot" })).toMatchObject({ isError: true });
+    expect(tab.steps).toEqual(["cursor hide", "cursor show"]);
+  });
+
+  it("fades out when the agent stops, when the user takes over, and when the calls end", async () => {
+    for (const end of ["stop", "takeover", "linger"]) {
+      const { browser, tab } = await start();
+      vi.useFakeTimers();
+      const hover = browser.run(CHAT, "computer", { action: "hover", coordinate: [5, 5] });
+      await vi.advanceTimersByTimeAsync(300);
+      await hover;
+      expect(tab.steps, end).not.toContain("cursor fade");
+      if (end === "stop") browser.stopAgent();
+      else if (end === "takeover") browser.takeOver(tab.id);
+      else await vi.advanceTimersByTimeAsync(3000);
+      expect(tab.steps.at(-1), end).toBe("cursor fade");
+      expect(browser.state().driving).toBeNull();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never fails or holds back a click", async () => {
+    const { browser, tab } = await start();
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new Error("no page");
+      },
+      () => new Promise(() => undefined),
+      () => ({ x: 1, y: 1, ms: 60_000 }),
+    ];
+    for (const answer of answers) {
+      tab.onCursor = answer;
+      const begin = performance.now();
+      expect((await browser.run(CHAT, "computer", { action: "left_click", coordinate: [5, 5] })).isError).toBeUndefined();
+      expect(performance.now() - begin).toBeLessThan(1000);
+    }
+    expect(tab.steps.filter((step) => step === "mouseReleased")).toHaveLength(3);
+  });
+
+  it("is not drawn on a tab that the user cannot see", async () => {
+    const { browser, tab, pane } = await start();
+    pane.visible = false;
+    await browser.run(CHAT, "computer", { action: "left_click", coordinate: [5, 5] });
+    browser.stopAgent();
+    expect(tab.steps).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
   });
 });
 

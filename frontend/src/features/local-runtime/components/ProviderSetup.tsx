@@ -17,6 +17,7 @@ import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,11 +27,15 @@ import {
   Plus,
   X,
 } from "@/shared/ui/icons";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import {
@@ -436,6 +441,40 @@ function SignInStep({ provider, onReady }: { provider: HostCliProvider; onReady:
 }
 
 /**
+ * The sign-in of one provider by its id, for a view that has no provider list.
+ * A provider that is not on this Mac installs first, in the same frame.
+ */
+export function ProviderSignIn({ id, onReady }: { id: string; onReady: () => void }) {
+  const { providers, error, reload } = useHostCliProviders();
+  const provider = providers?.find((each) => each.id === id);
+  if (!provider) {
+    return error ? <InlineErrorRow message={msg("local_providers.load_failed")} /> : <Spinner size="sm" />;
+  }
+  if (providerState(provider) === "install") {
+    return (
+      <HostLoginTerminal
+        key={`install-${id}`}
+        provider={provider}
+        kind="install"
+        onReady={() => {
+          announceChange();
+          reload();
+        }}
+      />
+    );
+  }
+  return (
+    <SignInStep
+      provider={provider}
+      onReady={() => {
+        announceChange();
+        onReady();
+      }}
+    />
+  );
+}
+
+/**
  * T3's registry search: debounced, with its loading, empty and error states.
  * The CLIs outside the top list come first, matched by name on this side:
  * the backend registry hides the agents Skynet runs with its own adapters.
@@ -604,6 +643,51 @@ export function AddProviderDialog({
   );
 }
 
+const PROVIDERS_LAYOUT_KEY = "local-providers";
+
+/** The bones of `ProviderSetupList`'s rows and its add button. */
+function ProviderListSkeleton() {
+  const rows = useSkeletonRows(PROVIDERS_LAYOUT_KEY, 53, 3);
+  return (
+    <SkeletonStatus label={msg("local_providers.loading")}>
+      <div className="flex flex-col gap-2">
+        <ul className="flex flex-col divide-y divide-border/60">
+          {Array.from({ length: rows }, (_, row) => (
+            <li key={row} className="flex items-center gap-2.5 py-2">
+              <Skeleton width={20} height={20} containerClassName="shrink-0 leading-none" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">
+                  <Skeleton width={96} />
+                </p>
+                <p className="text-xs">
+                  <Skeleton width={64} />
+                </p>
+              </div>
+              <Ghost>
+                <Button variant="ghost" size="xs" tabIndex={-1}>
+                  {msg("local_providers.configure")}
+                </Button>
+              </Ghost>
+              <Skeleton
+                width={36}
+                height={20}
+                borderRadius={10}
+                containerClassName="shrink-0 leading-none"
+              />
+            </li>
+          ))}
+        </ul>
+        <Ghost>
+          <Button variant="outline" size="sm" className="w-fit" tabIndex={-1}>
+            <Plus aria-hidden />
+            {msg("local_providers.add")}
+          </Button>
+        </Ghost>
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 /** The list's loading and error states; the children render once it loads. */
 function ProviderBody({
   providers,
@@ -626,13 +710,7 @@ function ProviderBody({
       </div>
     );
   }
-  if (!providers) {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {msg("local_providers.loading")}
-      </p>
-    );
-  }
+  if (!providers) return <ProviderListSkeleton />;
   return <>{children(providers)}</>;
 }
 
@@ -644,6 +722,11 @@ function ProviderBody({
  */
 export function ProviderSetupList() {
   const { providers, error, reload, save, remove } = useHostCliProviders();
+  const listed = providers && !error ? groupProviders(providers) : null;
+  useRememberedCount(
+    PROVIDERS_LAYOUT_KEY,
+    listed ? listed.firstClass.length + listed.found.length : null,
+  );
   const [wizard, setWizard] = React.useState<{ initial?: HostCliProvider } | null>(null);
   // One row saves at a time: the wizard copies its row, so an open save would make that copy stale.
   const [busy, setBusy] = React.useState(false);

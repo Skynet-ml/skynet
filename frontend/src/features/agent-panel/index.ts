@@ -33,7 +33,8 @@ export {
 } from "./lib/conversation-api";
 export { sharedChatMediaResolver } from "./lib/chat-media";
 export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
-export { ConversationList } from "./components/ConversationDrawer";
+export { ConversationList, groupConversationsByRecency } from "./components/ConversationDrawer";
+export type { ChatListShape } from "./components/ConversationDrawerSkeleton";
 export {
   parseWorkspace,
   workspaceFullName,
@@ -47,4 +48,5 @@ export { newChatHref } from "./hooks/use-chat-deep-links";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";
 export type { GeneralistAgentHandlers } from "./lib/stream";
+export { useToolNames } from "./hooks/use-tool-names";
 export { ClippedTitle } from "./components/RevealTitle";

@@ -394,7 +394,35 @@ void describe("LocalCliUsageView", () => {
       const signedOut = render({ report: entry("reconnect"), defaultCli: cli, ...wiring });
       assert.match(signedOut, /localUsage\.terminal\.label/);
       assert.doesNotMatch(signedOut, /aria-label="localUsage\.signOut"/);
+      // Another connected CLI keeps the row, so sign-in has a button where sign-out was.
+      const added = {
+        id: "acp:kiro",
+        name: "Kiro",
+        usage_key: null,
+        needs_access: false,
+        quota: { status: "none" as const, windows: [] },
+      };
+      const withRow = render({
+        report: { ...entry("reconnect"), providers: [added] },
+        defaultCli: cli,
+        ...wiring,
+      });
+      assert.match(withRow, /aria-label="local_providers\.wizard\.step\.sign_in"/);
+      assert.doesNotMatch(signedIn, /local_providers\.wizard\.step\.sign_in/);
     }
+  });
+
+  void it("offers sign-in for an added provider until its limits read", () => {
+    const kiro = (status: "none" | "ok"): CliUsageReport => ({
+      ...report,
+      providers: [
+        { id: "acp:kiro", name: "Kiro", usage_key: null, needs_access: false, quota: { status, windows: [] } },
+      ],
+    });
+    const signIn = /aria-label="local_providers\.wizard\.step\.sign_in"/;
+    const props = { defaultCli: "acp:kiro" as CliProvider, connect: true };
+    assert.match(render({ report: kiro("none"), ...props }), signIn);
+    assert.doesNotMatch(render({ report: kiro("ok"), ...props }), signIn);
   });
 
   void it("shows no sign-out button when sign-out is not wired, or the status is unknown", () => {

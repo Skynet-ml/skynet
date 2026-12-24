@@ -25,7 +25,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 bg-[rgb(28_22_18/0.32)] backdrop-blur-[3px] dark:bg-black/55 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-150 data-[state=closed]:ease-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-200 data-[state=open]:ease-out",
+        "fixed inset-0 bg-[rgb(28_22_18/0.32)] backdrop-blur-[3px] dark:bg-black/55 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-dialog-out) data-[state=closed]:ease-in data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-dialog-in) data-[state=open]:ease-out",
         className,
       )}
       style={{ zIndex: 50 }}
@@ -56,8 +56,8 @@ function DialogContent({
           "fixed grid w-full max-w-[calc(100%-2rem)] gap-5 rounded-xl border bg-background p-6 shadow-[var(--shadow-float)] outline-none sm:max-w-[min(32rem,92vw)]",
           // One open and close motion for every dialog: it rises a little and
           // settles in on an ease-out curve, and leaves faster than it came.
-          "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:slide-in-from-bottom-2 data-[state=open]:duration-[240ms] data-[state=open]:ease-[cubic-bezier(0.16,1,0.3,1)]",
-          "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:duration-150 data-[state=closed]:ease-in",
+          "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:slide-in-from-bottom-2 data-[state=open]:duration-(--duration-dialog-in) data-[state=open]:ease-[cubic-bezier(0.16,1,0.3,1)]",
+          "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:duration-(--duration-dialog-out) data-[state=closed]:ease-in",
           "motion-reduce:[--tw-enter-scale:1] motion-reduce:[--tw-enter-translate-y:0] motion-reduce:[--tw-exit-scale:1]",
           // The close X sits in the top end corner (top-left in RTL); the header keeps clear of it.
           showCloseButton &&

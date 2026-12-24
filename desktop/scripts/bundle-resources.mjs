@@ -159,15 +159,22 @@ function devAppBinary() {
     fs.rmSync(path.dirname(app), { recursive: true, force: true });
     execFileSync("ditto", [path.join(source, "Electron.app"), app]);
     const plist = path.join(app, "Contents/Info.plist");
-    for (const [key, value] of [["CFBundleName", "Skynet"], ["CFBundleDisplayName", "Skynet"], ["CFBundleIdentifier", "com.skynet.desktop.dev"]]) {
+    for (const [key, value] of [["CFBundleName", "Skynet"], ["CFBundleDisplayName", "Skynet"]]) {
       execFileSync("plutil", ["-replace", key, "-string", value, plist]);
     }
     fs.writeFileSync(stamp, version);
   }
+  const plist = path.join(app, "Contents/Info.plist");
+  // The Dock shows the bundle's icon, and Electron's own bundle carries the Electron logo.
+  fs.copyFileSync(path.join(desktopDir, "build/icon.icns"), path.join(app, "Contents/Resources/icon.icns"));
+  execFileSync("plutil", ["-replace", "CFBundleIconFile", "-string", "icon.icns", plist]);
+  // The Dock finds a minimized window's badge by bundle id. An id shared by the copies of
+  // several worktrees shows the icon of any one of them, so each copy gets its own id.
+  const copyId = createHash("sha256").update(desktopDir).digest("hex").slice(0, 8);
+  execFileSync("plutil", ["-replace", "CFBundleIdentifier", "-string", `com.skynet.desktop.dev.${copyId}`, plist]);
   // skynet:// (SKY-228): macOS routes the scheme only to bundles that declare it,
   // and Launch Services must see the edited Info.plist. Runs on every start so
   // an existing dev copy gets it too.
-  const plist = path.join(app, "Contents/Info.plist");
   const urlTypes = JSON.stringify([{ CFBundleURLName: "Skynet", CFBundleURLSchemes: ["skynet"] }]);
   execFileSync("plutil", ["-replace", "CFBundleURLTypes", "-json", urlTypes, plist]);
   execFileSync("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", app]);

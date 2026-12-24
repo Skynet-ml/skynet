@@ -67,6 +67,7 @@ from core.local.chat_providers.base import (
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     UsageLimitReached,
@@ -86,7 +87,17 @@ from core.local.chat_providers.kept_clis import (
     open_calls,
 )
 from core.local.claude_code import claude_env, find_claude
-from core.local.cli_catalog import CLI_LABELS, CLI_MODELS
+from core.local.cli_catalog import (
+    CLAUDE_EFFORTS,
+    CLAUDE_INITIALIZE,
+    CLAUDE_LIST_ARGS,
+    CLI_LABELS,
+    CLI_MODELS,
+    ClaudeModel,
+    cli_fast,
+    parse_claude_catalog,
+    parse_claude_models,
+)
 from core.local.cli_login_folders import claude_login_token
 
 logger = logging.getLogger(__name__)
@@ -113,6 +124,11 @@ _LINE_LIMIT = 64 * 1024 * 1024
 _STDERR_TAIL_LINES = 20
 _TERM_GRACE_SECONDS = 2.0
 _AUTH_STATUS_SECONDS = 5.0
+# Shorter than the registry's limit for the whole list, so a slow CLI still gives the catalog file's models.
+_MODEL_LIST_SECONDS = 14.0
+_MODEL_LIST_CACHE_SECONDS = 30 * 60.0
+# A read that got no answer is tried again soon.
+_MODEL_LIST_RETRY_SECONDS = 2 * 60.0
 # Reasons why Claude skipped a compaction. The turn goes on, so they are not errors.
 _SKIPPED_COMPACTIONS = frozenset({"aborted", "too_few_groups"})
 # T3 ClaudeAdapter.stopSubagent waits this long for the task's native outcome.
@@ -208,7 +224,9 @@ _OVERAGE_INCLUDED = "seven_day_overage_included"
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
 # The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
-_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_EFFORTS = CLAUDE_EFFORTS
+# These models have no xhigh level (T3 ``model-manifest.json``).
+_NO_XHIGH = frozenset({"anthropic/claude-opus-4.5", "anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6"})
 _PLAN_CAPTURED = (
     "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation "
     "request in a later turn."
@@ -1104,7 +1122,8 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         The fast mode, thinking-summary and code mode settings.
     """
     return {
-        **({"fastMode": True} if config.options.fast_mode else {}),
+        # Off is explicit, because the user's own settings can turn fast mode on.
+        "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
         **(
             {
@@ -3201,7 +3220,9 @@ class ClaudeCodeSession:
         subtype = record.get("subtype")
         if subtype == "init":
             self._reply_due = False
-            return []
+            tools = record.get("tools")
+            names = tuple(name for name in tools if isinstance(name, str)) if isinstance(tools, list) else ()
+            return [ToolsListed(names)] if names else []
         if subtype == "compact_boundary":
             metadata = record.get("compact_metadata") or {}
             trigger: Literal["auto", "manual"] = "manual" if metadata.get("trigger") == "manual" else "auto"
@@ -3663,6 +3684,131 @@ async def _signed_out(folder: Mapping[str, str]) -> bool:
     return isinstance(status, dict) and status.get("loggedIn") is False
 
 
+async def _ask_models(binary: str, token: str | None, folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Ask Claude Code which models it offers, with no prompt and so no model call.
+
+    Args:
+        binary: The ``claude`` binary.
+        token: The token of the account signed in to Skynet, which a chat of the first account uses first.
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models in the CLI's order; empty for a failure or no answer in time.
+    """
+    env = {**claude_env(), **folder}
+    # With this switch, the CLI can keep an old model catalog.
+    env.pop("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", None)
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    with tempfile.TemporaryDirectory(prefix="skynet-claude-models-", ignore_cleanup_errors=True) as cwd:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                *CLAUDE_LIST_ARGS,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+                limit=_LINE_LIMIT,
+            )
+        except OSError:
+            return []
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        try:
+            async with asyncio.timeout(_MODEL_LIST_SECONDS):
+                proc.stdin.write(f"{CLAUDE_INITIALIZE}\n".encode())
+                await proc.stdin.drain()
+                async for line in proc.stdout:
+                    if b'"control_response"' in line:
+                        return parse_claude_models(line.decode(errors="replace"))
+        except (TimeoutError, OSError, ValueError):
+            return []
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            await proc.wait()
+    return []
+
+
+# Each account's last answer: what it is for, when it ends, and the models.
+_listed: dict[tuple[tuple[str, str], ...], tuple[tuple[Any, ...], float, list[ClaudeModel]]] = {}
+_list_lock = asyncio.Lock()
+
+
+async def _cli_models(folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Return the models that Claude Code names, from the cache or from one read.
+
+    An update replaces the binary, so the next list comes from the new version at once.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models; empty when the CLI is missing or gave no answer.
+    """
+    account = tuple(sorted(folder.items()))
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return []
+    async with _list_lock:
+        generation = login_generation()
+        # Only the first account runs on the account signed in to Skynet.
+        token = None if folder else await asyncio.to_thread(claude_login_token, settings)
+        try:
+            real = await asyncio.to_thread(Path(binary).resolve, True)
+            changed = (await asyncio.to_thread(real.stat)).st_mtime_ns
+        except OSError:
+            return []
+        key = (real, changed, generation, bool(token))
+        last = _listed.get(account)
+        if last is not None and last[0] == key and time.monotonic() < last[1]:
+            return last[2]
+        models = await _ask_models(binary, token, folder)
+        logger.info("Claude Code listed %d models", len(models))
+        keep = _MODEL_LIST_CACHE_SECONDS if models else _MODEL_LIST_RETRY_SECONDS
+        _listed[account] = (key, time.monotonic() + keep, models)
+        return models
+
+
+def _catalog_models(folder: Mapping[str, str]) -> tuple[list[ClaudeModel], frozenset[str]]:
+    """Read the newest model catalog that Claude Code saved on this host.
+
+    Its picker shows the older models of this file behind a "more" row, and the CLI's answer leaves them out.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models, and the ids that the catalog turns off; both empty with no readable file.
+    """
+    saved = _config_dir({**claude_env(), **folder}) / "cache" / "model-catalog"
+    try:
+        newest = max(saved.glob("*-cc.json"), key=lambda path: path.stat().st_mtime)
+        return parse_claude_catalog(newest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], frozenset()
+
+
+def _known_models() -> list[ClaudeModel]:
+    """Return Skynet's own table of Claude models.
+
+    Returns:
+        The models, in the table's order.
+    """
+    return [
+        ClaudeModel(
+            CLI_MODELS["claude"][slug],
+            label,
+            tuple(level for level in _EFFORTS if level != "xhigh" or slug not in _NO_XHIGH),
+            cli_fast("claude", slug),
+        )
+        for slug, label in CLI_LABELS["claude"].items()
+    ]
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
@@ -3704,7 +3850,10 @@ class ClaudeCodeProviderFactory:
         return await self.list_account_models({})
 
     async def list_account_models(self, folder: Mapping[str, str]) -> list[ProviderModel]:
-        """List the bundled model catalog, as T3's ``BUNDLED_CLAUDE_MODEL_CATALOG`` does.
+        """List the models that the installed Claude Code offers, so a CLI update brings its new models.
+
+        The CLI's own answer is first, then its saved catalog. Skynet's table adds only the older models that
+        ``--model`` still takes, and it is the whole list when the CLI gives nothing.
 
         Args:
             folder: The folder variable of the added account whose sign-in counts; empty for the first account.
@@ -3712,11 +3861,18 @@ class ClaudeCodeProviderFactory:
         Returns:
             One row per ``claude-code/<id>`` model, in the CLI's picker order.
         """
+        signed_out, live, (saved, off) = await asyncio.gather(
+            _signed_out(folder), _cli_models(folder), asyncio.to_thread(_catalog_models, folder)
+        )
+        rows: dict[str, ClaudeModel] = {}
+        for model in [*live, *saved, *(known for known in _known_models() if known.id not in off)]:
+            row = rows.setdefault(model.id, model)
+            # The CLI's answer can leave out a fact that its catalog has.
+            rows[model.id] = row._replace(efforts=row.efforts or model.efforts, fast=row.fast or model.fast)
         models = [
-            ProviderModel(id=CLI_MODELS["claude"][slug], label=label, efforts=_EFFORTS)
-            for slug, label in CLI_LABELS["claude"].items()
+            ProviderModel(id=row.id, label=row.label, efforts=row.efforts, fast=row.fast) for row in rows.values()
         ]
-        return SignedOutModels(models) if await _signed_out(folder) else models
+        return SignedOutModels(models) if signed_out else models
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

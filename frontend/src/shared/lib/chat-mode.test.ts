@@ -18,6 +18,7 @@ const {
   CHAT_MODE_DESCRIPTION,
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
+  supportedChatMode,
   knownChatMode,
   normalizeChatMode,
 } = await import("./chat-mode.ts");
@@ -65,4 +66,9 @@ test("every mode's label and description are in the he and en catalogs", () => {
     }
     assert.ok(catalog["agent.mode.trigger"]?.includes("{mode}"));
   }
+});
+
+test("a mode the CLI lacks runs as the CLI's strictest mode", () => {
+  assert.equal(supportedChatMode("auto", ["supervised", "full_access"]), "supervised");
+  assert.equal(supportedChatMode("full_access", ["supervised", "full_access"]), "full_access");
 });

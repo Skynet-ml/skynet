@@ -18,6 +18,7 @@ import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { withLineComments } from "@/shared/ui/agent/line-comments";
 import { asWritten, typedNames, type Message } from "@/shared/ui/agent/model-parts";
 import { tagsAfter } from "@/shared/ui/agent/model-tags";
+import { sentDraft } from "@/shared/ui/agent/sent-draft";
 import { midTurnOf, SteerQueue } from "@/shared/ui/agent/steer-queue";
 import type { SlashCommand } from "@/shared/ui/agent/slash-commands";
 import type { AgentMessage } from "@/shared/ui/agent/types";
@@ -78,7 +79,6 @@ const { Composer } = await import("@/shared/ui/agent/composer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
-const { EditMessageComposer } = await import("./EditMessageComposer");
 const { composeTurn } = await import("../hooks/compose-turn");
 const { useComposerDrafts } = await import("../hooks/use-composer-drafts");
 const { forkSlice } = await import("../lib/fork");
@@ -148,7 +148,7 @@ interface Mode {
   strict?: boolean;
 }
 
-/** The chat's composer, or the edit of `edited`, with each message that goes to the agent in `sent`. */
+/** The chat's composer, or the chat rewound to `edited`, with each message that goes to the agent in `sent`. */
 async function mount(first: string, mode: Mode, messages: AgentMessage[], edited?: AgentMessage) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -170,7 +170,6 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
     const lateInputs = mode.late ? LATE : [];
     const agent = {
       send: take("send"),
-      editAndResend: (_index: number, message: Message) => take("edit")(message),
       pendingInputs: [],
       lateInputs,
       midTurn: {
@@ -188,7 +187,9 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       closeLateInputs: () => void closed++,
       pendingInput: null,
       asked: null,
-      editingTurn: false,
+      rewoundTo: edited ? 0 : null,
+      editAndResend: (_index: number, message: Message) => take("edit")(message),
+      finishRewind: none,
       compacting: false,
       streaming: Boolean(mode.streaming),
       draft: drafts.draft,
@@ -200,6 +201,7 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
         staging: () => false,
         holds: () => Boolean(mode.dataset),
         take: () => (mode.dataset ? { override: {} } : null),
+        uploadOverride: () => null,
       },
       sendAfterRender: take("dataset"),
       lineComments: [],
@@ -215,25 +217,6 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       withLineComments,
     };
     const handleSubmit = panelCode("handleSubmit", context);
-    if (edited)
-      return (
-        <EditMessageComposer
-          message={edited}
-          messages={messages}
-          onSave={panelCode("onSave", {
-            ...context,
-            index: 0,
-            withPicks: panelCode("withPicks", context),
-          })}
-          onClose={none}
-          busy={false}
-          webChat={false}
-          stageDataset={async () => "staged"}
-          wizard={null}
-          commands={commands}
-          runCommand={(command, arg) => ran.push(`${command.name}:${arg}`)}
-        />
-      );
     return (
       <Composer
         chatKey={drafts.draftId}
@@ -268,6 +251,10 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
       ),
     );
   await open(first);
+  if (edited) {
+    const { draft, tags, parts } = sentDraft(edited);
+    await React.act(async () => drafts.changeDraft(draft, tags, parts));
+  }
   const view = () =>
     (container.querySelector(".ProseMirror") as HTMLElement & { pmView: EditorView }).pmView;
   const end = () =>
@@ -404,7 +391,7 @@ const PATHS: Record<
     keys: "Enter",
     sent: "dataset: ",
   },
-  edit: { mode: { late: true }, keys: "Enter", sent: `edit: ${PICKS}`, edit: true },
+  rewind: { mode: { late: true }, keys: "Enter", sent: `edit: ${PICKS}`, edit: true },
 };
 
 const TEXTS = ["/name Alpha", "$deploy it", "@src/app.tsx too"];
@@ -429,14 +416,14 @@ for (const [path, { mode, keys, prefs, sent, edit }] of Object.entries(PATHS)) {
         await p.press(keys);
         assert.deepEqual(p.ran, [], "a command of the model does not run");
         if (edit) {
-          // The edit opens the message that this arrival sent.
+          // The rewind brings back the message that this arrival sent.
           const { text, modelParts } = asWritten(p.outside[0]!);
           await p.unmount();
           p = await mount("a", mode, messages, { role: "user", content: text, modelParts });
           await p.end();
           await p.type("!");
           await p.press("Enter");
-          assert.deepEqual(p.ran, [], "a command of the model does not run in an edit");
+          assert.deepEqual(p.ran, [], "a command of the model does not run after a rewind");
         }
         const typed = `${arrival === "Up then Down" || arrival.includes("then an edit") ? ", wait" : ""} use $mine${edit ? "!" : ""}`;
         assert.deepEqual(p.sent, [`${sent}⟦${model}⟧${typed}`]);

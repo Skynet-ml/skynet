@@ -17,7 +17,7 @@ import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { Warning } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { bindArtifactDataset, bridgeApi } from "../lib/api";
@@ -545,12 +545,7 @@ function LiveView({
 
   let body: React.ReactNode;
   if (data.load === "loading") {
-    body = (
-      <p role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-        <Spinner className="size-4" />
-        {msg("artifacts.loading")}
-      </p>
-    );
+    body = <LoadingState srLabel={msg("artifacts.loading")} />;
   } else if (data.load === "unavailable") {
     body = <KitMessage>{msg("artifacts.kit.unavailable")}</KitMessage>;
   } else if (data.load === "no_dataset") {

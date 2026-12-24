@@ -90,10 +90,12 @@ export interface ChatMediaDraft {
   /** Delete every file of a deleted chat's draft. */
   discard: (chat: string) => void;
   /**
-   * Fill an empty draft with the files a sent message of this chat holds, by their stored
-   * ids. An edit replaces that message, so its files need no second upload.
+   * Add the files a sent message of this chat holds, by their stored ids. A rewind
+   * replaces that message, so its files need no second upload.
    */
   adopt: (media: readonly MediaAttachment[]) => void;
+  /** Take adopted files out of the draft again, by the same ids; they stay stored. */
+  release: (ids: readonly string[]) => void;
 }
 
 /** The toast for a failed upload, from the server's status. */
@@ -148,14 +150,8 @@ const inChat = <T extends { chat: string }>(files: readonly T[], chat: string): 
  * One list holds the files of every chat's draft, so an upload that ends after
  * a chat change still finds its file. What the hook returns is about
  * ``draftId``, the draft on screen, unless a call names another one.
- *
- * ``deleteOnClose``: an unmount also deletes the stored files that this draft
- * uploaded and did not send. An edit sets it, because its draft ends when it closes.
  */
-export function useChatMedia(
-  draftId = "",
-  { deleteOnClose = false }: { deleteOnClose?: boolean } = {},
-): ChatMediaDraft {
+export function useChatMedia(draftId = ""): ChatMediaDraft {
   const [allItems, setItems] = React.useState<readonly DraftMedia[]>([]);
   // The handlers read the latest list between renders, as uploads end out of order.
   const itemsRef = React.useRef<readonly DraftMedia[]>([]);
@@ -379,6 +375,8 @@ export function useChatMedia(
   const ready = React.useCallback(
     (files: DraftFiles): MediaAttachment[] | null => {
       const current = inChat(itemsRef.current, draftId);
+      // A rewind adds a message's files to the ones already in the draft.
+      if (current.length > MAX_MEDIA_PER_MESSAGE) return null;
       const originals = sendable(
         files,
         originalsRef.current,
@@ -541,15 +539,19 @@ export function useChatMedia(
       // The stored id is the local id too, so a tile whose URL is dead loads its file by id.
       const held = (m: MediaAttachment) =>
         ({ localId: m.id, chat: draftId, name: m.name, serverId: m.id, kept: true }) as const;
+      const inDraft = new Set(
+        [...itemsRef.current, ...originalsRef.current].map((file) => file.localId),
+      );
+      const added = media.filter((m) => !inDraft.has(m.id));
       update((prev) => [
-        ...prev.filter((m) => m.chat !== draftId),
-        ...media.flatMap((m) =>
+        ...prev,
+        ...added.flatMap((m) =>
           m.kind === "document" ? [] : [{ ...held(m), kind: m.kind, url: m.url, failed: false }],
         ),
       ]);
       syncOriginals([
-        ...originalsRef.current.filter((o) => o.chat !== draftId),
-        ...media.flatMap((m) =>
+        ...originalsRef.current,
+        ...added.flatMap((m) =>
           m.kind === "document" && m.card
             ? [{ ...held(m), card: m.card, shown: m, storedName: m.name }]
             : [],
@@ -557,6 +559,15 @@ export function useChatMedia(
       ]);
     },
     [draftId, update, syncOriginals],
+  );
+
+  const release = React.useCallback(
+    (ids: readonly string[]) => {
+      const stays = (m: DraftMedia | DraftOriginal) => !m.kept || !ids.includes(m.localId);
+      update((prev) => prev.filter(stays));
+      syncOriginals(originalsRef.current.filter(stays));
+    },
+    [update, syncOriginals],
   );
 
   // A closed panel frees the local URLs of files still in the draft. An upload
@@ -571,14 +582,10 @@ export function useChatMedia(
       for (const m of itemsRef.current) if (!m.kept) freeMediaUrl(m.url);
       for (const o of originalsRef.current) if (!o.kept) freeMediaUrl(o.shown.url);
       for (const url of unshownRef.current.splice(0)) freeMediaUrl(url);
-      // ``clear`` emptied the draft on Send, so no sent file is here.
-      if (deleteOnClose)
-        for (const f of [...itemsRef.current, ...originalsRef.current])
-          if (!f.kept && f.serverId) void deleteChatMedia(f.serverId);
       itemsRef.current = [];
       originalsRef.current = [];
     };
-  }, [deleteOnClose]);
+  }, []);
 
   const items = React.useMemo(() => inChat(allItems, draftId), [allItems, draftId]);
   const restoring = restoringIn.includes(draftId);
@@ -606,7 +613,8 @@ export function useChatMedia(
       const sent = sendable(files, draftOriginals, MAX_MEDIA_PER_MESSAGE - items.length);
       return items.some((m) => m.failed)
         ? msg("agent.media.remove_failed")
-        : sent.length < sendable(files, draftOriginals, Infinity).length
+        : items.length > MAX_MEDIA_PER_MESSAGE ||
+            sent.length < sendable(files, draftOriginals, Infinity).length
           ? msg("agent.media.too_many", { max: MAX_MEDIA_PER_MESSAGE })
           : restoring || items.some((m) => !m.serverId) || sent.some((o) => !o.serverId)
             ? msg("agent.media.uploading")
@@ -629,5 +637,6 @@ export function useChatMedia(
     holds,
     discard,
     adopt,
+    release,
   };
 }

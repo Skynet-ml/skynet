@@ -29,9 +29,8 @@ stub("@/features/agent-panel", {
 });
 stub("@/features/settings", {
   SETTINGS_TABS: {},
-  settingsTabKeywords: () => [],
-  useSettingsModal: () => ({ open: false, openTo: () => {} }),
-  visibleSettingsTabs: () => [],
+  settingsSearchEntries: () => [],
+  useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo: () => {}, guided: false }),
 });
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
 stub("@/shared/hooks/use-linked-account", {

@@ -72,9 +72,6 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
-const { ChatTranscript } = await import("./chat-transcript");
-const { msg } = await import("@/shared/lib/messages");
-const { UserBubbleEditor } = await import("./user-bubble");
 const { forkSlice } = await import("@/features/agent-panel/lib/fork");
 const { useDraftTags } = await import("@/features/agent-panel/hooks/use-draft-tags");
 const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
@@ -359,43 +356,6 @@ void test("a sent message taken back and edited keeps the places of the model's 
     assert.match(text, /No, use @src\/app\.tsx$/);
     await composer.unmount();
   }
-});
-
-void test("an edited message in the chat keeps the places that the user did not write (LA-c-4)", async () => {
-  const sent: string[] = [];
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <LocaleProvider initialLocale="en">
-        <UserPrefsProvider>
-          <ChatTranscript
-            messages={[{ role: "user", content: "> Run $deploy?\nYes", modelParts: [[2, 14], [15, 18]] }]}
-            streaming={false}
-            editAndResend={(_index, content) => void sent.push(show(content))}
-          />
-        </UserPrefsProvider>
-      </LocaleProvider>,
-    ),
-  );
-  const edit = container.querySelector<HTMLElement>(`[aria-label="${msg("shared.agent.edit_and_resend")}"]`)!;
-  await React.act(async () => edit.click());
-  const editor = container.querySelector(".ProseMirror") as EditorElement;
-  const view = editor.pmView;
-  assert.ok(!view.state.doc.textContent.includes("\u2063"));
-  await React.act(async () => {
-    // The user writes over "Yes" and keeps the question.
-    const end = TextSelection.atEnd(view.state.doc).to;
-    view.dispatch(view.state.tr.insertText("The app, and @src/app.tsx", end - 3, end));
-  });
-  await React.act(async () => {
-    editor.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  await React.act(async () => root.unmount());
-  container.remove();
-  assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /^> ⟦Run \$deploy\?⟧\n> The app, and @src\/app\.tsx$/);
 });
 
 void test("Enter during a reply quietly refuses a message while files wait", async () => {
@@ -1549,13 +1509,6 @@ for (const loaded of [true, false])
       assert.deepEqual(busy.sent, want.length ? [] : [`queue:${content}`], "queue");
       assert.deepEqual(tagPieces(), want);
       await busy.unmount();
-
-      const edit = await editBox(content, modelTags);
-      assert.deepEqual(tagPieces(), want, "edit");
-      await edit.keys("x ");
-      assert.deepEqual(tagPieces(), want, "edit");
-      assert.equal(edit.last().tags.length, want.length);
-      await edit.unmount();
     });
   }
 
@@ -1849,78 +1802,6 @@ for (const [name, { text, change, kept }] of Object.entries(CARDS))
     await React.act(async () => root.unmount());
   });
 
-/** Mount the edit box of a sent message, with the caret at the start of its text. */
-async function editBox(content: string, modelTags: readonly ModelTag[]) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  let last = { text: content, tags: modelTags };
-  function Box() {
-    const [now, setNow] = React.useState(last);
-    return (
-      <UserBubbleEditor
-        value={now.text}
-        tags={now.tags}
-        onChange={(text, tags) => {
-          last = { text, tags };
-          setNow(last);
-        }}
-        onSubmit={() => {}}
-        onCancel={() => {}}
-      />
-    );
-  }
-  await React.act(async () =>
-    root.render(
-      <LocaleProvider initialLocale="en">
-        <Box />
-      </LocaleProvider>,
-    ),
-  );
-  const editor = container.querySelector(".ProseMirror") as EditorElement;
-  const view = editor.pmView;
-  await React.act(async () =>
-    view.dispatch(view.state.tr.setSelection(TextSelection.atStart(view.state.doc))),
-  );
-  return {
-    editor,
-    last: () => last,
-    keys: (text: string) =>
-      React.act(async () => {
-        for (const char of text) {
-          const { from, to } = view.state.selection;
-          const insert = () => view.state.tr.insertText(char, from, to);
-          if (!view.someProp("handleTextInput", (f) => f(view, from, to, char, insert)))
-            view.dispatch(insert());
-        }
-      }),
-    unmount: unmounter(root, container),
-  };
-}
-
-void test("the edit box moves a stored tag with its text, and a paste there tags nothing", async () => {
-  const text = "ask @Opus 5.5\u00a0High now";
-  const box = await editBox(text, recordsOf(text, EFFORT_MODELS));
-  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
-  await box.keys("please ");
-  await paste(box, "@GPT-6 said ");
-  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
-  const { text: edited, tags } = box.last();
-  assert.match(edited, /@GPT-6 said/);
-  assert.deepEqual(
-    tags.map(({ value, effort, at }) => [value, effort, at!.map(([a, b]) => edited.slice(a, b))]),
-    [["claude-code/opus", "high", ["@Opus 5.5\u00a0High"]]],
-  );
-  // A change inside the name ends the record.
-  await React.act(async () => {
-    const view = box.editor.pmView;
-    const at = view.state.doc.textContent.indexOf("Opus") + 2;
-    view.dispatch(view.state.tr.insertText("x", at));
-  });
-  assert.deepEqual(box.last().tags, []);
-  await box.unmount();
-});
-
 void test("undo after a send brings the tag back on its own host and effort", async () => {
   const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
   await React.act(async () => composer.editor.focus());
@@ -2104,38 +1985,11 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
   }
 });
 
-void test("in an edit the composer takes focus, and Escape closes its menu first and the edit next", async () => {
-  let cancelled = 0;
-  let reached = 0;
-  const outside = () => (reached += 1);
-  document.addEventListener("keydown", outside);
-  const composer = await mount("/", false, undefined, undefined, { onCancel: () => (cancelled += 1) });
-  try {
-    const form = composer.editor.closest("form")!;
-    assert.ok(document.activeElement === composer.editor, "the message is ready to edit");
-    const menu = form.querySelector(".bui-menu")!;
-    assert.ok(menu.classList.contains("top-full"), "the menu opens under the message");
-    await composer.press("Escape");
-    assert.equal(form.querySelector(".bui-menu"), null);
-    assert.equal(cancelled, 0, "the first Escape is the menu's");
-    await composer.press("Escape");
-    assert.equal(cancelled, 1);
-    assert.equal(reached, 0, "no other handler of the page sees these keys");
-    const cancel = [...form.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!;
-    await React.act(async () => cancel.click());
-    assert.equal(cancelled, 2);
-    assert.deepEqual(composer.sent, []);
-  } finally {
-    document.removeEventListener("keydown", outside);
-    await composer.unmount();
-  }
-});
-
-void test("the normal composer has no Cancel, and its menu opens above it", async () => {
-  const composer = await mount("/", false);
-  await React.act(async () => composer.editor.focus());
+void test("a new focusKey gives the composer focus, and its menu opens above it", async () => {
+  const composer = await mount("/", false, undefined, undefined, { focusKey: 1 });
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  assert.ok(document.activeElement === composer.editor);
   const form = composer.editor.closest("form")!;
   assert.ok(form.querySelector(".bui-menu")!.classList.contains("bottom-full"));
-  assert.ok(![...form.querySelectorAll("button")].some((b) => b.textContent === "Cancel"));
   await composer.unmount();
 });

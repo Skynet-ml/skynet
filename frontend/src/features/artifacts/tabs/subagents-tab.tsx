@@ -14,6 +14,7 @@ import {
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { backgroundOf, subagentEnd, transcriptOf, waitsForMemory, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import type { ToolNameLookup } from "@/shared/ui/agent/tool-names";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -52,6 +53,7 @@ export interface SubagentsSource {
   /** The main chat's tool rows, so a subagent's chat shows its calls the same way. */
   renderToolCall?: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   isStepCall?: (call: AgentToolCall) => boolean;
+  toolNames?: ToolNameLookup;
   stepKind?: (call: AgentToolCall) => ActivityKind;
   stepLabel?: (call: AgentToolCall) => string | null;
   /** The chat's elapsed-time format, so a subagent's time reads as its tool row's. */
@@ -701,6 +703,7 @@ function SubagentDetail({
         <div className="px-3 py-3">
           <SubagentDefaultsContext.Provider value={source.defaults}>
             <ChatTranscript
+              toolNames={source.toolNames}
               messages={messages}
               streaming={running}
               editAndResend={() => false}

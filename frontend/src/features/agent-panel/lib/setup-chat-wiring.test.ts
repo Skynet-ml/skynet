@@ -581,7 +581,7 @@ test("only a 404 marks a conversation as gone", async () => {
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
-      toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
+      toSummary: (raw: any) => ({ id: raw.id }), readMessages: (raw: any) => raw.messages,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
       paneTabsLoadMark: () => "mark",
     })("c1");
@@ -1088,6 +1088,7 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     modelParts: [],
     asMessage,
     compacting: false,
+    rewoundTo: null,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
@@ -1153,6 +1154,8 @@ function datasetSubmit(options: {
   sendFails?: boolean;
   refused?: "ready" | "failed";
   late?: UserInputRequestPayload[];
+  states?: Record<string, unknown>;
+  rewoundTo?: number;
 }) {
   const calls: unknown[][] = [];
   const shown = (message: unknown) => show(message as Message);
@@ -1193,8 +1196,12 @@ function datasetSubmit(options: {
     msg: (key: string) => key,
     commentsReady: () => true,
     compacting: options.compacting ?? false,
+    rewoundTo: options.rewoundTo ?? null,
+    editAndResend: (...args: unknown[]) => (calls.push(["editAndResend", args[0], shown(args[1]), ...args.slice(2)]), !options.sendFails),
+    finishRewind: () => calls.push(["finishRewind"]),
     datasetDraft: {
       staging: () => options.staging ?? false,
+      uploadOverride: () => (options.noCard ? null : { staged_dataset_id: "s1" }),
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", shown(args[0]), ...args.slice(1)]),
@@ -1206,8 +1213,7 @@ function datasetSubmit(options: {
     streaming: false,
     withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: Message) =>
       changed(typed, (text) => `${options.answers}\n\n${text}`),
-    inputStates: {},
-    editingTurn: false,
+    inputStates: options.states ?? {},
     withLatePicks,
   });
   submit();
@@ -1340,6 +1346,32 @@ test("Send with a CLI model that the chat's account does not have keeps the draf
   assert.deepEqual(datasetSubmit({ refused: "ready" }), [["error", "no such model"]]);
   // The list did not load, so Send also loads it again.
   assert.deepEqual(datasetSubmit({ refused: "failed" }), [["error", "no such model"], ["reload"]]);
+});
+
+test("Send in a rewound chat replaces the turn, and only then takes the dataset card", () => {
+  const media = [{ kind: "image" }];
+  const edit = [
+    "editAndResend",
+    2,
+    "use it <card>",
+    [],
+    { media, override: { staged_dataset_id: "s1" } },
+  ];
+  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media }), [
+    edit,
+    ["take"],
+    ["finishRewind"],
+    ["setDraft", ""],
+    ["clear media"],
+  ]);
+  // The replaced turn answers a late question too (LA-c-2).
+  assert.equal(
+    datasetSubmit({ noCard: true, rewoundTo: 2, late: [late], states: lateStates })[0]![2],
+    `${PICKED}use it <card>`,
+  );
+  // A CLI that cannot take back turns refuses: the draft, its files and the rewind stay.
+  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media, sendFails: true }), [edit]);
+  assert.match(source(panel), /onRewind=\{!rollbackBlocked && !uiBusy \? rewind : undefined\}/);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {
@@ -1890,7 +1922,7 @@ test("a tool call row gets the background shell that its call started", () => {
 function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean; lost?: boolean } = {}) {
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
-    uiBusy: options.uiBusy ?? false,
+    uiOff: options.uiBusy ?? false,
     changed,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
@@ -1926,6 +1958,7 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 
