@@ -201,9 +201,7 @@ class SkynetCi:
         shard_run = self._core_shard(shard)
         exit_code = await shard_run.exit_code()
         if exit_code != 0:
-            causes = failure_lines(
-                await shard_run.stdout(), await shard_run.stderr(), exit_code
-            )
+            causes = failure_lines(await shard_run.stdout(), await shard_run.stderr())
             raise RuntimeError(
                 "\n".join(causes) + "\n"
                 f"core shard {shard} failed: pytest exit code {exit_code}."
