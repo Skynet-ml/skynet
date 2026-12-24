@@ -15,14 +15,31 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
-import type { MarkType } from "prosemirror-model";
+import type { MarkType, Node } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
 
-import { schema } from "./markdown";
+import { endsInMention, schema } from "./markdown";
 
 const N = schema.nodes;
 const M = schema.marks;
+
+/** Tell whether the text of a block up to `to` ends in a mention that starts after the last code, link or tag. */
+function inMention(block: Node, to: number): boolean {
+  let text = "";
+  block.nodesBetween(0, to, (node, offset) => {
+    const end = offset + node.nodeSize;
+    // A format starts or ends between two nodes, where the draft has a sign such as "*".
+    text += (text && "*") + block.textBetween(offset, Math.min(to, end));
+    if (
+      end <= to &&
+      node.marks.some(({ type }) => type === M.code || type === M.link || type === M.model_tag)
+    )
+      text = "";
+  });
+  // The reader takes no mention after a sign such as "(". A path typed there stays as typed, with escapes.
+  return endsInMention(text, /[^\p{L}\p{N}_/]/u);
+}
 
 /**
  * Turn `<open>text<close>` into marked text when the closing delimiter is typed.
@@ -33,7 +50,7 @@ const M = schema.marks;
  *   type: the mark to apply.
  *
  * Returns:
- *   An input rule that skips escaped openers, code spans and blank text.
+ *   An input rule that skips escaped openers, code spans, blank text and the signs of a mention's path.
  */
 function markRule(pattern: RegExp, type: MarkType): InputRule {
   return new InputRule(pattern, (state, match, start, end) => {
@@ -44,7 +61,10 @@ function markRule(pattern: RegExp, type: MarkType): InputRule {
     if (state.doc.rangeHasMark(start, end, M.code)) return null;
     const before = $from.parent.textBetween(0, $from.parentOffset) + pre;
     if (/(^|[^\\])(\\\\)*\\$/.test(before)) return null;
+    // A star or a tilde can close a format after a mention. A `_` there is a part of the path.
     const from = start + pre.length;
+    if (type !== M.code && inMention($from.parent, from - $from.start())) return null;
+    if (all.startsWith("_") && inMention($from.parent, end - $from.start())) return null;
     const contentFrom = from + (all.length - inner.length) / 2;
     // Only the delimiters go away: the text between them keeps its own marks and its tagged models.
     const tr = state.tr.delete(contentFrom + inner.length, end).delete(from, contentFrom);
