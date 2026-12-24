@@ -105,10 +105,12 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
-    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
-  );
   const opensPull = payload.tool === "open_draft_pull_request";
+  // The detail shows the pull request's title and body with hidden characters made visible.
+  const inDetail = (key: string) => opensPull && Boolean(payload.detail) && (key === "title" || key === "body");
+  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
+    ([key]) => key !== detailKey && !(shownReason && key === "reason") && !inDetail(key),
+  );
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
   return (

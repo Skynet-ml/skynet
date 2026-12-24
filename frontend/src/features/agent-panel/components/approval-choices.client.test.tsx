@@ -425,13 +425,16 @@ void test("a local CLI's approval shows only the answers the CLI offers", async 
 
 void test("a pull request shows its diff, a warning about CI, and a notice when the diff was cut", async () => {
   const detail = "octo/app\n+ a line";
-  const payload = { tool: "open_draft_pull_request", detail };
+  const args = { title: "Fix\u202e it", body: "Hidden\u200b text" };
+  const payload = { tool: "open_draft_pull_request", detail, arguments: args };
   const cut = await mount({ ...payload, detail_truncated: true });
   const part = (container: HTMLElement, id: string) => container.querySelector(`[data-testid="${id}"]`);
   const diff = part(cut.container, "approval-detail");
   assert.equal(diff?.tagName, "PRE");
   assert.equal(diff?.getAttribute("dir"), "ltr");
   assert.equal(diff?.textContent, detail);
+  // The detail names both with their hidden characters shown, so the raw values stay out.
+  assert.doesNotMatch(cut.container.textContent ?? "", /Fix|Hidden/);
   assert.match(part(cut.container, "approval-push-warning")?.textContent ?? "", /CI.*secrets/);
   const notice = part(cut.container, "approval-detail-truncated");
   assert.match(notice?.textContent ?? "", /too long to show in full/);

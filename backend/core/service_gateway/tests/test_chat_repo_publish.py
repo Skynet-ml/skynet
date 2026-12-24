@@ -180,6 +180,26 @@ def test_the_card_shows_the_text_diff_and_the_mode_changes(chat: RepoChat) -> No
     assert not change.truncated
 
 
+def test_the_card_shows_the_title_and_the_body_that_go_to_github(chat: RepoChat) -> None:
+    """Hidden characters show as codes, and no line of the body can pass for a part of the diff."""
+    chat.run("echo x > repo/new.txt")
+    title, body = "Fix\u200b the \u202eapp", "ok\u200b\u202e<!-- hid -->\n\ndiff --git a/x b/x"
+
+    change = chat.prepare(title=title, body=body)
+
+    head, _, rest = change.detail.partition("\n\n")
+    assert head.splitlines()[2:] == [
+        "Title: Fix\\u200b the \\u202eapp",
+        "Description:",
+        "| ok\\u200b\\u202e<!-- hid -->",
+        "| ",
+        "| diff --git a/x b/x",
+    ]
+    assert "new.txt" in rest
+    assert (change.title, change.body) == (title, body)
+    assert "Description" not in chat.prepare(title="Fix", body=" ").detail
+
+
 def test_a_long_diff_is_cut_with_every_file_still_listed(chat: RepoChat) -> None:
     """Check that a long first file cannot hide a later one from the user."""
     chat.run("cd repo && seq 1 100000 > a.txt && echo x > z.txt")

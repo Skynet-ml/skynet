@@ -668,6 +668,9 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         raise ChangeRefusedError(str(error)) from error
     digest = hashlib.sha256(f"{checkout.commit}\n{patch}".encode()).hexdigest()[:12]
     head = f"skynet/chat-{digest}"
+    # The sign before each line of the body keeps it from passing for a part of the change below.
+    about = "\n".join([f"Title: {_visible(title)}", *(["Description:"] if body else [])])
+    about += "".join(f"\n| {line}" for line in _visible(body).split("\n") if body)
     return PreparedChange(
         repository=checkout.repository,
         commit=checkout.commit,
@@ -676,7 +679,10 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
-        detail=f"{_CUT_NOTICE if truncated else ''}{checkout.repository}\n{head} \u2192 {_visible(base)}\n\n{shown}",
+        detail=(
+            f"{_CUT_NOTICE if truncated else ''}{checkout.repository}\n{head} \u2192 {_visible(base)}\n"
+            f"{about}\n\n{shown}"
+        ),
         truncated=truncated,
     )
 
