@@ -177,6 +177,7 @@ class _Helpers:
         tags: tuple[dict[str, str], ...] = (),
         hold: Any = None,
         route: Any = None,
+        can_plan: bool = True,
     ) -> None:
         """Build the tool.
 
@@ -187,6 +188,7 @@ class _Helpers:
             tags: The tagged models of the message.
             hold: Reserves the credit of a subagent, or ``None`` for no reserve.
             route: Routes a pick, or ``None`` for the fake turn's route.
+            can_plan: Whether each CLI has a plan mode.
         """
         self.turn = _Turn()
         self.cli_efforts: list[str | None] = []
@@ -220,7 +222,7 @@ class _Helpers:
             run_cli=self._cli,
             runs=self.runs,
             owner="ada",
-            plan=PlanLimits(lambda model: True, frozenset()) if plan else None,
+            plan=PlanLimits(lambda model: can_plan, frozenset()) if plan else None,
             tags=tags,
             tagged=self.tagged,
         )

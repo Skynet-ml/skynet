@@ -364,6 +364,16 @@ async def test_a_failed_route_shows_a_failed_row_only_for_a_tagged_model(monkeyp
         assert _failed(list(helpers.turn.events)) == [(_WIDE, None, "start")] * len(tags)
 
 
+async def test_a_tagged_cli_with_no_plan_mode_shows_a_failed_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In plan mode such a CLI could change files, so it does not start, and the user sees why."""
+    tags = ({"value": _CLI, "label": "GPT"},)
+    helpers = _Helpers(monkeypatch, plan=True, tags=tags, can_plan=False)
+    with pytest.raises(SubagentPickError, match="plan mode"):
+        await helpers.run("look", model=_CLI)
+    assert [(model, failure) for model, _, failure in _failed(list(helpers.turn.events))] == [(_CLI, "plan")]
+    assert helpers.tagged.refuse() is None
+
+
 def test_a_failed_row_is_stored_and_is_no_subagent_to_continue() -> None:
     """The saved row keeps its reason, and no later message can send that model a follow-up."""
     assert _card_end({"startFailure": "credit"}) == {"startFailure": "credit"}
