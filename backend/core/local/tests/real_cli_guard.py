@@ -18,6 +18,7 @@ from typing import Any
 
 from .. import claude_code
 
+# Pi is not in the list: tests run the pinned real Pi against a local fake model (SKY-1437).
 VENDOR_CLIS = frozenset(
     {
         "agy",
@@ -31,7 +32,6 @@ VENDOR_CLIS = frozenset(
         "kiro-cli",
         "muse",
         "opencode",
-        "pi",
     }
 )
 _BROWSER_OPENERS = frozenset({"open", "xdg-open", "osascript"})
