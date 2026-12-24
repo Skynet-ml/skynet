@@ -73,6 +73,20 @@ def raise_for_status(response: httpx.Response, provider: str) -> None:
     raise DomainError("connectors.provider_error", status=502, provider=label(provider), status_code=status)
 
 
+def no_answer(error: DomainError) -> bool:
+    """Tell whether a failed call says nothing about the request: a rate limit, an outage or no network.
+
+    Args:
+        error: What :func:`request` or :func:`download` raised.
+
+    Returns:
+        False when the provider refused this request itself.
+    """
+    if error.code in {"connectors.rate_limited", "connectors.unreachable"}:
+        return True
+    return error.code == "connectors.provider_error" and not 400 <= error.params.get("status_code", 0) < 500
+
+
 def _refuse_redirect(status: int, follow_redirects: bool, provider: str) -> None:
     """Fail on a redirect the caller chose not to follow.
 

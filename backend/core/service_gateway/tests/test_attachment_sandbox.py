@@ -1384,7 +1384,7 @@ def test_a_short_outage_is_tried_again_next_turn(monkeypatch: pytest.MonkeyPatch
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     _set_repo(runner, "main")
-    assert "GitHub did not send" in runner.exec_command("true")
+    assert "GitHub did not answer, so Skynet could not download acme/shop at main." in runner.exec_command("true")
     runner.exec_command("true")
     assert len(github["calls"]) == 1
     _set_repo(runner, "main")

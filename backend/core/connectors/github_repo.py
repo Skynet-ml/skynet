@@ -31,9 +31,9 @@ from ..api.errors import DomainError
 from ..config import settings
 from ..local.folder_tree import FOLDER_ENTRIES_MAX
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
-from .oauth import current_oauth_token
+from .oauth import current_oauth_token, refresh_outage
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from .transport import get_json, label
+from .transport import get_json, label, no_answer
 from .vault import ConnectorVault
 
 GITHUB_HOST = "https://github.com"
@@ -130,6 +130,23 @@ def rate_limit_message(host: str, anonymous: bool) -> str:
     return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
 
 
+def failure_text(error: DomainError, refusal: str, action: str, *, anonymous: bool = False) -> str:
+    """Explain a failed GitHub call, and name a refusal only when GitHub's answer is one.
+
+    Args:
+        error: The failure of the call.
+        refusal: The text when GitHub refused the request itself.
+        action: What Skynet could not do, for an outage; it follows "could not".
+        anonymous: Whether the call ran without a token.
+
+    Returns:
+        The message for the user.
+    """
+    if error.code == "connectors.rate_limited":
+        return rate_limit_message("GitHub", anonymous)
+    return f"GitHub did not answer, so Skynet could not {action}. Try again later." if no_answer(error) else refusal
+
+
 @dataclass(frozen=True)
 class RepoSnapshot:
     """A repository tree fetched at one commit, ready to ship into a sandbox."""
@@ -163,8 +180,8 @@ def github_token(engine: Any, username: str) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When GitHub is not connected or the link expired, and
-            always on the Mac (``local_mode``), which holds no GitHub token.
+        RepoFetchError: When GitHub is not connected, the link expired or
+            GitHub did not answer the refresh, and always on the Mac (``local_mode``), which holds no GitHub token.
     """
     if settings.local_mode:
         # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
@@ -172,7 +189,10 @@ def github_token(engine: Any, username: str) -> str:
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
-        raise RepoFetchError("Connect GitHub again: the connection is missing or has expired.") from error
+        again = "Connect GitHub again: the connection is missing or has expired."
+        raise RepoFetchError(
+            failure_text(refresh_outage(error) or error, again, "renew your GitHub connection")
+        ) from error
 
 
 def resolve_commit(token: str | None, repository: str, branch: str | None) -> str:
@@ -189,8 +209,8 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
 
     Raises:
         RepoRateLimitError: When GitHub's rate limit stops the lookup.
-        RepoFetchError: When GitHub refuses the lookup; a 404 for a GitHub
-            App user token carries the App install URL.
+        RepoFetchError: When GitHub refuses or does not answer the lookup; a
+            404 for a GitHub App user token carries the App install URL.
     """
     headers = _headers(token)
     try:
@@ -203,7 +223,9 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
     except DomainError as error:
         if error.code == "connectors.rate_limited":
             raise RepoRateLimitError(rate_limit_message("GitHub", not token)) from error
-        message = f"GitHub could not find {repository} at '{branch or 'its default branch'}'."
+        verb = "refused to show" if error.code == "connectors.rejected" else "could not find"
+        refusal = f"GitHub {verb} {repository} at '{branch or 'its default branch'}'."
+        message = failure_text(error, refusal, f"read {repository}")
         install_url = app_install_url()
         # An App user token (``ghu_``) sees only the repositories the App is installed on,
         # so a 404 often means a missing install; other tokens see every repository they may read.

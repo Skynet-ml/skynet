@@ -13,6 +13,7 @@ import dspy
 import pytest
 from mcp.types import Tool, ToolAnnotations
 
+from ...api.errors import DomainError
 from ..agents import generalist
 from ..agents.github_mcp import (
     MAX_RESULT_CHARS,
@@ -289,6 +290,32 @@ def test_setup_turn_offers_github_tools_only_with_a_github_link(
     names = asyncio.run(run())
     assert names == (["search_repositories"] if offered else [])
     assert opened == ([TOKEN] if offered else [])
+
+
+def test_a_turn_goes_on_without_github_tools_in_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token refresh that GitHub did not answer gives no GitHub tools, not a failed turn."""
+    opened: list[str | None] = []
+    _patched_tools(monkeypatch, opened)
+
+    def token() -> str:
+        """Fail as the token refresh does.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.unreachable", status=502, provider="GitHub")
+
+    async def run() -> list[dspy.Tool]:
+        """Collect the tools one turn gets.
+
+        Returns:
+            The tools.
+        """
+        async with generalist.AsyncExitStack() as stack:
+            return await generalist._github_repo_tools(stack, {}, {generalist.GITHUB_REPOS_TOOL}, token)
+
+    assert asyncio.run(run()) == []
+    assert opened == []
 
 
 def test_setup_turn_uses_the_configured_binary(monkeypatch: pytest.MonkeyPatch) -> None:

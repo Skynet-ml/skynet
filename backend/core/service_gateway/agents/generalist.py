@@ -59,6 +59,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ...api.errors import DomainError
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
@@ -5013,7 +5014,10 @@ async def _github_repo_tools(
         return []
     if str(wizard_state.get("repo_provider") or "github") != "github":
         return []
-    token = await asyncio.to_thread(github_token)
+    try:
+        token = await asyncio.to_thread(github_token)
+    except DomainError:  # GitHub did not answer the token refresh, which must not fail the whole turn
+        return []
     if not token:
         return []
     return await stack.enter_async_context(github_repo_tools(settings.github_mcp_binary, token))

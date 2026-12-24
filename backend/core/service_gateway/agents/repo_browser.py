@@ -36,7 +36,7 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
-from ...connectors.github_repo import RepoFetchError, commit_files, git_turn
+from ...connectors.github_repo import RepoFetchError, commit_files, failure_text, git_turn
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local import git_access
 from ...local.folder_tree import (
@@ -854,7 +854,10 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
         )
     except DomainError as exc:
         # A 404 is not permanent: the ref can be pushed, or access granted, later in the chat.
-        raise RepoCheckoutError(f"GitHub did not send {repository} at {ref or 'its default branch'}.") from exc
+        wanted = f"{repository} at {ref or 'its default branch'}"
+        raise RepoCheckoutError(
+            failure_text(exc, f"GitHub did not send {wanted}.", f"download {wanted}", anonymous=token is None)
+        ) from exc
     if truncated:
         raise RepoCheckoutError(
             f"{repository} is larger than {REPO_TARBALL_BYTES // 1024**2} MB compressed, "

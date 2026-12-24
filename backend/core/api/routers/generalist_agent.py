@@ -47,6 +47,7 @@ from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
+from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
@@ -4126,13 +4127,18 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
             Returns:
                 The token, or ``None`` when the host is not linked or the link expired.
+
+            Raises:
+                DomainError: The host did not answer the token refresh, which says nothing about the user's access.
             """
             if engine is None:
                 return None
             provider = str(wizard_state.get("repo_provider") or github.PROVIDER)
             try:
                 return connector_secret(ConnectorVault(engine), current_user.username, provider).access_token
-            except DomainError:
+            except DomainError as error:
+                if (outage := refresh_outage(error)) is not None:
+                    raise outage from error
                 return None
 
         async def _turn_source() -> AsyncIterator[dict[str, Any]]:

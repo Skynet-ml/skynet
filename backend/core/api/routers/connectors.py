@@ -1185,6 +1185,26 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """Load the caller's credential for a generic provider; see :func:`connector_secret`."""
         return connector_secret(vault, username, provider)
 
+    def _github_secret(username: str) -> ConnectorSecret:
+        """Load the caller's GitHub credential for the repository picker.
+
+        Args:
+            username: The caller.
+
+        Returns:
+            The credential.
+
+        Raises:
+            DomainError: As :func:`connector_secret`, or GitHub's own failure when it did not answer
+                the token refresh, because a reconnect does not help then.
+        """
+        try:
+            return _secret(username, github.PROVIDER)
+        except DomainError as error:
+            if (outage := generic_oauth.refresh_outage(error)) is not None:
+                raise outage from error
+            raise
+
     def _optional_github_token(username: str) -> str | None:
         """Load the caller's GitHub token, or ``None`` to read a public repository anonymously.
 
@@ -1196,12 +1216,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             always on the Mac, which uses no GitHub token.
 
         Raises:
-            DomainError: 409 ``connectors.expired`` when the link expired.
+            DomainError: 409 ``connectors.expired`` when the link expired, and as :func:`_github_secret`.
         """
         if settings.local_mode:
             return None
         try:
-            return _secret(username, github.PROVIDER).access_token
+            return _github_secret(username).access_token
         except DomainError as error:
             # An expired link still asks for a reconnect: an anonymous read would hide the user's private repositories.
             if error.code != "connectors.not_connected":
@@ -1239,7 +1259,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 raise HTTPException(status_code=502, detail=str(error)) from error
             # ``private`` is null for a typed repository that git reads, as the ``/local/git-access`` list sends it.
             return JSONResponse({"repositories": repos})
-        repos = github.list_repositories(_secret(user.username, github.PROVIDER), search)
+        repos = github.list_repositories(_github_secret(user.username), search)
         return GithubRepositoriesResponse(repositories=[GithubRepository(**r) for r in repos])
 
     def _create_seeded(

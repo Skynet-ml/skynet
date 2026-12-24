@@ -18,6 +18,7 @@ from ...config import settings
 from ...models import ModelConfig
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 
 _USER = "alice@example.com"
@@ -256,3 +257,40 @@ def test_a_plain_repository_chat_charges_its_box_once(
     assert [(s["repository"], s["repo_branch"]) for s in states] == [("acme/shop", "dev")]
     assert turn["opened"] == [(_USER, "chat-1")]
     assert turn["charged"] == [_RUNNER]
+
+
+@pytest.mark.parametrize("cause", ["connectors.unreachable", "connectors.rejected"])
+def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, turn: dict[str, list[Any]], cause: str
+) -> None:
+    """Check that the agent sees GitHub's outage, and no token only when GitHub refused the refresh."""
+    seen: list[str | None] = []
+
+    def expired(*_args: Any) -> None:
+        """Fail as a stale link does.
+
+        Raises:
+            DomainError: Always.
+        """
+        failed = DomainError(cause, status=502, provider="GitHub")
+        raise DomainError("connectors.expired", status=409, provider="GitHub") from failed
+
+    async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record what the agent gets for the token.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        try:
+            seen.append(kwargs["github_token"]())
+        except DomainError as error:
+            seen.append(error.code)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "connector_secret", expired)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
+    _post(engine, {"repository": "acme/shop"})
+    assert seen == [cause if cause == "connectors.unreachable" else None]

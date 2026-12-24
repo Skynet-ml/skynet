@@ -34,6 +34,7 @@ from .github_repo import (
     RepoFetchError,
     RepoShallowPushError,
     _git,
+    failure_text,
     fetch_trees,
     git_auth_env,
     git_host,
@@ -583,7 +584,7 @@ def find_open_pull_request(
         The pull request, or ``None`` when no open one exists.
 
     Raises:
-        RepoPublishError: When GitHub refuses the request.
+        RepoPublishError: When GitHub refuses or does not answer the request.
     """
     params = {"head": f"{repository.split('/', 1)[0]}:{head}", "state": "open"}
     if base_branch:
@@ -592,7 +593,8 @@ def find_open_pull_request(
     try:
         open_ones = get_json(url, provider=PROVIDER, headers=_headers(token), params=params)
     except DomainError as error:
-        raise RepoPublishError("GitHub refused to list the open pull requests.") from error
+        action = "list the open pull requests"
+        raise RepoPublishError(failure_text(error, f"GitHub refused to {action}.", action)) from error
     return _published(head, open_ones[0]) if open_ones else None
 
 
@@ -626,7 +628,7 @@ def open_pull_request(
         The opened or found pull request.
 
     Raises:
-        RepoPublishError: When GitHub refuses the request.
+        RepoPublishError: When GitHub refuses or does not answer the request.
     """
     if effects is not None:
         found = effects.once(
@@ -648,6 +650,8 @@ def open_pull_request(
         return found
     if hardening is not None:
         body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
+    action = "open the pull request"
+    refusal = f"GitHub refused to {action}."
     try:
         url = f"{API_URL}/repos/{repository}/pulls"
         fields = {"title": title, "head": head, "base": target_branch(token, repository, base_branch), "body": body}
@@ -655,11 +659,11 @@ def open_pull_request(
     except DomainError as error:
         # Private repositories on free plans refuse drafts with a 422.
         if error.params.get("status_code") != 422:
-            raise RepoPublishError("GitHub refused to open the pull request.") from error
+            raise RepoPublishError(failure_text(error, refusal, action)) from error
         try:
             response = request("POST", url, provider=PROVIDER, headers=_headers(token), json=fields)
         except DomainError as retry_error:
-            raise RepoPublishError("GitHub refused to open the pull request.") from retry_error
+            raise RepoPublishError(failure_text(retry_error, refusal, action)) from retry_error
     return _published(head, response.json())
 
 

@@ -32,6 +32,7 @@ from typing import Any, cast
 
 import dspy
 
+from ...api.errors import DomainError
 from ...connectors.github_publish import (
     BaseGoneError,
     RepoPublishError,
@@ -45,6 +46,7 @@ from ...connectors.github_repo import (
     RepoFetchError,
     RepoSlowError,
     RepoTooLargeError,
+    failure_text,
     git_turn,
     github_token,
     limited_git,
@@ -698,6 +700,10 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
             _check_base(token, checkout.repository, base, tip, checkout.commit)
     except (RepoFetchError, RepoCheckoutError, RepoPublishError) as error:
         raise ChangeRefusedError(str(error)) from error
+    except DomainError as error:
+        # Only the lookup of the default branch raises GitHub's answer as it is.
+        refusal = f"Your GitHub connection cannot read {checkout.repository}."
+        raise ChangeRefusedError(failure_text(error, refusal, f"read {checkout.repository}")) from error
     if opened is not None:
         raise ChangeRefusedError(
             f"These edits with this title and body are already in the open pull request {opened.url}."
