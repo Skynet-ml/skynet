@@ -965,6 +965,16 @@ async def test_list_models_reads_model_option_then_available_models(
     models = await provider.list_models()
     assert [(m.id, m.label) for m in models] == [("m1", "M1"), ("m2", "M2")]
     assert provider._proc is None
+    thought = {
+        "id": "thought",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+    }
+    monkeypatch.setenv("FAKE_OPTIONS", json.dumps([_MODEL_OPTION, thought]))
+    # The session reports the levels of its current model only.
+    assert [m.efforts for m in await provider.list_models()] == [("low", "high"), ()]
     available = {"availableModels": [{"modelId": "x", "name": "X"}]}
     assert [(m.id, m.label) for m in session_models([], available)] == [("x", "X")]
 
@@ -1836,3 +1846,26 @@ async def test_a_steer_after_the_turn_end_is_queued_is_refused() -> None:
     provider._queue_end(TurnCompleted("s1"))
     assert provider.steer_with_prompt("late") is False
     assert provider._prompt_tasks == []
+
+
+@pytest.mark.parametrize(
+    ("model", "levels"),
+    [
+        ("claude-opus-4.6", ("low", "medium", "high", "max")),
+        ("claude-opus-5.6", ("low", "medium", "high", "xhigh", "max")),
+        ("claude-nova-6", ("low", "medium", "high", "xhigh", "max")),
+        ("claude-haiku-4.5", ()),
+        ("gpt-6.1-sol", ("none", "low", "medium", "high", "xhigh", "max")),
+        ("gpt-5.4", ()),
+        ("auto", ()),
+        ("deepseek-9", ()),
+    ],
+)
+def test_kiro_gives_a_new_model_the_levels_of_its_family(model: str, levels: tuple[str, ...]) -> None:
+    """A Claude or GPT model that is newer than the table keeps its effort slider.
+
+    Args:
+        model: The model id that Kiro lists.
+        levels: The expected levels.
+    """
+    assert kiro.model_efforts(model) == levels

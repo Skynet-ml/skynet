@@ -121,9 +121,10 @@ def create_local_runtime_router() -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
+            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
+            ``modes`` is the list of chat modes that the model takes.
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
         """
         models, signed_out = await registry.host_cli_listing()

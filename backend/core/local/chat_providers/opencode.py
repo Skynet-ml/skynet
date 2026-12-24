@@ -31,7 +31,7 @@ import secrets
 import signal
 import socket
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -77,6 +77,8 @@ _START_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # T3 aborts with a 10 s budget.
 _ABORT_TIMEOUT_SECONDS = 10.0
+# The variant names that are effort levels, lowest first.
+_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _COMMAND = re.compile(r"/(\S+)(?:\s+([\s\S]*))?")
 _STOP_GRACE_SECONDS = 1.0
 _NOTE_HEAD = "This note from Skynet belongs to the user's next command, "
@@ -176,6 +178,19 @@ def approval_kind(permission: str, tool_name: str = "") -> ApprovalKind:
     if name in _FILE_READ or tool == "read" or any(word in tool for word in ("glob", "grep", "search")):
         return "file_read"
     return "command"
+
+
+def _variants(names: Iterable[Any]) -> tuple[str, ...]:
+    """Return a model's variants that are effort levels, lowest first.
+
+    Args:
+        names: The variant ids that OpenCode reports.
+
+    Returns:
+        The levels; a variant of another name, such as ``thinking``, is left out.
+    """
+    offered = set(names)
+    return tuple(level for level in _EFFORT_LEVELS if level in offered)
 
 
 def split_model(model: str) -> dict[str, str]:
@@ -1259,7 +1274,11 @@ class OpenCodeSession:
                 await self._start(Path(folder), {})
                 if self._v2:
                     usable = [
-                        ProviderModel(f"{entry['providerID']}/{entry['id']}", str(entry["name"]))
+                        ProviderModel(
+                            f"{entry['providerID']}/{entry['id']}",
+                            str(entry["name"]),
+                            _variants(variant.get("id") for variant in entry.get("variants") or []),
+                        )
                         for entry in await self._v2.models()
                     ]
                     return sorted(usable, key=lambda model: model.label)
@@ -1272,7 +1291,7 @@ class OpenCodeSession:
             return SignedOutModels()
         connected = set(listing.get("connected") or [])
         models = [
-            ProviderModel(f"{provider['id']}/{model['id']}", str(model["name"]))
+            ProviderModel(f"{provider['id']}/{model['id']}", str(model["name"]), _variants(model.get("variants") or {}))
             for provider in listing.get("all") or []
             if provider.get("id") in connected
             for model in (provider.get("models") or {}).values()

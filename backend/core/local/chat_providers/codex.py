@@ -240,6 +240,8 @@ def thread_config(config: SessionConfig) -> dict[str, Any]:
     return {
         **_THREAD_CONFIG,
         **({"features.code_mode": True} if config.code_mode else {}),
+        # T3: a loaded thread runs at its load effort and ignores a higher one on ``turn/start``.
+        **({"model_reasoning_effort": config.options.effort} if config.options.effort in _EFFORTS else {}),
         f"mcp_servers.{config.mcp.name}": {
             "url": config.mcp.url,
             "bearer_token_env_var": TOKEN_ENV,
@@ -689,6 +691,19 @@ def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
         texts = [str(part.get("text")) for part in parts if isinstance(part, dict) and part.get("text")]
         return "\n".join(texts), failed or item.get("success") is False
     return "", failed
+
+
+def _model_fast(row: dict[str, Any]) -> bool:
+    """Return whether a ``model/list`` row has the fast tier, as T3's ``CodexProvider`` reads it.
+
+    Args:
+        row: One model row.
+
+    Returns:
+        Whether a service tier, or on an older Codex a speed tier, is the fast one.
+    """
+    tiers = [tier.get("id") for tier in row.get("serviceTiers") or [] if isinstance(tier, dict)]
+    return bool({"fast", "priority"}.intersection(tiers or row.get("additionalSpeedTiers") or []))
 
 
 def _model_efforts(row: dict[str, Any]) -> tuple[str, ...]:
@@ -2108,6 +2123,7 @@ class CodexChatSession:
                             str(row["model"]),
                             str(row.get("displayName") or row["model"]),
                             _model_efforts(row),
+                            _model_fast(row),
                         )
                         for row in result.get("data") or []
                     )

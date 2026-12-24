@@ -73,6 +73,10 @@ _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _CLIENT_INFO = {"name": "skynet", "title": "Skynet", "version": "1"}
 _EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+# T3's FALLBACK_EFFORTS, for a model whose levels Muse does not know.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# T3's Muse modes: Muse has no edits-only policy.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 # T3 draws these tools as their own rows (to-do list, question, workflow), not as tool items.
 _TOOLS_WITH_NATIVE_ROWS = frozenset({"write_todos", "request_user_input", "workflow"})
 # Muse's skill-reminder child runs on every model step; T3 treats it as housekeeping.
@@ -1359,7 +1363,10 @@ class MuseChatSession:
                     label = str(row.get("displayLabel") or "").strip() or model_id
                     if label == model_id and label.startswith("muse-"):
                         label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
-                    models.append(ProviderModel(model_id, label))
+                    variants = row.get("variants")
+                    reported = variants if isinstance(variants, list) else _FALLBACK_EFFORTS
+                    efforts = tuple(level for level in reported if level in _EFFORTS)
+                    models.append(ProviderModel(model_id, label, efforts, modes=_MODES))
         except (MuseRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:

@@ -998,6 +998,7 @@ async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(muse, "_env", lambda: {"FAKE_MUSE_LOG": str(tmp_path / "log.jsonl")})
     models = await muse.MuseChatSession(str(fake_muse)).list_models()
     assert [(model.id, model.label) for model in models] == [("muse-spark-1", "Muse Spark 1"), ("big", "Big Model")]
+    assert {model.modes for model in models} == {(ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)}
     assert _log(tmp_path)[0]["argv"] == ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
     assert _calls(tmp_path, "initialize")[0]["capabilities"] == {"requestedCapabilities": []}
     assert muse.PROVIDER.provider_id == "muse"

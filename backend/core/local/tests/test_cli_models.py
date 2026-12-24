@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -118,15 +121,42 @@ def test_a_missing_claude_token_gives_the_static_list(monkeypatch: pytest.Monkey
     assert cli_models.read_cli_models("antigravity", SETTINGS)["source"] == "static"
 
 
-def test_claude_list_is_static_and_starts_no_vm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude Code has no model-list command, so its list comes from code with no read."""
-    calls = _fake_read(monkeypatch, None)
+def test_the_claude_list_comes_from_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model that only the CLI knows is first, and the older models stay after it."""
+    answer = {"type": "control_response", "response": {"response": {"models": [{"value": "claude-opus-6-1"}]}}}
+    _fake_read(monkeypatch, ExecResult(exit_code=0, stdout=json.dumps(answer)))
 
     listed = cli_models.read_cli_models("claude", SETTINGS)
 
-    assert listed["source"] == "static"
-    assert listed["models"][0] == {"id": "claude-opus-5-5", "label": "Opus 5.5"}
-    assert calls == []
+    assert listed["source"] == "cli"
+    assert listed["models"][0] == {"id": "claude-opus-6-1", "label": "Opus 6.1"}
+    assert {"id": "claude-opus-5-5", "label": "Opus 5.5"} in listed["models"]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_claude_command_works_in_a_shell(answers: bool, tmp_path: Path) -> None:
+    """The command keeps the input open until the answer, and ends when the CLI stops with no answer.
+
+    Args:
+        answers: Whether the fake CLI answers the message.
+        tmp_path: Holds the fake CLI.
+    """
+    row = '{"type":"control_response","response":{"response":{"models":[{"value":"claude-opus-6-1"}]}}}'
+    fake = tmp_path / "claude"
+    # As the real CLI, it stays alive after the answer.
+    fake.write_text(f"#!/bin/sh\nread -r line\necho '{row}'\nread -r more\n" if answers else "#!/bin/sh\nexit 1\n")
+    fake.chmod(0o755)
+    command, parse, seconds = cli_models._READERS["claude"]
+    done = subprocess.run(
+        ["/bin/sh", "-c", command],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=seconds,
+        check=False,
+    )
+    listed = parse(done.stdout)
+    assert (listed[0] == ("claude-opus-6-1", "Opus 6.1")) if answers else (listed == [])
 
 
 def test_the_list_is_cached_until_a_login_changes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,15 +253,15 @@ def test_a_list_read_across_a_login_change_is_not_cached(monkeypatch: pytest.Mon
 
 
 def test_the_claude_list_does_not_wait_on_a_codex_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each CLI has its own read lock, so the static Claude list comes back during a slow Codex read."""
+    """Each CLI has its own read lock, so the Claude list comes back during a slow Codex read."""
     release = threading.Event()
     started = threading.Event()
 
-    def fake(_cli: str, _settings: Any, _command: str, *, seconds: float) -> ExecResult:
-        """Block until the test releases the read.
+    def fake(cli: str, _settings: Any, _command: str, *, seconds: float) -> ExecResult:
+        """Block the Codex read until the test releases it.
 
         Args:
-            _cli: Not used.
+            cli: The CLI.
             _settings: Not used.
             _command: Not used.
             seconds: The time limit.
@@ -240,6 +270,8 @@ def test_the_claude_list_does_not_wait_on_a_codex_read(monkeypatch: pytest.Monke
             A Codex model list.
         """
         assert seconds > 0
+        if cli != "codex":
+            return ExecResult(exit_code=1)
         started.set()
         release.wait(5)
         return ExecResult(exit_code=0, stdout=_CODEX_TEXT)

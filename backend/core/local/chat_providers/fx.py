@@ -70,6 +70,8 @@ FULL_ACCESS_MODE = "full-access"
 # fx 0.0.13 calls automatic review ``code``; later fx calls it ``auto``.
 _AUTO_MODE_IDS = ("auto", "code")
 _DEFAULT_EFFORT = "medium"
+# T3's FX_DEFAULT_EFFORT_LEVELS, for a model whose levels fx does not list.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # T3 lists these fx backends (status.ts FX_BUILT_IN_BACKENDS).
 _BACKENDS = (
     ("gateway", "Vercel AI Gateway"),
@@ -1559,9 +1561,12 @@ class FxChatSession:
         with tempfile.TemporaryDirectory(prefix="skynet-fx-") as folder:
             status = await self._probe(["status", "--json"], _env(), folder)
             saved = status.get("model")
-            models = [
-                ProviderModel(DEFAULT_MODEL, f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default")
-            ]
+            modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
+            # fx 0.0.13 has no full access mode and refuses the turn.
+            if any(isinstance(mode, dict) and mode.get("id") == FULL_ACCESS_MODE for mode in status.get("modes") or []):
+                modes.append(ChatMode.FULL_ACCESS)
+            default_label = f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default"
+            models = [ProviderModel(DEFAULT_MODEL, default_label, _FALLBACK_EFFORTS, modes=tuple(modes))]
             seen = {DEFAULT_MODEL}
             answers = {status.get("auth")}
             for backend, backend_name in _BACKENDS:
@@ -1572,14 +1577,21 @@ class FxChatSession:
                 if auth in (None, "", "missing"):
                     continue
                 listed = await self._probe(["models", "--json"], env, folder)
-                names = {
-                    str(row.get("id")): row.get("name") for row in listed.get("models") or [] if isinstance(row, dict)
-                }
+                rows = {str(row.get("id")): row for row in listed.get("models") or [] if isinstance(row, dict)}
                 for model_id in listed.get("ids") or []:
                     slug = f"{backend}:{model_id}"
                     if model_id and slug not in seen:
                         seen.add(slug)
-                        models.append(ProviderModel(slug, f"{names.get(model_id) or model_id} ({backend_name})"))
+                        row = rows.get(str(model_id), {})
+                        efforts = row.get("efforts")
+                        models.append(
+                            ProviderModel(
+                                slug,
+                                f"{row.get('name') or model_id} ({backend_name})",
+                                _FALLBACK_EFFORTS if efforts is None else tuple(efforts),
+                                modes=tuple(modes),
+                            )
+                        )
         return SignedOutModels(models) if answers == {"missing"} else models
 
 

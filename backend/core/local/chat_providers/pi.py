@@ -62,6 +62,7 @@ from core.local.chat_providers.base import (
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -106,6 +107,10 @@ _RUNTIME_MODES = {
     ChatMode.AUTO: "approval-required",
     ChatMode.FULL_ACCESS: "full-access",
 }
+# T3's PI_SUPPORTED_RUNTIME_MODES: Pi has no auto reviewer, so no Auto.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.FULL_ACCESS)
+# The same models as ``ANTHROPIC_FAST_MODE_MODELS`` in the extension.
+_ANTHROPIC_FAST_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"})
 _CONFIRM_TITLE = re.compile(r"^Allow (\S+)\?$")
 _QUESTION_DIALOGS = {"select", "input", "editor"}
 _SHELL_TOOLS = {"bash", "powershell"}
@@ -117,6 +122,8 @@ SERVICE_TIER_COMMAND = "skynet-service-tier"
 SUBAGENT_TOOL = "skynet_subagent"
 SUBAGENT_COMMAND = "skynet-subagents"
 _SUBAGENT_DIALOG = "skynet-subagent:"
+# The status key under which the extension sends every tool name of the session.
+_TOOLS_STATUS = "skynet-tools"
 # A subagent starts no other subagent: neither Skynet's nor one from the user's own Pi extension.
 _CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
 # Pi's thinking levels above `off`, lowest first (pi-ai `getSupportedThinkingLevels`).
@@ -160,6 +167,7 @@ const SERVICE_TIER_COMMAND = "skynet-service-tier";
 const SUBAGENT_TOOL = "skynet_subagent";
 const SUBAGENT_COMMAND = "skynet-subagents";
 const SUBAGENT_DIALOG = "skynet-subagent:";
+const TOOLS_STATUS = "skynet-tools";
 const CODE_MODE_TOOL = "codemode";
 const CODE_MODE_ENTRY = "skynet-code-mode";
 const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
@@ -499,6 +507,12 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     pi.setActiveTools(active.filter((name) => name !== CODE_MODE_TOOL));
   });
 
+  // Every extension has registered its tools by the time a turn starts.
+  pi.on("agent_start", (_event, ctx) => {
+    if (typeof pi.getAllTools !== "function") return;
+    ctx.ui.setStatus(TOOLS_STATUS, JSON.stringify(pi.getAllTools().map((tool) => tool.name)));
+  });
+
   const endpoint = env(URL_ENV);
   const token = env(TOKEN_ENV);
   if (endpoint === undefined || token === undefined) {
@@ -801,6 +815,21 @@ def pi_efforts(row: dict[str, Any]) -> tuple[str, ...]:
         for level in _PI_EFFORTS
         if not (level in mapped and mapped[level] is None) and (level not in ("xhigh", "max") or level in mapped)
     )
+
+
+def pi_fast(row: dict[str, Any]) -> bool:
+    """Return whether a Pi model takes fast mode, by the rule of the extension's request hook.
+
+    Args:
+        row: One model of ``get_available_models``.
+
+    Returns:
+        Whether the model lists a ``fast`` tier, or is an Anthropic model that is known to take it.
+    """
+    tiers = row.get("serviceTiers")
+    if tiers is None:
+        return row.get("api") == "anthropic-messages" and row.get("id") in _ANTHROPIC_FAST_MODELS
+    return isinstance(tiers, list) and any(isinstance(tier, dict) and tier.get("id") == "fast" for tier in tiers)
 
 
 def catalog_models(rows: Iterable[Any]) -> list[CatalogModel]:
@@ -1789,6 +1818,9 @@ class PiChatSession:
                 level = event.get("notifyType")
                 self._events.put_nowait(Notice(level if level in ("warning", "error") else "info", message))
             return
+        if method == "setStatus" and event.get("statusKey") == _TOOLS_STATUS:
+            self._events.put_nowait(ToolsListed(tuple(json.loads(event["statusText"]))))
+            return
         if method not in _QUESTION_DIALOGS and method != "confirm":
             return
         title = str(event.get("title") or "")
@@ -2427,7 +2459,7 @@ class PiChatSession:
         Returns:
             ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
         """
-        models = [ProviderModel(DEFAULT_MODEL, "Pi default")]
+        models = [ProviderModel(DEFAULT_MODEL, "Pi default", _PI_EFFORTS, modes=_MODES)]
         seen: set[str] = set()
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
@@ -2437,7 +2469,8 @@ class PiChatSession:
                     slug = f"{row['provider']}/{row['id']}"
                     if slug not in seen:
                         seen.add(slug)
-                        models.append(ProviderModel(slug, str(row.get("name") or slug)))
+                        name = str(row.get("name") or slug)
+                        models.append(ProviderModel(slug, name, pi_efforts(row), pi_fast(row), _MODES))
         except (PiRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
         finally:

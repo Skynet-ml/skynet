@@ -18,6 +18,8 @@ from core.local.cli_catalog import (
     codex_picker_label,
     current_cli_slug,
     parse_agy_models,
+    parse_claude_catalog,
+    parse_claude_models,
     parse_codex_models,
     static_cli_models,
 )
@@ -73,7 +75,9 @@ def test_every_cli_has_models() -> None:
     ("cli", "slug", "fast"),
     [
         ("claude", "anthropic/claude-opus-5.5", True),
-        ("claude", "anthropic/claude-opus-4.8", True),
+        ("claude", "anthropic/claude-fable-5.2", True),
+        ("claude", "anthropic/claude-opus-5.6", False),
+        ("claude", "anthropic/claude-opus-4.8", False),
         ("claude", "anthropic/claude-opus-4.7", False),
         ("claude", "anthropic/claude-sonnet-5.5", False),
         ("codex", "openai/gpt-6.1-sol", True),
@@ -84,7 +88,7 @@ def test_every_cli_has_models() -> None:
     ],
 )
 def test_cli_fast_names_the_models_with_fast_mode(cli: str, slug: str, fast: bool) -> None:
-    """Fast mode is on every Codex model and on Claude's Opus 4.8 and Opus 5 models only.
+    """Fast mode is on every Codex model and on the Claude models whose own catalog names it.
 
     Args:
         cli: The CLI.
@@ -100,9 +104,67 @@ def test_every_fast_model_is_a_cli_model() -> None:
         assert slugs <= set(CLI_MODELS[cli])
 
 
-def test_opus_5_5_is_the_claude_cli_default() -> None:
-    """Opus 5.5 is the first Claude CLI model, so it is the default (SKY-1323)."""
-    assert next(iter(CLI_MODELS["claude"])) == "anthropic/claude-opus-5.5"
+def test_opus_5_6_is_the_claude_cli_default() -> None:
+    """Opus 5.6 is the first Claude CLI model, so it is the default."""
+    assert next(iter(CLI_MODELS["claude"])) == "anthropic/claude-opus-5.6"
+
+
+def _claude_answer(rows: list[object]) -> str:
+    """Build Claude Code's output for the initialize message.
+
+    Args:
+        rows: The ``models`` rows.
+
+    Returns:
+        Another message and then the answer, one JSON object on each line.
+    """
+    answer = {"type": "control_response", "response": {"subtype": "success", "response": {"models": rows}}}
+    return f"{json.dumps({'type': 'system'})}\nnot json\n{json.dumps(answer)}\n"
+
+
+def test_parse_claude_models_reads_the_cli_answer() -> None:
+    """An alias row gives its real model once, a new model needs no table row, and unsafe rows are skipped."""
+    levels = ["low", "high", "max", "ultra"]
+    rows: list[object] = [
+        {
+            "value": "default",
+            "resolvedModel": "claude-opus-6-1[1m]",
+            "displayName": "Default",
+            "supportsFastMode": True,
+            "supportedEffortLevels": levels,
+        },
+        {"value": "opus", "resolvedModel": "claude-opus-6-1", "displayName": "Opus"},
+        {"value": "sonnet", "displayName": "Sonnet"},
+        {"value": "claude-haiku-4-5-20251001", "displayName": "Haiku"},
+        {"value": "claude-nova", "displayName": "Nova"},
+        {"value": "--dangerous"},
+        {"value": 5},
+        "text",
+    ]
+    assert parse_claude_models(_claude_answer(rows)) == [
+        ("claude-opus-6-1", "Opus 6.1", ("low", "high", "max"), True),
+        ("claude-haiku-4-5-20251001", "Haiku 4.5", (), False),
+        ("claude-nova", "Nova", (), False),
+    ]
+    assert parse_claude_models("") == []
+    assert parse_claude_models('{"type": "control_response", "response": {"subtype": "error"}}') == []
+
+
+def test_parse_claude_catalog_skips_models_that_are_off() -> None:
+    """The saved catalog gives the models with their levels, and names the ones it turns off."""
+    models = [
+        {"id": "claude-opus-6-1", "name": "Opus 6.1", "runtime": {"effort_levels": ["low", "max"]}, "fast_mode": None},
+        {"id": "claude-fable-6", "name": "Fable 6", "runtime": None, "fast_mode": {"tier": 1}},
+        {"id": "claude-sonnet-4-6", "name": "Sonnet 4.6", "disabled": True},
+    ]
+    listed, off = parse_claude_catalog(json.dumps({"catalog": {"config": {"models": models}}}))
+    assert listed == [
+        ("claude-opus-6-1", "Opus 6.1", ("low", "max"), False),
+        ("claude-fable-6", "Fable 6", (), True),
+    ]
+    assert off == {"claude-sonnet-4-6"}
+    for text in ("", "[]", '{"catalog": null}', '{"catalog": {"config": {"models": 1}}}'):
+        assert parse_claude_catalog(text) == ([], frozenset())
 
 
 @pytest.mark.parametrize("slug", ["anthropic/claude-sonnet-4.5", "anthropic/claude-haiku-4.5"])
@@ -187,7 +249,7 @@ def test_static_cli_models_list_every_cli_model_in_picker_order() -> None:
     for cli, labels in CLI_LABELS.items():
         assert set(labels) == set(CLI_MODELS[cli])
         assert static_cli_models(cli) == [(CLI_MODELS[cli][slug], label) for slug, label in labels.items()]
-    assert static_cli_models("claude")[0] == ("claude-opus-5-5", "Opus 5.5")
+    assert static_cli_models("claude")[0] == ("claude-opus-5-6", "Opus 5.6")
     assert static_cli_models("codex")[0] == ("gpt-6.1-sol", "GPT-6.1 Sol")
     # The proposer accepts only a name that passes this check, so every listed model must pass it.
     for cli in CLI_LABELS:

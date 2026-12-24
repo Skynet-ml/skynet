@@ -214,6 +214,76 @@ def _seed_turns(store: _MemStore, conversation_id: str, turns: list[tuple[str, s
         session.commit()
 
 
+def test_reload_names_only_the_tools_that_the_chat_text_mentions() -> None:
+    """A shared chat must not list the owner's other connectors, so an unnamed tool stays out."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="I used `share_plan`.\nfetch_page was next.",
+                allowed_tools=["share_plan", "read_file"],
+                router_metadata={
+                    "thinking": [{"text": "resolve-library-id fits"}],
+                    "cli_tools": ["mcp__web__fetch_page", "mcp__ctx__resolve-library-id", "mcp__private__payroll"],
+                },
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    assert client.get("/agent/conversations/c-1").json()["tool_names"] == [
+        "mcp__ctx__resolve-library-id",
+        "mcp__web__fetch_page",
+        "share_plan",
+    ]
+
+
+def test_fork_keeps_the_names_of_the_tools_that_its_text_mentions() -> None:
+    """A fork shows the tool names that the source chat shows, also for a tool that no call used."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="Use `share_plan` or `fetch_page`.",
+                allowed_tools=["share_plan", "read_file"],
+                router_metadata={"cli_tools": ["mcp__web__fetch_page"]},
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()
+    names = client.get(f"/agent/conversations/{fork['id']}").json()["tool_names"]
+    assert names == ["mcp__web__fetch_page", "share_plan"]
+
+
+def test_reload_sends_the_stored_calls_of_a_chat_with_no_tool_list() -> None:
+    """An old CLI chat has no stored tool list, so the client reads its tools from the calls."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="`fetch_page` worked.",
+                tool_calls=[{"id": "t-1", "tool": "mcp__web__fetch_page", "status": "done"}],
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    detail = client.get("/agent/conversations/c-1").json()
+    assert detail["tool_names"] == []
+    assert [call["tool"] for call in detail["messages"][0]["tool_calls"]] == ["mcp__web__fetch_page"]
+
+
 def test_reload_returns_the_media_of_a_user_turn() -> None:
     """A user turn's stored files come back on reload; a turn with none has no media."""
     client, store = _client(_ALICE)

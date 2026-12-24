@@ -15,7 +15,7 @@ from core.api.routers.local_runtime import create_local_runtime_router
 from core.api.tests.conftest import bypass_auth
 from core.config import settings
 from core.local.chat_providers import acp_registry, provider_choices, registry
-from core.local.chat_providers.base import ProviderModel, SignedOutModels
+from core.local.chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from core.local.chat_providers.provider_choices import ProviderChoice
 
 
@@ -288,6 +288,27 @@ async def test_the_listing_offers_only_efforts_that_a_request_accepts(
     monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", listed)
     rows = {row["value"]: row["reasoning_efforts"] for row in await registry.host_cli_models()}
     assert rows["claude-code/m"] == ["low", "medium", "max"]
+
+
+async def test_the_listing_offers_only_what_each_model_takes(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row names the model's own modes, and Fast only for a model that takes it.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Gives the fake CLI its features and models.
+    """
+    provider = registry.PROVIDERS["claude-code"]
+    listed = [
+        ProviderModel("quick", "Quick"),
+        ProviderModel("slow", "Slow", fast=False, modes=(ChatMode.SUPERVISED, ChatMode.FULL_ACCESS)),
+    ]
+    monkeypatch.setattr(provider, "capabilities", frozenset({"fast_mode", "steer"}))
+    monkeypatch.setattr(provider, "list_models", AsyncMock(return_value=listed))
+    rows = {row["value"]: row for row in await registry.host_cli_models()}
+    assert rows["claude-code/quick"]["capabilities"] == ["fast_mode", "steer"]
+    assert rows["claude-code/quick"]["modes"] == [mode.value for mode in ChatMode]
+    assert rows["claude-code/slow"]["capabilities"] == ["steer"]
+    assert rows["claude-code/slow"]["modes"] == ["supervised", "full_access"]
 
 
 async def test_provider_list_and_registry_search(state: Path) -> None:

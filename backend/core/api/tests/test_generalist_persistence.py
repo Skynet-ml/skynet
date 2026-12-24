@@ -574,6 +574,32 @@ async def test_a_running_subagent_is_stored_before_the_reply(wrapper_engine: Eng
     assert [call["payload"].get("uncollected") for call in calls] == [None, True]
 
 
+async def test_the_chat_gets_the_tool_names_and_keeps_the_clis_own(wrapper_engine: Engine) -> None:
+    """The stream carries names only, and the CLI's names are stored apart from the training data."""
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Send both tool lists, then a reply."""
+        yield {
+            "event": "turn_metadata",
+            "data": {"allowed_tools": ["read_file"], "tool_schema_hashes": {"read_file": "h"}},
+        }
+        yield {"event": "tool_names", "data": {"names": ["Read", "mcp__docs__search"]}}
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    wrapped, _ = await _helper_turn(wrapper_engine, turn())
+    events = [event async for event in wrapped]
+    assert [event["data"] for event in events if event["event"] == "tool_names"] == [
+        {"names": ["read_file"]},
+        {"names": ["Read", "mcp__docs__search"]},
+    ]
+    assert "turn_metadata" not in [event["event"] for event in events]
+    with Session(wrapper_engine) as session:
+        reply = session.query(AgentMessageModel).filter_by(conversation_id=_CONV_ID, role="assistant").one()
+        assert reply.allowed_tools == ["read_file"]
+        assert reply.router_metadata["cli_tools"] == ["Read", "mcp__docs__search"]
+
+
 async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine: Engine) -> None:
     """The next message must know that a queued task did nothing, so the row keeps its mark until the task begins."""
     began, queued = "a" * 12, "b" * 12

@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
+from core.local import provider_usage
 from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
@@ -381,6 +382,8 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
         # The wizard cancels this task when it closes, so a login that succeeded is handled here. A kept
         # CLI still holds the login from before.
         if session.kind == "login" and session.status == "done":
+            # The Usage tab reads again at once, and a cached answer is from before the sign-in.
+            provider_usage.clear_cache()
             await kept_clis.stop_provider(session.provider_id)
         # ``kill`` waits for the shell to stop, so it runs off the event loop.
         await asyncio.to_thread(session.kill)

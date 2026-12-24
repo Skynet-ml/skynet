@@ -37,6 +37,7 @@ from core.local.chat_providers.base import (
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
     TurnOptions,
@@ -147,6 +148,10 @@ _FAKE = textwrap.dedent(
             ask("m1", "Allow mcp__skynet__start_run?", "{}")
             end()
         elif scenario == "dialog":
+            send({"type": "extension_ui_request", "id": "t1", "method": "setStatus", "statusKey": "skynet-tools",
+                  "statusText": '["read", "mcp__docs__search"]'})
+            send({"type": "extension_ui_request", "id": "t2", "method": "setStatus", "statusKey": "other",
+                  "statusText": "busy"})
             send({"type": "extension_ui_request", "id": "n1", "method": "notify", "message": "hello",
                   "notifyType": "warning"})
             send({"type": "extension_ui_request", "id": "s1", "method": "select", "title": "Pick",
@@ -682,6 +687,7 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
     finally:
         await session.close()
     assert events == [
+        ToolsListed(("read", "mcp__docs__search")),
         Notice("warning", "hello"),
         UserInputRequested(
             "s1",
@@ -1219,6 +1225,8 @@ async def test_list_models(fake_pi: Path, tmp_path: Path, monkeypatch: pytest.Mo
         ("anthropic/claude-x", "Claude X"),
         ("openai/gpt-y", "openai/gpt-y"),
     ]
+    assert [model.efforts for model in models[1:]] == [("low", "medium", "high", "xhigh"), ()]
+    assert all(ChatMode.AUTO not in model.modes for model in models)
     assert _log(tmp_path)[0]["argv"] == ["--mode", "rpc", "--no-session", "--offline"]
     assert pi.PROVIDER.provider_id == "pi"
 

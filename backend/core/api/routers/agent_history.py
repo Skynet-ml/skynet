@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -62,7 +63,7 @@ from ...service_gateway.agents.cli_turn import (
 from ...service_gateway.agents.command_groups import crashed_calls
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
 from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
-from ...service_gateway.agents.subagents import lost_calls
+from ...service_gateway.agents.subagents import SUBAGENT_TOOL, lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.code_state import restore_lost_calls
@@ -82,6 +83,9 @@ from .chat_media import attach_media_to_chat
 from .connectors import local_folder
 
 logger = logging.getLogger(__name__)
+
+_WORDS = re.compile(r"\w+")
+_HYPHENATED = re.compile(r"\w+(?:-\w+)+")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
@@ -189,6 +193,7 @@ class ConversationDetail(BaseModel):
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
+    tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
 
 
 class ConversationMessage(BaseModel):
@@ -778,6 +783,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     tool_calls=calls,
                     model=m.model,
                     router_metadata=_fork_metadata(m.router_metadata, held),
+                    allowed_tools=m.allowed_tools,
                     created_at=m.created_at,
                 )
                 for m, calls in zip(kept, _forked_tool_calls(source.id, kept), strict=True)
@@ -992,6 +998,51 @@ def _lost_reply(calls: list[dict[str, Any]], last: AgentMessageModel) -> Convers
     return ConversationMessage(role="assistant", content="", tool_calls=calls, created_at=last.created_at)
 
 
+def _texts(value: object) -> Iterator[str]:
+    """Yield every string in a stored value.
+
+    Args:
+        value: A string, list or dict.
+
+    Yields:
+        The strings, without the dict keys.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict | list):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _texts(item)
+
+
+def _named_tools(msgs: Sequence[AgentMessageModel]) -> list[str]:
+    """Find the tools the chat offered its agent that the chat's own text names.
+
+    Only these go out: a shared chat must not show which connectors its owner has.
+
+    Args:
+        msgs: The chat's stored turns.
+
+    Returns:
+        The full tool names, sorted.
+    """
+    offered: set[str] = set()
+    for m in msgs:
+        meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
+        offered.update(cast("list[str] | None", m.allowed_tools) or [], meta.get("cli_tools") or [])
+    if not offered:
+        return []
+    words: set[str] = set()
+    for m in msgs:
+        meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
+        shown = [meta.get(key) for key in ("plan", "commentary", "narration", "thinking")]
+        helpers = [call for call in m.tool_calls or [] if call.get("tool") == SUBAGENT_TOOL]
+        for shown_text in _texts([m.content, *shown, helpers]):
+            words.update(_WORDS.findall(shown_text))
+            words.update(_HYPHENATED.findall(shown_text))
+    # The text can name a connector's tool without the connector: "search" for "mcp__docs__search".
+    return sorted(name for name in offered if name in words or name.rsplit("__", 1)[-1] in words)
+
+
 def conversation_detail(
     session: Session,
     row: AgentConversationModel,
@@ -1062,6 +1113,7 @@ def conversation_detail(
             created_at=cast(datetime, row.created_at),
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
+            tool_names=_named_tools(msgs),
         )
     return ConversationDetail(
         id=cast(str, row.id),
@@ -1073,6 +1125,7 @@ def conversation_detail(
         messages=messages,
         workspace=row_workspace(row),
         pane_tabs=_pane_tabs(row),
+        tool_names=_named_tools(msgs),
     )
 
 

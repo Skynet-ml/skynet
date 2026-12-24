@@ -2298,9 +2298,9 @@ async def _wrap_with_persistence(
     (training_ground_SPEC.md §4): ``wizard_state_before`` from the caller,
     ``allowed_tools`` and ``tool_schema_hashes`` from the runtime's
     ``turn_metadata`` event, and ``wizard_state_after`` by merging each
-    tool's ``result.wizard_state`` patch onto the running snapshot. Drops
-    the ``turn_metadata`` event before forwarding so the frontend doesn't
-    have to learn a new SSE schema. The private ``context_state`` event is
+    tool's ``result.wizard_state`` patch onto the running snapshot. Forwards
+    only the tool names of ``turn_metadata``, as ``tool_names``; the CLI's own
+    ``tool_names`` are stored as ``router_metadata["cli_tools"]``. The private ``context_state`` event is
     dropped the same way and stored as ``router_metadata["context"]``.
 
     Args:
@@ -2360,6 +2360,7 @@ async def _wrap_with_persistence(
     narration: list[dict[str, Any]] = []
     todos: dict[str, Any] | None = None
     allowed_tools: list[str] | None = None
+    cli_tools: list[str] = []
     tool_schema_hashes: dict[str, str] | None = None
     wizard_state_after: dict[str, Any] = dict(wizard_state_before) if wizard_state_before else {}
     persisted = False
@@ -2608,6 +2609,7 @@ async def _wrap_with_persistence(
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
                         ("context", context_state),
+                        ("cli_tools", cli_tools),
                     )
                     if value
                 }
@@ -2703,8 +2705,11 @@ async def _wrap_with_persistence(
                 raw_hashes = data.get("tool_schema_hashes")
                 if isinstance(raw_hashes, dict):
                     tool_schema_hashes = {str(k): str(v) for k, v in raw_hashes.items()}
-                # Internal envelope — never forward to the frontend.
+                # The envelope stays internal; the chat reads only the names, to draw them in the agent's text.
+                yield {"event": "tool_names", "data": {"names": allowed_tools or []}}
                 continue
+            elif name == "tool_names":
+                cli_tools = sorted({*cli_tools, *(str(tool) for tool in data["names"])})
             elif name == "cli_session":
                 # A fork reads the CLI session's turn index from the turn's user row.
                 if user_message_id is not None and job_store is not None:

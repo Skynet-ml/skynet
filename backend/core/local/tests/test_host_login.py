@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from core.local import host_login
+from core.local import host_login, provider_usage
 from core.local.chat_providers import kept_clis, registry
 from core.local.chat_providers.base import BackgroundEnded
 
@@ -162,6 +162,17 @@ async def kept_ends() -> AsyncIterator[dict[str, list[BackgroundEnded]]]:
     kept_clis.kill_all()
     kept_clis.sign_outs.clear()
     await asyncio.gather(*(proc.wait() for proc in procs))
+
+
+async def test_a_login_drops_the_cached_limits(fake_cli: str) -> None:
+    """The Usage tab reads new limits right after a login, not the ones from before it."""
+    assert provider_usage._cached("other", lambda: {"status": "none"}) == {"status": "none"}
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    host_login.write(fake_cli, "yes\r")
+    await _wait(fake_cli, lambda s: s["status"] == "done")
+    assert provider_usage._cached("other", lambda: {"status": "ok"}) == {"status": "ok"}
+    provider_usage.clear_cache()
 
 
 async def test_a_new_login_stops_the_kept_clis_of_its_provider(
