@@ -33,10 +33,9 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
 - A program that the user or a git config starts also starts other code of the project: ``npm run``, ``npx``,
   ``make``, a script that calls a script.
 - A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
-  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, a pattern (``./too*/x``), a path that the shell
-  computes from other words (``${X/a/b}``), a folder with a plain name in a variable that only the program reads
-  (``TOOLS=tools prog``, but ``...PATH=``, ``...LIB=``, ``...HOME=`` and ``...DIR=`` are closed), or the repository
-  itself or a folder above it (``python3 .``).
+  ``tools/x.js``, a folder name with a space, a folder with a plain name after another program (``cd tools && ./x.sh``,
+  ``make -C tools``), a pattern (``./too*/x``), a name that is only a part of a word (``${D#x}/y``,
+  ``${X/a/tools}/y``), or the repository itself or a folder above it (``python3 .``).
   After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
   no dot and no slash is closed only when it is a file.
 - A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a missing
@@ -68,9 +67,11 @@ files in one that is there. A folder that a git config names as a repository, su
 cannot be moved or deleted, and one that is missing cannot be made. The same goes for a folder or a file that the value
 of an unknown key names, and there a command cannot write at all: ``lfs.storage = ./data`` closes the folder ``data``,
 and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path. When a command in
-a git config makes a folder or a program out of its own words (``$(echo tools)/x``, ``PATH=$1:$PATH``, ``for d in tools;
-do $d/x``), each folder that a word of it names is closed. A ``$1`` or ``$(...)`` elsewhere closes nothing. A remote whose
-URL git may not see closes a folder with its name too: that folder counts as the repository.
+a git config gives a text that the app cannot know (``$(...)``, a variable that the command sets) to a program, each
+folder that a word of the command names is closed: ``for d in docs; do prog $d`` closes ``docs``. Only the programs in
+``_READERS`` and ``_READER_COMMANDS`` and the words that git itself adds are free of this. The value of a variable that
+a program can read is closed too (``TOOLS=tools prog``). A remote whose URL git may not see closes a folder with its
+name too: that folder counts as the repository.
 
 On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
 nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
@@ -289,37 +290,70 @@ _PATH_START = re.compile(r"(?:~\+|\$\{\w+(?:[%#][^{}]*)?\}|\$\w+|\$\([^()]*\)|`[
 _LIST_SIGN = re.compile(r"\$\{\w+(?::?[-+=?])?|\$\w+|\}")
 _CUT = "\0"
 _ASSIGNMENT = re.compile(r"(\w+)\+?=(.*)", re.DOTALL)
-# sed's own language, not a path: sed 's/key=.*/key=x/'. A command in it stays. Then awk's, where $1 is no word of sh.
-_SED_TEXT = re.compile(r"(\bsed(?:\s+-\w+)*\s+|\s-\w*e\s+)([\"'])s[/|#,](?:(?!\2|\$\(|`)(?:\\.|[^\\]))*\2")
-_AWK_TEXT = re.compile(r"(\b[gmn]?awk\b[^'|;&]*)'[^']*'")
+# sed's own language, not a path: sed 's/key=.*/key=x/'. Only whole s/a/b/ texts, with no command of the shell in them.
+_SED_TEXT = re.compile(r"\s(['\"])s([/|#,])(?:(?:(?!\1|\2|\$\(|`)(?:\\.|[^\\]))*\2){2}[gIp\d]*\1(?=\s|$)", re.DOTALL)
+_SED = re.compile(r"\bsed(?:\s+-\w+|" + _SED_TEXT.pattern + ")+", re.DOTALL)
+# awk's language, where $1 is no word of sh. Not one that can start a program.
+_AWK_TEXT = re.compile(r"\b[gmn]?awk\b((?:(?!\s-f|\bawk)[^'\"|;&])*)'(?:(?!\bsystem\b|\bgetline\b)[^'|])*'")
 # The names of the variables that a command sets: D=tools, ${D:=tools}, and "for d in tools" or "read d", where the name
 # is a word. PATH is not one of them: what a command puts into it is looked at there.
 _SET_NAME = re.compile(
     r"\b(?!\w*PATH\b)(\w+)(?:\+?=|:=)|(?<![\w${./-])(?<!export )([A-Za-z_]\w*)(?![\w./:-]|\+?=)"  # D=x or a bare word
 )
-# What gives no word of its command: $PWD, ${X:-word}, ${PWD%/}, and the commands that print a full path.
+_USED_NAME = re.compile(r"\$\{?[#!]?(\w+)")
 _VARIABLE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?[-+=?]([^{}$`]*)|[%#][^{}$`]*)?\})")
+# These commands print a full path, and so does the last one, for the program that it names.
 _FULL_PATH = re.compile(
-    r"(?:\$\(|`)\s*(?:pwd|git rev-parse --(?:show|git)-[\w-]+|brew --prefix(?: [\w@.+-]+)?|(?:command -v|which) [\w.+-]+"
-    r"|(?:dirname|basename) [\"'./]+|cd [\"'./]+\s*(?:&&|;)\s*pwd)(?: -P)?\s*[)`]"
+    r"\s*(?:(?:pwd|git rev-parse --(?:show|git)-[\w-]+|brew --prefix(?: [\w@.+-]+)?"
+    r"|(?:dirname|basename) [\"'./]+(?: \.\w+)?|cd [\"'./]+\s*(?:&&|;)\s*pwd)(?: -P)?|(?:command -v|which) ([\w.+-]+))\s*"
 )
-# Where a text that the app cannot know is a folder or a program: directly before a slash, in a list of folders, where a
-# command starts, and after a program that starts a folder.
-_UNKNOWN = r"(?:\$\(|`|\$\{?[\w@*!])"
-_COMPUTED_PATH = re.compile(
-    r"(?:\$[\w@*]+|[)}`\0])[\"']*/"
-    r"|(?:PATH|LIB)\+?=(?:\"[^\"]*\"|'[^']*'|[^\s\"';])*?[\"']?[^\s\"';]*?(?:" + _UNKNOWN + r"|\{[^{}\s]*,)"
-    r"|(?:^|[;|&({\n]|\b(?:do|then|else|if|while|until|eval|exec|env|command|source)\s|\s-\w*c\s)"
-    r"\s*(?:\w+=\S*\s+)*[\"']*(?:\.\s+[\"']?)?" + _UNKNOWN + "|"
-    r"\b(?:(?:python|pypy)[\d.]*|node|bun|(?:ba|da|k|z)?sh)\s(?:\s*-\S+\s)*\s*[\"']*(?:\0|" + _UNKNOWN + ")"
+# Only one with no other expansion in it: that one comes first.
+_INNER_COMMAND = re.compile(r"\$\(((?:[^()`$]|\$(?!\{))*)\)|`((?:[^`$]|\$(?![({]))*)`")
+# The two usual ways to name the words that git gives to a command: f() { ... "$1"; }; f and sh -c '... "$1"' --
+# With another word after them, $1 can be a word of the command.
+_GIT_WORD = r"(?:\s+(?:[\"']?\$(?:[@*]|\w+)[\"']?|%\w))*\s*"
+_FUNCTION = re.compile(r"\s*(\w+)\s*\(\)\s*\{(.*)\}\s*;?\s*\1" + _GIT_WORD, re.DOTALL)
+_SHELL_TEXT = re.compile(
+    r"\s*(?:/bin/)?(?:ba|da|k|z)?sh\s+-c\s+(?:'([^']*)'|\"([^\"\\]*)\")(?:\s+(--?|\w+))?" + _GIT_WORD, re.DOTALL
 )
-# A variable that holds folders with programs or modules, also when its value is a plain word.
+_GIVES_WORDS = re.compile(r"\(\s*\)|(?<![\w-])(?:function|set)(?![\w-])|\s-\w*c\s")
+_NUMBERED_WORD = re.compile(r"\$(?:[@*\d]|\{[@*\d]\})")
+# In single quotes, $1 belongs to another language.
+_QUOTED = re.compile(r"('[^']*')|\"(?:\\.|[^\"\\])*\"|\\.|[^'\"\\]+|.", re.DOTALL)
+# The signs for a text that the app cannot know, and for a word of the command that stands in place of a variable.
+_UNKNOWN, _DEFAULT = "\0", "\1"
+_BRACES = re.compile(r"\{[^{}\s$`]*,[^{}\s$`]*\}")
+_SHELL_TOKEN = re.compile(
+    r"(\|\||&&|\|&?|[;&\n()])|(\s+)|((?:\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|[<>]&|&>|[^\s\\'\"|;&()])+)|(.)", re.DOTALL
+)
+# What can stand before the name of a program.
+_SHELL_WORDS = frozenset("{ } ! if then elif else fi do done while until time local exec command env".split())  # noqa: SIM905
+# These only read or print: an unknown word of them starts nothing. The others only do with one of these commands.
+_READERS = frozenset(
+    ": [ [[ age aws basename case cat curl cut delta dirname echo exit false for grep head jq less printf read return "  # noqa: SIM905
+    "security sort tail test tput tr true wc".split()
+)
+_READER_COMMANDS = {
+    "git": {"config", "log", "merge-file", "rev-parse", "shortlog", "show"},
+    "op": {"read"},
+    "openssl": {"enc"},
+    "pass": {"show"},
+    "vault": {"kv", "read"},
+}
+_SYSTEM_PROGRAM = re.compile(r"(?:/usr(?:/local)?|/opt/homebrew)?/s?bin/(?=[^/]+$)")
+# These take commands or the names of programs from a pipe.
+_PIPE_STARTER = re.compile(r"(?:python|pypy|node|bun|deno|perl|ruby|xargs|parallel|(?:ba|da|k|z|fi)?sh)[\d.]*")
+_NAMED_VALUE = re.compile(r"(?<![\w-])(\w+)\+?=")
+# A variable that holds folders with programs or modules, also when its value is a plain word, and those that never do.
 _FOLDER_VARIABLE = re.compile(r"(?:PATH|LIB|HOME|DIR)$")
+_PLAIN_VARIABLE = re.compile(r"AWS_(?:PROFILE|(?:DEFAULT_)?REGION)|COLUMNS|LANG|LC_[A-Z]+|LESS(?:CHARSET)?|TERM")
 _VALUE_PIECE = re.compile(r"[^\s\"'\\;|&()<>=`!${}:,]+")
 # A path with more spaces than this is found only as a word of the shell or as the whole value.
 _MAX_PATH_PIECES = 10
 # git stops at this level of includes too.
 _MAX_INCLUDE_LEVELS = 10
+# With more commands inside commands than this, each word of a value counts as a folder.
+_MAX_COMMAND_LEVELS = 10
 # What follows a program that starts a file or a folder with any name: python3 -W ignore tools, sh hook. The text after
 # sh -c is a command and no file: its words would close normal folders.
 _INTERPRETER = re.compile(
@@ -1184,26 +1218,157 @@ def _config_values(files: Collection[str]) -> dict[str, list[tuple[str, str]]]:
     return values
 
 
-def _computes_a_path(command: str) -> bool:
-    """Return whether a command makes a folder or a program out of its own words, as ``D=tools; $D/x`` does.
+def _drop_text(pattern: re.Pattern[str], other: Callable[[re.Match[str]], str], command: str) -> str:
+    """Replace the texts of sed or awk in a command, but not one that starts inside quotes: it can hide a command.
+
+    Args:
+        pattern: What finds the texts, each with its program.
+        other: Gives what stands for a text.
+        command: The command.
+    """
+    return pattern.sub(
+        lambda match: match[0] if any(command.count(quote, 0, match.start()) % 2 for quote in "\"'") else other(match),
+        command,
+    )
+
+
+def _split_command(command: str) -> list[list[list[str]]] | None:
+    """Split a command into its pipelines, their programs and the words of each, with the quotes.
+
+    Args:
+        command: The command.
+
+    Returns:
+        The pipelines, or None for a command that this simple reading can get wrong: with an open quote, a comment, a
+        text for the input of a program (``<<``) or a command in place of a file (``<(...)``).
+    """
+    pipelines: list[list[list[str]]] = [[[]]]
+    for match in _SHELL_TOKEN.finditer(command):
+        sign, _, word, bad = match.groups()
+        if bad or (word and (word.startswith("#") or "<<" in word)):
+            return None
+        if word:
+            pipelines[-1][-1].append(word)
+        elif sign in ("|", "|&"):
+            pipelines[-1].append([])
+        elif sign:
+            if sign == "(" and pipelines[-1][-1] and pipelines[-1][-1][-1].endswith(("<", ">")):
+                return None
+            pipelines.append([[]])
+    return pipelines
+
+
+def _is_harmless(command: str, names: set[str]) -> bool:
+    """Return whether no unknown text of a command can be a folder or a program.
+
+    Args:
+        command: The command, with ``_UNKNOWN`` and ``_DEFAULT`` for the texts that the app cannot know.
+        names: Gets the names of the variables that a program can read and use as a folder.
+    """
+    pipelines = _split_command(command)
+    if pipelines is None or re.search(rf"[{_UNKNOWN}{_DEFAULT}][^\s/;|&()]*/", command):
+        return False
+    is_exported = re.search(r"\b(?:export|declare|typeset|set)\b", command)
+    for pipeline in pipelines:
+        is_unknown = False
+        for at, words in enumerate(pipeline):
+            start = 0
+            while start < len(words):
+                word = words[start]
+                if match := _ASSIGNMENT.fullmatch(word):
+                    # Without a program after it, only the command itself can use it, and there it is looked at.
+                    is_read = is_exported or (start + 1 < len(words) and not _PLAIN_VARIABLE.fullmatch(match[1]))
+                    if (is_read or _FOLDER_VARIABLE.search(match[1])) and re.search(f"[{_UNKNOWN}{_DEFAULT}]", word):
+                        return False
+                elif word not in _SHELL_WORDS:
+                    break
+                start += 1
+            program = words[start].strip("\"'") if start < len(words) else ""
+            rest = " ".join(words[start + 1 :])
+            name = _SYSTEM_PROGRAM.sub("", program).removeprefix(_DEFAULT)
+            is_reader = (
+                name in _READERS
+                or (words[start + 1 : start + 2] and words[start + 1] in _READER_COMMANDS.get(name, ()))
+                or (name == "sed" and not re.search("[\"']", rest))
+            )
+            # openssl loads code from the folder of these options.
+            is_reader = is_reader and not (name == "openssl" and re.search("-(?:engine|provider)", rest))
+            if not is_reader or name == "git":
+                # The options of ssh have names too: -o ControlMaster=auto.
+                names |= {*_NAMED_VALUE.findall(" ".join(words[:start] if name == "ssh" else words))}
+            if not is_reader:
+                if _UNKNOWN in program + rest or _DEFAULT in name + rest or (at and is_unknown and program):
+                    return False
+                if _PIPE_STARTER.fullmatch(name) and (at or program.startswith(_DEFAULT)):
+                    return False
+            # The output of a group of commands: { ...; } | prog
+            is_unknown = is_unknown or not program or bool(re.search(f"[{_UNKNOWN}{_DEFAULT}]", rest))
+    return True
+
+
+def _find_folder_words(command: str) -> tuple[bool, set[str]]:
+    """Find which words of a command it can use as a folder, as ``D=tools; $D/x`` does.
+
+    A text that the app cannot know counts as a folder or a program, but for the few uses that start nothing.
 
     Args:
         command: The command, as git gives it to the shell.
+
+    Returns:
+        Whether each word can be one, and else the names of the variables whose value can be one.
     """
-    text = _AWK_TEXT.sub(r"\1", command)
+    text = _drop_text(_AWK_TEXT, lambda match: f"cat {match[1]} {_UNKNOWN}", command)
     own_names = {name for names in _SET_NAME.findall(text) for name in names}
+    names = {*_USED_NAME.findall(command)}
+    # The words that git adds are no words of the command.
+    is_from_git = is_zero_from_git = True
+    while match := _FUNCTION.fullmatch(text) or _SHELL_TEXT.fullmatch(text):
+        if match.re is _FUNCTION:
+            text = match[2]
+            is_from_git = is_from_git and not re.search(rf"(?<![\w-]){match[1]}(?![\w-])", text)
+        else:
+            text = match[1] or match[2] or ""
+            is_zero_from_git = is_zero_from_git and not (match[3] or "").strip("-")
+    is_from_git = is_from_git and not _GIVES_WORDS.search(text)
 
-    def known(match: re.Match[str]) -> str:
-        """Return a dot for a text that is no word of the command, and the sign for a list for ``${X:-word}``."""
+    def git_sign(match: re.Match[str]) -> str:
+        """Return a dot for ``$1`` when git gives it, and else the sign for an unknown text."""
+        return "." if is_from_git and (is_zero_from_git or "0" not in match[0]) else _UNKNOWN
+
+    def variable(match: re.Match[str]) -> str:
+        """Return a dot for a variable that the command does not set, and its other word for ``${X:-word}``."""
         if (match[1] or match[2]) in own_names:
-            return match[0]
-        # A default with a slash is closed as a path.
-        return _CUT if (match[3] or "").strip("\"'.:") and "/" not in match[3] else "."
+            return _UNKNOWN
+        word = match[3] or ""
+        # A default with a slash is closed as a path, when all of it is known.
+        if "/" in word and (_UNKNOWN in word or _DEFAULT in word):
+            return _UNKNOWN
+        word = word.strip(f"\"'{_DEFAULT}")
+        return _DEFAULT + re.sub(r"\s", _UNKNOWN, word) if word.strip(".:") and "/" not in word else "."
 
-    before = ""
-    while text != before:
-        before, text = text, _FULL_PATH.sub(".", _VARIABLE.sub(known, text))
-    return bool(_COMPUTED_PATH.search(text))
+    text = re.sub(
+        r"\$[#?$!-](?![\w{])", ".", _QUOTED.sub(lambda part: part[1] or _NUMBERED_WORD.sub(git_sign, part[0]), text)
+    )
+    is_harmless = True
+
+    def inner(match: re.Match[str]) -> str:
+        """Return what stands for the output of a command."""
+        nonlocal is_harmless
+        inside = match[1] or match[2] or ""
+        if full := _FULL_PATH.fullmatch(inside):
+            return _DEFAULT + full[1] if full[1] else "."
+        is_harmless = is_harmless and _is_harmless(inside, names)
+        return _UNKNOWN
+
+    for _ in range(_MAX_COMMAND_LEVELS):
+        before, text = text, re.sub(r"\$\(\([^()$`]*\)\)", ".", _VARIABLE.sub(variable, text))
+        text = _INNER_COMMAND.sub(inner, _BRACES.sub(_UNKNOWN, text))
+        # The next pass reads the variables that are left: ${X:-${Y:-word}}.
+        text = re.sub(r"\$\{[^{}$`]*\}", lambda match: match[0] if _VARIABLE.fullmatch(match[0]) else _UNKNOWN, text)
+        if text == before:
+            break
+    is_harmless = is_harmless and not re.search(r"\$[({@*\w]|`", text) and _is_harmless(text, names)
+    return not is_harmless, names
 
 
 @functools.lru_cache(maxsize=4096)
@@ -1224,7 +1389,8 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         OSError: When the value is too complex.
     """
     words: set[str] = set()
-    todo = [command := _SED_TEXT.sub(r"\1", value.strip().removeprefix("!"))]
+    command = _drop_text(_SED, lambda match: _SED_TEXT.sub(" ", match[0]), value.strip().removeprefix("!"))
+    todo = [command]
     is_sure = True
     work = 0
     while todo:
@@ -1245,7 +1411,8 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
             todo += list(lexer)
         except ValueError:
             is_sure = is_sure and text != command
-    is_sure = is_sure and not _computes_a_path(command)
+    is_any, names = _find_folder_words(command)
+    is_sure = is_sure and not is_any
     pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
     parts = {
         value[start:end].replace("\\", "")
@@ -1259,7 +1426,7 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         for part in re.split(f"[:{_CUT}]", text):
             if "/" in part or name.endswith("PATH"):
                 lists.add(part)
-            elif _FOLDER_VARIABLE.search(name) or (not is_sure and (name or _CUT in word)):
+            elif _FOLDER_VARIABLE.search(name) or name in names or (not is_sure and (name or _CUT in word)):
                 folders.add(part)
     return frozenset(word for word in words if _CUT not in word), frozenset(parts), frozenset(lists), frozenset(folders)
 
@@ -1441,9 +1608,11 @@ def _url_places(
         for url in {value, *(new + value.removeprefix(old) for new, old in rewrites if value.startswith(old))}:
             if not is_path and (helper := _URL_HELPER.match(url)):
                 places += _named_places("", url[helper.end() :], worktree)
-            elif key.rpartition(".")[0].partition(".")[2] in helpers:
+                continue
+            if key.rpartition(".")[0].partition(".")[2] in helpers:
+                # Also a repository: git may not read the config that names the program.
                 places += _named_places("", url, worktree)
-            elif url != "." and not is_name:
+            if url != "." and not is_name:
                 for place in _places(worktree, url) if is_path else _url_paths(url, worktree):
                     more, its_configs = _repository(place, roots)
                     places += more
@@ -1529,7 +1698,7 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
                             remotes.add((worktree, middle))
                 else:
                     places += _named_places(key, value, worktree)
-                    if is_sure and key == f"remote.{middle}.vcs":
+                    if key == f"remote.{middle}.vcs":
                         helpers.add(middle)
             if len(places) > found:
                 # A repository that a command moves would find its programs in another place.

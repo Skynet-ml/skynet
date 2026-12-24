@@ -3037,6 +3037,28 @@ def test_a_remote_that_git_may_not_see_is_no_name(chat: Chat, monkeypatch: pytes
 
 
 @on_mac
+@pytest.mark.parametrize("place", ["global", "condition", "worktree"])
+@pytest.mark.parametrize("moved", [["vcs"], ["vcs", "url"]])
+def test_a_helper_that_git_may_not_see_closes_both(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, place: str, moved: list[str]
+) -> None:
+    """Check a URL that is a program with ``remote.<name>.vcs`` and a repository without it."""
+    subprocess.run(["/usr/bin/git", "init", "-q", str(chat.folder)], check=True, cwd="/")
+    own, other = chat.folder / ".git/config", chat.root / "other"
+    if place == "worktree":
+        other = chat.folder / ".git/config.worktree"
+        _set_config(own, "extensions.worktreeConfig", "true")
+    elif place == "condition":
+        _set_config(own, "includeIf.onbranch:main.path", str(other))
+    else:
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(other))
+    for name, value in {"vcs": "ext", "url": "./up"}.items():
+        _set_config(other if name in moved else own, f"remote.o.{name}", value)
+    closed = os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+    assert {f"{chat.folder}/up", f"{chat.folder}/up/HEAD"} <= {*closed}
+
+
+@on_mac
 def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check an empty URL, which removes those before it, and a name that git refuses."""
     use, url, empty = ("branch.main.remote", "up"), ("remote.up.url", "https://h.c/a"), ("remote.up.url", "")
@@ -3108,6 +3130,64 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         ("PERL5LIB=bin prog", {"bin"}),
         ("awk '{print $1}'; D=bin; $D/prog", {"bin"}),
         ("sed 's/a/b/' x; `echo bin`/prog", {"bin"}),
+        # A list with a space, and each way to write it.
+        ('D=bin; export PATH="$HOME/My Apps/x:$D:$PATH"; prog', {"bin"}),
+        ("D=bin; PATH=/a\\ b/x:$D:$PATH prog", {"bin"}),
+        ('PATH="/a b/x:$(echo bin):$PATH" prog', {"bin"}),
+        ('f() { PATH="/a b/x:$1:$PATH" prog; }; f bin', {"bin"}),
+        ("sh -c 'PATH=\"/a b/x:$0:$PATH\"; prog' bin", {"bin"}),
+        ('D=bin; PERL5LIB="/a b:$D" perl -MZed -e1', {"bin"}),
+        # A program that starts or enters a folder.
+        ("D=bin; python3 -W ignore $D", {"bin"}),
+        ("D=bin; node --title x $D", {"bin"}),
+        ('D=bin; "/usr/bin/python3" $D', {"bin"}),
+        ('D=bin; "node" "$D"', {"bin"}),
+        ("D=bin; PYTHONHOME=$D python3 -c 1", {"bin"}),
+        ("D=bin; cd $D && ./prog", {"bin"}),
+        ("D=bin; perl -I $D -MZed -e1", {"bin"}),
+        ("D=bin; make -C $D", {"bin"}),
+        ("f() { cd $1; ./prog; }; f bin", {"bin"}),
+        ("f() { $1/prog; }; f bin; { :; }; f", {"bin"}),
+        ("set -- bin; cd $1; ./prog", {"bin"}),
+        ("cd $(echo bin) && ./prog", {"bin"}),
+        ("cd ${X:-bin} && ./prog", {"bin"}),
+        ("$(command -v node) bin", {"bin"}),
+        ('"${PYTHON:-python3}" bin', {"bin"}),
+        # The program reads the variable itself.
+        ("D=bin node -e 'require(\"./\"+process.env.D)'", {"bin"}),
+        ("BINARIES=bin prog", {"bin"}),
+        ("awk -v d=bin 'BEGIN{system(d \"/prog\")}'", {"bin"}),
+        ("echo bin | awk '{system($1 \"/prog\")}'", {"bin"}),
+        ('echo bin | awk \'{print $1 "/prog" | "sh"}\'', {"bin"}),
+        # An option -e of a program that is not sed, and a text that only starts as one for sed.
+        ("perl -e 's/a/b/; system \"./bin/prog\"'", {"bin/prog"}),
+        ("sed 's/a/b/;' x; D=bin; $D/prog", {"bin"}),
+        # A shell gets the text.
+        ("f() { printf %s/prog $1 | sh; }; f bin", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | sh", {"bin"}),
+        # A command that prints its own words.
+        ("$(git log -1 --format=bin)/prog", {"bin"}),
+        ("$(git config --default bin a.b)/prog", {"bin"}),
+        ("$(cat <<< bin)/prog", {"bin"}),
+        ("echo bin | { read d; $d/prog; }", {"bin"}),
+        ("D=.; D=bin; $D/prog", {"bin"}),
+        # Programs that read, but not with these words.
+        ("for d in bin; do op run -- python3 $d; done", {"bin"}),
+        ("for d in bin; do openssl enc -provider-path $d; done", {"bin"}),
+        ("GIT_X=bin git log", {"bin"}),
+        ("prog -o plugins=bin", {"bin"}),
+        # A command inside a command, and a default with an unknown start.
+        ("echo `$(printf bin)/prog`", {"bin"}),
+        ("echo `$(cd bin && pwd)/prog`", {"bin"}),
+        ("echo `{bin,no}/prog`", {"bin"}),
+        ("echo $(`printf bin`/prog)", {"bin"}),
+        ("cat {$($(printf bin)/prog),x}", {"bin"}),
+        ('f() { "${E:-"$1"/prog}" a; }; f bin', {"bin"}),
+        ("sh -c '\"${E:-$0/prog}\" a' bin", {"bin"}),
+        ("${E:-${D:-bin}/prog}", {"bin"}),
+        # Quotes that only look like the text of awk or sed.
+        ('for d in bin; do echo "awk \'a"; python3 $d; echo "b\'"; done', {"bin"}),
+        ('for d in bin; do echo "sed \'s/a"; python3 $d; echo "/b/\'"; done', {"bin"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
@@ -3137,6 +3217,13 @@ def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: s
         "TERM=${TERM:-xterm} less bin",
         "!f() { echo user=$X; echo bin; }; f",
         "prog 'for a bin'",
+        "less -x$(($(tput cols) - 4)) bin",
+        'f() { read -r x; token=$(security find-generic-password -s "$x" -w | head -1); echo "bin=$token"; }; f',
+        "sh -c 'bin \"$1\"' sh",
+        "ssh -o ControlMaster=base bin",
+        'sh -c \'bin "$1" "$2"\' -- "$LOCAL" "$REMOTE"',
+        '"${VISUAL:-${EDITOR:-vim}}" bin',
+        "`command -v bin` x",
     ],
 )
 def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> None:
