@@ -7,13 +7,20 @@ import {
   listMcpConnections,
   type ConnectorProvider,
   type ConnectorStatus,
+  type McpClientApp,
   type McpConnection,
 } from "@/shared/lib/api";
 import { onLinkChange, wasLinked } from "@/shared/hooks/use-linked-account";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 
 /** Fired when a connector changes (Connectors tab or wizard host link), so every open list reads it again. */
 export const CONNECTORS_CHANGED_EVENT = "skynet:connectors-changed";
+
+/** The app that a sign-in must come back to. */
+export function mcpClientApp(): McpClientApp {
+  if (!isLocalMode()) return "web";
+  return getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
+}
 
 /** Loading/error/data shape returned by {@link useConnectors}. */
 export interface UseConnectorsResult {

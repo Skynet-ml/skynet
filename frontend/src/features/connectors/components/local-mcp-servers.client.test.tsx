@@ -834,3 +834,38 @@ void test("a failed action shows its error", async () => {
   assert.equal(toastErrors.length, 1);
   assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
 });
+
+void test("an unlinked Mac imports a remote server to this Mac, and the list shows it", async () => {
+  servers = [];
+  const notes = server({
+    name: "notes",
+    type: "http",
+    command: null,
+    args: [],
+    env: [],
+    url: "https://notes.example.com/mcp",
+    status: "needs_auth",
+    tools: null,
+  });
+  extra = (call) => {
+    if (call.method !== "POST" || call.path !== "/local/mcp/servers") return undefined;
+    servers = [notes];
+    return { body: notes };
+  };
+  await mount();
+  await click(buttonByText("Import servers"));
+  await type(
+    document.getElementById("mcp-import-text")!,
+    JSON.stringify({ servers: { notes: { url: "https://notes.example.com/mcp" } } }),
+  );
+  await click(buttonByText("Show servers"));
+  // No call goes to the hosted account: this Mac has none.
+  assert.ok(!calls.some((c) => c.path.includes("/mcp/connections")));
+  await click(buttonByText("Add selected"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    name: "notes",
+    type: "http",
+    url: "https://notes.example.com/mcp",
+  });
+  assert.match(row("notes").textContent ?? "", /Needs sign-in/);
+});
