@@ -1415,6 +1415,70 @@ void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the u
   }
 });
 
+void test("the Mac chat offers Auto by the plan of the chat's own CLI account", async () => {
+  const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
+  const storage = dom.window.localStorage;
+  const quota = (used_percent: number) => ({
+    status: "ok",
+    windows: [{ window: "5h", used_percent, resets_at: "2099-01-01T00:00:00Z" }],
+  });
+  const row = (id: string) => ({ id, name: id, default: id === "b", paused: false });
+  const cliModel = {
+    value: "claude-code/m",
+    label: "m",
+    provider: "claude-code",
+    reasoning_efforts: [],
+    capabilities: ["auto_review"],
+  };
+  let plans: [number, number] = [0, 0];
+  answer = (url) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/local/host-cli/models")) return { models: [cliModel], signed_out: [] };
+    if (pathname.endsWith("/local/host-cli/accounts"))
+      return { accounts: { "claude-code": [row("first"), row("b")] }, chat: {} };
+    if (pathname.endsWith("/local/cli-usage"))
+      return {
+        clis: [
+          {
+            cli: "claude",
+            quota: quota(plans[0]),
+            accounts: [{ id: "b", name: "b", quota: quota(plans[1]) }],
+          },
+        ],
+      };
+    return undefined;
+  };
+  appWindow.__APP_ENV__ = { localMode: true };
+  storage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  const { useLocalCliUsage } = await import("@/features/local-usage/hooks/use-local-cli-usage");
+  const UsageTab = () => (useLocalCliUsage(), null);
+  try {
+    for (const [first, added, expected] of [
+      [100, 10, CHAT_MODE_LABEL.auto()],
+      [10, 100, "Supervised"],
+    ] as const) {
+      plans = [first, added];
+      const { container, root } = await renderChat();
+      const usageRoot = createRoot(document.createElement("div"));
+      try {
+        await React.act(async () => usageRoot.render(<UsageTab />));
+        assert.equal(await shownMode(container, 800), expected, `first ${first}, b ${added}`);
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+          usageRoot.unmount();
+        });
+      }
+    }
+  } finally {
+    delete appWindow.__APP_ENV__;
+    storage.removeItem("app.prefs.agent.trust-mode");
+    storage.removeItem("skynet.localCliUsage");
+    answer = () => undefined;
+    pageErrors.splice(0);
+  }
+});
+
 // SKY-1405: the used-up mark belongs to the saved key, not to the chat on view.
 void test("a used-up key stays marked in every chat until that key works or changes", async () => {
   const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };

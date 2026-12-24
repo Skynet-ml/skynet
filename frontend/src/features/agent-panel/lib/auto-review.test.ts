@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { CatalogModel } from "@/shared/types/api";
 import type { ReviewSource } from "./auto-review.ts";
+
+const srcUrl = new URL("../../../", import.meta.url).href;
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
+    }
+    return nextResolve(specifier, context);
+  },
+});
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 const { autoReviewAvailable, savedKeyOf, spentKeysAfterTurn } = await import("./auto-review.ts");
@@ -15,6 +27,7 @@ const ownKey = { value: "openrouter/a/b", byok_provider: "openrouter" } as Catal
 function source(over: Partial<ReviewSource>): ReviewSource {
   return {
     cli: null,
+    account: "first",
     capabilities: undefined,
     cliUsage: null,
     row: undefined,
@@ -70,6 +83,38 @@ test("a CLI whose plan is used up hides Auto until the limit resets", () => {
   const muse = { clis: [], providers: [{ id: "muse", quota: usage(100, LATER) }] } as never;
   assert.equal(autoReviewAvailable(source({ cli: "muse", capabilities, cliUsage: muse })), false);
   assert.equal(autoReviewAvailable(source({ cli: "fx", capabilities, cliUsage: muse })), true);
+});
+
+test("Auto follows the plan of the account that the chat uses", () => {
+  const plans = (first: number, added: number) =>
+    ({
+      clis: [
+        {
+          cli: "claude",
+          quota: usage(first, LATER),
+          accounts: [{ id: "b", name: "Work", quota: usage(added, LATER) }],
+        },
+      ],
+      providers: [{ id: "claude-code", quota: usage(first, LATER) }],
+    }) as never;
+  const none = { clis: [{ cli: "claude", quota: usage(100, LATER) }] } as never;
+  for (const [name, cliUsage, account, expected] of [
+    ["first full, on b", plans(100, 10), "b", true],
+    ["first full, on first", plans(100, 10), "first", false],
+    ["b full, on b", plans(10, 100), "b", false],
+    ["b full, on first", plans(10, 100), "first", true],
+    // A state that is not known counts as yes, and never as another account's plan.
+    ["account not known", plans(100, 100), null, true],
+    ["account not in the report", plans(100, 100), "c", true],
+    ["a report with no added accounts", none, "b", true],
+  ] as const)
+    assert.equal(
+      autoReviewAvailable(
+        source({ cli: "claude-code", capabilities: new Set(["auto_review"]), cliUsage, account }),
+      ),
+      expected,
+      name,
+    );
 });
 
 test("a managed model hides Auto with an empty wallet or no linked account", () => {

@@ -124,6 +124,7 @@ import {
   modelMentions,
   RETIRED_AUTO_MODEL,
   skillsAccount,
+  turnAccount,
   useChatCliAccount,
   useChatCliAccounts,
   useLocalAgentMenuModels,
@@ -2158,6 +2159,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, [turnKey]);
   const canAutoReview = autoReviewAvailable({
     cli: hostCliProvider(turnModel),
+    account: turnAccount(chatAccounts.data, turnModel, cliPicks),
     capabilities: localMenu.capabilities?.get(turnModel ?? ""),
     cliUsage,
     row: turnRow,
