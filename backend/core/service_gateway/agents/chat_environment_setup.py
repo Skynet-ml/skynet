@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import BoxHold, in_thread
+from .chat_box_hold import BoxHold, change_network, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
@@ -359,6 +359,8 @@ class EnvironmentSetup:
                 sign = self.clock() - claim.signed >= _CLAIM_SIGN_SECONDS
                 if box is not None:
                     self._pay(box, sign)
+                    if sign and box.runs_script:
+                        self._follow_network(box, claim)
                 if sign:
                     claim.signed = self.clock()
                     try:
@@ -373,6 +375,26 @@ class EnvironmentSetup:
                         logger.warning("A running setup was not signed: %s", type(error).__name__)
         finally:
             future.cancel()
+
+    def _follow_network(self, box: _LiveBox, claim: _Claim) -> None:
+        """Give the setup's box the network settings that the user saved while the script runs.
+
+        Args:
+            box: The box.
+            claim: This caller's claim.
+
+        Raises:
+            BoxUnpaidError: When the balance cannot pay for a network that opens.
+            Exception: When the provider did not confirm the rules, so the setup must not go on.
+        """
+        try:
+            current = self.load()
+        except Exception as error:
+            logger.warning("The network settings of a running setup were not read: %s", type(error).__name__)
+            return
+        # The chat can use another environment now, and this box is still the setup of the first one.
+        if current.id == claim.environment.id:
+            change_network(box.env, box.hold, self.clock() - box.started, current.network())
 
     def _pay(self, box: _LiveBox, sign: bool) -> None:
         """Hold the next minutes of the setup's box when the last ones end soon.
@@ -551,7 +573,7 @@ class EnvironmentSetup:
                     self._wait_for(sync_bridge.submit(env.prepare), claim)
                     if claim.stopped.is_set():
                         raise SetupStoppedError(_CLOSED)
-                    hold.open(network=bool(claim.environment.allowed_hosts), builder=getattr(env, "name", ""))
+                    hold.open(network=not claim.environment.network().disabled, builder=getattr(env, "name", ""))
                     self._wait_for(sync_bridge.submit(env.start), claim, can_stop=False)
                 hold.confirm()
             except SetupStoppedError:

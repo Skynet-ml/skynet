@@ -5,10 +5,14 @@ are Fernet-encrypted under the shared vault key before they reach the
 database; listing returns names and hosts only, and decryption happens solely in the
 trusted parent when a run needs the value. Each secret also keeps the hosts
 the user approved for it, and a run may send it to those hosts only (SKY-641).
+
+A secret with a header is a network secret (SKY-1408). The network layer of a
+chat's sandbox adds it to requests to its hosts, so nothing else gets its value.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -24,6 +28,8 @@ from ..models.blackbox import REPO_SECRET_NAME_PATTERN, clean_secret_host
 from ..storage.models import UserSecretModel
 from .vault import vault_cipher
 
+logger = logging.getLogger(__name__)
+
 MAX_SECRETS_PER_USER = 200
 MAX_SECRET_BYTES = 16_384
 _NAME = re.compile(REPO_SECRET_NAME_PATTERN)
@@ -38,6 +44,7 @@ class SavedSecretView:
     allowed_hosts: tuple[str, ...]
     created_at: datetime
     updated_at: datetime
+    header: str | None = None
 
 
 def _view(row: UserSecretModel) -> SavedSecretView:
@@ -55,6 +62,7 @@ def _view(row: UserSecretModel) -> SavedSecretView:
         allowed_hosts=tuple(row.allowed_hosts or ()),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        header=row.header,
     )
 
 
@@ -102,7 +110,9 @@ class SavedSecretStore:
             )
             return [_view(row) for row in rows]
 
-    def save(self, username: str, name: str, value: str, allowed_hosts: Sequence[str] = ()) -> SavedSecretView:
+    def save(
+        self, username: str, name: str, value: str, allowed_hosts: Sequence[str] = (), header: str | None = None
+    ) -> SavedSecretView:
         """Create the named secret, or replace its value and hosts when it exists.
 
         Args:
@@ -111,6 +121,8 @@ class SavedSecretStore:
             value: Plaintext value; encrypted before it is stored.
             allowed_hosts: The hosts the user approved for the secret,
                 already cleaned by :func:`clean_allowed_hosts`.
+            header: The header that carries a network secret, or None for
+                a value that a run reads.
 
         Returns:
             The masked view of the saved secret.
@@ -119,7 +131,7 @@ class SavedSecretStore:
             DomainError: 422 for a bad name, an empty or oversized value, or
                 once the per-user cap is reached; 503 without a vault key.
         """
-        return cast(SavedSecretView, self._write(username, name, value, allowed_hosts, None))
+        return cast(SavedSecretView, self._write(username, name, value, allowed_hosts, None, header))
 
     def save_if_hosts(
         self, username: str, name: str, value: str, allowed_hosts: Sequence[str], current_hosts: Collection[str]
@@ -140,9 +152,9 @@ class SavedSecretStore:
             The masked view, or None when the secret's hosts are no longer ``current_hosts``.
 
         Raises:
-            DomainError: As :meth:`save` does.
+            DomainError: As :meth:`save` does; 409 for a network secret.
         """
-        return self._write(username, name, value, allowed_hosts, current_hosts)
+        return self._write(username, name, value, allowed_hosts, current_hosts, None)
 
     def _write(
         self,
@@ -151,6 +163,7 @@ class SavedSecretStore:
         value: str,
         allowed_hosts: Sequence[str],
         current_hosts: Collection[str] | None,
+        header: str | None,
     ) -> SavedSecretView | None:
         """Create or replace the named secret, optionally only while its hosts match.
 
@@ -160,6 +173,7 @@ class SavedSecretStore:
             value: Plaintext value.
             allowed_hosts: The new hosts.
             current_hosts: The hosts the secret must still have, or ``None`` for no check.
+            header: The header of a network secret.
 
         Returns:
             The masked view, or None when the check failed.
@@ -184,6 +198,9 @@ class SavedSecretStore:
             stored = set(row.allowed_hosts or ()) if row is not None else set()
             if current_hosts is not None and stored != set(current_hosts):
                 return None
+            # An agent asked for this write. It must not turn a network secret into one that commands read.
+            if row is not None and row.header and current_hosts is not None:
+                raise DomainError("secrets.network_only", status=409)
             if row is None:
                 count = session.query(UserSecretModel).filter(UserSecretModel.username == username).count()
                 if count >= MAX_SECRETS_PER_USER:
@@ -193,6 +210,7 @@ class SavedSecretStore:
             else:
                 row.secret_ciphertext = ciphertext
             row.allowed_hosts = list(allowed_hosts)
+            row.header = header
             row.updated_at = now
             session.commit()
             session.refresh(row)
@@ -217,7 +235,7 @@ class SavedSecretStore:
             The masked view, or None when the secret's hosts are no longer ``current_hosts``.
 
         Raises:
-            DomainError: 404 when the user has no secret of that name.
+            DomainError: 404 when the user has no secret of that name; 409 for a network secret.
         """
         with Session(self._engine) as session:
             row = (
@@ -228,6 +246,8 @@ class SavedSecretStore:
             )
             if row is None:
                 raise DomainError("secrets.not_found", status=404)
+            if row.header:
+                raise DomainError("secrets.network_only", status=409)
             if set(row.allowed_hosts or ()) != set(current_hosts):
                 return None
             row.allowed_hosts = list(allowed_hosts)
@@ -268,7 +288,8 @@ class SavedSecretStore:
 
         Raises:
             DomainError: 404 when the user has no such secret; 409 when the
-                stored value no longer decrypts under the current vault key.
+                stored value no longer decrypts under the current vault key,
+                and for a network secret.
             ValueError: When the run asks for a host the user did not approve
                 for the secret.
         """
@@ -280,6 +301,8 @@ class SavedSecretStore:
             )
             if row is None:
                 raise DomainError("secrets.not_found", status=404)
+            if row.header:
+                raise DomainError("secrets.network_only", status=409)
             # The run payload names these hosts, and an agent can write the
             # ascent.toml they came from; only the user's stored list counts.
             refused = sorted(set(hosts) - set(row.allowed_hosts or ()))
@@ -293,3 +316,29 @@ class SavedSecretStore:
             return vault_cipher().decrypt(ciphertext).decode("utf-8")
         except InvalidToken as exc:
             raise DomainError("secrets.undecryptable", status=409) from exc
+
+    def network_values(self, username: str) -> list[tuple[SavedSecretView, str]]:
+        """Decrypt the user's network secrets for the network layer of a chat's sandbox.
+
+        Args:
+            username: Owner of the secrets.
+
+        Returns:
+            Each secret with its value, sorted by name. One that no longer decrypts is left out.
+        """
+        with Session(self._engine) as session:
+            rows = (
+                session.query(UserSecretModel)
+                .filter(UserSecretModel.username == username, UserSecretModel.header.is_not(None))
+                .order_by(UserSecretModel.name)
+                .all()
+            )
+            stored = [(_view(row), row.secret_ciphertext) for row in rows]
+        found: list[tuple[SavedSecretView, str]] = []
+        for view, ciphertext in stored:
+            try:
+                found.append((view, vault_cipher().decrypt(ciphertext).decode("utf-8")))
+            except InvalidToken:
+                # One bad secret must not take the network from the chat.
+                logger.warning("The network secret %s cannot be read.", view.id)
+        return found

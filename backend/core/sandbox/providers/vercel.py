@@ -808,6 +808,8 @@ class VercelEnvironment(SandboxEnvironment):
         self._user_image_repository = user_image_repository
         self._copied_image: str | None = None
         self._count_network = count_network
+        # Only a box that had a network can owe transfer, so the stop of any other box waits for no receipt.
+        self._had_network = not self.spec.network_disabled
         self._denied_subnets = tuple(denied_subnets)
         self._read_limit = read_limit_bytes
         self._transferred = 0
@@ -920,7 +922,7 @@ class VercelEnvironment(SandboxEnvironment):
 
     async def _read_final_network_use(self) -> None:
         """Wait a short time for the final receipt; call it before the destroy, which removes the receipt."""
-        if not self._count_network or self._session is None:
+        if not self._count_network or not self._had_network or self._session is None:
             return
         deadline = self._clock.monotonic() + BUILDER_RECEIPT_WAIT
         while not self._receipt_final and self._clock.monotonic() < deadline:
@@ -2062,6 +2064,7 @@ class VercelEnvironment(SandboxEnvironment):
         # header is gone, and also when this call fails after the provider applied it.
         if policy.inject_headers:
             self._headers_injected = True
+        self._had_network = self._had_network or not policy.disabled
         with self._stop_guard():
             updated = await session.update_network_policy(self._sdk_policy(policy, update=True))
         if not policy_confirmed(policy, updated.network_policy, self._denied_subnets):

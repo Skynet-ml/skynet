@@ -309,7 +309,8 @@ def network_policy(
     Returns:
         The policy. A Limited level with no host is closed, not open.
     """
-    if level == "none":
+    # A level that this server does not know must never open the network.
+    if level not in ("limited", "full"):
         return NetworkPolicy(disabled=True)
     allowed: tuple[str, ...] = ()
     if level == "limited":

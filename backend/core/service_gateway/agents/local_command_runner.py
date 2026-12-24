@@ -127,6 +127,7 @@ class CommandSession:
             keep_chars: The most unread output kept at each end.
         """
         self.id = session_id
+        self.command = ""
         self.last_used = time.monotonic()
         self.exit_code: int | None = None
         self.process: subprocess.Popen[bytes] | None = None

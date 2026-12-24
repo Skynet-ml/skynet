@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -38,6 +39,8 @@ from ...billing.budgets import (
 )
 from ...billing.operation_pricing import ChargePolicy
 from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP, sandbox_hold_cents
+from ...sandbox import sync_bridge
+from ...sandbox.environment import NetworkPolicy, SandboxEnvironment
 from ...storage.models import (
     ChatEnvironmentModel,
     ChatWorkspaceModel,
@@ -69,6 +72,24 @@ class BoxHoldError(WorkspaceError):
 
 class BoxUnpaidError(BoxHoldError):
     """The wallet cannot pay for the next interval."""
+
+
+def change_network(env: SandboxEnvironment, hold: BoxHold | None, seconds: float, policy: NetworkPolicy) -> None:
+    """Give a running box new network rules, and hold its transfer before they open the network.
+
+    Args:
+        env: The running box.
+        hold: Its hold, or None when nobody pays.
+        seconds: The box's live time.
+        policy: The rules.
+
+    Raises:
+        BoxUnpaidError: When the balance cannot pay for a network, so the box keeps its old rules.
+        Exception: When the provider did not confirm the rules.
+    """
+    if hold is not None and not policy.disabled:
+        hold.open_network(seconds)
+    sync_bridge.run(partial(env.set_network_policy, policy))
 
 
 def in_thread(work: Callable[[], Any]) -> Future[Any]:
@@ -327,6 +348,22 @@ class BoxHold:
         except (BudgetInsufficientError, BudgetInFlightError, BudgetFundingLostError, BudgetConflictError) as error:
             raise BoxUnpaidError(UNPAID_TEXT) from error
         self._extend(until, network)
+
+    def open_network(self, seconds: float) -> None:
+        """Hold the first step of transfer, before the network of a running box opens.
+
+        Args:
+            seconds: The box's live time.
+
+        Raises:
+            BoxUnpaidError: When the balance cannot pay for it.
+        """
+        if self.network_covered:
+            return
+        if not self._live():
+            raise BoxUnpaidError(UNPAID_TEXT)
+        until = max(min(seconds + HOLD_SECONDS, self._lifetime), self.covered)
+        self._extend(until, self._transferred + SANDBOX_NETWORK_BYTES_CAP)
 
     def _extend(self, until: float, network: int, *, up_to_funds: bool = False) -> None:
         """Grow the hold.

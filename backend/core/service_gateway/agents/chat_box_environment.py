@@ -8,13 +8,18 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any
 
+from sqlalchemy import Engine
+
+from ...billing.credential_safety import credential_fragments
+from ...connectors.saved_secrets import SavedSecretStore
 from ...sandbox import sync_bridge
-from ...sandbox.environment import SandboxEnvironment
+from ...sandbox.environment import NetworkPolicy, SandboxEnvironment
 from ...sandbox.errors import is_snapshot_unusable
 from .chat_box_hold import BoxHoldError
 from .chat_box_image import BoxImage
 from .chat_environment import ChatEnvironment
 from .chat_environment_setup import EnvironmentSetup
+from .chat_network import PACKAGE_MANAGER_HOSTS, NetworkSecret
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +43,22 @@ done
 tail -n 3 /var/log/dockerd.log >&2
 exit 1
 """
+
+
+def network_secrets(engine: Engine, username: str) -> tuple[NetworkSecret, ...]:
+    """Read the network secrets that the sandboxes of a user's chats send.
+
+    Args:
+        engine: The SQLAlchemy engine of ``user_secrets``.
+        username: The chat's owner.
+
+    Returns:
+        The secrets.
+    """
+    return tuple(
+        NetworkSecret(name=view.name, header=view.header or "", hosts=view.allowed_hosts, value=value)
+        for view, value in SavedSecretStore(engine).network_values(username)
+    )
 
 
 def start_docker(env: SandboxEnvironment) -> str:
@@ -69,21 +90,46 @@ def start_docker(env: SandboxEnvironment) -> str:
     return f"Note: this is a new sandbox, so these containers do not run: {names}.\n"
 
 
+def _reach(environment: ChatEnvironment | None) -> str:
+    """Say what a sandbox can reach.
+
+    Args:
+        environment: The environment whose network settings it has, or None for no environment.
+
+    Returns:
+        One sentence for the agent.
+    """
+    policy = NetworkPolicy(disabled=True) if environment is None else environment.network()
+    if environment is None or policy.disabled:
+        return "this sandbox has no network."
+    if not policy.allowed_hosts:
+        return "this sandbox can reach every public host."
+    listed = set(PACKAGE_MANAGER_HOSTS) if environment.allow_package_managers else set()
+    names = [host for host in policy.allowed_hosts if host not in listed]
+    if listed:
+        names.append("the usual package registries, container registries and GitHub")
+    return f"this sandbox can reach only these hosts: {', '.join(names)}. Only HTTPS works."
+
+
 class ChatBoxEnvironment:
     """Prepare each sandbox of one chat, and give the chat's commands their variables."""
 
-    def __init__(self, setup: EnvironmentSetup) -> None:
+    def __init__(self, setup: EnvironmentSetup, secrets: Callable[[], tuple[NetworkSecret, ...]] = lambda: ()) -> None:
         """Use the setup of the chat's environment.
 
         Args:
             setup: Loads the environment and makes its saved copy.
+            secrets: Reads the owner's network secrets.
         """
         self._setup = setup
+        self._secrets = secrets
+        # Every value that a sandbox of this chat got at the firewall. A host can send an old value back too.
+        self._values: tuple[str, ...] = ()
         # The environment of the open sandbox. An edit counts from the next sandbox.
         self._open: ChatEnvironment | None = None
         self._copy_id: str | None = None
         self._image: BoxImage | None = None
-        self._told_hosts: tuple[str, ...] = ()
+        self._told = _reach(None)
         self._ran = False
         # Set before the runner takes its lock to close, so a long setup does not hold the close.
         self.stopped = threading.Event()
@@ -118,7 +164,7 @@ class ChatBoxEnvironment:
             prepared = self._setup.prepare(archive=archive, stopped=self.stopped, on_run=on_run)
             self._open, self._copy_id, self._ran = prepared.environment, prepared.snapshot_id, prepared.ran
             self._image = prepared.image
-        options: dict[str, Any] = {"allowed_hosts": self._open.allowed_hosts}
+        options: dict[str, Any] = {"network": self._open.network()}
         if self._copy_id is not None:
             options["snapshot_id"] = self._copy_id
         elif self._image is not None and (image_options := self._setup.images.options(self._image)):
@@ -162,12 +208,45 @@ class ChatBoxEnvironment:
         notes = [] if self._image is None else [self._image.note]
         if self._ran:
             notes.append(f"Note: the setup script of the environment {environment.name!r} ran in this sandbox.\n")
-        if environment.allowed_hosts != self._told_hosts:
-            hosts = ", ".join(environment.allowed_hosts)
-            notes.append(f"Note: this sandbox can reach only these hosts: {hosts or 'none'}.\n")
-            self._told_hosts = environment.allowed_hosts
+        notes.append(self.tell(environment))
         notes.append(start_docker(env))
         return "".join(notes)
+
+    def tell(self, environment: ChatEnvironment) -> str:
+        """Name what the sandbox can reach when the agent does not know it yet.
+
+        Args:
+            environment: The environment whose network settings the sandbox has.
+
+        Returns:
+            The note, or an empty string.
+        """
+        reach = _reach(environment)
+        if reach == self._told:
+            return ""
+        self._told = reach
+        return f"Note: {reach}\n"
+
+    def network(self) -> tuple[NetworkPolicy, ChatEnvironment]:
+        """Read the network rules that the chat's environment has now.
+
+        Returns:
+            The rules with the owner's network secrets, and the environment.
+        """
+        environment, secrets = self._setup.load(), self._secrets()
+        policy = environment.network(secrets)
+        if policy.inject_headers:
+            values = {part for secret in secrets for part in credential_fragments(secret.value)}
+            self._values = tuple(sorted({*self._values, *values}, key=len, reverse=True))
+        return policy, environment
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Return what no command output may show.
+
+        Returns:
+            The values of the network secrets, longest first.
+        """
+        return self._values
 
     def command(self, command: str) -> str:
         """Give the environment variables to one command.
