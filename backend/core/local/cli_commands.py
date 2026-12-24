@@ -4,6 +4,9 @@ A CLI adapter supplies a list in two ways: its factory's optional ``list_command
 with no model turn, and a chat's own CLI reports its list while it runs (:func:`remember`). A list belongs to
 one CLI, account and folder, because a project adds its own commands.
 
+The throwaway CLI never gets the chat's folder: a CLI can run the plugins, hooks and MCP servers of its folder,
+and the user has not sent a message there yet. The project's files are read as data instead.
+
 Like the model list, a list goes stale when Skynet updates the CLI: ``kept_clis.login_count`` changes with each
 update and sign-out, and the program file changes too.
 """
@@ -26,6 +29,7 @@ from core.local import cli_busy
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import ProviderFactory
 from core.local.claude_code import find_cli
+from core.local.project_commands import read_project_commands
 
 logger = logging.getLogger(__name__)
 
@@ -384,18 +388,17 @@ def remember(
         _store(_key(provider.provider_id, account, folder), commands, stamp)
 
 
-async def _read(provider: ProviderFactory, key: _Key, folder: Path | None, env: Mapping[str, str]) -> None:
+async def _read(provider: ProviderFactory, key: _Key, env: Mapping[str, str]) -> None:
     """Ask a throwaway CLI for its commands and keep a good answer.
 
     Args:
         provider: A provider with the ``list_commands`` hook.
-        key: The list's key.
-        folder: The chat's folder, or ``None``.
+        key: The key of the list that every folder has.
         env: The account's folder variable.
     """
     stamp = await asyncio.to_thread(version_stamp, provider, key[1])
     try:
-        commands = await asyncio.wait_for(provider.list_commands(folder, env), _READ_TIMEOUT_SECONDS)  # ty: ignore[missing-attribute]
+        commands = await asyncio.wait_for(provider.list_commands(env), _READ_TIMEOUT_SECONDS)  # ty: ignore[missing-attribute]
     except Exception:
         logger.warning("The %s command list failed", provider.provider_id, exc_info=True)
         commands = None
@@ -415,30 +418,31 @@ async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[s
         env: The account's folder variable, or nothing for the first account.
 
     Returns:
-        ``{name, description, hint, aliases}`` rows. After a failed read, and while the CLI updates, they are the
-        last good ones. A provider without ``list_commands`` has only what a chat's CLI reported.
+        ``{name, description, hint, aliases}`` rows: what the CLI reported in this folder, then what it has in
+        every folder, then the project's files. After a failed read, and while the CLI updates, the CLI's part is
+        the last good one. A provider without ``list_commands`` has only what a chat's CLI reported.
     """
     account = kept_clis.account_folder(provider.provider_id, env)
-    key = _key(provider.provider_id, account, folder)
-    known = _lists.get(key)
-    if getattr(provider, "list_commands", None) is None:
-        neutral = _lists.get(_key(provider.provider_id, account, None))
-        stamp = await asyncio.to_thread(version_stamp, provider, account)
-        # After an update, the new version's neutral list is better than the folder's list of the old version.
-        if known is None or (neutral is not None and known.stamp != stamp == neutral.stamp):
-            known = neutral
-    elif not cli_busy.is_updating(provider.provider_id):
-        stamp = await asyncio.to_thread(version_stamp, provider, account)
+    key = _key(provider.provider_id, account, None)
+    stamp = await asyncio.to_thread(version_stamp, provider, account)
+    if getattr(provider, "list_commands", None) is not None and not cli_busy.is_updating(provider.provider_id):
         now = time.monotonic()
+        neutral = _lists.get(key)
         failed = _failed.get(key)
-        fresh = known is not None and known.stamp == stamp and now - known.read_at < _FRESH_SECONDS
+        fresh = neutral is not None and neutral.stamp == stamp and now - neutral.read_at < _FRESH_SECONDS
         waits = failed is not None and failed[0] == stamp and now - failed[1] < _RETRY_SECONDS
         if not fresh and not waits:
             task = _reads.get(key)
             if task is None:
-                task = _reads[key] = asyncio.create_task(_read(provider, key, folder, env))
+                task = _reads[key] = asyncio.create_task(_read(provider, key, env))
                 task.add_done_callback(lambda _: _reads.pop(key, None))
             # The page can drop its request; the next one still gets the answer.
             await asyncio.shield(task)
-            known = _lists.get(key)
-    return [{**asdict(command), "aliases": list(command.aliases)} for command in known.commands] if known else []
+    keys = [_key(provider.provider_id, account, folder), key] if folder else [key]
+    known = [_lists[one] for one in keys if one in _lists]
+    # A list of the old version counts only while the new version gave none.
+    current = [listed for listed in known if listed.stamp == stamp] or known[:1]
+    rows = [{**asdict(command), "aliases": list(command.aliases)} for listed in current for command in listed.commands]
+    if folder:
+        rows += await asyncio.to_thread(read_project_commands, provider.provider_id, folder)
+    return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)]

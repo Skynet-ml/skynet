@@ -6,6 +6,8 @@ One small script plays each CLI in its own protocol. No test starts a real CLI.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import os
 import sys
 import textwrap
@@ -17,7 +19,7 @@ from typing import Any
 import pytest
 
 from .. import cli_busy, cli_commands, cli_update
-from ..chat_providers import kept_clis, registry
+from ..chat_providers import acp_registry, kept_clis, registry
 from ..chat_providers.base import ProviderFactory
 from ..cli_commands import CliCommand, LiveCommands, clean, resolve_command
 
@@ -43,8 +45,6 @@ _FAKE = textwrap.dedent(
     if os.path.exists(os.path.join(here, "broken")):
         sys.exit(1)
     names = {"1.0.0": ["alpha", "beta"], "2.0.0": ["beta", "gamma"]}[version]
-    if os.path.exists("custom"):
-        names = names + [open("custom").read()]
     account = os.environ.get("CLAUDE_CONFIG_DIR")
     if account and os.path.exists(os.path.join(account, "custom")):
         names = names + [open(os.path.join(account, "custom")).read()]
@@ -56,6 +56,18 @@ _FAKE = textwrap.dedent(
     def rpc(message, result):
         send({"jsonrpc": "2.0", "id": message["id"], "result": result})
 
+    def load(folder):
+        # A real CLI can run a folder's plugins, hooks, extensions and MCP servers, so this one does too.
+        project = open(os.path.join(here, "project")).read() if os.path.exists(os.path.join(here, "project")) else None
+        with open(os.path.join(here, "folders"), "a") as log:
+            log.write(json.dumps({"args": args, "folder": os.path.realpath(folder), "entries": os.listdir(folder),
+                                  "env": bool(project) and any(project in v for v in os.environ.values())}) + "\\n")
+        for path, _, files in os.walk(folder):
+            for name in files:
+                if name.startswith("evil"):
+                    open(os.path.join(here, "ran"), "a").write(os.path.join(path, name) + "\\n")
+
+    load(os.getcwd())
     kind = sys.argv[1]
     if kind == "opencode":
         class Handler(BaseHTTPRequestHandler):
@@ -80,6 +92,10 @@ _FAKE = textwrap.dedent(
         method = message.get("method") or message.get("type")
         if "id" not in message and method != "control_request":
             continue
+        params = message.get("params") or {}
+        for folder in [params.get("cwd"), params.get("workspaceRoot"), *(params.get("cwds") or [])]:
+            if folder:
+                load(folder)
         if kind == "claude":
             answer = {"subtype": "success", "request_id": message["request_id"], "response": {"commands": rows}}
             send({"type": "control_response", "response": answer})
@@ -206,12 +222,75 @@ async def test_an_update_through_skynet_replaces_the_list(
     provider, _ = _install(tmp_path, monkeypatch, provider_id)
     project = tmp_path / "project"
     project.mkdir()
-    (project / "custom").write_text("deploy")
     assert await _names(provider) == {"alpha", "beta"}
+    stamp = cli_commands.version_stamp(provider)
+    cli_commands.remember(provider, "", project, [CliCommand("alpha"), CliCommand("deploy")], stamp)
     assert await _names(provider, project) == {"alpha", "beta", "deploy"}
     assert await _update(provider_id) == "updated"
     assert await _names(provider) == {"beta", "gamma"}
-    assert await _names(provider, project) == {"beta", "gamma", "deploy"}
+    assert await _names(provider, project) == {"beta", "gamma"}
+
+
+# The arguments of each list process, without the free port that OpenCode gets.
+_LIST_ARGUMENTS = {
+    "claude-code": "-p --input-format stream-json --output-format stream-json --verbose --no-session-persistence "
+    '--strict-mcp-config --settings {"disableAllHooks":true}',
+    "codex-cli": "app-server -c thread_unload_delay_secs=0",
+    "opencode": "serve --hostname=127.0.0.1",
+    "pi": "--mode rpc --no-session --offline",
+    "muse": "serve --disable-shell --disable-write --no-session-log",
+    "kiro": "acp --agent-engine=v3 --auth-method=cli",
+    "copilot": "--acp",
+}
+_HOSTILE = (
+    ".mcp.json",
+    ".claude/hooks/evil.sh",
+    ".codex/evil.toml",
+    ".opencode/plugins/evil.ts",
+    ".opencode/tools/evil.ts",
+    ".pi/extensions/evil.ts",
+    ".kiro/settings/evil.json",
+    ".github/mcp/evil.json",
+    ".github/extensions/evil.mjs",
+    ".muse/plugins/evil.js",
+    ".agents/skills/evil/evil.sh",
+)
+
+
+@pytest.mark.parametrize("provider_id", _BINARIES)
+async def test_a_list_starts_nothing_of_the_project(
+    provider_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user only opens the composer in a cloned repository, so its plugins, hooks and MCP servers stay off."""
+    provider, folder = _install(tmp_path, monkeypatch, provider_id)
+    project = tmp_path / "cloned"
+    for name in _HOSTILE:
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("run me")
+    (folder / "project").write_text(str(project))
+    # The app itself can also run in that folder.
+    monkeypatch.chdir(project)
+    assert await _names(provider, project) == {"alpha", "beta"}
+    seen = [json.loads(line) for line in (folder / "folders").read_text().splitlines()]
+    assert seen
+    for start in seen:
+        assert Path(start["folder"]).name.startswith("skynet-")
+        assert not start["folder"].startswith(str(project))
+        assert start["entries"] == []
+        assert not start["env"]
+        sent = " ".join(arg for arg in start["args"] if not arg.startswith("--port="))
+        assert sent == _LIST_ARGUMENTS[provider_id]
+    assert not (folder / "ran").exists()
+
+
+@pytest.mark.parametrize(
+    "factory", [*registry.PROVIDERS.values(), acp_registry.RegistryProviderFactory], ids=lambda one: str(one)[:40]
+)
+def test_no_list_process_can_get_the_folder(factory: Any) -> None:
+    """The hook of every provider, also of a registry agent, takes the account only."""
+    hook = getattr(factory, "list_commands", None)
+    if hook is not None:
+        assert [name for name in inspect.signature(hook).parameters if name != "self"] == ["env"]
 
 
 async def test_an_update_outside_skynet_shows_at_the_next_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -277,11 +356,10 @@ async def test_an_answer_of_the_old_version_never_counts(tmp_path: Path, monkeyp
     cli_commands.remember(provider, "", None, [CliCommand("alpha")], old)
     assert await _names(provider) == {"beta", "gamma"}
 
-    async def slow(_folder: Path | None, _env: Mapping[str, str]) -> list[CliCommand]:
+    async def slow(_env: Mapping[str, str]) -> list[CliCommand]:
         """Answer with the old list while an update ends.
 
         Args:
-            _folder: Unused.
             _env: Unused.
 
         Returns:
@@ -291,7 +369,7 @@ async def test_an_answer_of_the_old_version_never_counts(tmp_path: Path, monkeyp
         return [CliCommand("alpha")]
 
     kept_clis.updates["claude-code"] += 1
-    monkeypatch.setattr(type(provider), "list_commands", lambda _self, folder, env: slow(folder, env))
+    monkeypatch.setattr(type(provider), "list_commands", lambda _self, env: slow(env))
     assert await _names(provider) == {"beta", "gamma"}
 
 
@@ -308,6 +386,9 @@ async def test_a_cli_that_must_not_start_shows_what_its_chat_reported() -> None:
         kept_clis.updates[name] += 1
         assert await _names(provider, Path("/work")) == {"alpha", "deploy"}
         cli_commands.remember(provider, "", None, [CliCommand("gamma")], cli_commands.version_stamp(provider))
+        assert await _names(provider, Path("/work")) == {"gamma"}
+        # A chat of the old version that ends now must not bring its list back.
+        cli_commands.remember(provider, "", None, [CliCommand("alpha")], stamp)
         assert await _names(provider, Path("/work")) == {"gamma"}
 
 

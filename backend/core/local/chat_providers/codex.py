@@ -2359,18 +2359,17 @@ class _CodexFactory:
         """
         return await CodexChatSession().list_models(account)
 
-    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand]:
-        """Return the CLI's slash commands.
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
 
         Args:
-            folder: The chat's folder, or ``None`` for a neutral one.
             env: The account's folder variable.
 
         Returns:
             The commands.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-codex-") as empty:
-            return await CodexChatSession().list_commands(folder or Path(empty), env)
+            return await CodexChatSession().list_commands(Path(empty), env)
 
     def create(self) -> CodexChatSession:
         """Return a new session.

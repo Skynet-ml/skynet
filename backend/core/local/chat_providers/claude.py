@@ -3786,18 +3786,17 @@ class ClaudeCodeProviderFactory:
         ]
         return SignedOutModels(models) if await _signed_out(folder) else models
 
-    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand]:
-        """Return the CLI's slash commands.
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
 
         Args:
-            folder: The chat's folder, or ``None`` for a neutral one.
             env: The account's folder variable.
 
         Returns:
             The commands.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-claude-", ignore_cleanup_errors=True) as empty:
-            return await _list_commands(folder or Path(empty), env)
+            return await _list_commands(Path(empty), env)
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

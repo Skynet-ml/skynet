@@ -1466,11 +1466,10 @@ class RegistryProviderFactory:
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
 
-    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand] | None:
-        """Return the installed agent's slash commands; like the model list, this never installs the agent.
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand] | None:
+        """Return the installed agent's slash commands, read in an empty folder; this never installs the agent.
 
         Args:
-            folder: The chat's folder, or ``None`` for a neutral one.
             env: Not used: an agent has one account.
 
         Returns:
@@ -1479,7 +1478,7 @@ class RegistryProviderFactory:
         if not self.installed():
             return None
         with tempfile.TemporaryDirectory(prefix="skynet-acp-") as empty:
-            return await self._session_class().list_commands(folder or Path(empty))
+            return await self._session_class().list_commands(Path(empty))
 
     def create(self) -> RegistryChatProvider:
         """Return a new session.

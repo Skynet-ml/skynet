@@ -1468,18 +1468,17 @@ class _MuseFactory:
         """
         return await MuseChatSession().list_models()
 
-    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand]:
-        """Return the CLI's slash commands.
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
 
         Args:
-            folder: The chat's folder, or ``None`` for a neutral one.
             env: Not used: Muse has one account.
 
         Returns:
             The commands.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-muse-") as empty:
-            return await MuseChatSession().list_commands(folder or Path(empty))
+            return await MuseChatSession().list_commands(Path(empty))
 
     def create(self) -> MuseChatSession:
         """Return a new session.

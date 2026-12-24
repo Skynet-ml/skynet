@@ -175,8 +175,9 @@ def create_local_runtime_router() -> APIRouter:
 
         Returns:
             ``{label, commands: [{name, description, hint, aliases}, ...]}``, where ``label`` is the CLI's name.
-            No commands for an unknown provider, for an account that cannot be used, and while nothing is known. The texts come from the CLI and from files
-            of the folder, so a client shows them as text only.
+            No commands for an unknown provider, for an account that cannot be used, and while nothing is known. The
+            texts come from the CLI and from files of the folder, so a client shows them as text only. No CLI starts
+            in the folder for this list.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.

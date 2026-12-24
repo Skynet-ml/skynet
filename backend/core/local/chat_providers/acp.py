@@ -2508,18 +2508,19 @@ class AcpProviderFactory:
         """
         return await self._session_class().list_models()
 
-    async def list_commands(self, folder: Path | None, env: Mapping[str, str]) -> list[CliCommand] | None:
-        """Return the CLI's slash commands, read from a throwaway session.
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand] | None:
+        """Return the CLI's slash commands, read from a throwaway session in an empty folder.
+
+        An agent can load the MCP servers, hooks and extensions of its folder, so no project's folder goes here.
 
         Args:
-            folder: The chat's folder, or ``None`` for a neutral one.
             env: Not used: these CLIs have one account.
 
         Returns:
             The commands, or ``None`` when the CLI gave no list.
         """
         with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-") as empty:
-            return await self._session_class().list_commands(folder or Path(empty))
+            return await self._session_class().list_commands(Path(empty))
 
     def create(self) -> AcpChatProvider:
         """Return a new session.
