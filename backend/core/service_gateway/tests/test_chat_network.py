@@ -1,0 +1,250 @@
+"""Check what a chat sandbox may reach at each network level (SKY-1408)."""
+
+from __future__ import annotations
+
+import ipaddress
+
+import pytest
+
+from ...sandbox.capabilities import VERCEL_CAPABILITIES, validate_spec
+from ...sandbox.environment import NetworkPolicy
+from ...sandbox.resources import SandboxSpec
+from ..agents.chat_network import (
+    BLOCKED_SUBNETS,
+    PACKAGE_MANAGER_HOSTS,
+    NetworkSecret,
+    clean_network_host,
+    header_is_usable,
+    host_is_listed,
+    network_note,
+    network_policy,
+    secret_host_problem,
+)
+
+CLOSED = NetworkPolicy(disabled=True)
+
+
+def check_at_provider(policy: NetworkPolicy) -> None:
+    """Fail when the provider would refuse the policy.
+
+    Args:
+        policy: The policy.
+    """
+    spec = SandboxSpec(
+        lifetime_seconds=60,
+        network_disabled=policy.disabled,
+        allowed_hosts=policy.allowed_hosts,
+        inject_headers=policy.inject_headers,
+    )
+    validate_spec(spec, VERCEL_CAPABILITIES)
+
+
+def reaches(policy: NetworkPolicy, host: str) -> bool:
+    """Tell whether a policy lets a host pass, as the provider's firewall does.
+
+    Args:
+        policy: The policy.
+        host: The TLS server name.
+
+    Returns:
+        Whether the firewall lets it pass.
+    """
+    return not policy.disabled and (not policy.allowed_hosts or host_is_listed(host, policy.allowed_hosts))
+
+
+@pytest.mark.parametrize(
+    ("level", "hosts", "packages", "passes", "blocked"),
+    [
+        ("none", ["api.example.com"], True, [], ["api.example.com", "pypi.org", "example.org"]),
+        ("limited", [], True, ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"], ["example.org"]),
+        ("limited", [], False, [], ["pypi.org", "registry.npmjs.org", "example.org"]),
+        ("limited", ["api.example.com"], False, ["api.example.com"], ["example.com", "a.api.example.com", "pypi.org"]),
+        ("limited", ["*.example.com"], False, ["a.example.com", "a.b.example.com"], ["example.com", "badexample.com"]),
+        ("limited", ["API.Example.com."], True, ["api.example.com", "pypi.org"], ["www.example.com"]),
+        ("limited", ["re:.*", "10.0.0.1", "db.internal"], False, [], ["10.0.0.1", "db.internal", "example.org"]),
+        ("full", [], False, ["example.org", "pypi.org"], []),
+        ("full", ["api.example.com"], True, ["example.org"], []),
+    ],
+)
+def test_levels(level: str, hosts: list[str], packages: bool, passes: list[str], blocked: list[str]) -> None:
+    """Check each level with the user's hosts and the package list on and off."""
+    policy = network_policy(level, hosts, packages)
+    check_at_provider(policy)
+    assert [host for host in passes if not reaches(policy, host)] == []
+    assert [host for host in blocked if reaches(policy, host)] == []
+
+
+def test_limited_without_a_host_is_closed_and_never_open() -> None:
+    """Check that an empty list does not become the provider's open network."""
+    assert network_policy("limited", [], False) == CLOSED
+    assert network_policy("limited", ["127.0.0.1"], False) == CLOSED
+
+
+def test_the_package_list_holds_only_clean_public_hosts() -> None:
+    """Check that no entry of the fixed list is dropped or repeated."""
+    assert [clean_network_host(host) for host in PACKAGE_MANAGER_HOSTS] == list(PACKAGE_MANAGER_HOSTS)
+    assert len(set(PACKAGE_MANAGER_HOSTS)) == len(PACKAGE_MANAGER_HOSTS)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "",
+        "*",
+        "*.*.com",
+        "a.*.com",
+        "example.com:8443",
+        "https://example.com",
+        "example.com/path",
+        "user@example.com",
+        "re:.*",
+        "localhost",
+        "app.localhost",
+        "printer.local",
+        "metadata.google.internal",
+        "nas.home.arpa",
+        "127.0.0.1",
+        "169.254.169.254",
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "127.1",
+        "10.0.0.1.",
+        "[::1]",
+        "::1",
+        "exa mple.com",
+    ],
+)
+def test_an_address_or_a_private_name_is_no_host(entry: str) -> None:
+    """Check that the list takes public names only."""
+    with pytest.raises(ValueError):
+        clean_network_host(entry)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "0.0.0.0",
+        "10.1.2.3",
+        "100.64.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "172.16.0.1",
+        "192.168.1.1",
+        "198.18.0.1",
+        "224.0.0.1",
+        "255.255.255.255",
+    ],
+)
+def test_private_and_metadata_addresses_are_in_the_blocked_ranges(address: str) -> None:
+    """Check the ranges that every level denies."""
+    networks = [ipaddress.ip_network(subnet) for subnet in BLOCKED_SUBNETS]
+    assert any(ipaddress.ip_address(address) in network for network in networks if network.version == 4)
+    assert not any(ipaddress.ip_address("8.8.8.8") in network for network in networks if network.version == 4)
+
+
+@pytest.mark.parametrize(
+    ("host", "problem"),
+    [
+        ("api.example.com", None),
+        ("API.Example.com.", None),
+        ("*.example.com", "wildcard"),
+        ("10.0.0.1", "invalid"),
+        ("example.com:443", "invalid"),
+        ("github.com", "reserved"),
+        ("api.github.com", "reserved"),
+        ("GitHub.com.", "reserved"),
+        ("pypi.org", "reserved"),
+        ("registry.npmjs.org", "reserved"),
+        ("ghcr.io", "reserved"),
+        ("api.openai.com", "reserved"),
+        ("api.anthropic.com", "reserved"),
+        ("my.openai.azure.com", "reserved"),
+        ("bedrock-runtime.us-east-1.amazonaws.com", "reserved"),
+        ("us-central1-aiplatform.googleapis.com", "reserved"),
+    ],
+)
+def test_the_hosts_of_a_network_secret(host: str, problem: str | None) -> None:
+    """Check that GitHub, registries and model providers never get a user's header."""
+    assert secret_host_problem(host) == problem
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "usable"),
+    [
+        ("Authorization", "Bearer abc", True),
+        ("X-Api-Key", "abc", True),
+        ("Host", "evil.example.com", False),
+        ("transfer-encoding", "chunked", False),
+        ("X Key", "abc", False),
+        ("X-Key:", "abc", False),
+        ("", "abc", False),
+        ("X-Key", "a\r\nHost: evil.example.com", False),
+        ("X-Key", "abc\n", False),
+        ("X-Key", "סוד", False),
+        ("X-Key", " abc", False),
+    ],
+)
+def test_usable_headers(name: str, value: str, usable: bool) -> None:
+    """Check that no header can change the route or split the request."""
+    assert header_is_usable(name, value) is usable
+
+
+def test_a_secret_goes_only_to_its_own_open_host() -> None:
+    """Check that the header needs an open host, names it, and opens nothing."""
+    secret = NetworkSecret("KEY", "X-Key", ("api.example.com", "pypi.org"), "hidden-value")
+    assert network_policy("none", ["api.example.com"], True, [secret]) == CLOSED
+    assert network_policy("limited", ["other.example.com"], True, [secret]).inject_headers == {}
+    rule = {"api.example.com": {"/": {"Host": "api.example.com", "X-Key": "hidden-value"}}}
+    for level, hosts in (("limited", ["api.example.com"]), ("limited", ["*.example.com"]), ("full", [])):
+        policy = network_policy(level, hosts, True, [secret])
+        check_at_provider(policy)
+        assert policy.inject_headers == rule
+        assert "hidden-value" not in repr(policy) + repr(secret)
+        # A redirect target, a subdomain or another name of the same server has no rule.
+        assert set(policy.inject_headers) == {"api.example.com"}
+    assert not reaches(network_policy("limited", ["api.example.com"], False, [secret]), "pypi.org")
+
+
+def test_two_secrets_share_a_host() -> None:
+    """Check that a second header does not replace the first."""
+    secrets = [NetworkSecret(name, f"X-{name}", ("api.example.com",), name) for name in ("ONE", "TWO")]
+    rules = network_policy("full", [], False, secrets).inject_headers["api.example.com"]["/"]
+    assert rules == {"Host": "api.example.com", "X-ONE": "ONE", "X-TWO": "TWO"}
+
+
+LIMITED = network_policy("limited", ["api.example.com"], True)
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "policy", "note"),
+    [
+        (
+            "curl https://evil.example.org",
+            "curl: (35) Recv failure: Connection reset by peer",
+            LIMITED,
+            "Host not allowed: evil.example.org.",
+        ),
+        ("npm i", "npm error code ENOTFOUND evil.example.org", LIMITED, "Host not allowed: evil.example.org."),
+        ("curl https://pypi.org", "curl: (28) Connection timed out", LIMITED, None),
+        ("curl http://pypi.org", "curl: (28) Connection timed out", LIMITED, "Only HTTPS works"),
+        (
+            "curl https://pypi.org",
+            "curl: (6) Could not resolve host: pypi.org",
+            CLOSED,
+            "network of this environment is off",
+        ),
+        (
+            "curl http://169.254.169.254/",
+            "curl: (7) Failed to connect",
+            network_policy("full", [], True),
+            "Private addresses",
+        ),
+        ("curl https://evil.example.org", "hello", LIMITED, None),
+        ("ls", "no such file", LIMITED, None),
+    ],
+)
+def test_a_blocked_host_gets_a_clear_note(command: str, output: str, policy: NetworkPolicy, note: str | None) -> None:
+    """Check that the agent learns which host the network blocked, and only then."""
+    said = network_note(command, output, policy)
+    assert said is None if note is None else note in said
