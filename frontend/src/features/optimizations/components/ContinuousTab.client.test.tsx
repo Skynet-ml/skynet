@@ -437,3 +437,55 @@ void test("the repeats keep the keyboard focus when they change their shape", as
     await unmount();
   });
 });
+
+void test("a window resize that closes the open repeats does not lose or steal the focus", async () => {
+  await withWidths(async (widths, resize) => {
+    widths.room = 500;
+    const { container, unmount } = await open(plan);
+    await click(button(container, "Edit"));
+    const settle = () => React.act(() => new Promise((done) => setTimeout(done, 10)));
+    const press = (element: Element, key: string) =>
+      React.act(async () => {
+        element.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    // A browser tells the window first, which closes the list, and the observers right after.
+    // The list gives the focus back in a later task, so no step here may wait.
+    const resizeWindow = async (room: number, between?: () => void) => {
+      React.act(() => {
+        dom.window.dispatchEvent(new dom.window.Event("resize"));
+      });
+      assert.ok(!container.querySelector("[aria-expanded=true]"), "the list is closed");
+      if (between) React.act(between);
+      widths.room = room;
+      await resize();
+      await settle();
+    };
+    const openList = async () => {
+      await React.act(async () => dropdown(container)!.focus());
+      await press(dropdown(container)!, "ArrowDown");
+      assert.equal(dropdown(container)?.getAttribute("aria-expanded"), "true");
+    };
+
+    await openList();
+    await resizeWindow(600);
+    assert.ok(picked(container) === document.activeElement, "the segments get the focus");
+
+    await resizeWindow(500);
+    assert.ok(dropdown(container) === document.activeElement, "the dropdown gets the focus");
+
+    const other = button(container, "Cancel")!;
+    await openList();
+    await resizeWindow(600, () => other.focus());
+    assert.ok(other === document.activeElement, "another field keeps the focus");
+
+    await resizeWindow(500);
+    await openList();
+    await press(document.activeElement!, "Escape");
+    await settle();
+    assert.ok(dropdown(container) === document.activeElement, "a closed list gives it back");
+    await React.act(async () => dropdown(container)!.blur());
+    await resizeWindow(600);
+    assert.ok(document.body === document.activeElement, "no focus there, so none moves");
+    await unmount();
+  });
+});

@@ -95,6 +95,7 @@ function PresetChooser({
   const probe = useRef<HTMLSpanElement>(null);
   const [fits, setFits] = useState(false);
   const focused = useRef(false);
+  const closing = useRef(false);
   const names = presets.map((preset) => msg(PRESET_KEYS[preset]));
   const text = names.join("|");
   // The names differ by a factor of two between languages, so no fixed screen width tells
@@ -104,9 +105,12 @@ function PresetChooser({
     const room = needed?.parentElement;
     if (compact || !needed || !room) return;
     const measure = () => {
-      // An open dropdown has its focus in a list outside this room.
+      // An open dropdown has its focus in a list outside this room. A window resize closes
+      // that list first, and the focus is on the page until the list gives it back.
       focused.current =
-        room.contains(document.activeElement) || !!room.querySelector("[aria-expanded=true]");
+        room.contains(document.activeElement) ||
+        !!room.querySelector("[aria-expanded=true]") ||
+        (closing.current && document.activeElement === document.body);
       setFits(needed.offsetWidth <= room.clientWidth);
     };
     measure();
@@ -150,11 +154,21 @@ function PresetChooser({
           options={presets.map((preset, i) => ({ value: preset, label: names[i]! }))}
         />
       ) : (
-        <Select value={value ?? ""} onValueChange={(next) => onPick(next as SchedulePreset)}>
+        <Select
+          value={value ?? ""}
+          onValueChange={(next) => onPick(next as SchedulePreset)}
+          onOpenChange={(open) => {
+            closing.current = !open;
+          }}
+        >
           <SelectTrigger className="w-full" aria-label={label}>
             <SelectValue placeholder={placeholder} />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent
+            onCloseAutoFocus={() => {
+              closing.current = false;
+            }}
+          >
             {presets.map((preset, i) => (
               <SelectItem key={preset} value={preset}>
                 {names[i]}
