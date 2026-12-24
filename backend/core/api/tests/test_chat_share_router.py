@@ -225,6 +225,33 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
         assert paths == []
 
 
+def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
+    """A plain word such as "search" must not show another user the owner's connector, also not in a fork."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                router_metadata={"cli_tools": ["mcp__payroll__search", "mcp__web__fetch_page"]},
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    every, named = ["mcp__payroll__search", "mcp__web__fetch_page"], ["mcp__web__fetch_page"]
+    assert alice.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == every
+    assert alice.get(f"/agent/share/{token}").json()["conversation"]["tool_names"] == every
+    assert bob.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == named
+    assert carol.get(f"/agent/share/{token}").json()["conversation"]["tool_names"] == named
+    fork_id = carol.post(f"/agent/share/{token}/fork").json()["id"]
+    assert carol.get(f"/agent/conversations/{fork_id}").json()["tool_names"] == named
+
+
 def test_a_fork_keeps_the_question_of_its_last_reply() -> None:
     """A fork whose last copied reply asks a question waits on it, as the app shows it."""
     store = _MemStore()

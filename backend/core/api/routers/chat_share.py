@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -70,6 +70,7 @@ from .agent_history import (
     _fork_metadata,
     _forked_tool_calls,
     _media_ids,
+    _named_tools,
     _row_to_summary,
     conversation_detail,
     ends_on_question,
@@ -83,6 +84,23 @@ _GENERAL_ACCESS_VALUES = (GENERAL_ACCESS_RESTRICTED, GENERAL_ACCESS_ANYONE)
 # An editor continues the owner's real chat, and only a named grant allows that
 # (see ``may_continue``), so a chat link grants no more than ``viewer``.
 _CHAT_LINK_ROLES = (str(ShareRole.viewer),)
+
+
+def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> dict[str, Any] | None:
+    """Copy one row's ``router_metadata`` for another user's fork.
+
+    Args:
+        meta: The source row's ``router_metadata``.
+        held: A map from each source file id to the fork's copy of it.
+        named: The tools that the chat's text names in full; the other stored names go.
+
+    Returns:
+        The copy, or ``None`` when the source row has none.
+    """
+    copy = _fork_metadata(meta, held)
+    if copy and copy.get("cli_tools"):
+        copy["cli_tools"] = [name for name in copy["cli_tools"] if name in named]
+    return copy
 
 
 class ChatSharingMember(BaseModel):
@@ -546,7 +564,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 role = ShareRole.editor
             else:
                 role = ShareRole.viewer
-            detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
+            detail = conversation_detail(session, row, own=role is ShareRole.owner).model_copy(
+                update={"workspace": None, "pane_tabs": None}
+            )
             return SharedChatResponse(
                 conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
             )
@@ -642,6 +662,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.add(row)
             session.flush()
             held = copy_chat_media(session, source.id, media_ids, current_user.username, row.id)
+            # The copy's owner must not learn the source owner's connectors from the stored tool lists.
+            named = _named_tools(msgs, own=False)
             session.add_all(
                 AgentMessageModel(
                     conversation_id=row.id,
@@ -649,7 +671,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     content=rewrite_paths(m.content, held),
                     tool_calls=calls,
                     model=m.model,
-                    router_metadata=_fork_metadata(m.router_metadata, held),
+                    router_metadata=_shared_fork_metadata(m.router_metadata, held, named),
                     created_at=m.created_at,
                 )
                 for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs), strict=True)

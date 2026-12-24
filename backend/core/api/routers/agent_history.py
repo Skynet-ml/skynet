@@ -550,7 +550,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.forbidden", status=403)
             if not turn_may_run(row) and restore_lost_calls(session, conversation_id):
                 session.commit()
-            detail = conversation_detail(session, row)
+            detail = conversation_detail(session, row, own=row.username == user.username)
             _end_lost_work(detail.id, detail.messages)
             if row.username != user.username:
                 # The owner's workspace binding and pane tabs (a local path) stay private.
@@ -1014,13 +1014,15 @@ def _texts(value: object) -> Iterator[str]:
             yield from _texts(item)
 
 
-def _named_tools(msgs: Sequence[AgentMessageModel]) -> list[str]:
+def _named_tools(msgs: Sequence[AgentMessageModel], *, own: bool) -> list[str]:
     """Find the tools the chat offered its agent that the chat's own text names.
 
     Only these go out: a shared chat must not show which connectors its owner has.
 
     Args:
         msgs: The chat's stored turns.
+        own: Whether the reader owns the chat. For any other reader a connector's
+            tool counts only when the text holds its full name.
 
     Returns:
         The full tool names, sorted.
@@ -1040,7 +1042,8 @@ def _named_tools(msgs: Sequence[AgentMessageModel]) -> list[str]:
             words.update(_WORDS.findall(shown_text))
             words.update(_HYPHENATED.findall(shown_text))
     # The text can name a connector's tool without the connector: "search" for "mcp__docs__search".
-    return sorted(name for name in offered if name in words or name.rsplit("__", 1)[-1] in words)
+    # A plain word like that would show another reader a connector that the chat never named.
+    return sorted(name for name in offered if name in words or (own and name.rsplit("__", 1)[-1] in words))
 
 
 def conversation_detail(
@@ -1048,6 +1051,7 @@ def conversation_detail(
     row: AgentConversationModel,
     *,
     run_started_at: datetime | None = None,
+    own: bool = False,
 ) -> ConversationDetail:
     """Serialize one conversation and every persisted turn in order.
 
@@ -1058,6 +1062,7 @@ def conversation_detail(
             time. The chat then ends with the turn that started the run,
             including the agent's reply saved after it; later turns are left
             out.
+        own: Whether the reader owns the chat.
 
     Returns:
         The ``ConversationDetail`` with messages ordered ``created_at`` ascending.
@@ -1113,7 +1118,7 @@ def conversation_detail(
             created_at=cast(datetime, row.created_at),
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
-            tool_names=_named_tools(msgs),
+            tool_names=_named_tools(msgs, own=own),
         )
     return ConversationDetail(
         id=cast(str, row.id),
@@ -1125,7 +1130,7 @@ def conversation_detail(
         messages=messages,
         workspace=row_workspace(row),
         pane_tabs=_pane_tabs(row),
-        tool_names=_named_tools(msgs),
+        tool_names=_named_tools(msgs, own=own),
     )
 
 
