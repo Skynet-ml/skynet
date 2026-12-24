@@ -3721,7 +3721,8 @@ def test_a_single_run_moves_freely_until_it_starts(env: _Env, kind: str, ran: bo
                 set_chat_rule(session, row, rule, now)
                 session.commit()
                 following = row.next_at
-        assert following is not None and as_utc(following) == at
+        assert following is not None
+        assert as_utc(following) == at
 
     with Session(engine) as session:
         runs = select(ScheduleRunModel.trigger).where(ScheduleRunModel.schedule_id == schedule_id)
