@@ -94,6 +94,7 @@ from .models import (
     AgentConversationModel,
     AgentStepModel,
     BlackboxAgentRunModel,
+    ChatPullRequestModel,
     ChatWorkspaceModel,
     GepaCheckpointModel,
     JobEmbeddingModel,
@@ -651,15 +652,17 @@ def _lock_chats(session: Session, conversation_ids: list[str]) -> tuple[list[str
 
 
 def _delete_workspaces(session: Session, conversation_ids: list[str]) -> int:
-    """Delete the workspace rows of locked chats.
+    """Delete the workspace rows of locked chats, and their pull requests, which are followed up with those files.
 
     Args:
         session: The deletion's open session.
         conversation_ids: The chats.
 
     Returns:
-        The count of deleted rows.
+        The count of deleted workspace rows.
     """
+    for chunk in _chunks(conversation_ids):
+        session.execute(delete(ChatPullRequestModel).where(ChatPullRequestModel.conversation_id.in_(chunk)))
     return sum(
         _delete_rows(session, delete(ChatWorkspaceModel).where(ChatWorkspaceModel.conversation_id.in_(chunk)))
         for chunk in _chunks(conversation_ids)

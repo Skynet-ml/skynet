@@ -90,6 +90,7 @@ from ..storage.models import (
     BillingProviderKeyModel,
     ChatEnvironmentModel,
     ChatMediaModel,
+    ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
     ConversationEmbeddingModel,
@@ -311,6 +312,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             .where(AgentFeedbackReportModel.conversation_id == conversation.id)
             .order_by(AgentFeedbackReportModel.created_at)
         ).all()
+        pulls = session.scalars(
+            select(ChatPullRequestModel)
+            .where(ChatPullRequestModel.conversation_id == conversation.id)
+            .order_by(ChatPullRequestModel.created_at)
+        ).all()
         conversations_out.append(
             {
                 "id": conversation.id,
@@ -334,6 +340,17 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                         "created_at": _iso(report.created_at),
                     }
                     for report in reports
+                ],
+                "pull_requests": [
+                    {
+                        "repository": pull.repository,
+                        "number": pull.number,
+                        "url": pull.url,
+                        "branch": pull.branch,
+                        "follow_up": pull.follow_up,
+                        "created_at": _iso(pull.created_at),
+                    }
+                    for pull in pulls
                 ],
             }
         )

@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "لم يتم تحميل التغييرات.",
   "agent.changes.retry": "حاول مرة أخرى",
   "agent.workspace.add_repo": "إضافة مستودع آخر…",
-  "agent.workspace.remove_repo": "إزالة من هذه المحادثة"
+  "agent.workspace.remove_repo": "إزالة من هذه المحادثة",
+  "agent.tool.push_pull_request_fix.title": "دفع إصلاح إلى طلب السحب",
+  "agent.follow_up.switch": "متابعة طلب السحب ‎#{number}",
+  "agent.follow_up.explanation": "عند التفعيل، يستجيب Skynet للفحوص الفاشلة ولتعليقات من لديهم إذن الكتابة. ويدفع تغييرات هذه المحادثة، دون سؤال، إلى الفرع",
+  "agent.follow_up.failed": "لم يتغير الإعداد. حاول مرة أخرى.",
+  "agent.follow_up.stopped.closed": "توقفت المتابعة: طلب السحب مغلق.",
+  "agent.follow_up.stopped.moved": "توقفت المتابعة: غيّر شخص آخر الفرع أو لم يعد موجودًا.",
+  "agent.follow_up.stopped.budget": "توقفت المتابعة: لا يوجد رصيد كافٍ لتشغيل الوكيل.",
+  "agent.follow_up.stopped.limit": "توقفت المتابعة: بلغت الحد الأقصى للأدوار. فعّلها للمتابعة.",
+  "agent.follow_up.stopped.shared": "توقفت المتابعة: يمكن لشخص آخر تعديل هذه المحادثة.",
+  "agent.follow_up.stopped.workspace": "توقفت المتابعة: تستخدم هذه المحادثة الآن مستودعًا أو فرعًا آخر.",
+  "agent.follow_up.stopped.disconnected": "توقفت المتابعة: لا يملك Skynet حق الوصول إلى طلب السحب أو فحوصه. تحقق من اتصال GitHub.",
+  "agent.follow_up.stopped.failed": "توقفت المتابعة: تعذر على الوكيل بدء دوره."
 }

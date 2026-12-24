@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "As alterações não foram carregadas.",
   "agent.changes.retry": "Tentar novamente",
   "agent.workspace.add_repo": "Adicionar outro repositório…",
-  "agent.workspace.remove_repo": "Remover deste chat"
+  "agent.workspace.remove_repo": "Remover deste chat",
+  "agent.tool.push_pull_request_fix.title": "Enviar uma correção para o pull request",
+  "agent.follow_up.switch": "Acompanhar o pull request #{number}",
+  "agent.follow_up.explanation": "Quando ativado, o Skynet reage a verificações com falha e a comentários de pessoas com acesso de escrita. Ele envia as alterações deste chat, sem perguntar, para o branch",
+  "agent.follow_up.failed": "A configuração não mudou. Tente novamente.",
+  "agent.follow_up.stopped.closed": "Acompanhamento interrompido: o pull request está fechado.",
+  "agent.follow_up.stopped.moved": "Acompanhamento interrompido: outra pessoa alterou o branch, ou ele não existe mais.",
+  "agent.follow_up.stopped.budget": "Acompanhamento interrompido: não há mais crédito para executar o agente.",
+  "agent.follow_up.stopped.limit": "Acompanhamento interrompido: atingiu o limite de turnos. Ative-o para continuar.",
+  "agent.follow_up.stopped.shared": "Acompanhamento interrompido: outra pessoa pode editar este chat.",
+  "agent.follow_up.stopped.workspace": "Acompanhamento interrompido: este chat agora usa outro repositório ou branch.",
+  "agent.follow_up.stopped.disconnected": "Acompanhamento interrompido: o Skynet não tem acesso ao pull request ou às suas verificações. Verifique a conexão com o GitHub.",
+  "agent.follow_up.stopped.failed": "Acompanhamento interrompido: o agente não conseguiu iniciar o turno."
 }

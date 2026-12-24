@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "更改未能加载。",
   "agent.changes.retry": "重试",
   "agent.workspace.add_repo": "添加另一个仓库…",
-  "agent.workspace.remove_repo": "从此对话中移除"
+  "agent.workspace.remove_repo": "从此对话中移除",
+  "agent.tool.push_pull_request_fix.title": "将修复推送到拉取请求",
+  "agent.follow_up.switch": "跟进拉取请求 #{number}",
+  "agent.follow_up.explanation": "开启后，Skynet 会响应失败的检查以及拥有写入权限的人的评论。它会不经询问就将此对话的更改推送到以下分支：",
+  "agent.follow_up.failed": "设置未更改。请重试。",
+  "agent.follow_up.stopped.closed": "跟进已停止：拉取请求已关闭。",
+  "agent.follow_up.stopped.moved": "跟进已停止：其他人更改了该分支，或该分支已不存在。",
+  "agent.follow_up.stopped.budget": "跟进已停止：没有余额可用于运行智能体。",
+  "agent.follow_up.stopped.limit": "跟进已停止：已达到轮次上限。重新开启即可继续。",
+  "agent.follow_up.stopped.shared": "跟进已停止：其他人可以编辑此对话。",
+  "agent.follow_up.stopped.workspace": "跟进已停止：此对话现在使用其他仓库或分支。",
+  "agent.follow_up.stopped.disconnected": "跟进已停止：Skynet 无法访问该拉取请求或其检查。请检查 GitHub 连接。",
+  "agent.follow_up.stopped.failed": "跟进已停止：智能体无法开始本轮。"
 }

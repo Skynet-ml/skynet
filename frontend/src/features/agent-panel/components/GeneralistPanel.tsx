@@ -148,6 +148,7 @@ import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { CloudCostNotice } from "./CloudCostNotice";
+import { PullRequestFollowUps } from "./PullRequestFollowUps";
 import { WorkspaceChanges } from "./WorkspaceChangesCard";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { parseWorkspace, withExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
@@ -2513,6 +2514,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               ]}
               busy={activeBusy}
             />
+            {/* The switch approves pushes, and the web account link of the Mac app is closed for that. */}
+            {!isLocalMode() && (
+              <PullRequestFollowUps
+                key={`follow-up-${agentConversationId}`}
+                chatId={agentConversationId}
+                busy={activeBusy}
+                options={{
+                  model: savedModel ?? undefined,
+                  reasoning_effort: liveEffort(agent.reasoningEffort) ?? undefined,
+                  locale,
+                }}
+              />
+            )}
           </div>
         )}
       <Composer

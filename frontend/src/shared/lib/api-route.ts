@@ -78,6 +78,7 @@ const HOSTED_CLOSED_PATHS: readonly string[] = [
   "/billing/subscription",
   "/agent/protected-settings",
   "/agent/environments",
+  "/agent/pull-requests",
   "/account/delete",
   "/account/export",
 ];

@@ -344,17 +344,19 @@ class RepoChat:
         )
         monkeypatch.setattr(chat_repo_publish, "resolve_commit", self._resolve)
 
-        def push(repository: str, *arguments: Any) -> str:
+        def push(repository: str, *arguments: Any, onto: str | None = None) -> str:
             """Push to the local stand-in of a repository.
 
             Args:
                 repository: ``owner/name``.
                 *arguments: The other arguments of ``push_edits``.
+                onto: The commit that the branch holds now, for a push to it.
 
             Returns:
                 The new commit.
             """
-            return github_publish.push_edits(repository, *arguments, remote=self.remotes[repository].as_uri())
+            remote = self.remotes[repository].as_uri()
+            return github_publish.push_edits(repository, *arguments, onto=onto, remote=remote)
 
         def files_of(repository: str, commit: str, token: str | None) -> dict[str, tuple[str, str]]:
             """List a commit of the local stand-in of a repository.
@@ -607,7 +609,7 @@ class RepoChat:
         """
         token = approved_change.set(change)
         try:
-            return asyncio.run(cast(Any, pull_request_tool(None, "alice").func)(title="Other", body="Other"))
+            return asyncio.run(cast(Any, pull_request_tool(self.engine, "alice").func)(title="Other", body="Other"))
         finally:
             approved_change.reset(token)
 

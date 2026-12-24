@@ -92,6 +92,8 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     # The environments hold the values of the user's variables, which can be secrets.
     "/agent/environments",
     "/agent/protected-settings",
+    # Follow-up approves later pushes to a branch, so only the web app turns it on.
+    "/agent/pull-requests",
     "/billing/byok/keys/{key_id}/routing",
     "/billing/byok/openrouter",
     "/billing/checkout",

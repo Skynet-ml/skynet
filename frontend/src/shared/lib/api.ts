@@ -2406,6 +2406,43 @@ export function getChatChanges(
   );
 }
 
+/** A pull request that a web chat opened. */
+export interface ChatPullRequest {
+  id: string;
+  repository: string;
+  number: number;
+  url: string;
+  branch: string;
+  /** Whether failed checks and review comments start turns that push to `branch`. */
+  follow_up: boolean;
+  /** Why Skynet turned follow-up off, or null. */
+  stopped: string | null;
+}
+
+/** What the follow-up turns of a pull request run with. */
+export interface FollowUpOptions {
+  model?: string;
+  reasoning_effort?: string;
+  locale: string;
+}
+
+/** List the pull requests that the chat opened, the newest first. */
+export function getChatPullRequests(chatId: string, signal?: AbortSignal) {
+  return request<{ items: ChatPullRequest[] }>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/pull-requests`,
+    { signal },
+  );
+}
+
+/** Turn follow-up on, which approves later pushes to the pull request's branch, or off. */
+export function setPullRequestFollowUp(id: string, followUp: boolean, options: FollowUpOptions) {
+  return request<ChatPullRequest>(`/agent/pull-requests/${encodeURIComponent(id)}/follow-up`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ follow_up: followUp, ...options }),
+  });
+}
+
 /** One recent commit of a repository branch, for the commit picker. */
 export interface RepoCommit {
   sha: string;

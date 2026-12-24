@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "Le modifiche non sono state caricate.",
   "agent.changes.retry": "Riprova",
   "agent.workspace.add_repo": "Aggiungi un altro repository…",
-  "agent.workspace.remove_repo": "Rimuovi da questa chat"
+  "agent.workspace.remove_repo": "Rimuovi da questa chat",
+  "agent.tool.push_pull_request_fix.title": "Invia una correzione alla pull request",
+  "agent.follow_up.switch": "Segui la pull request #{number}",
+  "agent.follow_up.explanation": "Quando è attivo, Skynet reagisce ai controlli falliti e ai commenti di chi ha accesso in scrittura. Invia le modifiche di questa chat, senza chiedere, al branch",
+  "agent.follow_up.failed": "L'impostazione non è cambiata. Riprova.",
+  "agent.follow_up.stopped.closed": "Monitoraggio interrotto: la pull request è chiusa.",
+  "agent.follow_up.stopped.moved": "Monitoraggio interrotto: qualcun altro ha modificato il branch, o non esiste più.",
+  "agent.follow_up.stopped.budget": "Monitoraggio interrotto: non c'è più credito per eseguire l'agente.",
+  "agent.follow_up.stopped.limit": "Monitoraggio interrotto: ha raggiunto il limite di turni. Attivalo per continuare.",
+  "agent.follow_up.stopped.shared": "Monitoraggio interrotto: un'altra persona può modificare questa chat.",
+  "agent.follow_up.stopped.workspace": "Monitoraggio interrotto: questa chat ora usa un altro repository o un altro branch.",
+  "agent.follow_up.stopped.disconnected": "Monitoraggio interrotto: Skynet non ha accesso alla pull request o ai suoi controlli. Verifica la connessione a GitHub.",
+  "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno."
 }

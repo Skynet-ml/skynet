@@ -309,7 +309,15 @@ def _push_failure(error: RepoFetchError) -> str:
 
 
 def push_edits(
-    repository: str, commit: str, patch: str, branch: str, message: str, token: str | None, *, remote: str | None = None
+    repository: str,
+    commit: str,
+    patch: str,
+    branch: str,
+    message: str,
+    token: str | None,
+    *,
+    onto: str | None = None,
+    remote: str | None = None,
 ) -> str:
     """Commit a chat's patch on top of ``commit`` and push it to GitHub as a new branch, within fixed limits.
 
@@ -326,13 +334,15 @@ def push_edits(
         branch: The new branch's name.
         message: The commit message.
         token: GitHub token; ``None`` for a local remote.
+        onto: The commit that ``branch`` holds now. The branch then gets one more commit on top of it, with
+            ``commit`` plus ``patch`` as its content. ``None`` makes a new branch.
         remote: Push URL override, used by tests with a local repository.
 
     Returns:
         The commit id on the branch.
 
     Raises:
-        BranchConflictError: When the branch already holds other content.
+        BranchConflictError: When the branch already holds other content, or no longer points to ``onto``.
         BaseGoneError: When no ref of the repository holds ``commit`` now.
         RepoPublishError: When the fetch, the patch or the push fails.
     """
@@ -369,15 +379,20 @@ def push_edits(
             if tree == git("rev-parse", f"{base}^{{tree}}"):
                 raise RepoPublishError("The change does not apply to the commit it started from.")
             existing = dict(line.split("\t")[::-1] for line in git("ls-remote", "origin", ref).splitlines()).get(ref)
+            if onto is not None and existing != onto:
+                raise BranchConflictError(f"The branch '{branch}' changed on GitHub or is gone.")
             if existing is not None:
                 git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref)
-                if git("rev-parse", "FETCH_HEAD^{tree}") != tree:
+                if git("rev-parse", "FETCH_HEAD^{tree}") == tree:
+                    return existing
+                if onto is None:
                     raise BranchConflictError(f"The branch '{branch}' already holds other content.")
-                return existing
-            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", base, "-m", message)
+            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", onto or base, "-m", message)
             # A push knows only the branch tips of GitHub. When the base moved on, it would download each file of
             # the repository and send it again, so git first asks whether GitHub has the base commit.
-            git("-c", "push.negotiate=true", "push", "--quiet", "origin", f"{head}:{ref}")
+            # The lease makes git refuse the push when someone else pushed to the branch since the check above.
+            lease = [f"--force-with-lease={ref}:{onto}"] if onto else []
+            git("-c", "push.negotiate=true", "push", "--quiet", *lease, "origin", f"{head}:{ref}")
             return head
         except RepoShallowPushError as error:
             raise BaseGoneError("No branch on GitHub holds the commit that the edits started from.") from error

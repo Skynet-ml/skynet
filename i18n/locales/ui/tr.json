@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "Değişiklikler yüklenmedi.",
   "agent.changes.retry": "Tekrar dene",
   "agent.workspace.add_repo": "Başka bir depo ekle…",
-  "agent.workspace.remove_repo": "Bu sohbetten kaldır"
+  "agent.workspace.remove_repo": "Bu sohbetten kaldır",
+  "agent.tool.push_pull_request_fix.title": "Pull request'e düzeltme gönder",
+  "agent.follow_up.switch": "#{number} numaralı pull request'i takip et",
+  "agent.follow_up.explanation": "Açık olduğunda Skynet, başarısız denetimlere ve yazma erişimi olan kişilerin yorumlarına yanıt verir. Bu sohbetin değişikliklerini sormadan şu dala gönderir:",
+  "agent.follow_up.failed": "Ayar değişmedi. Tekrar dene.",
+  "agent.follow_up.stopped.closed": "Takip durdu: pull request kapalı.",
+  "agent.follow_up.stopped.moved": "Takip durdu: dalı başka biri değiştirdi veya dal artık yok.",
+  "agent.follow_up.stopped.budget": "Takip durdu: ajanı çalıştıracak bakiye kalmadı.",
+  "agent.follow_up.stopped.limit": "Takip durdu: tur sınırına ulaştı. Devam etmek için aç.",
+  "agent.follow_up.stopped.shared": "Takip durdu: başka biri bu sohbeti düzenleyebiliyor.",
+  "agent.follow_up.stopped.workspace": "Takip durdu: bu sohbet artık başka bir depo veya dal kullanıyor.",
+  "agent.follow_up.stopped.disconnected": "Takip durdu: Skynet'in pull request'e veya denetimlerine erişimi yok. GitHub bağlantısını kontrol et.",
+  "agent.follow_up.stopped.failed": "Takip durdu: ajan turunu başlatamadı."
 }

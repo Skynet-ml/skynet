@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "Les modifications n'ont pas été chargées.",
   "agent.changes.retry": "Réessayer",
   "agent.workspace.add_repo": "Ajouter un autre dépôt…",
-  "agent.workspace.remove_repo": "Retirer de ce chat"
+  "agent.workspace.remove_repo": "Retirer de ce chat",
+  "agent.tool.push_pull_request_fix.title": "Pousser un correctif vers la pull request",
+  "agent.follow_up.switch": "Suivi de la pull request #{number}",
+  "agent.follow_up.explanation": "Lorsque cette option est activée, Skynet réagit aux vérifications échouées et aux commentaires des personnes ayant un accès en écriture. Il pousse les modifications de ce chat, sans demander, vers la branche",
+  "agent.follow_up.failed": "Le réglage n'a pas changé. Réessayez.",
+  "agent.follow_up.stopped.closed": "Suivi arrêté : la pull request est fermée.",
+  "agent.follow_up.stopped.moved": "Suivi arrêté : une autre personne a modifié la branche, ou elle n'existe plus.",
+  "agent.follow_up.stopped.budget": "Suivi arrêté : il ne reste plus de crédit pour exécuter l'agent.",
+  "agent.follow_up.stopped.limit": "Suivi arrêté : la limite de tours est atteinte. Activez-le pour continuer.",
+  "agent.follow_up.stopped.shared": "Suivi arrêté : une autre personne peut modifier ce chat.",
+  "agent.follow_up.stopped.workspace": "Suivi arrêté : ce chat utilise maintenant un autre dépôt ou une autre branche.",
+  "agent.follow_up.stopped.disconnected": "Suivi arrêté : Skynet n'a pas accès à la pull request ou à ses vérifications. Vérifiez la connexion GitHub.",
+  "agent.follow_up.stopped.failed": "Suivi arrêté : l'agent n'a pas pu démarrer son tour."
 }

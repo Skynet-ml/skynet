@@ -67,6 +67,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
+from ...service_gateway.agents.chat_pull_requests import FollowedPull
 from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
 from ...service_gateway.agents.chat_workspace_group import MAX_EXTRA_REPOSITORIES
@@ -132,6 +133,7 @@ from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DE
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
+from ...worker.pull_request_follow_up import PullRequestFollowUpRunner
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
@@ -142,6 +144,7 @@ from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
+from ._chat_window import stored_window
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
 from .agent_history import (
     ACTIVITY_APPROVAL,
@@ -910,7 +913,12 @@ class TurnClaim(NamedTuple):
 
 
 def _turn_owner(
-    job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
+    job_store,
+    conversation_id: str | None,
+    username: str,
+    attaches_media: bool,
+    replaces_turns: bool = False,
+    alone: bool = False,
 ) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
@@ -929,6 +937,8 @@ def _turn_owner(
         attaches_media: True when the turn attaches files.
         replaces_turns: True when the turn edits a user message or
             regenerates a reply, which deletes stored turns.
+        alone: True for a follow-up turn, which runs only in its owner's
+            chat and never beside another turn.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -938,7 +948,8 @@ def _turn_owner(
     Raises:
         DomainError: 403 when the caller is neither the owner nor an editor,
             or when an editor attaches files, edits or regenerates a turn, or
-            sends a turn to a chat bound to the owner's local folder.
+            sends a turn to a chat bound to the owner's local folder; 404 or
+            409 when an ``alone`` turn cannot run now.
     """
     if job_store is None or not conversation_id:
         return TurnClaim(username)
@@ -948,8 +959,12 @@ def _turn_owner(
             .where(AgentConversationModel.id == conversation_id)
             .with_for_update(key_share=True)
         ).first()
+        if row is None and alone:
+            raise DomainError("agent.conversation.not_found", status=404)
         if row is None:
             return TurnClaim(username)
+        if alone and (row.username != username or turn_may_run(row)):
+            raise DomainError("agent.follow_up.busy", status=409)
         # A caller who may not send a turn must not mark the chat working:
         # that mark would block the owner's transfer.
         if not may_continue(session, row, username):
@@ -1109,6 +1124,7 @@ def _ensure_conversation(
     workspace: ConversationWorkspace | None = None,
     environment_id: str | None = None,
     extra_repositories: Sequence[ExtraRepository] = (),
+    by_user: bool = True,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1127,6 +1143,7 @@ def _ensure_conversation(
             gets; an existing conversation keeps its own.
         environment_id: The caller's environment for a new conversation.
         extra_repositories: The repositories added to a new conversation's own one.
+        by_user: False for a follow-up turn, which the user did not read.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1147,7 +1164,7 @@ def _ensure_conversation(
             if not may_continue(session, row, username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             row.updated_at = cast(Any, now)
-            if row.username == username:
+            if row.username == username and by_user:
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
@@ -3493,13 +3510,17 @@ def _wake_authorization(username: str, authorization: str | None) -> str | None:
     return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS)}"
 
 
-def create_generalist_agent_router(*, job_store=None) -> APIRouter:
+def create_generalist_agent_router(
+    *, job_store=None, follow_up_runner: PullRequestFollowUpRunner | None = None
+) -> APIRouter:
     """Mount the ``/optimizations/generalist-agent`` SSE + confirm endpoints.
 
     Args:
         job_store: Optional job-store whose engine backs conversation
             persistence. When ``None``, the SSE endpoint streams without
             writing anything (legacy behavior).
+        follow_up_runner: Gets this router's turn start, so a follow-up turn
+            runs, is billed and is stored as a user's turn.
 
     Returns:
         A configured :class:`APIRouter` with the generalist-agent endpoints attached.
@@ -3693,6 +3714,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         current_user: AuthenticatedUser,
         authorization: str | None,
         held: list[asyncio.Lock],
+        follow_up: FollowedPull | None = None,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -3702,6 +3724,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             authorization: The caller's bearer token.
             held: The turn-order locks that the caller frees when the turn ends. A CLI turn that
                 creates its chat adds the new chat's lock.
+            follow_up: The pull request whose events started the turn, when no message did.
 
         Returns:
             The response. The turn runs while its body is read.
@@ -3840,6 +3863,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         workspace=req.workspace,
                         environment_id=req.environment_id,
                         extra_repositories=req.extra_repositories,
+                        by_user=follow_up is None,
                     )
                     carried = None
                     # The discard deletes the rows, so the steers are read first.
@@ -3933,6 +3957,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             current_user.username,
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
+            follow_up is not None,
         )
         owner = claim.owner
         # The claim's ``working`` mark keeps an ownership transfer out until the
@@ -4322,6 +4347,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 subagents=subagents,
                 model_tags=model_tags,
                 custom_instructions=custom_instructions,
+                follow_up=follow_up,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -4762,5 +4788,41 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         """
         suggestion = await asyncio.to_thread(next_prompt_suggestion, job_store, current_user.username, req)
         return NextPromptResponse(suggestion=suggestion)
+
+    async def _start_follow_up_turn(pull: FollowedPull, message: str) -> _TurnStreamingResponse:
+        """Start the turn for a followed pull request's new events, as the chat's owner.
+
+        Args:
+            pull: The pull request.
+            message: The turn's message.
+
+        Returns:
+            The response. The turn runs while its body is read.
+        """
+
+        def read_window() -> tuple[list[dict[str, Any]], str | None]:
+            """Read the chat off the event loop.
+
+            Returns:
+                As in :func:`stored_window`.
+            """
+            with Session(engine) as session:
+                return stored_window(session, pull.conversation_id)
+
+        turns, summary = await asyncio.to_thread(read_window)
+        req = GeneralistAgentRequest.model_validate(
+            {
+                **pull.options,
+                "user_message": message,
+                "chat_history": turns,
+                "compaction_summary": summary,
+                "conversation_id": pull.conversation_id,
+            }
+        )
+        user = AuthenticatedUser(pull.username, "user", ())
+        return await _start_turn(req, user, _wake_authorization(pull.username, None), [], follow_up=pull)
+
+    if follow_up_runner is not None:
+        follow_up_runner.start_turn = _start_follow_up_turn
 
     return router

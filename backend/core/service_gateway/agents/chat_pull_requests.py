@@ -1,0 +1,337 @@
+"""The pull requests that a web chat opened, and the user's choice to follow them up (SKY-1409).
+
+Follow-up is off until the user turns it on. Then the server gives failed
+checks and review comments to the agent, and the agent may push fixes to that
+one branch. ``worker/pull_request_follow_up`` reads GitHub and starts the turns.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from ...connectors.github import PROVIDER
+from ...storage.models import AgentConversationModel, ChatPullRequestModel, ChatShareGrantModel
+
+if TYPE_CHECKING:
+    from ...connectors.github_publish import PublishedChange
+    from .chat_repo_publish import PreparedChange
+
+logger = logging.getLogger(__name__)
+
+CHECK_INTERVAL = timedelta(minutes=2)
+# A fix that fails the same check again would go on until the wallet is empty.
+MAX_FOLLOW_UP_TURNS = 5
+
+
+@dataclass(frozen=True)
+class FollowedPull:
+    """One pull request with follow-up on, as the last read of the database found it."""
+
+    id: str
+    username: str
+    conversation_id: str
+    repository: str
+    ref: str
+    commit: str
+    number: int
+    branch: str
+    head_sha: str
+    seen: frozenset[str]
+    options: dict[str, Any]
+
+
+def record_pull_request(engine: Any, change: PreparedChange, pull: PublishedChange, head_sha: str) -> None:
+    """Remember a pull request that the chat opened. A failure is only logged, because the pull request is there.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        change: The change that the user approved.
+        pull: The pull request.
+        head_sha: The commit that Skynet pushed to its branch.
+    """
+    try:
+        with Session(engine) as session:
+            row = session.scalars(
+                select(ChatPullRequestModel).where(
+                    ChatPullRequestModel.conversation_id == change.conversation_id,
+                    ChatPullRequestModel.repository == change.repository,
+                    ChatPullRequestModel.number == pull.number,
+                )
+            ).first()
+            if row is None:
+                session.add(
+                    ChatPullRequestModel(
+                        id=str(uuid4()),
+                        conversation_id=change.conversation_id,
+                        repository=change.repository,
+                        ref=change.ref,
+                        commit=change.commit,
+                        number=pull.number,
+                        url=pull.url,
+                        branch=change.branch,
+                        base=change.base,
+                        head_sha=head_sha,
+                    )
+                )
+            else:
+                row.head_sha = head_sha
+            session.commit()
+    except SQLAlchemyError as error:
+        logger.warning("Could not remember a chat's pull request: %s", type(error).__name__)
+
+
+def has_editor(session: Session, conversation_id: str) -> bool:
+    """Tell whether another person can write in the chat.
+
+    That person's messages would steer pushes that only the owner approved.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+
+    Returns:
+        True for a chat with an editor.
+    """
+    editor = select(ChatShareGrantModel.grantee_username).where(
+        ChatShareGrantModel.conversation_id == conversation_id, ChatShareGrantModel.role == "editor"
+    )
+    return session.scalars(editor.limit(1)).first() is not None
+
+
+def turn_on(session: Session, row: ChatPullRequestModel, options: dict[str, Any]) -> None:
+    """Follow a pull request up from now on, in place of the chat's other one in the same repository.
+
+    A chat has one copy of a repository, so its edits can belong to one pull request only.
+
+    Args:
+        session: The open session; the caller commits it.
+        row: The pull request.
+        options: The model, the effort and the language of the follow-up turns.
+    """
+    session.execute(
+        update(ChatPullRequestModel)
+        .where(
+            ChatPullRequestModel.conversation_id == row.conversation_id,
+            ChatPullRequestModel.repository == row.repository,
+            ChatPullRequestModel.id != row.id,
+        )
+        .values(follow_up=False)
+    )
+    row.follow_up = True
+    row.stopped = None
+    row.turns = 0
+    row.options = options
+    row.next_check_at = datetime.now(UTC)
+
+
+def due_pulls(engine: Any, now: datetime, limit: int) -> list[str]:
+    """List the pull requests whose next check is due, the oldest first.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        now: The current time.
+        limit: The most to return.
+
+    Returns:
+        Their ids.
+    """
+    with Session(engine) as session:
+        return list(
+            session.scalars(
+                select(ChatPullRequestModel.id)
+                .where(ChatPullRequestModel.follow_up.is_(True), ChatPullRequestModel.next_check_at <= now)
+                .order_by(ChatPullRequestModel.next_check_at)
+                .limit(limit)
+            )
+        )
+
+
+def _holds(chat: AgentConversationModel, row: ChatPullRequestModel) -> bool:
+    """Tell whether the chat still works on the repository and branch that the pull request came from.
+
+    Args:
+        chat: The chat.
+        row: The pull request.
+
+    Returns:
+        False when the user chose another repository or branch.
+    """
+    chosen = [{"repository": chat.repository, "repo_branch": chat.repo_branch}, *(chat.extra_repositories or [])]
+    return chat.repo_provider == PROVIDER and any(
+        str(item["repository"] or "").lower() == row.repository.lower() and (item.get("repo_branch") or "") == row.ref
+        for item in chosen
+    )
+
+
+def take_check(
+    engine: Any, pull_id: str, now: datetime, busy: Callable[[AgentConversationModel], bool]
+) -> FollowedPull | None:
+    """Take one due check, so no other server makes it too, and stop a follow-up that the chat no longer allows.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull_id: The pull request.
+        now: The current time.
+        busy: Tells whether a turn of the chat may run; then a later check reads GitHub.
+
+    Returns:
+        The pull request to check, or None when there is nothing to do.
+    """
+    with Session(engine) as session:
+        # One statement decides: with two servers only one of them changes the row.
+        taken = session.execute(
+            update(ChatPullRequestModel)
+            .where(
+                ChatPullRequestModel.id == pull_id,
+                ChatPullRequestModel.follow_up.is_(True),
+                ChatPullRequestModel.next_check_at <= now,
+            )
+            .values(next_check_at=now + CHECK_INTERVAL)
+            .returning(ChatPullRequestModel.id)
+        ).first()
+        session.commit()
+        if taken is None:
+            return None
+        row = session.get(ChatPullRequestModel, pull_id)
+        chat = session.get(AgentConversationModel, row.conversation_id) if row is not None else None
+        if row is None or chat is None:
+            return None
+        reason = None
+        if has_editor(session, chat.id):
+            reason = "shared"
+        elif not _holds(chat, row):
+            reason = "workspace"
+        if reason is not None:
+            row.follow_up, row.stopped = False, reason
+            session.commit()
+            return None
+        if busy(chat):
+            return None
+        return FollowedPull(
+            id=row.id,
+            username=chat.username,
+            conversation_id=chat.id,
+            repository=row.repository,
+            ref=row.ref,
+            commit=row.commit,
+            number=row.number,
+            branch=row.branch,
+            head_sha=row.head_sha,
+            seen=frozenset(row.seen),
+            options=dict(row.options),
+        )
+
+
+def stop(engine: Any, pull: FollowedPull, reason: str) -> None:
+    """Turn a follow-up off and keep the reason for the user.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request as the check read it. A ``moved`` one stays on when Skynet itself pushed
+            to it since then.
+        reason: Why, as the app names it.
+    """
+    with Session(engine) as session:
+        change = (
+            update(ChatPullRequestModel)
+            .where(ChatPullRequestModel.id == pull.id, ChatPullRequestModel.follow_up.is_(True))
+            .values(follow_up=False, stopped=reason)
+        )
+        if reason == "moved":
+            change = change.where(ChatPullRequestModel.head_sha == pull.head_sha)
+        session.execute(change)
+        session.commit()
+
+
+def take_events(
+    engine: Any, pull: FollowedPull, visible: Iterable[str], keys: Iterable[str], *, turn: bool
+) -> frozenset[str]:
+    """Mark events as used before their turn starts, so the same event never starts two turns.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request.
+        visible: The keys of all events that GitHub lists now. An older one cannot come back, so it is forgotten.
+        keys: The events to mark.
+        turn: Whether they start a turn, which counts against the limit.
+
+    Returns:
+        The events that nobody used before; empty when follow-up is off or its turns are used up.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatPullRequestModel, pull.id, with_for_update=True)
+        if row is None or not row.follow_up:
+            return frozenset()
+        seen = set(row.seen)
+        new = frozenset(keys) - seen
+        if turn and new:
+            if row.turns >= MAX_FOLLOW_UP_TURNS:
+                row.follow_up, row.stopped = False, "limit"
+                session.commit()
+                return frozenset()
+            row.turns += 1
+        row.seen = sorted((seen | new) & {*visible, *new})
+        session.commit()
+        return new
+
+
+def give_back(engine: Any, pull: FollowedPull, keys: Iterable[str]) -> None:
+    """Take back the marks of events whose turn did not start, so a later check starts it.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request.
+        keys: The marked events.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatPullRequestModel, pull.id, with_for_update=True)
+        if row is not None:
+            row.seen = sorted(set(row.seen) - set(keys))
+            row.turns = max(0, row.turns - 1)
+            session.commit()
+
+
+def approved_head(engine: Any, pull: FollowedPull) -> str | None:
+    """Tell whether the user's approval for a push still holds.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn.
+
+    Returns:
+        The commit that Skynet pushed last to the branch, or None when follow-up is off, the chat is gone,
+        or it has another owner or an editor now.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatPullRequestModel, pull.id)
+        chat = session.get(AgentConversationModel, pull.conversation_id)
+        if row is None or chat is None or not row.follow_up or chat.username != pull.username:
+            return None
+        return None if has_editor(session, chat.id) else row.head_sha
+
+
+def record_push(engine: Any, pull: FollowedPull, head_sha: str) -> None:
+    """Keep the commit of a follow-up push, so the next check knows that the branch is still Skynet's.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request.
+        head_sha: The commit.
+    """
+    with Session(engine) as session:
+        session.execute(
+            update(ChatPullRequestModel)
+            .where(ChatPullRequestModel.id == pull.id)
+            # GitHub can show the old commit for a short time after a push.
+            .values(head_sha=head_sha, next_check_at=datetime.now(UTC) + CHECK_INTERVAL)
+        )
+        session.commit()

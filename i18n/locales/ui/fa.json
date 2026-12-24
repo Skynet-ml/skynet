@@ -5362,5 +5362,17 @@
   "agent.changes.load_failed": "تغییرات بارگیری نشد.",
   "agent.changes.retry": "تلاش دوباره",
   "agent.workspace.add_repo": "افزودن مخزن دیگر…",
-  "agent.workspace.remove_repo": "حذف از این گفتگو"
+  "agent.workspace.remove_repo": "حذف از این گفتگو",
+  "agent.tool.push_pull_request_fix.title": "ارسال اصلاح به pull request",
+  "agent.follow_up.switch": "پیگیری pull request ‎#{number}",
+  "agent.follow_up.explanation": "وقتی روشن است، Skynet به بررسی‌های ناموفق و نظرهای افراد دارای دسترسی نوشتن واکنش نشان می‌دهد. تغییرات این گفتگو را بدون پرسش به این شاخه می‌فرستد:",
+  "agent.follow_up.failed": "تنظیم تغییر نکرد. دوباره تلاش کنید.",
+  "agent.follow_up.stopped.closed": "پیگیری متوقف شد: pull request بسته است.",
+  "agent.follow_up.stopped.moved": "پیگیری متوقف شد: شخص دیگری شاخه را تغییر داده یا شاخه حذف شده است.",
+  "agent.follow_up.stopped.budget": "پیگیری متوقف شد: اعتباری برای اجرای عامل باقی نمانده است.",
+  "agent.follow_up.stopped.limit": "پیگیری متوقف شد: به حد مجاز نوبت‌ها رسید. برای ادامه آن را روشن کنید.",
+  "agent.follow_up.stopped.shared": "پیگیری متوقف شد: شخص دیگری می‌تواند این گفتگو را ویرایش کند.",
+  "agent.follow_up.stopped.workspace": "پیگیری متوقف شد: این گفتگو اکنون از مخزن یا شاخهٔ دیگری استفاده می‌کند.",
+  "agent.follow_up.stopped.disconnected": "پیگیری متوقف شد: Skynet به pull request یا بررسی‌های آن دسترسی ندارد. اتصال GitHub را بررسی کنید.",
+  "agent.follow_up.stopped.failed": "پیگیری متوقف شد: عامل نتوانست نوبت خود را شروع کند."
 }

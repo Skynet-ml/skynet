@@ -597,6 +597,7 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   artifact_job_notice: () => msg("artifacts.job.notice_title"),
   // The agent's to-do list; its card shows the list, this row marks each update.
   TodoWrite: () => msg("agent.tool.todo_write.title"),
+  push_pull_request_fix: () => msg("agent.tool.push_pull_request_fix.title"),
   // The Mac app's built-in browser (browser_tools.py).
   navigate: () => msg("agent.tool.browser.navigate.title"),
   read_page: () => msg("agent.tool.browser.read_page.title"),

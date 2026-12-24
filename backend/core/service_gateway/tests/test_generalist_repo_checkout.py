@@ -17,10 +17,13 @@ from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner, command_tools
+from core.service_gateway.agents.chat_pull_requests import FollowedPull
 from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
+from core.service_gateway.agents.chat_repo_publish import FOLLOW_UP_PUSH_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
-from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
+from core.service_gateway.agents.generalist import SHARE_PLAN_TOOL, ApprovalRegistry, WizardState, _repo_checkout
+from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL
 
 from .chat_repo_rig import RepoChat
 from .test_pi_react import _simulated_pi
@@ -128,13 +131,20 @@ class _PlainRunner(SandboxCommandRunner):
         self.choices.append(choice)
 
 
-async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stored: bool = True) -> _ScriptedLM:
+async def _drive(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    *,
+    stored: bool = True,
+    follow_up: FollowedPull | None = None,
+) -> _ScriptedLM:
     """Run one turn that only replies.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         state: The wizard state.
         stored: False for a turn with no stored chat of its own, as a guest's.
+        follow_up: The pull request whose events started the turn.
 
     Returns:
         The LM, with its recorded requests.
@@ -165,6 +175,7 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stor
         reply_language="English",
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
+        follow_up=follow_up,
     )
     assert reply == "I looked. Which test counts?"
     return lm
@@ -330,6 +341,32 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
 
     monkeypatch.setattr(generalist_module, "github_repo_tools", no_github_tools)
     return runner
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_turn_has_the_sandbox_and_the_one_push_only(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """Other people wrote the text of this turn, so no tool of it reaches a setting, a connector or a new branch."""
+    pull = FollowedPull(
+        id="pull-1",
+        username="alice",
+        conversation_id="chat-1",
+        repository="acme/shop",
+        ref="dev",
+        commit="a" * 40,
+        number=1,
+        branch="skynet/fix",
+        head_sha="b" * 40,
+        seen=frozenset(),
+        options={},
+    )
+    lm = await _drive(monkeypatch, _PLAIN, follow_up=pull)
+    allowed = {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL, SHARE_PLAN_TOOL, TODO_WRITE_TOOL, "submit"}
+    assert {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL} <= set(_tools(lm)) <= allowed
+    assert FOLLOW_UP_PUSH_TOOL in _system(lm)
+    assert PULL_REQUEST_TOOL not in _system(lm)
+    assert "gh-token" not in _system(lm)
 
 
 @pytest.mark.asyncio

@@ -109,10 +109,20 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
-from .chat_repo import CHAT_FILES_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, chat_repo_prompt, choose_chat_repo
+from .chat_pull_requests import FollowedPull
+from .chat_repo import (
+    CHAT_FILES_PROMPT,
+    FOLLOW_UP_PROMPT,
+    PULL_REQUEST_PROMPT,
+    PULL_REQUEST_TOOL,
+    chat_repo_prompt,
+    choose_chat_repo,
+)
 from .chat_repo_publish import (
+    FOLLOW_UP_PUSH_TOOL,
     PreparedChange,
     approved_change,
+    follow_up_push_tool,
     prepare_change,
     prepare_for_approval,
     pull_request_tool,
@@ -6194,6 +6204,7 @@ async def _drive_generalist_agent(
     byok: bool = False,
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
+    follow_up: FollowedPull | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6253,6 +6264,8 @@ async def _drive_generalist_agent(
             ``value`` and ``label``.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
+        follow_up: The pull request whose events started this turn, or None
+            for a turn that a message started.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6277,7 +6290,7 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
-        authoring_flag.away = cli_settings is not None and cli_settings.wake
+        authoring_flag.away = follow_up is not None or (cli_settings is not None and cli_settings.wake)
         cli_approve = (
             _decline_away if authoring_flag.away else partial(_ask_native_approval, registry, emit, approval_owner)
         )
@@ -6461,7 +6474,11 @@ async def _drive_generalist_agent(
                 file_tools = file_tools or command_tools(repo_runner)
                 repo_prompt = chat_repo_prompt(repo_runner)
                 files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
-                publish_tools = [pull_request_tool(feedback_target.engine, feedback_target.username)]
+                publish_tools = [
+                    follow_up_push_tool(feedback_target.engine, follow_up)
+                    if follow_up is not None
+                    else pull_request_tool(feedback_target.engine, feedback_target.username)
+                ]
                 authoring_flag.prepare_pull_request = partial(
                     prepare_change, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
                 )
@@ -6472,7 +6489,10 @@ async def _drive_generalist_agent(
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         if publish_tools:
-            files_prompt = f"{files_prompt}\n\n{PULL_REQUEST_PROMPT}"
+            publish_prompt = (
+                PULL_REQUEST_PROMPT if follow_up is None else FOLLOW_UP_PROMPT.format(tool=FOLLOW_UP_PUSH_TOOL)
+            )
+            files_prompt = f"{files_prompt}\n\n{publish_prompt}"
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -6498,6 +6518,7 @@ async def _drive_generalist_agent(
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
         subagent_notes = _subagent_notes(subagent_files_prompt, manage_secrets=bool(manage_tools))
+        follow_up_tools = {tool.name for tool in [*(file_tools or []), *publish_tools]}
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -6507,6 +6528,8 @@ async def _drive_generalist_agent(
                 outer_loop=outer_loop,
                 wizard_state=wizard_state,
                 authoring_flag=authoring_flag,
+                # The user approved a follow-up turn's commands and its pushes to one branch when they turned it on.
+                needs_approval=_never_ask if follow_up is not None and tool.name in follow_up_tools else None,
                 approval_owner=approval_owner,
             )
             for tool in [
@@ -6779,6 +6802,12 @@ async def _drive_generalist_agent(
             ]
         dspy_tools.append(plan_tool(emit))
         dspy_tools.append(todo_tool(emit))
+        if follow_up is not None:
+            # The turn reads text of other people with no user there, so it gets the sandbox and the one branch only:
+            # no connector, no other repository, no setting and no paid work.
+            dspy_tools = [
+                tool for tool in dspy_tools if tool.name in {*follow_up_tools, SHARE_PLAN_TOOL, TODO_WRITE_TOOL}
+            ]
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -7213,6 +7242,7 @@ async def run_generalist_agent(
     subagents: SubagentRouting | None = None,
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
+    follow_up: FollowedPull | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7300,6 +7330,7 @@ async def run_generalist_agent(
         model_tags: The models the user tagged in this message, each with its
             ``value`` and ``label``.
         custom_instructions: What the user wrote for every chat, or ``""``.
+        follow_up: The pull request whose events started this turn, or None.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7390,6 +7421,7 @@ async def run_generalist_agent(
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             custom_instructions=custom_instructions,
+            follow_up=follow_up,
         )
     )
     if turn_context is not None:

@@ -33,6 +33,7 @@ from typing import Any, cast
 import dspy
 
 from ...api.errors import DomainError
+from ...connectors.github_follow_up import is_current
 from ...connectors.github_publish import (
     BaseGoneError,
     RepoPublishError,
@@ -58,6 +59,7 @@ from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
 from .attachment_sandbox import SandboxCommandRunner, held_chat_runner
+from .chat_pull_requests import FollowedPull, approved_head, record_pull_request, record_push
 from .chat_repo import PULL_REQUEST_TOOL
 from .chat_workspace import (
     REPO_FOLDER,
@@ -108,6 +110,9 @@ _MOVING = "Skynet could not read the saved files. Stop running commands and try 
 _FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try again."
 
 
+FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
+
+
 class ChangeRefusedError(RuntimeError):
     """The edits cannot become a pull request; the text says why, for the agent and the user."""
 
@@ -128,6 +133,9 @@ class PreparedChange:
     # What the card shows: the target, each file with its counts and mode, the title, the body and the text diff.
     # Each is a field of its own, because the card wraps lines and one text could pass for the next part.
     card: dict[str, Any]
+    # The chat and the branch, tag or commit of its copy, so a later follow-up finds the same files.
+    ref: str = ""
+    conversation_id: str = ""
 
 
 # The approval gate sets the change it showed, so the tool can send nothing else.
@@ -748,6 +756,8 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
+        ref=checkout.ref,
+        conversation_id=conversation_id,
         card={
             "repository": _visible(checkout.repository),
             "branch": head,
@@ -840,7 +850,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             tip = resolve_commit(token, change.repository, f"heads/{change.base}")
             _check_base(token, change.repository, change.base, tip, change.commit)
         with git_turn(username):
-            push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
+            head = push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
         pushed = True
         pull = open_pull_request(
             token,
@@ -855,6 +865,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
     except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}
+    record_pull_request(engine, change, pull, head)
     return {"url": pull.url, "number": pull.number, "branch": pull.branch, "base": change.base, "draft": pull.draft}
 
 
@@ -903,10 +914,94 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
     )
 
 
+def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
+    """Push the chat's edits as one more commit on the branch of a followed pull request.
+
+    The user approved pushes to this one branch when they turned follow-up on, so
+    everything here comes from the stored pull request, and only the commit
+    message from the agent.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn.
+        message: The commit message.
+
+    Returns:
+        The branch and the new commit, or an ``error``.
+    """
+    stopped = {"error": "Follow-up is off for this pull request now, so nothing was sent. Stop here."}
+    if approved_head(engine, pull) is None:
+        return stopped
+    try:
+        change = prepare_change(
+            engine, pull.username, pull.conversation_id, {"title": message, "repository": pull.repository}
+        )
+        if (change.repository.lower(), change.ref, change.commit) != (pull.repository.lower(), pull.ref, pull.commit):
+            return {"error": "The chat works on another branch or commit than this pull request. Nothing was sent."}
+        token = github_token(engine, pull.username)
+        if change.on_branch:
+            tip = resolve_commit(token, change.repository, f"heads/{change.base}")
+            _check_base(token, change.repository, change.base, tip, change.commit)
+        # Read here, because the steps above take time and the user can turn follow-up off at any moment.
+        head = approved_head(engine, pull)
+        if head is None:
+            return stopped
+        if not is_current(token, pull.repository, pull.number, pull.branch, head):
+            return {"error": "The pull request is closed, or somebody changed its branch. Nothing was sent. Stop here."}
+        with git_turn(pull.username):
+            pushed = push_edits(
+                pull.repository, change.commit, change.patch, pull.branch, change.title, token, onto=head
+            )
+        record_push(engine, pull, pushed)
+    except BaseGoneError as error:
+        return {"error": str(error)}
+    except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
+        return {"error": str(error)}
+    except DomainError:
+        return {"error": "GitHub did not answer. Nothing was sent. Try again."}
+    return {"branch": pull.branch, "commit": pushed}
+
+
+def follow_up_push_tool(engine: Any, pull: FollowedPull) -> dspy.Tool:
+    """Build the tool that pushes a follow-up turn's fix.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn. The agent cannot name another one.
+
+    Returns:
+        The tool.
+    """
+
+    async def push_pull_request_fix(message: str) -> dict[str, Any]:
+        """Push the fix.
+
+        Args:
+            message: The commit message.
+
+        Returns:
+            The branch and the commit, or an ``error``.
+        """
+        return await asyncio.to_thread(_push_fix, engine, pull, message)
+
+    return dspy.Tool(
+        push_pull_request_fix,
+        name=FOLLOW_UP_PUSH_TOOL,
+        desc=(
+            f"Push every change of this chat's copy of {pull.repository} as one commit to the branch of pull request "
+            f"#{pull.number}. The user approved this for this one branch. Call it once, after the fix is tested. "
+            "Returns {branch, commit}, or {error}."
+        ),
+        arg_desc={"message": "The commit message: one line that says what the fix does."},
+    )
+
+
 __all__ = [
+    "FOLLOW_UP_PUSH_TOOL",
     "ChangeRefusedError",
     "PreparedChange",
     "approved_change",
+    "follow_up_push_tool",
     "prepare_change",
     "prepare_for_approval",
     "pull_request_tool",
