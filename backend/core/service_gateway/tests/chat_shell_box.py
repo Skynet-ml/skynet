@@ -18,7 +18,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.billing.vercel_usage import sandbox_hold_cents
-from core.sandbox.environment import ExecResult
+from core.sandbox.environment import ExecResult, NetworkUse
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -80,6 +80,16 @@ class ShellBox:
         # Replaces the bytes of a read file, as a hostile box can.
         self.forge: Callable[[str, bytes], bytes] | None = None
         self.proc = root.parent / f"{root.name}-proc"
+        # The transfer that the provider counts so far, and the part that it reports only after the stop.
+        self.transferred = 0
+        self.late = 0
+
+    def network_use(self) -> NetworkUse:
+        """Return the provider's count of the transfer."""
+        return NetworkUse(self.transferred + (self.late if self.stopped else 0), final=self.stopped)
+
+    async def read_network_use(self) -> None:
+        """Do nothing, because the count is always current here."""
 
     def _check(self) -> None:
         """Fail like a provider when the box is gone.
@@ -312,14 +322,15 @@ def open_holds(engine: Engine) -> int:
     return sum(state in ("reserved", "dispatched", "pending") for state in states)
 
 
-def box_cents(seconds: float, vcpus: int = 2) -> int:
-    """Price a chat box's live time.
+def box_cents(seconds: float, vcpus: int = 2, transferred: int = 0) -> int:
+    """Price a chat box's live time and transfer.
 
     Args:
         seconds: The live time.
         vcpus: The box's virtual CPUs.
+        transferred: The bytes in both directions.
 
     Returns:
         The whole cents.
     """
-    return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=vcpus))
+    return math.ceil(sandbox_hold_cents(lifetime_ms=int(seconds * 1000), vcpus=vcpus, network_cap=transferred))

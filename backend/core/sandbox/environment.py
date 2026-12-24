@@ -79,6 +79,15 @@ class NetworkPolicy:
     allowed_hosts: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class NetworkUse:
+    """The network transfer of one sandbox, as its provider counts it."""
+
+    transferred: int = 0
+    # False while the sandbox can still send and receive.
+    final: bool = True
+
+
 class SandboxEnvironment(ABC):
     """Run commands and move files in one isolated sandbox.
 
@@ -114,6 +123,17 @@ class SandboxEnvironment(ABC):
     @abstractmethod
     async def stop(self) -> None:
         """Stop the sandbox. Do nothing when it is not running."""
+
+    def network_use(self) -> NetworkUse:
+        """Return the transfer that the provider reported last.
+
+        Returns:
+            The transfer; 0 for a provider that reports none.
+        """
+        return NetworkUse()
+
+    async def read_network_use(self) -> None:  # noqa: B027 - most providers have nothing to read
+        """Ask the provider for the transfer so far. Never raises an Exception."""
 
     @abstractmethod
     async def exec(

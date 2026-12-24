@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -21,11 +23,12 @@ from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
-from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError
+from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError, BoxUnpaidError
 from core.service_gateway.agents.chat_environment import environment_of_chat, new_default, seal_variables
 from core.service_gateway.agents.chat_environment_setup import (
     COPY_LIFE,
     FAILURE_KEPT,
+    OUTPUT_KEPT_CHARS,
     EnvironmentSetup,
     SetupFailedError,
     SetupStoppedError,
@@ -35,6 +38,7 @@ from core.service_gateway.agents.chat_storage_hold import PaidSnapshots, settle_
 from core.service_gateway.tests.chat_shell_box import (
     FolderSnapshots,
     ShellBox,
+    box_cents,
     chat_database,
     fund,
     open_holds,
@@ -136,6 +140,9 @@ class Rig:
         self.today = datetime(2026, 12, 24, tzinfo=UTC)
         self.docker = ""
         self.broken_starts = 0
+        # The transfer of each new box: what the provider counts while it runs, and what it adds after the stop.
+        self.transferred = 0
+        self.late = 0
         row = new_default("alice")
         row.setup_script = script
         self.id = row.id
@@ -180,6 +187,7 @@ class Rig:
         self.options.append({"snapshot_id": snapshot_id, **options})
         image = None if snapshot_id is None else self.path / snapshot_id
         self.boxes.append(RootBox(self.path / f"box-{len(self.boxes)}", image, self.docker))
+        self.boxes[-1].transferred, self.boxes[-1].late = self.transferred, self.late
         if self.broken_starts:
             self.broken_starts -= 1
             self.boxes[-1].refuses_start = True
@@ -308,6 +316,44 @@ def test_a_copy_is_made_again_after_two_days(tmp_path: Path) -> None:
     assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 1
     assert rig.row().saved_copy is None
     assert not (tmp_path / "snap-2").exists()
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_noisy_script_keeps_only_the_end_of_its_output(tmp_path: Path, code: int) -> None:
+    """Skynet never reads the whole output into its memory, and the copy has no log file."""
+    rig = Rig(tmp_path, script=f"yes 0123456789 | head -c 30000000; echo; echo the last line >&2; exit {code}")
+
+    with nullcontext() if code == 0 else pytest.raises(SetupFailedError, match="the last line"):
+        rig.setup().prepare()
+
+    assert max(len(text) for text in rig.boxes[0].seen) <= 4 * OUTPUT_KEPT_CHARS
+    output = (rig.row().setup or {})["output"]
+    assert output.endswith("the last line\n")
+    assert len(output) == OUTPUT_KEPT_CHARS
+    assert not list(rig.boxes[0].root.glob(".skynet-setup*"))
+
+
+def test_a_running_setup_shows_its_output_so_far(tmp_path: Path) -> None:
+    """The user can read the output while the script still runs."""
+    rig = Rig(tmp_path, script="echo first; while [ ! -e go ]; do sleep 0.05; done; echo second")
+    seen: list[str] = []
+
+    def clock() -> float:
+        """Pass the time of one sign with each read, and let the script end when its output is stored.
+
+        Returns:
+            The time.
+        """
+        rig.seconds += 31
+        if rig.boxes and "first" in (text := (rig.row().setup or {}).get("output", "")):
+            seen.append(text)
+            (rig.boxes[0].root / "go").touch()
+        return rig.seconds
+
+    rig.setup(clock=clock, lifetime=10**6).prepare()
+
+    assert seen[0] == "first\n"
+    assert (rig.row().setup or {})["output"] == "first\nsecond\n"
 
 
 def test_a_failed_setup_shows_its_output_and_opens_no_sandbox(tmp_path: Path) -> None:
@@ -641,3 +687,84 @@ def test_the_default_machine_has_claudes_size(monkeypatch: pytest.MonkeyPatch) -
         assert runner._environment._setup.hold.args[2] == 8
     finally:
         attachment_sandbox.stop_chat_runner("size-chat", "alice")
+
+
+GB = 1_000_000_000
+
+
+@pytest.mark.parametrize("hosts", [[], ["pypi.org"]])
+def test_the_user_pays_the_transfer_of_a_chat_box_with_a_network(tmp_path: Path, hosts: list[str]) -> None:
+    """The last count comes after the stop, and it is paid too; a box with no network pays no transfer."""
+    rig = Rig(tmp_path, script="")
+    rig.edit(allowed_hosts=hosts)
+    rig.transferred, rig.late = GB, GB // 2
+    runner = rig.runner()
+    run(runner, "true")
+    rig.seconds += 100
+
+    runner.close()
+
+    paid = rig.transferred + rig.late if hosts else 0
+    assert sum(wallet_charges(rig.engine)) == box_cents(100, vcpus=8, transferred=paid)
+    assert open_holds(rig.engine) == 0
+
+
+@pytest.mark.parametrize("hosts", [[], ["pypi.org"]])
+@pytest.mark.parametrize("script", ["true", "exit 3"])
+def test_the_user_pays_the_transfer_of_a_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: list[str], script: str
+) -> None:
+    """A setup pays what it downloaded, also when it failed."""
+    rig = Rig(tmp_path, script=script)
+    rig.edit(allowed_hosts=hosts)
+    rig.transferred, rig.late = GB, GB // 2
+
+    def script_takes(seconds: float = 100) -> None:
+        """Move the clock while the script runs."""
+        rig.seconds += seconds
+
+    monkeypatch.setattr(EnvironmentSetup, "_read_output", lambda *_args, **_options: script_takes())
+    with contextlib.suppress(SetupFailedError):
+        rig.setup().prepare()
+
+    paid = rig.transferred + rig.late if hosts else 0
+    assert sum(wallet_charges(rig.engine)) == box_cents(100, vcpus=8, transferred=paid)
+    assert open_holds(rig.engine) == 0
+
+
+@pytest.mark.parametrize(("cents", "stays"), [(10_000, True), (100, False)])
+def test_a_chat_box_closes_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path, cents: int, stays: bool) -> None:
+    """The wallet funds the transfer in steps, and the box ends with the last step that it can pay."""
+    rig = Rig(tmp_path, script="", cents=cents)
+    rig.edit(allowed_hosts=["pypi.org"])
+    runner = rig.runner()
+    run(runner, "true")
+    rig.boxes[0].transferred = 5 * GB
+
+    runner._on_timer()
+
+    assert rig.boxes[0].stopped is not stays
+    if not stays:
+        assert "Tell the user to add credit" in run(runner, "true")
+        assert sum(wallet_charges(rig.engine)) <= cents
+    runner.close()
+    assert open_holds(rig.engine) == 0
+
+
+def test_a_setup_stops_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path) -> None:
+    """A download that is larger than the credit does not run on."""
+    rig = Rig(tmp_path, script="sleep 5", cents=100)
+    rig.edit(allowed_hosts=["pypi.org"])
+    rig.transferred = 5 * GB
+
+    def clock() -> float:
+        """Move one second at each look."""
+        rig.seconds += 1
+        return rig.seconds
+
+    with pytest.raises(BoxUnpaidError, match="add credit"):
+        rig.setup(clock=clock).prepare()
+
+    assert rig.boxes[0].stopped
+    assert rig.row().saved_copy is None
+    assert open_holds(rig.engine) == 0

@@ -68,12 +68,14 @@ from core.billing.vercel_usage import (
     SessionNotStoppedError,
     VercelSnapshotReservation,
     VercelUsageReservation,
+    session_receipt,
+    transferred_bytes,
 )
 from core.config import settings
 
 from ..capabilities import VERCEL_CAPABILITIES, SandboxSpecError, resolve_resources, validate_spec
 from ..egress_record import LOG_BYTES, LOG_LINES, PROXY_SOURCE, READY_MARKER, VERCEL_SOURCE, box_secrets, record_calls
-from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
+from ..environment import JOB_TAG, ExecResult, NetworkPolicy, NetworkUse, OutputSink, SandboxEnvironment
 from ..errors import SandboxFatalError, SandboxInfraError, SandboxRejectedError, StartTimeoutError
 from ..image_registry import COPY_TIMEOUT_SECONDS, ImageCopier
 from ..pacing import SYSTEM_CLOCK, Clock, ProviderAtCapacityError, ProviderPacing, create_with_capacity
@@ -640,6 +642,7 @@ class VercelEnvironment(SandboxEnvironment):
         pull_credentials: tuple[str, str] | None = None,
         copy_image: ImageCopier | None = None,
         user_image_repository: str | None = None,
+        count_network: bool = False,
     ) -> None:
         """Check the spec and prepare the box without a network call.
 
@@ -666,6 +669,8 @@ class VercelEnvironment(SandboxEnvironment):
             copy_image: Copies the source image into Vercel's registry.
             user_image_repository: The owner's image repository (SKY-888).
                 A source image needs it and must lie under it.
+            count_network: Keep the provider's count of the transfer for
+                ``network_use``. A protected box settles its transfer itself.
 
         Raises:
             SandboxSpecError: The spec is invalid, a protected box has no
@@ -736,6 +741,9 @@ class VercelEnvironment(SandboxEnvironment):
         self._copy_image = copy_image
         self._user_image_repository = user_image_repository
         self._copied_image: str | None = None
+        self._count_network = count_network
+        self._transferred = 0
+        self._receipt_final = False
 
     @property
     def usage(self) -> Any | None:
@@ -805,6 +813,54 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._usage is not None:
             await asyncio.to_thread(self._usage.capture_response, response)
+        if self._count_network and (receipt := session_receipt(response)) is not None:
+            self._keep_receipt(receipt)
+
+    def _keep_receipt(self, receipt: Mapping[str, Any]) -> None:
+        """Keep the transfer of a session receipt; the count never goes down.
+
+        Args:
+            receipt: The usage fields of the box's session.
+        """
+        transferred = transferred_bytes(receipt)
+        if transferred is not None:
+            self._transferred = max(self._transferred, transferred)
+        self._receipt_final = receipt.get("status") == "stopped" and transferred is not None
+
+    def network_use(self) -> NetworkUse:
+        """Return the transfer that Vercel reported last.
+
+        Returns:
+            The transfer; final with the receipt of a stopped session, or after the box stopped without one.
+        """
+        stopped = self._stop_task is not None and self._stop_task.done()
+        return NetworkUse(self._transferred, final=self._receipt_final or stopped)
+
+    async def read_network_use(self) -> None:
+        """Ask Vercel's control plane for the transfer so far. Never raises an Exception.
+
+        The counters inside the box are no evidence, because its user can be root there.
+        """
+        token = settings.vercel_token
+        if not self._count_network or self._session is None or token is None:
+            return
+        try:
+            reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
+            self._keep_receipt(await asyncio.to_thread(reader, self._session.id))
+        except Exception as error:
+            logger.warning("Sandbox %s transfer was not read: %s", self.name, type(error).__name__)
+
+    async def _read_final_network_use(self) -> None:
+        """Wait a short time for the final receipt; call it before the destroy, which removes the receipt."""
+        if not self._count_network or self._session is None:
+            return
+        deadline = self._clock.monotonic() + BUILDER_RECEIPT_WAIT
+        while not self._receipt_final and self._clock.monotonic() < deadline:
+            await self.read_network_use()
+            if not self._receipt_final:
+                await self._clock.sleep(BUILDER_RECEIPT_POLL)
+        if not self._receipt_final:
+            logger.warning("Sandbox %s has no final transfer receipt, so its last count is used.", self.name)
 
     def _first_ms(self) -> int:
         """Return the lifetime of the first create, in milliseconds.
@@ -1280,8 +1336,11 @@ class VercelEnvironment(SandboxEnvironment):
                 await asyncio.wait_for(box.stop(), STOP_TIMEOUT)
             except Exception as stop_error:
                 logger.warning("Sandbox %s did not stop: %s", self.name, type(stop_error).__name__)
+            await self._read_final_network_use()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(box.destroy(), STOP_TIMEOUT)
+        else:
+            await self._read_final_network_use()
         usage = self._usage
         if usage is not None:
             try:

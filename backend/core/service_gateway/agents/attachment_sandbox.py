@@ -52,7 +52,7 @@ from sqlalchemy.orm import Session
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoTooLargeError
 from ...sandbox import sync_bridge
-from ...sandbox.environment import ExecResult, SandboxEnvironment
+from ...sandbox.environment import ExecResult, NetworkUse, SandboxEnvironment
 from ...sandbox.factory import create_environment
 from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
@@ -99,6 +99,8 @@ _IDLE_RECHECK_SECONDS = 60
 PLAIN_IDLE_CLOSE_SECONDS = 1800
 # A wallet that did not answer is asked again after this time.
 _COVER_RETRY_SECONDS = 15
+# A box with a network can use its funded transfer long before its funded time.
+_TRANSFER_CHECK_SECONDS = 30
 # ``upload_files`` writes text only, so a file goes in as base64 parts of this many chars.
 _UPLOAD_PART_CHARS = 4_000_000
 # The time a new box needs to start and take the chat's files.
@@ -330,9 +332,10 @@ def _vercel_environment(
         tags={"purpose": "chat-files"},
         operation_key=f"chat-files:{conversation_id}:{uuid4().hex[:12]}",
     )
+    options: dict[str, Any] = {"count_network": True} if allowed_hosts else {}
     if snapshot_id is not None:
-        return create_environment("vercel", spec, snapshot_id=snapshot_id)
-    return create_environment("vercel", spec)
+        options["snapshot_id"] = snapshot_id
+    return create_environment("vercel", spec, **options)
 
 
 def _checkout_note(exc: Exception) -> str:
@@ -466,13 +469,14 @@ class SandboxCommandRunner(SessionTable):
         self._load_files = load_files
         self._factory = environment_factory
         self._clock = clock
-        self._box_lock = threading.Lock()
+        # Reentrant, because a box is stopped with and without it, and its last settle comes after the stop.
+        self._box_lock = threading.RLock()
         self._env: SandboxEnvironment | None = None
         self._box_started = 0.0
         self._make_hold = hold
         self._hold: BoxHold | None = None
-        # The hold and live time of each ended box whose last settle did not work yet.
-        self._ended: list[tuple[BoxHold, float]] = []
+        # Each ended box without its last settle: its hold, its live time, and the box that counts its transfer.
+        self._ended: list[tuple[BoxHold, float, SandboxEnvironment | None]] = []
         # The cents that left the wallet and that no turn showed yet.
         self._billed = 0
         # The box that closed because the wallet could not pay; a command that ran in it names the reason.
@@ -885,12 +889,12 @@ class SandboxCommandRunner(SessionTable):
                 self._billed += self._environment.take_cents()
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
         if hold is not None:
-            hold.open()
+            hold.open(network=bool(options.get("allowed_hosts")))
         try:
             env = self._start(self._factory(self._conversation_id, **options))
         except Exception:
             if hold is not None:
-                self._ended.append((hold, 0.0))
+                self._ended.append((hold, 0.0, None))
                 self._settle_ended()
             if self._environment is not None:
                 self._environment.start_failed()
@@ -921,12 +925,21 @@ class SandboxCommandRunner(SessionTable):
     def _settle_ended(self) -> None:
         """Settle each ended box that is not settled yet; the caller holds ``_box_lock``."""
         waiting, self._ended = self._ended, []
-        for hold, live in waiting:
+        for hold, live, env in waiting:
+            use = env.network_use() if env is not None and hold.network_covered else NetworkUse()
+            hold.count(use.transferred)
             try:
-                hold.end(live)
+                if use.final:
+                    hold.end(live)
+                else:
+                    # The provider gives the last count when the box stops, and the stop settles again.
+                    hold.settle(live)
             except Exception as error:
                 self._log_wallet(error)
-                self._ended.append((hold, live))
+                self._ended.append((hold, live, env))
+            else:
+                if not use.final:
+                    self._ended.append((hold, live, env))
             self._billed += hold.take_cents()
 
     def _detach(self) -> SandboxEnvironment | None:
@@ -943,7 +956,7 @@ class SandboxCommandRunner(SessionTable):
             self._timer.cancel()
             self._timer = None
         if hold is not None:
-            self._ended.append((hold, live))
+            self._ended.append((hold, live, env))
         self._settle_ended()
         return env
 
@@ -1149,6 +1162,8 @@ class SandboxCommandRunner(SessionTable):
         if self._hold is not None and self._hold.covered < self._lifetime:
             due = self._hold.covered - HOLD_MARGIN_SECONDS - self._live()
             seconds = min(seconds, max(due, _COVER_RETRY_SECONDS))
+        if self._hold is not None and self._hold.network_covered:
+            seconds = min(seconds, _TRANSFER_CHECK_SECONDS)
         if self._timer is not None:
             self._timer.cancel()
         self._timer = self._timer_factory(seconds, self._on_timer)
@@ -1157,6 +1172,10 @@ class SandboxCommandRunner(SessionTable):
 
     def _on_timer(self) -> None:
         """Close the open box when it is idle or the wallet cannot pay for it; else hold its next minutes."""
+        env, hold = self._env, self._hold
+        if env is not None and hold is not None and hold.network_covered:
+            # Before the lock, so a slow answer of the provider delays no command.
+            sync_bridge.run(env.read_network_use)
         with self._box_lock:
             if self._env is None:
                 return
@@ -1222,7 +1241,11 @@ class SandboxCommandRunner(SessionTable):
             What stops the box when the wallet cannot pay, or None when the box stays.
         """
         hold = self._hold
-        if hold is None or hold.covered >= self._lifetime or self._live() < hold.covered - HOLD_MARGIN_SECONDS:
+        if hold is None:
+            return None
+        if hold.network_covered:
+            hold.count(env.network_use().transferred)
+        if not hold.due(self._live()):
             return None
         try:
             hold.cover(self._live())
@@ -1240,7 +1263,7 @@ class SandboxCommandRunner(SessionTable):
             try:
                 copy.save()
             except SaveError:
-                if self._live() + _COVER_RETRY_SECONDS < hold.covered:
+                if self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.overrun():
                     # The rest of the paid time is left to save the files.
                     return None
                 kept, lost = False, _unsaved_note(copy)
@@ -1274,6 +1297,7 @@ class SandboxCommandRunner(SessionTable):
                 try:
                     # The provider stops the box when it keeps an image of it.
                     copy.close(self._snapshots, copied)
+                    self._stop(env)
                     return
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
@@ -1550,6 +1574,8 @@ class SandboxCommandRunner(SessionTable):
             sync_bridge.run(env.stop)
         except Exception:
             logger.exception("Chat sandbox failed to stop for %s", self._conversation_id)
+        with self._box_lock:
+            self._settle_ended()
 
 
 def _unsaved_note(copy: DurableCopy) -> str:

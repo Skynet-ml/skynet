@@ -167,6 +167,54 @@ def test_a_wallet_that_does_not_answer_opens_no_hold(engine: Engine, monkeypatch
     assert not isinstance(caught.value, BoxUnpaidError)
 
 
+GB = 1_000_000_000
+
+
+@pytest.mark.parametrize("network", [True, False])
+def test_the_hold_covers_and_pays_the_transfer(engine: Engine, network: bool) -> None:
+    """Check that a box with a network pays its real transfer, and one without pays none."""
+    fund(engine, 1000)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=network)
+    hold.count(GB)
+    hold.count(GB // 2)
+    hold.end(100)
+
+    assert sum(wallet_charges(engine)) == box_cents(100, transferred=GB if network else 0)
+    assert open_holds(engine) == 0
+
+
+def test_the_transfer_is_funded_in_steps(engine: Engine) -> None:
+    """Check that each step is held before the last one is used up."""
+    fund(engine, 1000)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    funded = [hold.network_covered]
+    for used in (GB // 2, 3 * GB // 2, 3 * GB):
+        hold.count(used)
+        if hold.due(10):
+            hold.cover(10)
+        funded.append(hold.network_covered)
+
+    assert funded == [2 * GB, 2 * GB, 7 * GB // 2, 5 * GB]
+    hold.end(10)
+    assert sum(wallet_charges(engine)) == box_cents(10, transferred=3 * GB)
+
+
+@pytest.mark.parametrize(("cents", "paid"), [(1000, 9 * GB), (60, 2 * GB)])
+def test_a_burst_above_the_funds_is_paid_when_the_wallet_can(tmp_path: Path, cents: int, paid: int) -> None:
+    """Check the end of a box that moved more than its hold between two looks."""
+    engine = chat_database(tmp_path)
+    fund(engine, cents)
+    hold = BoxHold(engine, "alice", 2, LIFETIME)
+    hold.open(network=True)
+    hold.count(9 * GB)
+    hold.end(10)
+
+    assert sum(wallet_charges(engine)) == box_cents(10, transferred=paid)
+    assert open_holds(engine) == 0
+
+
 @pytest.fixture
 def postgres() -> Iterator[Engine]:
     """Give an own schema in the disposable PostgreSQL database, where row locks are real.

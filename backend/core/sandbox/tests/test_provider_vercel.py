@@ -34,7 +34,7 @@ from core.billing.signals import BudgetReached
 from core.exceptions import DETERMINISTIC_FAILURE
 from core.sandbox import egress_record, sync_bridge
 from core.sandbox.capabilities import SandboxSpecError
-from core.sandbox.environment import NetworkPolicy
+from core.sandbox.environment import NetworkPolicy, NetworkUse
 from core.sandbox.errors import SandboxFatalError, SandboxInfraError, SandboxRejectedError
 from core.sandbox.grants import METRIC_BOX_GRANTS, Grant, resolve_grants
 from core.sandbox.pacing import SYSTEM_CLOCK
@@ -4150,3 +4150,64 @@ async def test_a_cancel_of_one_waiter_keeps_the_copy_for_the_other(client: FakeC
     assert [created["image"] for created in client.create_kwargs] == [_VCR_IMAGE]
     assert vercel._COPYING == {}
     await second_env.stop()
+
+
+def _receipt(status: str, transferred: int | None) -> httpx.Response:
+    """Answer like Vercel's stop call.
+
+    Args:
+        status: The session's status.
+        transferred: The bytes in; None when Vercel does not report them.
+
+    Returns:
+        The response.
+    """
+    session: dict[str, Any] = {"id": "session-1", "status": status}
+    if transferred is not None:
+        session["networkTransfer"] = {"ingress": transferred, "egress": 1}
+    url = "https://vercel.com/api/v2/sandboxes/sessions/session-1/stop"
+    return httpx.Response(200, json={"session": session}, request=httpx.Request("POST", url))
+
+
+@pytest.mark.parametrize("count", [True, False])
+async def test_a_box_keeps_the_transfer_that_vercel_reports(client: FakeClient, log: list[str], count: bool) -> None:
+    """The count grows with each receipt and is final after a stopped one; other boxes keep none."""
+    env = make_env(client, log, protected=False, options={"count_network": count} if count else None)
+    await env.start()
+    for status, transferred, final in (("running", 50, False), ("running", 20, False), ("stopped", 70, True)):
+        await env._capture(_receipt(status, transferred))
+        assert env.network_use().final is (final and count)
+    assert env.network_use().transferred == (71 if count else 0)
+    await env.stop()
+
+
+async def test_a_running_box_reads_its_transfer_from_the_control_plane(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed read keeps the last count, and a stop without a final receipt ends with it."""
+    answers: list[Any] = [{"id": "session-1", "status": "running", "networkTransfer": {"ingress": 5, "egress": 6}}]
+
+    def read(_session_id: str) -> dict[str, Any]:
+        """Answer one read, or fail like an outage.
+
+        Returns:
+            The session.
+
+        Raises:
+            ConnectionError: When no answer is left.
+        """
+        if not answers:
+            raise ConnectionError("down")
+        return answers.pop(0)
+
+    monkeypatch.setattr(vercel, "VercelSessionUsageClient", lambda *_: read)
+    monkeypatch.setattr(vercel.settings, "vercel_token", SecretStr("test"))
+    env = make_env(client, log, protected=False, options={"count_network": True})
+    await env.start()
+    await env.read_network_use()
+    await env.read_network_use()
+    assert env.network_use() == NetworkUse(11, final=False)
+
+    await env.stop()
+
+    assert env.network_use() == NetworkUse(11, final=True)

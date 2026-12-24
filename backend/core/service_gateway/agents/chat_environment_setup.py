@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold
+from .chat_box_hold import BoxHold
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import SnapshotKeeper, WorkspaceError
@@ -48,6 +48,8 @@ _CLAIM_SIGN_SECONDS = 30.0
 _SHUTDOWN_MARGIN_SECONDS = 60
 _SHORT_SECONDS = 60
 _SCRIPT_PATH = ".skynet-setup.sh"
+# The output stays in this file of the sandbox: a noisy script must not fill the memory of the backend.
+_LOG_PATH = ".skynet-setup.log"
 
 
 class SetupFailedError(WorkspaceError):
@@ -56,6 +58,13 @@ class SetupFailedError(WorkspaceError):
 
 class SetupStoppedError(WorkspaceError):
     """The chat closed while its environment was prepared."""
+
+
+@dataclass
+class _Output:
+    """The end of the script's output, as far as Skynet read it."""
+
+    tail: str = ""
 
 
 @dataclass
@@ -276,7 +285,7 @@ class EnvironmentSetup:
             SetupFailedError: When the script failed.
             WorkspaceError: When the sandbox, the wallet or the provider failed.
         """
-        output: list[str] = []
+        output = _Output()
         try:
             snapshot = self._snapshot_after_script(environment, token, stopped, output)
         except SetupFailedError as error:
@@ -317,7 +326,7 @@ class EnvironmentSetup:
         environment: ChatEnvironment,
         token: str,
         stopped: threading.Event,
-        output: list[str],
+        output: _Output,
     ) -> dict[str, Any]:
         """Open the sandbox, run the script as root, and keep the file system.
 
@@ -335,7 +344,7 @@ class EnvironmentSetup:
             WorkspaceError: When the wallet cannot pay or nobody waits.
         """
         hold = self.hold(self.lifetime)
-        hold.open()
+        hold.open(network=bool(environment.allowed_hosts))
         env: SandboxEnvironment | None = None
         started: float | None = None
         try:
@@ -355,6 +364,8 @@ class EnvironmentSetup:
                 # After a snapshot the sandbox is stopped already, and a stop of it does nothing.
                 with suppress(Exception):
                     sync_bridge.run(env.stop)
+                if hold.network_covered:
+                    hold.count(env.network_use().transferred)
             try:
                 hold.end(0.0 if started is None else min(self.clock() - started, self.lifetime))
             except Exception as error:
@@ -369,7 +380,7 @@ class EnvironmentSetup:
         stopped: threading.Event,
         hold: BoxHold,
         started: float,
-        output: list[str],
+        output: _Output,
     ) -> ExecResult:
         """Run the script, and pay and sign the claim while it runs.
 
@@ -398,24 +409,33 @@ class EnvironmentSetup:
                 env.exec,
                 _as_root(who.stdout.split("\n")),
                 timeout_sec=min(SETUP_TIMEOUT_SECONDS, self.lifetime - _SHUTDOWN_MARGIN_SECONDS),
-                on_output=lambda _stream, text: output.append(text),
                 sudo=True,
             )
         )
         try:
             while True:
                 with suppress(TimeoutError):
-                    return future.result(self.tick)
+                    future.result(self.tick)
                 if future.done():
-                    # The command's own TimeoutError, not the wait's.
-                    return future.result()
+                    # A TimeoutError here is the command's own, not the wait's.
+                    result = future.result()
+                    self._read_output(env, output, last=True)
+                    return result
                 if stopped.is_set():
                     raise SetupStoppedError("This chat closed while its environment was prepared.")
                 live = self.clock() - started
-                if hold.covered - live <= HOLD_MARGIN_SECONDS:
+                sign = self.clock() - self._signed >= _CLAIM_SIGN_SECONDS
+                if sign and hold.network_covered:
+                    sync_bridge.run(env.read_network_use)
+                    hold.count(env.network_use().transferred)
+                if hold.due(live):
                     hold.cover(live)
-                if self.clock() - self._signed >= _CLAIM_SIGN_SECONDS:
+                if sign:
                     self._signed = self.clock()
+                    try:
+                        self._read_output(env, output)
+                    except Exception as error:
+                        logger.warning("The output of a running setup was not read: %s", type(error).__name__)
                     try:
                         self._sign(environment, token, output)
                     except Exception as error:
@@ -423,6 +443,21 @@ class EnvironmentSetup:
                         logger.warning("A running setup was not signed: %s", type(error).__name__)
         finally:
             future.cancel()
+
+    def _read_output(self, env: SandboxEnvironment, output: _Output, *, last: bool = False) -> None:
+        """Read the end of the script's output from the sandbox.
+
+        Args:
+            env: The running sandbox.
+            output: Takes the text.
+            last: Whether the script ended, so its log must not stay in the copy.
+        """
+        # A character has 4 bytes at most.
+        command = f"/usr/bin/tail -c {4 * OUTPUT_KEPT_CHARS} {_LOG_PATH}"
+        if last:
+            command += f"; /bin/rm -f {_LOG_PATH}"
+        read = sync_bridge.run(partial(env.exec, command, timeout_sec=_SHORT_SECONDS, sudo=True))
+        output.tail = read.stdout[-OUTPUT_KEPT_CHARS:].replace("\0", "")
 
     def _row(self, session: Session, environment: ChatEnvironment, token: str) -> ChatEnvironmentModel | None:
         """Lock the row while this caller still holds the claim.
@@ -442,7 +477,7 @@ class EnvironmentSetup:
         ).one_or_none()
         return row if row is not None and (row.setup or {}).get("token") == token else None
 
-    def _sign(self, environment: ChatEnvironment, token: str, output: list[str]) -> None:
+    def _sign(self, environment: ChatEnvironment, token: str, output: _Output) -> None:
         """Show that the setup still runs, with its output so far.
 
         Args:
@@ -452,11 +487,11 @@ class EnvironmentSetup:
         """
         with Session(self.engine) as session:
             if (row := self._row(session, environment, token)) is not None:
-                row.setup = {**(row.setup or {}), "output": _tail(output), "at": self.now().isoformat()}
+                row.setup = {**(row.setup or {}), "output": output.tail, "at": self.now().isoformat()}
                 session.commit()
 
     def _finish(
-        self, environment: ChatEnvironment, token: str, *, state: str, reason: str, output: list[str], key: str
+        self, environment: ChatEnvironment, token: str, *, state: str, reason: str, output: _Output, key: str
     ) -> dict[str, Any]:
         """Record a setup that made no copy.
 
@@ -474,7 +509,7 @@ class EnvironmentSetup:
         setup = {
             "state": state,
             "reason": reason,
-            "output": _tail(output),
+            "output": output.tail,
             "key": key,
             "at": self.now().isoformat(),
         }
@@ -489,7 +524,7 @@ class EnvironmentSetup:
         return setup
 
     def _store(
-        self, environment: ChatEnvironment, token: str, copy: dict[str, Any], output: list[str]
+        self, environment: ChatEnvironment, token: str, copy: dict[str, Any], output: _Output
     ) -> dict[str, Any] | None:
         """Put the copy on the row when it still stands for the environment.
 
@@ -512,7 +547,7 @@ class EnvironmentSetup:
                 session.commit()
                 return copy
             old, row.saved_copy = row.saved_copy, copy
-            row.setup = {"state": "done", "output": _tail(output), "at": self.now().isoformat()}
+            row.setup = {"state": "done", "output": output.tail, "at": self.now().isoformat()}
             session.commit()
             return old
 
@@ -533,19 +568,7 @@ def _as_root(who: list[str]) -> str:
     known = uid.isdigit() and gid.isdigit() and home.startswith("/") and posixpath.normpath(home) != "/"
     before = f"export HOME={shlex.quote(home)}\n" if known else ""
     after = f'chown -hR {uid}:{gid} {shlex.quote(home)} "$PWD"\n' if known else ""
-    return f"{before}/bin/bash {_SCRIPT_PATH}\ncode=$?\nrm -f {_SCRIPT_PATH}\n{after}exit $code"
-
-
-def _tail(output: list[str]) -> str:
-    """Join the output and keep its end.
-
-    Args:
-        output: The parts, oldest first.
-
-    Returns:
-        The last characters.
-    """
-    return "".join(output)[-OUTPUT_KEPT_CHARS:].replace("\0", "")
+    return f"{before}/bin/bash {_SCRIPT_PATH} > {_LOG_PATH} 2>&1\ncode=$?\nrm -f {_SCRIPT_PATH}\n{after}exit $code"
 
 
 def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: datetime | None = None) -> int:

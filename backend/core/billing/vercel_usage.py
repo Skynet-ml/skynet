@@ -418,6 +418,65 @@ def _refused_creation(error: BaseException) -> httpx.Response | None:
     return response
 
 
+def _is_create(response: httpx.Response) -> bool:
+    """Tell whether a response answers the create of a sandbox.
+
+    Args:
+        response: A Vercel response.
+
+    Returns:
+        True for the create call.
+    """
+    return response.request.url.path == "/api/v3/sandboxes" and response.request.method == "POST"
+
+
+def session_receipt(response: httpx.Response) -> dict[str, Any] | None:
+    """Read the usage fields of a session, which the Python SDK drops from its own objects.
+
+    Args:
+        response: An authenticated Vercel response.
+
+    Returns:
+        The usage fields, or None when the response carries no session.
+    """
+    # A snapshot stops the session, so its answer carries the final session receipt.
+    is_session = (
+        re.fullmatch(r"/api/v2/sandboxes/sessions/[^/]+(?:/stop|/extend-timeout|/snapshot)?", response.request.url.path)
+        is not None
+    )
+    if response.request.url.host != "vercel.com" or not response.is_success or not (_is_create(response) or is_session):
+        return None
+    try:
+        payload = response.read()
+        if len(payload) > 1_000_000:
+            return None
+        body = response.json()
+    except (ValueError, httpx.HTTPError):
+        return None
+    session = body.get("session") if isinstance(body, dict) else None
+    if not isinstance(session, dict) or not isinstance(session.get("id"), str):
+        return None
+    return {name: session[name] for name in _SESSION_FIELDS if name in session}
+
+
+def transferred_bytes(session: Mapping[str, Any]) -> int | None:
+    """Count the transfer of a session in both directions, as :func:`vercel_actual_usd` prices it.
+
+    Args:
+        session: The usage fields of a session.
+
+    Returns:
+        The bytes, or None when the provider did not report them.
+    """
+    network = session.get("networkTransfer")
+    if not isinstance(network, Mapping):
+        return None
+    try:
+        return _integer(network.get("ingress"), "network ingress") + _integer(network.get("egress"), "network egress")
+    except UsagePendingError:
+        return None
+
+
 class VercelUsageReservation:
     """Own coverage and raw control-plane evidence for one sandbox creation."""
 
@@ -482,25 +541,10 @@ class VercelUsageReservation:
         Args:
             response: Authenticated Vercel response from this sandbox's dedicated client.
         """
-        path = response.request.url.path
-        is_create = path == "/api/v3/sandboxes" and response.request.method == "POST"
-        # A snapshot stops the session, so its answer carries the final session receipt.
-        is_session = (
-            re.fullmatch(r"/api/v2/sandboxes/sessions/[^/]+(?:/stop|/extend-timeout|/snapshot)?", path) is not None
-        )
-        if response.request.url.host != "vercel.com" or not response.is_success or not (is_create or is_session):
-            return
-        try:
-            payload = response.read()
-            if len(payload) > 1_000_000:
-                return
-            body = response.json()
-        except (ValueError, httpx.HTTPError):
-            return
-        session = body.get("session") if isinstance(body, dict) else None
-        if isinstance(session, dict) and isinstance(session.get("id"), str):
-            self._sessions[session["id"]] = {name: session[name] for name in _SESSION_FIELDS if name in session}
-            if is_create:
+        session = session_receipt(response)
+        if session is not None:
+            self._sessions[session["id"]] = session
+            if _is_create(response):
                 self.session_id = session["id"]
                 self.runtime.service.mark_dispatched(self.operation.id, self.runtime.username, self.session_id)
             # A worker may die between provider shutdown and SDK deserialization.
