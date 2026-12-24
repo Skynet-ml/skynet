@@ -83,6 +83,7 @@ import {
 import { downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { SubagentItemsContext } from "./AgentToolBody";
 import { ChatHeader } from "./ChatHeader";
+import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
@@ -127,6 +128,7 @@ import {
   openSubagents,
   publishSubagents,
   stableShellLister,
+  worksInBackground,
   unpublishSubagents,
   type SubagentsSource,
 } from "@/features/artifacts/tabs/subagents-tab";
@@ -150,6 +152,7 @@ import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
+import { CHAT_DELETED } from "../lib/pending-tool-calls";
 import { advanceInput, carriesPicks, shownInput, userInputAnswers, withCustomAnswer, withLatePicks } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
@@ -164,7 +167,7 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { HotkeysCard } from "./HotkeysCard";
-import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
+import { useGeneralistAgent, type SavedMessages, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
@@ -625,8 +628,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // The drafts follow the agent's chat, so the agent's callbacks reach them through a ref.
   const draftOpsRef = React.useRef<ComposerDrafts | null>(null);
   const handleConversationMeta = React.useCallback(
-    (id: string, title: string, ctx: SessionEventContext) => {
-      store.upsertFromMeta(id, title);
+    (id: string, title: string, ctx: SessionEventContext, updatedAt?: string) => {
+      store.upsertFromMeta(id, title, updatedAt);
       draftOpsRef.current?.adoptChat(ctx.sessionKey, id);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
@@ -726,7 +729,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (!agent.activateConversation(id)) {
         const detail = await getConversation(id);
         if (!detail) return;
-        agent.openConversation(id, hideKickoffs(detail.messages));
+        agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
       } else {
         // The server may have run a turn of the kept chat while another chat showed.
@@ -834,7 +837,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const settleSetupLoad = React.useCallback(
     (
       opened: { id: string; messages: AgentMessage[] },
-      load: { detail: { messages: AgentMessage[] } | null; missing: boolean },
+      load: { detail: SavedMessages | null; missing: boolean },
     ) => {
       const live = liveChatRef.current;
       if (load.detail) {
@@ -842,6 +845,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
+            { savedAt: load.detail.updatedAt },
           );
         }
       } else if (
@@ -1137,13 +1141,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // What the wizard tells the agent by itself (a failed setup check) goes out
   // as a turn once the chat is on view and the agent is free, so the user
   // sees the whole exchange. A cloned run's agent stays silent until the
-  // user writes to it, so it gets none of them.
+  // user writes to it, so it gets none of them. A chat deleted in another page
+  // gets none either: only the user's own message may start a new setup chat.
+  const chatDeleted = agentErrorCode === CHAT_DELETED;
   React.useEffect(() => {
     if (!inSetup || !autoFeedback || autoFeedback.id === sentFeedbackRef.current) return;
     const action = autoFeedbackAction({
       docked: panelDock !== null,
       busy: activeBusy || backgroundBusy || compacting,
-      silent: cloned && !userSpoke,
+      silent: (cloned && !userSpoke) || chatDeleted,
     });
     if (action === "wait") return;
     sentFeedbackRef.current = autoFeedback.id;
@@ -1159,6 +1165,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     compacting,
     cloned,
     userSpoke,
+    chatDeleted,
     sendToAgent,
   ]);
   // The wizard checks the code again only once the agent finished the turn
@@ -1214,7 +1221,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     async (id: string) => {
       const taken = await reloadLiveChat(id, async () => {
         const detail = await getConversation(id);
-        return detail && hideKickoffs(detail.messages);
+        return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
       });
       if (!taken) noteMissedReply(id);
     },
@@ -1225,6 +1232,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     activeBusy,
     store.serverActivity.busy,
     store.conversations,
+    agent.savedAt,
     reloadShownChat,
   );
   // An error stays on view with its Retry, so the read waits for a turn that ends well.
@@ -1679,7 +1687,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
-  // The hook stops only the last turn's subagents, so only those offer Stop.
+  // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
   const lastTurnCalls = React.useMemo(
     () => new Set((agent.messages.at(-1)?.toolCalls ?? []).map((c) => c.id)),
     [agent.messages],
@@ -1688,11 +1696,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     (call: AgentToolCall) =>
       call.payload?.kind === "subagent" &&
       call.payload?.stoppable === true &&
-      // A launch that ended left its agent in the background, where no stop reaches it.
-      call.status === "running" &&
-      lastTurnCalls.has(call.id),
+      ((call.status === "running" && lastTurnCalls.has(call.id)) || worksInBackground(call)),
     [lastTurnCalls],
   );
+  const [shellLister] = React.useState(stableShellLister);
+  const shellItems = React.useMemo(
+    () => shellLister(agent.messages),
+    [shellLister, agent.messages],
+  );
+  const shellsByCall = React.useMemo(() => new Map(shellItems.map((s) => [s.id, s])), [shellItems]);
   const renderCall = React.useCallback(
     (call: AgentToolCall) => {
       // The turn's last write of an artifact shows its one card.
@@ -1746,6 +1758,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           awaitingApproval={pendingApprovalIds.has(c.id)}
           nested={subagentCalls.get(c.id)?.map((child) => row(child))}
           subagentCalls={subagentCalls.get(c.id)}
+          shell={shellsByCall.get(c.id)}
           onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
           onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
         />
@@ -1755,6 +1768,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [
       pendingApprovalIds,
       replacedArtifacts,
+      shellsByCall,
       subagentCalls,
       agentStopSubagent,
       subagentStoppable,
@@ -1857,11 +1871,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const subagentItems = React.useMemo(
     () => subagentLister(agent.messages),
     [subagentLister, agent.messages],
-  );
-  const [shellLister] = React.useState(stableShellLister);
-  const shellItems = React.useMemo(
-    () => shellLister(agent.messages),
-    [shellLister, agent.messages],
   );
   const agentStopAllSubagents = agent.stopAllSubagents;
   // The row renderers change with every token; the source calls the newest ones through this ref, so it
@@ -2082,6 +2091,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       stopAll: () => void agentStopAllSubagents(),
       defaults: subagentDefaults,
       shells: shellItems,
+      renderShell: (shell) => (
+        <CommandBox
+          command={shell.command}
+          output={shell.output ?? ""}
+          exitCode={shell.exitCode}
+          isError={shell.state === "failed"}
+        />
+      ),
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);

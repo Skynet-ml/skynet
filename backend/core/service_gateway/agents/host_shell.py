@@ -54,7 +54,17 @@ import dspy
 
 from ...config import SECRETS_FILE_ENV, app_env, settings
 from ...local.picked_folders import is_picked
-from .local_command_runner import SANDBOX_EXEC, LocalCommandRunner, SessionTable
+from .local_command_runner import (
+    LOST_CHAT_CLOSED,
+    LOST_FOLDER_CHANGED,
+    SANDBOX_EXEC,
+    CommandSession,
+    LocalCommandRunner,
+    SessionTable,
+    chat_deleted,
+    run_command_call,
+)
+from .stop_command import STOP_COMMAND_PROMPT, stop_command_tool
 
 EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
@@ -91,14 +101,17 @@ _PASSED_ENV = (
     "DOCKER_CONTEXT",
 )
 
-HOST_SHELL_PROMPT = """\
+HOST_SHELL_PROMPT = (
+    """\
 Shell: exec_command runs a command on the user's Mac, in the chat's folder, \
 with the user's own shell setup, network and tools (git, gcloud, npm and \
 others). Its commands can change the user's files and accounts, so run what \
 the request needs and nothing more. The user may have to approve a command \
 before it runs; a declined command did not run. A command that still runs \
 after yield_time_ms returns a session ID: read its later output with \
-write_stdin and empty chars."""
+write_stdin and empty chars. """
+    + STOP_COMMAND_PROMPT
+)
 
 SCRATCH_SHELL_PROMPT = """\
 Folder: this chat has no folder of the user's yet, so commands run in the \
@@ -432,6 +445,32 @@ class HostCommandRunner(LocalCommandRunner):
         self.tmpdir = self.workspace.with_name(self.workspace.name + "-tmp")
         self.egress = None
         self._egress_env = {}
+        self._retired: str | None = None
+
+    def retire(self, reason: str) -> None:
+        """End every command, and start none again: a turn that still runs can hold this runner.
+
+        Args:
+            reason: Why the commands end.
+        """
+        self._retired = reason
+        self.stop_all(reason)
+
+    def close(self) -> None:
+        """Stop every command of the chat, and start none again."""
+        self._retired = LOST_CHAT_CLOSED
+        super().close()
+
+    def open(self) -> CommandSession:
+        """Make a new session, already stopped when the runner retired, so its command never starts.
+
+        Returns:
+            The new session.
+        """
+        session = super().open()
+        if self._retired is not None:
+            self.stop(session, self._retired)
+        return session
 
     def command_env(self) -> dict[str, str]:
         """Return the user's environment, as the Mac app passes it to its children.
@@ -458,8 +497,10 @@ class HostCommandRunner(LocalCommandRunner):
         """Return why commands cannot run, or None.
 
         Returns:
-            The error text when the folder is gone; None otherwise.
+            The error text when the runner retired or the folder is gone; None otherwise.
         """
+        if self._retired is not None:
+            return "Error: the chat closed or its folder changed, so the command did not run."
         if not self.workspace.is_dir():
             return "Error: the chat's folder no longer exists. Pick it again in the app."
         if self.scratch and not SANDBOX_EXEC.exists():
@@ -509,16 +550,23 @@ def _bind_runner(conversation_id: str, path: Path, scratch: bool = False) -> Hos
         scratch: Whether the runner is the sandboxed scratch runner.
 
     Returns:
-        The runner.
+        The runner; a deleted chat gets a closed one, which starts no command.
     """
     with _RUNNERS_LOCK:
+        if chat_deleted(conversation_id):
+            closed = HostCommandRunner(path, scratch)
+            closed.close()
+            return closed
         runner = _RUNNERS.get(conversation_id)
         if runner is not None and runner.workspace == path and runner.scratch == scratch:
             return runner
+        new = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
         if runner is not None:
-            runner.close()
-        runner = _RUNNERS[conversation_id] = HostCommandRunner(path, scratch)
-        return runner
+            new.take_over(runner)
+    if runner is not None:
+        # Each stop lists the processes, so it must not hold the lock that every chat and the event loop take.
+        runner.retire(LOST_FOLDER_CHANGED)
+    return new
 
 
 def host_runner(conversation_id: str, folder: str) -> HostCommandRunner | None:
@@ -578,7 +626,7 @@ def stop_host_runner(conversation_id: str) -> None:
 def host_shell_tools(
     runner: HostCommandRunner, before: Callable[[], str] | None = None, scratch_root: Path | None = None
 ) -> list[dspy.Tool]:
-    """Build the chat's ``exec_command`` and ``write_stdin`` tools for its folder.
+    """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools for its folder.
 
     Args:
         runner: The chat's host runner.
@@ -588,7 +636,7 @@ def host_shell_tools(
             command that names a user folder outside it does not run. None checks nothing.
 
     Returns:
-        The two tools.
+        The tools.
     """
 
     def run(cmd: str, workdir: str | None, yield_time_ms: int | None, max_output_tokens: int | None) -> str:
@@ -626,7 +674,7 @@ def host_shell_tools(
         Returns:
             The result text for the model.
         """
-        return await asyncio.to_thread(run, cmd, workdir, yield_time_ms, max_output_tokens)
+        return await run_command_call(lambda: run(cmd, workdir, yield_time_ms, max_output_tokens))
 
     async def write_stdin(
         session_id: int,
@@ -677,6 +725,7 @@ def host_shell_tools(
                 "max_output_tokens": "The most output tokens to return; the start and the end stay.",
             },
         ),
+        stop_command_tool(runner),
     ]
 
 

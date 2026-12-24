@@ -191,11 +191,19 @@ for line in sys.stdin:
         elif text.startswith("approve"):
             _, kind, *paths = text.split()
             permission(kind, "Run ls" if kind == "execute" else "Edit", {"command": "ls"}, paths)
+        elif text == "open-work":
+            update({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+                    "state": {"state": "running"}})
+            update({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "ls", "kind": "execute",
+                    "status": "in_progress", "rawInput": {"command": "ls"}})
+            send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text.startswith("open-tool"):
             update({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "ls", "kind": "execute",
                     "status": "in_progress", "rawInput": {"command": "ls"}})
+            if text == "open-tool-code":
+                update({"sessionUpdate": "tool_call_update", "toolCallId": "o1", "rawOutput": {"exitCode": 3}})
             chunk("agent_message_chunk", "working")
-            if text == "open-tool":
+            if text != "open-tool-hang":
                 send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
         elif text == "hang":
             child = subprocess.Popen(["sleep", "60"])
@@ -737,16 +745,21 @@ async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Pat
 
 
 @pytest.mark.parametrize(
-    ("prompt", "is_error", "stop"), [("open-tool", False, "end_turn"), ("open-tool-hang", True, "interrupted")]
+    ("prompt", "closed", "stop"),
+    [
+        ("open-tool", [], "end_turn"),
+        ("open-tool-code", [ToolFinished("o1", '{"exitCode": 3}', False, (), 3)], "end_turn"),
+        ("open-tool-hang", [ToolFinished("o1", "", True)], "interrupted"),
+    ],
 )
-async def test_prompt_end_closes_open_tools(
-    prompt: str, is_error: bool, stop: Literal["end_turn", "interrupted"], agent: Path, tmp_path: Path
+async def test_prompt_end_closes_only_commands_that_ended(
+    prompt: str, closed: list[ToolFinished], stop: Literal["end_turn", "interrupted"], agent: Path, tmp_path: Path
 ) -> None:
-    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end.
+    """A normal prompt end proves no command's end, but an exit code or a Stop does.
 
     Args:
         prompt: The prompt that selects the fake scenario.
-        is_error: Whether the open tool must close as an error.
+        closed: The expected ends of the open command.
         stop: The expected stop reason of the turn.
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
@@ -757,11 +770,12 @@ async def test_prompt_end_closes_open_tools(
     try:
         async for event in provider.run_turn(_config(tmp_path, env=_fake_env()), prompt):
             events.append(event)
-            if event == TextDelta("working") and is_error:
+            if event == TextDelta("working") and stop == "interrupted":
                 await provider.interrupt()
     finally:
         await provider.close()
-    assert events[-2:] == [ToolFinished("o1", "", is_error), TurnCompleted("s1", stop)]
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
+    assert events[-1] == TurnCompleted("s1", stop)
 
 
 async def test_crash_completes_turn_with_error(agent: Path, tmp_path: Path) -> None:

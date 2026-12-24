@@ -21,6 +21,7 @@ import type { ModelTag } from "@/shared/ui/agent/types";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
+import { CONNECTION_LOST } from "./pending-tool-calls";
 import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -85,7 +86,15 @@ export interface SteerApplied {
   message_id?: number;
 }
 
-interface ConversationMetaPayload {
+/** One write of the chat by this turn, so the tab knows which saved state it shows. */
+export interface SavedTimes {
+  /** The chat's saved time that the write replaced; null for a new chat. */
+  updated_from?: string | null;
+  /** The chat's saved time after the write. */
+  updated_at?: string;
+}
+
+interface ConversationMetaPayload extends SavedTimes {
   conversation_id: string;
   title: string;
   /** The saved row of the turn's user message. */
@@ -100,6 +109,12 @@ export interface BackgroundEndPayload {
   id: string;
   backgroundEnd: string;
   backgroundEndedAt?: number;
+  backgroundReason?: string;
+  backgroundExitCode?: number;
+  /** The command's last output, or the subagent's one-line summary. */
+  backgroundOutput?: string;
+  /** The subagent's final text. */
+  backgroundReport?: string;
 }
 
 export interface GeneralistAgentHandlers {
@@ -146,8 +161,8 @@ export interface GeneralistAgentHandlers {
   }) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
-  /** A turn's `context_usage` report: token use, context window and rows. */
-  onContextUsage?: (ev: ContextReport) => void;
+  /** A turn's `context_usage` report: token use, context window and rows. A `live` one comes mid-turn, with no cost or rows. */
+  onContextUsage?: (ev: ContextReport, live?: boolean) => void;
   /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
@@ -171,7 +186,7 @@ export interface GeneralistAgentHandlers {
     served_model: string | null;
     /** Raw `stats` block; read it with `parseTurnStats`. */
     stats: unknown;
-  }) => void;
+  } & SavedTimes) => void;
   /** The backend started to condense older turns before the reply. */
   onCompactionStart?: (ev: { reason: string; summarizedTurns: number | null }) => void;
   /** The compaction entry: read it with `parseCompaction`. */
@@ -340,7 +355,13 @@ async function streamAgentRoute(
     );
     return;
   }
+  // `done` or `error` ends the turn once. Whatever ends the stream after that changes nothing.
+  let finished = false;
   const processEvent = ({ event, data }: { event: string; data: Record<string, unknown> }) => {
+    if (event === "done" || event === "error") {
+      if (finished) return;
+      finished = true;
+    }
     dispatchGeneralistEvent(handlers, event, data, () =>
       msg("auto.features.agent.panel.lib.stream.literal.2"),
     );
@@ -350,10 +371,15 @@ async function streamAgentRoute(
   };
   try {
     await readServerSentEvents(res.body, processEvent);
+    // A clean close without either event says nothing about the turn, so its end is unknown.
+    if (!finished && !handlers.signal?.aborted) {
+      handlers.onError(msg("auto.features.agent.panel.lib.stream.literal.3"), CONNECTION_LOST);
+    }
   } catch (err) {
-    if ((err as Error)?.name !== "AbortError") {
+    if (!finished && (err as Error)?.name !== "AbortError") {
       handlers.onError(
         err instanceof Error ? err.message : msg("auto.features.agent.panel.lib.stream.literal.3"),
+        CONNECTION_LOST,
       );
     }
   } finally {
@@ -391,28 +417,46 @@ export async function confirmGeneralistApproval(
 
 /**
  * Stop one subagent of a chat turn, as T3's `stopSubagent`. `cancelled` is a confirmed stop;
- * `ended` means the subagent ended before the stop reached it; `failed` means the stop did not happen.
+ * `ended` means the subagent ended before the stop reached it; `unknown` means nothing runs under
+ * the id; `failed` means the stop did not happen. With the chat's own id (not its key) it also
+ * stops work that a call left running.
  */
 export async function stopCliSubagent(
   callId: string,
   source: ApiSource = "local",
-): Promise<"cancelled" | "ended" | "failed"> {
+  conversationId?: string,
+): Promise<"cancelled" | "ended" | "unknown" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: callId }),
+        body: JSON.stringify({ call_id: callId, ...(conversationId ? { conversation_id: conversationId } : {}) }),
       },
     );
-    // A 404, or a completed or failed outcome: the subagent ended before the stop reached it.
-    if (res.status === 404) return "ended";
+    if (res.status === 404) return "unknown";
     if (!res.ok) return "failed";
     const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
     return body?.outcome === "cancelled" ? "cancelled" : "ended";
   } catch {
     return "failed";
+  }
+}
+
+/**
+ * Tell the server that the user stopped the turn. A stream that only closes looks like a closed
+ * app or a lost network, so the turn's open work would be saved as lost and not as stopped.
+ */
+export async function stopTurn(steerKey: string, source: ApiSource = "local"): Promise<void> {
+  try {
+    await fetchWithAuthRetry(agentUrl("/optimizations/generalist-agent/stop", source), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steer_key: steerKey }),
+    });
+  } catch {
+    // The caller closes the stream next, which ends the turn too.
   }
 }
 

@@ -46,6 +46,7 @@ _TASK_LINE_CHARS = 200
 _QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
 LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
+LOST_CONNECTION_REPORT = "The connection to Skynet was lost before this subagent finished, so its result is lost."
 
 RunState = Literal["working", "done", "failed", "stopped"]
 
@@ -556,6 +557,7 @@ def subagent_tasks_tool(
 
 __all__ = [
     "AGENT_STOPPED_REPORT",
+    "LOST_CONNECTION_REPORT",
     "LOST_REPORT",
     "MAX_WAIT_SECONDS",
     "SUBAGENT_BEGAN_EVENT",

@@ -53,6 +53,7 @@ from .apply_patch import APPLY_PATCH_TOOL, PatchError
 from .attachment_sandbox import EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL
 from .folder_workspace import CLOSED as FOLDER_COPY_CLOSED
 from .folder_workspace import NOT_PICKED, AttachmentLoader, FolderWorkspace, open_workspace
+from .local_command_runner import run_command_call
 from .local_egress_proxy import SetupSecret
 from .repo_browser import (
     FILE_BYTES,
@@ -1294,7 +1295,7 @@ def workspace_tools(
             files of the patch stay changed.
 
         Raises:
-            asyncio.CancelledError: When the turn stops; the copy's commands end first.
+            asyncio.CancelledError: When the turn stops; the copy's commands end too.
         """
         workspace = await folder_shell()
         if isinstance(workspace, str):
@@ -1303,9 +1304,9 @@ def workspace_tools(
             return {"error": FOLDER_COPY_CLOSED}
         result: dict[str, Any]
         try:
-            result = {"output": await asyncio.to_thread(call, workspace)}
+            result = {"output": await run_command_call(lambda: call(workspace))}
         except asyncio.CancelledError:
-            # The worker thread cannot be cancelled; ending the commands lets it return.
+            # run_command_call ends only this call's command; the turn's other commands end here.
             workspace.stop_commands()
             raise
         except PatchError as error:

@@ -18,24 +18,32 @@ secret that has hosts. The chat's commands keep no network.
 
 from __future__ import annotations
 
+import asyncio
 import codecs
-import contextlib
+import contextvars
 import itertools
+import logging
 import os
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from .command_groups import end_session, forget, remember, remember_calls, session_lives
 from .tool_output import tool_stream
 
 if TYPE_CHECKING:
     from .local_egress_proxy import LocalEgressProxy
+
+logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 DEFAULT_YIELD_MS = 10_000
 MAX_YIELD_MS = 30_000
@@ -51,6 +59,57 @@ SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 _SHELL = "/bin/bash"
 # A command that does not read its input must not hold the turn, as a Mac command has no time limit.
 STDIN_WAIT_SECONDS = 10
+# How often the runner looks for the processes that a command left after its shell ended.
+_LEFT_POLL_SECONDS = 1.0
+# How often a command that a web worker left running looks for a Stop that reached another worker.
+_STOP_POLL_SECONDS = 1.0
+# How long a stopped command's output may take to close.
+_END_GRACE_SECONDS = 2.0
+# How long a Stop waits for the end; it is longer than the grace above, after which every local command counts as ended.
+_STOP_WAIT_SECONDS = _END_GRACE_SECONDS + 3.0
+# The exit code of a command that was stopped before it had a process, as a shell reports a SIGTERM.
+_STOPPED_EXIT_CODE = 143
+# The newest output that a command's end keeps for the user and for the agent's notice.
+END_OUTPUT_CHARS = 2_000
+
+# Why a command ended before its own end. The user or the agent stops it; every other reason is a loss.
+STOPPED_BY_USER = "user"
+STOPPED_BY_AGENT = "agent"
+LOST_APP_CLOSED = "app_closed"
+LOST_CHAT_CLOSED = "chat_closed"
+LOST_CONNECTION = "connection_lost"
+LOST_FOLDER_CHANGED = "folder_changed"
+LOST_TOO_MANY = "too_many"
+LOST_TIME_LIMIT = "time_limit"
+LOST_WORKSPACE_CLOSED = "workspace_closed"
+
+# Set while the app quits, so a command that starts then ends at once.
+_quitting = threading.Event()
+# The stop of each running local command of this process, by its shell's pid.
+_running: dict[int, Callable[[str], None]] = {}
+# The chats that this process deleted. The server makes every chat id once, so none comes back.
+_deleted_chats: set[str] = set()
+
+
+def mark_chat_deleted(conversation_id: str) -> None:
+    """Note a deleted chat, so a turn of it that still runs makes no new workspace, folder copy or shell.
+
+    Args:
+        conversation_id: The chat.
+    """
+    _deleted_chats.add(conversation_id)
+
+
+def chat_deleted(conversation_id: str) -> bool:
+    """Tell whether this process deleted a chat.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        Whether the chat is deleted.
+    """
+    return conversation_id in _deleted_chats
 
 
 def clamp_yield_ms(yield_time_ms: int | None) -> int:
@@ -92,6 +151,7 @@ def format_result(
     session_id: int | None,
     output: str,
     max_output_tokens: int | None,
+    shell_exit_code: int | None = None,
 ) -> str:
     """Write a command result in the shape of a Codex unified exec result.
 
@@ -101,6 +161,7 @@ def format_result(
         session_id: The session to pass to ``write_stdin`` while it runs.
         output: The output since the last read.
         max_output_tokens: The token budget of the output.
+        shell_exit_code: The shell's exit code when only the processes it started still run.
 
     Returns:
         The result text for the model.
@@ -109,6 +170,8 @@ def format_result(
     lines = [f"Wall time: {wall_seconds:.3f} seconds"]
     if exit_code is None:
         lines.append(f"Process running with session ID {session_id}")
+        if shell_exit_code is not None:
+            lines.append(f"The shell exited with code {shell_exit_code}, and a process that it started still runs")
     else:
         lines.append(f"Process exited with code {exit_code}")
     if original_tokens is not None:
@@ -138,6 +201,25 @@ class CommandSession:
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._listener: Callable[[str], None] | None = None
+        stream = tool_stream.get()
+        # The chat's tool call that started the command, and the command itself.
+        self.call_id = stream.call_id if stream is not None else None
+        self.cmd = ""
+        self.started_at = int(time.time() * 1000)
+        self.ended_at: int | None = None
+        # Why Skynet ended the command; None when it ended by itself.
+        self.reason: str | None = None
+        # Whether a result told the agent that the command still runs.
+        self.left_running = False
+        # Whether a thread looks for a Stop that another web worker stored.
+        self.stop_watched = False
+        # Whether a notice told the agent about the end.
+        self.noticed = False
+        # The shell's exit code while only the processes that it started run.
+        self.shell_exit_code: int | None = None
+        self.on_end: Callable[[CommandSession], None] | None = None
+        self._last = ""
+        self._shell_ended = False
 
     @property
     def done(self) -> bool:
@@ -151,6 +233,7 @@ class CommandSession:
             text: The output chunk.
         """
         with self._changed:
+            self._last = (self._last + text)[-END_OUTPUT_CHARS:]
             # Under the lock, so a listener sees the chunks in order and none after it detaches.
             if self._listener is not None and text:
                 self._listener(text)
@@ -187,12 +270,70 @@ class CommandSession:
             exit_code: The command's exit code.
         """
         with self._changed:
+            if self._done.is_set():
+                return
             self.exit_code = exit_code
+            self.ended_at = int(time.time() * 1000)
             self._done.set()
             self._changed.notify_all()
+            left_running = self.left_running
+        if left_running and self.on_end is not None:
+            self.on_end(self)
+
+    def shell_ended(self, exit_code: int) -> None:
+        """Note that the shell ended while a process that it started still runs, and wake the reader.
+
+        Args:
+            exit_code: The shell's exit code.
+        """
+        with self._changed:
+            self.shell_exit_code = exit_code
+            self._shell_ended = True
+            self._changed.notify_all()
+
+    def wait_end(self, seconds: float) -> bool:
+        """Wait until the command ended, without taking its output.
+
+        Args:
+            seconds: The longest wait.
+
+        Returns:
+            Whether the command ended.
+        """
+        return self._done.wait(seconds)
+
+    def last_output(self) -> str:
+        """Return the newest output, also when a read took it.
+
+        Returns:
+            At most ``END_OUTPUT_CHARS`` characters.
+        """
+        with self._lock:
+            return self._last
+
+    def end(self) -> dict[str, Any]:
+        """Describe the end of an ended command, as the chat stores it on the call that started it.
+
+        Returns:
+            The payload keys of the end.
+        """
+        if self.reason in (STOPPED_BY_USER, STOPPED_BY_AGENT):
+            outcome = "cancelled"
+        elif self.reason is not None:
+            outcome = "lost"
+        else:
+            outcome = "failed" if self.exit_code else "completed"
+        end: dict[str, Any] = {"backgroundEnd": outcome, "backgroundEndedAt": self.ended_at}
+        if self.reason is not None:
+            end["backgroundReason"] = self.reason
+        else:
+            end["backgroundExitCode"] = self.exit_code
+        if output := self.last_output():
+            end["backgroundOutput"] = output
+        return end
 
     def read(self, yield_ms: int) -> tuple[str, int | None]:
-        """Wait until the command ends or the wait runs out, then take the new output.
+        """Wait until the command or its shell ends or the wait runs out, then take the new output.
 
         Args:
             yield_ms: The longest wait in milliseconds.
@@ -202,17 +343,33 @@ class CommandSession:
         """
         deadline = time.monotonic() + yield_ms / 1000
         with self._changed:
-            while not self._done.is_set():
+            while not self._done.is_set() and not self._shell_ended:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     break
                 self._changed.wait(left)
+            # The shell's end returns one read early; the next read waits for the processes it left.
+            self._shell_ended = False
+            if not self._done.is_set():
+                self.left_running = True
             text = self._head
             if self._dropped:
                 text += f"\n…{self._dropped} chars cut…\n"
             text += self._tail
             self._head, self._tail, self._dropped = "", "", 0
             return text, self.exit_code if self._done.is_set() else None
+
+
+def _untold(session: CommandSession) -> bool:
+    """Tell whether the agent still has to learn the end of a command.
+
+    Args:
+        session: The command.
+
+    Returns:
+        False when its call returned the end, or a notice told it.
+    """
+    return not session.noticed and (session.left_running or not session.done)
 
 
 class SessionTable:
@@ -222,7 +379,18 @@ class SessionTable:
         """Start with no sessions."""
         self._sessions: dict[int, CommandSession] = {}
         self._ids = itertools.count(1)
-        self._lock = threading.Lock()
+        # Reentrant, because the methods that hold it also call :meth:`held`.
+        self._lock = threading.RLock()
+        # Stores the end of a command that outlived its tool call; the chat turn sets it.
+        self.save_end: Callable[[str, dict[str, Any]], bool] | None = None
+        # Tells a new Stop that another web worker stored for a call; None where one process runs everything.
+        self.stop_asked: Callable[[str], bool] | None = None
+        # Tells that worker that the Stop ended the command.
+        self.stop_taken: Callable[[str], bool] | None = None
+        # The ends that no stored reply has yet, by the id of the call that started the command.
+        self._unsaved: dict[str, dict[str, Any]] = {}
+        # Commands that left the table, or the chat's old folder, before the agent knew their end.
+        self._past: deque[CommandSession] = deque(maxlen=MAX_SESSIONS)
 
     def open(self) -> CommandSession:
         """Make a new session, ending an old one when the table is full.
@@ -231,10 +399,160 @@ class SessionTable:
             The new session.
         """
         with self._lock:
-            self._prune()
+            victim = self._prune()
             session = CommandSession(next(self._ids))
+            session.on_end = self._ended
             self._sessions[session.id] = session
-            return session
+        if victim is not None:
+            # A stop can take seconds, so it must not hold the lock that the event loop takes.
+            self.stop(victim, LOST_TOO_MANY)
+        call = _command_call.get()
+        if call is not None:
+            call.bind(lambda: self.stop(session, STOPPED_BY_USER))
+        return session
+
+    def _ended(self, session: CommandSession) -> None:
+        """Store the end of a command that outlived its tool call.
+
+        Args:
+            session: The ended command.
+        """
+        if session.call_id is None:
+            return
+        with self._lock:
+            self._unsaved[session.call_id] = session.end()
+        # A web command's end can come on the sandbox's event loop, which must not wait for the database.
+        threading.Thread(target=self.save_ends, name="command-end", daemon=True).start()
+
+    def _watch_stop(self, session: CommandSession) -> None:
+        """Watch for a Stop of a command that a result left running, when it reached another web worker.
+
+        Args:
+            session: The running command.
+        """
+        with self._lock:
+            if self.stop_asked is None or session.call_id is None or session.stop_watched:
+                return
+            session.stop_watched = True
+        threading.Thread(
+            target=self._poll_stop,
+            args=(session, session.call_id, self.stop_asked, self.stop_taken),
+            name="command-stop",
+            daemon=True,
+        ).start()
+
+    def _poll_stop(
+        self,
+        session: CommandSession,
+        call_id: str,
+        asked: Callable[[str], bool],
+        taken: Callable[[str], bool] | None,
+    ) -> None:
+        """Look for stored Stops until the command ends, and take one only when it ended the command.
+
+        Args:
+            session: The running command.
+            call_id: The call that started it.
+            asked: Tells a new stored Stop of the call.
+            taken: Takes the stored Stop.
+        """
+        while not session.wait_end(_STOP_POLL_SECONDS):
+            if asked(call_id):
+                self.stop(session, STOPPED_BY_USER)
+        if taken is not None and session.end()["backgroundEnd"] == "cancelled":
+            taken(call_id)
+
+    def save_ends(self) -> None:
+        """Store the ends that no stored reply has yet; an end stays while its reply is not stored."""
+        with self._lock:
+            unsaved = dict(self._unsaved)
+        for call_id, end in unsaved.items():
+            try:
+                saved = self.save_end is not None and self.save_end(call_id, end)
+            except Exception:
+                logger.exception("The end of a command was not saved")
+                continue
+            if saved:
+                with self._lock:
+                    self._unsaved.pop(call_id, None)
+
+    def held(self) -> list[CommandSession]:
+        """List the sessions without a use of them, with those that left the table.
+
+        Returns:
+            The sessions, oldest first.
+        """
+        with self._lock:
+            return [*self._past, *self._sessions.values()]
+
+    def take_over(self, old: SessionTable) -> None:
+        """Take the commands whose end the agent does not know yet from the table that this one replaces.
+
+        Args:
+            old: The replaced table; its commands get their stop after this.
+        """
+        with old._lock:
+            # One shared record, so an end that the old table still gets is stored with the reply too.
+            self._unsaved = old._unsaved
+            self._past.extend(session for session in old.held() if _untold(session))
+
+    def find_call(self, call_id: str) -> CommandSession | None:
+        """Find the running command that a tool call started.
+
+        Args:
+            call_id: The call's ``tool_start`` id.
+
+        Returns:
+            The session, or None when no running command has this call.
+        """
+        return next((session for session in self.held() if session.call_id == call_id and not session.done), None)
+
+    def stop(self, session: CommandSession, reason: str) -> None:
+        """End a session's command and every process it started.
+
+        Args:
+            session: The session to stop.
+            reason: Why it ends; a command that already ended keeps its own end.
+        """
+        if not session.done:
+            session.reason = session.reason or reason
+            self._end(session)
+
+    def stop_and_wait(self, session: CommandSession, reason: str) -> bool:
+        """End a session's command as :meth:`stop` does, then wait until the end is known.
+
+        Args:
+            session: The session to stop.
+            reason: Why it ends.
+
+        Returns:
+            Whether the command ended in time.
+        """
+        self.stop(session, reason)
+        return session.wait_end(_STOP_WAIT_SECONDS)
+
+    def stop_all(self, reason: str) -> None:
+        """End every command and keep its session, so its last output stays readable.
+
+        Args:
+            reason: Why the commands end.
+        """
+        for session in self.held():
+            self.stop(session, reason)
+
+    def take_ended(self) -> list[CommandSession]:
+        """Take the commands that ended after their tool call and whose end the agent did not read.
+
+        Returns:
+            The sessions, oldest first; each one comes once.
+        """
+        with self._lock:
+            ended = [session for session in self.held() if session.done and _untold(session)]
+            for session in ended:
+                # The session stays, so ``write_stdin`` can still read the rest of its output.
+                session.noticed = True
+            self._past = deque((session for session in self._past if _untold(session)), maxlen=MAX_SESSIONS)
+        return ended
 
     def get(self, session_id: int) -> CommandSession | None:
         """Find a session by id.
@@ -291,13 +609,25 @@ class SessionTable:
         if exit_code is not None:
             with self._lock:
                 self._sessions.pop(session.id, None)
+        else:
+            self._watch_stop(session)
         return format_result(
             wall_seconds=time.monotonic() - started,
             exit_code=exit_code,
             session_id=session.id,
             output=output,
             max_output_tokens=max_output_tokens,
+            shell_exit_code=session.shell_exit_code,
         )
+
+    def drop(self, session: CommandSession) -> None:
+        """Take one session out of the table.
+
+        Args:
+            session: The session.
+        """
+        with self._lock:
+            self._sessions.pop(session.id, None)
 
     def all(self) -> list[CommandSession]:
         """Take every session out of the table.
@@ -306,20 +636,27 @@ class SessionTable:
             The sessions.
         """
         with self._lock:
-            sessions = list(self._sessions.values())
+            sessions = self.held()
             self._sessions.clear()
+            self._past.clear()
             return sessions
 
-    def _prune(self) -> None:
-        """End the least recently used session outside the most recently used ones when the table is full."""
+    def _prune(self) -> CommandSession | None:
+        """Remove the least recently used session outside the most recently used ones when the table is full.
+
+        Returns:
+            The removed session, for the caller to stop without the lock; None when the table has room.
+        """
         if len(self._sessions) < MAX_SESSIONS:
-            return
+            return None
         by_use = sorted(self._sessions.values(), key=lambda session: session.last_used)
         protected = {session.id for session in by_use[-PROTECTED_SESSIONS:]}
         finished = [session for session in by_use if session.done and session.id not in protected]
         victim = (finished or [session for session in by_use if session.id not in protected])[0]
         self._sessions.pop(victim.id, None)
-        self._end(victim)
+        if _untold(victim):
+            self._past.append(victim)
+        return victim
 
     def _end(self, session: CommandSession) -> None:
         """Stop a session's command.
@@ -327,6 +664,78 @@ class SessionTable:
         Args:
             session: The session to stop.
         """
+
+
+class CommandCall:
+    """The command that one waiting tool call started, so a cancelled call can end it."""
+
+    def __init__(self) -> None:
+        """Start with no command."""
+        self._lock = threading.Lock()
+        self._end: Callable[[], None] | None = None
+        self._cancelled = False
+
+    def bind(self, end: Callable[[], None]) -> None:
+        """Take the command that the call opens, and end it at once when the call was cancelled before.
+
+        Args:
+            end: Ends the command.
+        """
+        with self._lock:
+            self._end = end
+            cancelled = self._cancelled
+        if cancelled:
+            end()
+
+    def cancel(self) -> None:
+        """End the call's command, also when it opens later."""
+        with self._lock:
+            self._cancelled = True
+            end = self._end
+        if end is not None:
+            end()
+
+
+_command_call: contextvars.ContextVar[CommandCall | None] = contextvars.ContextVar("command_call", default=None)
+
+
+async def run_command_call(work: Callable[[], _T]) -> _T:
+    """Run a blocking command tool on a thread, and end its command when the turn stops.
+
+    A command that already returned a session ID to the agent is not this
+    call's any more, so a later stop of the turn leaves it running.
+
+    Args:
+        work: Starts the command and waits for its first output.
+
+    Returns:
+        The result for the model.
+    """
+    call = CommandCall()
+    token = _command_call.set(call)
+    try:
+        return await asyncio.to_thread(work)
+    except asyncio.CancelledError:
+        # The kill lists the processes, which must not hold the event loop.
+        threading.Thread(target=call.cancel, name="command-cancel", daemon=True).start()
+        raise
+    finally:
+        _command_call.reset(token)
+
+
+def quit_commands() -> None:
+    """End every local command, and each one that starts later, because the app quits.
+
+    The chats' workspaces stay: a CLI resumes its session from files there.
+    """
+    _quitting.set()
+    for stop in list(_running.values()):
+        stop(LOST_APP_CLOSED)
+
+
+def allow_commands() -> None:
+    """Let commands start again, after a new start of the app in this process."""
+    _quitting.clear()
 
 
 def _real(path: Path | str) -> str:
@@ -525,22 +934,82 @@ class LocalCommandRunner(SessionTable):
         if cwd is None or not cwd.is_dir():
             return "Error: the workdir must stay inside the workspace and exist."
         session = self.open()
+        session.cmd = cmd
         try:
-            session.process = subprocess.Popen(
-                self._argv(cmd),
-                cwd=cwd,
-                env=self.command_env(),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            process = self.spawn(session, self._argv(cmd), cwd, subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT)
         except OSError as exc:
             session.finish(127)
             session.append(f"Could not start the command: {exc}")
         else:
-            threading.Thread(target=self._pump, args=(session,), daemon=True).start()
+            if process is None:
+                session.append("The command was stopped before it started.")
+                session.finish(_STOPPED_EXIT_CODE)
+            else:
+                threading.Thread(target=self._pump, args=(session,), daemon=True).start()
         return session
+
+    def spawn(
+        self,
+        session: CommandSession,
+        argv: list[str],
+        cwd: Path,
+        stdin: int,
+        stdout: int,
+        stderr: int,
+        pass_fds: tuple[int, ...] = (),
+    ) -> subprocess.Popen[bytes] | None:
+        """Start the process of an open session, so that every stop of the session ends it.
+
+        The caller calls :meth:`end_process` once the process ended.
+
+        Args:
+            session: The open session.
+            argv: The command line.
+            cwd: The directory to run in.
+            stdin: The process's input, as ``Popen`` takes it.
+            stdout: The process's output.
+            stderr: The process's error output.
+            pass_fds: The other open files that the process gets.
+
+        Returns:
+            The process, or None when the session was stopped before it.
+        """
+        if _quitting.is_set():
+            self.stop(session, LOST_APP_CLOSED)
+        if session.reason is not None:
+            return None
+        process = session.process = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=self.command_env(),
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+            pass_fds=pass_fds,
+        )
+        remember(process.pid)
+        if session.call_id is not None:
+            remember_calls(process.pid, [session.call_id])
+        _running[process.pid] = partial(self.stop, session)
+        # A stop that came before the process had a pid could not end it.
+        if session.reason is not None:
+            self._end(session)
+        elif _quitting.is_set():
+            self.stop(session, LOST_APP_CLOSED)
+        return process
+
+    def end_process(self, session: CommandSession, exit_code: int) -> None:
+        """Mark a session as ended once no process of it is left.
+
+        Args:
+            session: The session.
+            exit_code: The command's exit code.
+        """
+        if session.process is not None:
+            _running.pop(session.process.pid, None)
+            forget(session.process.pid)
+        session.finish(exit_code)
 
     def write_stdin(
         self,
@@ -578,7 +1047,7 @@ class LocalCommandRunner(SessionTable):
     def close(self) -> None:
         """Stop every command of the chat."""
         for session in self.all():
-            self._end(session)
+            self.stop(session, LOST_CHAT_CLOSED)
 
     def _pump(self, session: CommandSession) -> None:
         """Copy a command's output into its session until it ends.
@@ -594,7 +1063,13 @@ class LocalCommandRunner(SessionTable):
         for chunk in iter(lambda: os.read(stdout, 65536), b""):
             session.append(decoder.decode(chunk))
         session.append(decoder.decode(b"", final=True))
-        session.finish(process.wait())
+        exit_code = process.wait()
+        if session_lives(process.pid):
+            # A redirected background child does not hold the output, so it outlives the shell and the pipe.
+            session.shell_ended(exit_code)
+            while session_lives(process.pid):
+                time.sleep(_LEFT_POLL_SECONDS)
+        self.end_process(session, exit_code)
 
     def _end(self, session: CommandSession) -> None:
         """Stop a session's command and every process it started.
@@ -603,11 +1078,27 @@ class LocalCommandRunner(SessionTable):
             session: The session to stop.
         """
         process = session.process
-        if process is None:
+        if process is not None:
+            end_session(process.pid, leader_reaped=process.returncode is not None)
+            timer = threading.Timer(_END_GRACE_SECONDS, self._after_kill, args=(session, process))
+            timer.daemon = True
+            timer.start()
+
+    def _after_kill(self, session: CommandSession, process: subprocess.Popen[bytes]) -> None:
+        """End a stopped command's row once every process of it is gone, or else try the kill again.
+
+        Args:
+            session: The stopped session.
+            process: The session's shell.
+        """
+        exit_code = process.wait()
+        if session.done:
             return
-        # The shell can exit before a background child, so the group still runs.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
+        if session_lives(process.pid):
+            self._end(session)
+            return
+        # A process that left the session can hold the output open for ever, but the command is over.
+        session.finish(exit_code)
 
 
 def _decoder() -> codecs.IncrementalDecoder:

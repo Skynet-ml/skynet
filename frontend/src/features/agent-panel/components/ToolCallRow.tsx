@@ -7,6 +7,8 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
+import { backgroundOf, subagentEnd, type BackgroundWork } from "@/shared/lib/subagent-transcript";
+import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
   hasSubagentModel,
@@ -57,7 +59,9 @@ interface ToolCallRowProps {
   nested?: React.ReactNode;
   /** A subagent's own calls; their presence marks the row as a subagent. */
   subagentCalls?: readonly AgentToolCall[];
-  /** Stops a running subagent; the open row shows the action. */
+  /** The background shell that this call started, as the Background tab lists it. */
+  shell?: Pick<BackgroundWork, "state" | "reason" | "exitCode" | "output">;
+  /** Stops a running subagent; the open row shows the action. Pass it only while a stop can work. */
   onStop?: () => void;
   /** Opens the subagent's own chat in the Subagents tab; the open row shows the action. */
   onOpen?: () => void;
@@ -78,6 +82,7 @@ export function ToolCallRow({
   awaitingApproval = false,
   nested,
   subagentCalls,
+  shell,
   onStop,
   onOpen,
 }: ToolCallRowProps) {
@@ -117,9 +122,10 @@ export function ToolCallRow({
   const commandBox = command && (!hasResult || exec) && (
     <CommandBox
       command={command}
-      output={exec ? exec.output : liveOutput}
-      exitCode={exec?.exitCode ?? cliExitCode}
-      isError={isError}
+      // The call's own result tells only how a background command started.
+      output={shell ? (shell.output ?? "") : exec?.output || liveOutput || (backgroundOf(call).output ?? "")}
+      exitCode={shell ? shell.exitCode : (exec?.exitCode ?? cliExitCode)}
+      isError={isError || shell?.state === "failed"}
     />
   );
   // A local CLI's file-change item opens to each file's diff.
@@ -129,8 +135,15 @@ export function ToolCallRow({
   // A background subagent's call ends at once; its time would read "0s" while it works on.
   const background = payload.background === true;
   const followUp = isSubagent && Boolean(args.helper);
-  const elapsed = useElapsedMs(isSubagent && !background ? call : null);
-  const canStop = isSubagent && call.status === "running" && Boolean(onStop);
+  const own = isSubagent ? { ...backgroundOf(call), state: subagentEnd(call).status } : backgroundOf(call);
+  // The shell list knows more than the call: a later read or stop can tell the end of an old chat's shell.
+  const lostAgent = isSubagent && own.state === "lost";
+  const work = shell ?? (background || lostAgent || (isSubagent && own.state === "stopped") ? own : null);
+  // A command counts only while it runs: a finished one says enough with its exit status.
+  const runningCommand = Boolean(command) && call.status === "running";
+  const elapsed = useElapsedMs((isSubagent && !background && !lostAgent) || runningCommand ? call : null);
+  // A background subagent's call is done while it works on, so the owner of `onStop` decides.
+  const canStop = isSubagent && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
   const changesBody = customBody === undefined && changes.length > 0 && (
     <FileChangesList changes={changes} />
@@ -193,9 +206,9 @@ export function ToolCallRow({
       icon={icon ?? kindIcon(payload.kind, call.tool) ?? meta.icon}
       label={derivedTitle}
       detail={triggerText && <span title={triggerText}>{triggerText}</span>}
-      // Codex shows a call the user declined as a plain step, not as a failure.
+      // Codex shows a call the user declined as a plain step, not as a failure. A lost subagent's mark says its end.
       status={
-        call.userDeclined
+        call.userDeclined || lostAgent
           ? "done"
           : awaitingApproval && !call.autoReviewDenied
             ? "running"
@@ -210,7 +223,16 @@ export function ToolCallRow({
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
           {followUp && <span className="shrink-0 opacity-70">{msg("agent.subagent.follow_up")}</span>}
-          {background && <span className="shrink-0 opacity-70">{msg("agent.subagent.background")}</span>}
+          {/* A failed launch started no work, and the line already says that it failed. */}
+          {work && (!isError || lostAgent) && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 opacity-70">
+              {work.state === "running" ? (
+                <span data-state-label="running">{msg("agent.subagent.background")}</span>
+              ) : (
+                <BackgroundStateLabel state={work.state} reason={work.reason} />
+              )}
+            </span>
+          )}
         </>
       }
     >

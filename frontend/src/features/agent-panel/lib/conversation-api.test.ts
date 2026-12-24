@@ -275,3 +275,8 @@ test("an old stored tag loads with its place when that is certain, and else not 
     globalThis.fetch = realFetch;
   }
 });
+
+test("toSummary counts background work only when some runs", () => {
+  assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
+  assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);
+});

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.async_tasks import log_failure
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
     COMMAND_NOTE_REFUSED,
@@ -59,6 +60,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -790,6 +792,7 @@ class FxChatSession:
             start_new_session=True,
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         return await self._request(
             "initialize",
@@ -865,6 +868,8 @@ class FxChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(FxRpcError("fx stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1325,16 +1330,21 @@ class FxChatSession:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open. Nothing proves that the command finished, so
+        the turn shows it as lost.
+
         Args:
             failed: Whether the prompt failed or was cancelled.
             interrupted: Whether the prompt was cancelled; this also ends subagent tools.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for call_id, tool in list(self._tools.items()):
             if tool.kind == "subagent" and not interrupted:
+                continue
+            if tool.kind == "command" and not failed:
                 continue
             del self._tools[call_id]
             closed.append(ToolFinished(call_id, tool.output, failed))
@@ -1405,6 +1415,7 @@ class FxChatSession:
             self._in_turn = False
             steers, self._steers = self._steers, []
             for task in (prompt_task, *steers):
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     def _failure(self, reason: str) -> str:

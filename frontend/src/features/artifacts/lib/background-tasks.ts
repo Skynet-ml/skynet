@@ -3,7 +3,7 @@
 // No runtime `@/` import, so `node --test` loads it without the path alias.
 
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
-import type { BackgroundState } from "@/shared/lib/subagent-transcript";
+import type { BackgroundState, BackgroundWork } from "@/shared/lib/subagent-transcript";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { backgroundOf } from "../../../shared/lib/subagent-transcript.ts";
 
@@ -13,14 +13,15 @@ export type { BackgroundState } from "@/shared/lib/subagent-transcript";
 export type BackgroundKind = "shell" | "optimization" | "subagent";
 
 /** A shell command that the agent sent to the background. */
-export interface BackgroundShell {
+export interface BackgroundShell extends BackgroundWork {
   /** The id of the call that started it. */
   id: string;
   name: string;
-  state: BackgroundState;
+  /** The full command. */
+  command: string;
   startedAt: number;
-  /** When it ended; null while it runs, or when nothing gave the end time. */
-  endedAt: number | null;
+  /** Whether a stop can reach this one command. False for a CLI that ends its work only with its reply. */
+  canStop: boolean;
 }
 
 function str(value: unknown): string | null {
@@ -45,13 +46,18 @@ const CLAUDE_STATUS = /<status>\s*([a-z_]+)\s*<\/status>/;
 const EXEC_RUNNING = /Process running with session ID (\d+)/;
 const EXEC_EXITED = /Process exited with code (-?\d+)/;
 const EXEC_UNKNOWN = /Unknown session \d+/;
+const EXEC_STOPPED = /^Stopped the command with session ID/;
+const EXEC_OUTPUT = /(?:^|\n)Output:\n([\s\S]*)$/;
 
 const NAME_CHARS = 60;
 
-function shellName(call: AgentToolCall): string {
+function shellCommand(call: AgentToolCall): string {
   const a = args(call);
-  const command = str(a.command) ?? str(a.cmd) ?? "";
-  const line = str(a.description) ?? command.split("\n").find((l) => l.trim())?.trim() ?? "";
+  return str(a.command) ?? str(a.cmd) ?? "";
+}
+
+function shellName(call: AgentToolCall): string {
+  const line = str(args(call).description) ?? shellCommand(call).split("\n").find((l) => l.trim())?.trim() ?? "";
   return line.length > NAME_CHARS ? `${line.slice(0, NAME_CHARS - 1).trimEnd()}…` : line;
 }
 
@@ -69,13 +75,34 @@ function claudeEnd(status: string): BackgroundState | null {
 }
 
 /**
+ * Tell whether a subagent works on after its launch call ended.
+ *
+ * Args:
+ *   call: The subagent's call.
+ *
+ * Returns:
+ *   True while no end of its work is known.
+ */
+export function worksInBackground(call: AgentToolCall): boolean {
+  return (
+    call.payload?.kind === "subagent" &&
+    call.payload.background === true &&
+    call.payload.stopped !== true &&
+    call.status === "done" &&
+    backgroundOf(call).state === "running"
+  );
+}
+
+/**
  * List the chat's shell commands that run in the background, newest first.
  *
- * A command counts when Claude Code started it with `run_in_background`, or
- * when Skynet's `exec_command` returned while it still ran. The backend saves
- * the end of a Claude Code command on its call. For `exec_command` a chat
- * read gives an end only when the command is no longer held. A later read or
- * stop call of the agent also marks an end, and wins there: it has the exit code.
+ * A command counts when Claude Code started it with `run_in_background`, when
+ * another CLI left it open (`background`), or when Skynet's `exec_command`
+ * returned while it still ran. The backend saves
+ * the end of each on its call, and that end wins. A later read or stop call of
+ * the agent gives the end only when no end is saved, or when the saved one is
+ * `lost`: a chat from before the saved ends has no other sign. The output is
+ * the newest one: a read replaces saved output only when it came later.
  *
  * Args:
  *   messages: The chat's messages.
@@ -87,7 +114,27 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
   const shells: BackgroundShell[] = [];
   const byClaudeId = new Map<string, BackgroundShell>();
   const bySession = new Map<string, BackgroundShell>();
-  const execs: Array<{ shell: BackgroundShell; call: AgentToolCall }> = [];
+  const started: Array<{ shell: BackgroundShell; saved: BackgroundWork }> = [];
+  const savedOutputAt = new Map<BackgroundShell, number>();
+  const start = (call: AgentToolCall): BackgroundShell => {
+    const saved = backgroundOf(call);
+    const shell: BackgroundShell = {
+      ...saved,
+      id: call.id,
+      name: shellName(call),
+      command: shellCommand(call),
+      state: "running",
+      startedAt: call.startedAt,
+      canStop: call.payload?.stoppable !== false,
+      endedAt: null,
+      output: saved.output ?? EXEC_OUTPUT.exec(result(call))?.[1] ?? null,
+    };
+    shells.push(shell);
+    started.push({ shell, saved });
+    const at = saved.endedAt ?? call.payload?.backgroundOutputAt;
+    if (saved.output !== null && typeof at === "number") savedOutputAt.set(shell, at);
+    return shell;
+  };
   const end = (shell: BackgroundShell | undefined, state: BackgroundState, call: AgentToolCall) => {
     if (!shell || shell.state !== "running") return;
     shell.state = state;
@@ -97,16 +144,11 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
     for (const call of m.toolCalls ?? []) {
       const a = args(call);
       const text = result(call);
-      if (a.run_in_background === true && call.status !== "error") {
+      // A launch that still runs can wait for an approval, so no command runs yet.
+      if ((a.run_in_background === true || call.payload?.background === true) && call.status === "done") {
         // A background subagent has its own row.
         if (call.payload?.kind === "subagent") continue;
-        const shell: BackgroundShell = {
-          id: call.id,
-          name: shellName(call),
-          startedAt: call.startedAt,
-          ...backgroundOf(call),
-        };
-        shells.push(shell);
+        const shell = start(call);
         const id = CLAUDE_SHELL_ID.exec(text)?.[1];
         if (id) byClaudeId.set(id, shell);
         continue;
@@ -126,28 +168,37 @@ export function listBackgroundShells(messages: readonly AgentMessage[]): Backgro
       if (call.tool === "exec_command") {
         const session = EXEC_RUNNING.exec(text)?.[1];
         if (!session) continue;
-        const shell: BackgroundShell = {
-          id: call.id,
-          name: shellName(call),
-          state: "running",
-          startedAt: call.startedAt,
-          endedAt: null,
-        };
-        shells.push(shell);
-        bySession.set(session, shell);
-        execs.push({ shell, call });
+        bySession.set(session, start(call));
         continue;
       }
-      if (call.tool === "write_stdin") {
-        const session = a.session_id === undefined || a.session_id === null ? null : String(a.session_id);
-        if (!session) continue;
+      if (call.tool === "write_stdin" || call.tool === "stop_command") {
+        const shell = bySession.get(String(a.session_id ?? ""));
+        if (!shell) continue;
+        if (call.tool === "stop_command") {
+          if (EXEC_STOPPED.test(text)) end(shell, "stopped", call);
+          continue;
+        }
         const code = EXEC_EXITED.exec(text)?.[1];
-        if (code !== undefined) end(bySession.get(session), code === "0" ? "done" : "failed", call);
-        else if (EXEC_UNKNOWN.test(text)) end(bySession.get(session), "done", call);
+        if (code !== undefined) {
+          if (shell.state === "running") shell.exitCode = Number(code);
+          end(shell, code === "0" ? "done" : "failed", call);
+        } else if (EXEC_UNKNOWN.test(text)) end(shell, "lost", call);
+        // A read that saw the end is the last one, whatever the browser's clock says.
+        if (code !== undefined || (call.endedAt ?? call.startedAt) > (savedOutputAt.get(shell) ?? 0))
+          shell.output = EXEC_OUTPUT.exec(text)?.[1] || shell.output;
       }
     }
   }
-  for (const { shell, call } of execs) if (shell.state === "running") Object.assign(shell, backgroundOf(call));
+  for (const { shell, saved } of started) {
+    if (saved.state === "running") continue;
+    const lost = shell.state === "lost";
+    // Only a read that tells a real end knows more than a saved lost end.
+    if (saved.state === "lost" && !lost && shell.state !== "running") continue;
+    Object.assign(shell, saved, {
+      output: saved.output ?? shell.output,
+      endedAt: saved.endedAt ?? (saved.state === "lost" && lost ? shell.endedAt : null),
+    });
+  }
   return shells.reverse();
 }
 
@@ -171,7 +222,10 @@ export function stableShellLister(): (messages: readonly AgentMessage[]) => Back
           prev.name === s.name &&
           prev.state === s.state &&
           prev.startedAt === s.startedAt &&
-          prev.endedAt === s.endedAt
+          prev.endedAt === s.endedAt &&
+          prev.reason === s.reason &&
+          prev.exitCode === s.exitCode &&
+          prev.output === s.output
         );
       });
     if (!same) last = next;

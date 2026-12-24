@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import stat
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
@@ -17,6 +19,7 @@ import pytest
 from starlette.requests import Request
 
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
+from core.api.tests.turn_ends import quiet_background
 from core.service_gateway.agents import generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
@@ -1020,3 +1023,61 @@ async def test_real_pi_loads_the_tool_bridge_and_calls_a_tool() -> None:
     tools = {tool["function"]["name"] for tool in handlers.bodies[0]["tools"]}
     assert tools == {"get_x", "submit"}
     assert handlers.bodies[1]["messages"][-1] == {"role": "tool", "content": "x=a", "tool_call_id": "c1"}
+
+
+async def test_a_tool_call_whose_reply_stream_was_dropped_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The server drops the reply stream at a stop, so nobody reads a tool that fails after it."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    release = asyncio.Event()
+
+    async def tool(_name: str, _args: dict[str, Any]) -> ToolOutcome:
+        """Fail after the stop."""
+        await release.wait()
+        raise RuntimeError("the tool failed")
+
+    app = _BridgeApp(cast(Any, _Handlers()), _TOKEN)
+    monkeypatch.setattr(app, "_run_tool", tool)
+
+    async def body() -> dict[str, Any]:
+        """Return the call."""
+        return {"tool": "get_x", "args": {}}
+
+    request: Any = SimpleNamespace(headers={"authorization": f"Bearer {_TOKEN}"}, json=body)
+    async with quiet_background(caplog):
+        response: Any = await app._call(request)
+        assert await anext(response.body_iterator) == b" "
+        await response.body_iterator.aclose()
+        release.set()
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
+async def test_a_turn_waits_for_its_last_read_of_pi_to_stop(caplog: pytest.LogCaptureFixture) -> None:
+    """A tool failure ends the turn while a read of Pi waits; a read that fails on its cancel is logged once."""
+    app = _BridgeApp(cast(Any, _Handlers()), _TOKEN)
+    stopped: list[bool] = []
+
+    async def records() -> AsyncIterator[dict[str, Any]]:
+        """Wait for a record, and fail slowly on the cancel."""
+        try:
+            app.failed.set()
+            await asyncio.Event().wait()
+            yield {}
+        finally:
+            await asyncio.sleep(0.02)
+            stopped.append(True)
+            raise RuntimeError("the read broke")
+
+    async def send(_record: dict[str, Any]) -> None:
+        """Take a command.
+
+        Args:
+            _record: Unused.
+        """
+
+    pi: Any = SimpleNamespace(send=send, records=records, stderr_tail=lambda: "")
+    async with quiet_background(caplog) as expected:
+        await pi_bridge._drive(pi, app, _translator([]), "go")
+        assert stopped == [True]
+        expected.append("A task that nobody waits for any more failed")

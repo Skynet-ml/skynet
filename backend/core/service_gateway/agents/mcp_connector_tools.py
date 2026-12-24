@@ -48,6 +48,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, cast
 
 import dspy
@@ -57,6 +58,7 @@ from mcp.types import CallToolResult, Tool
 from ...api.errors import DomainError
 from ...api.routers.mcp_connections import _NEEDS_AUTH_CODES
 from ...api.routers.mcp_proxy import reconnect_url
+from ...async_tasks import log_failure
 from ...billing.mcp_broker import (
     DEFAULT_TIMEOUT_SECONDS,
     McpEndpointAuthError,
@@ -1230,10 +1232,16 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         )
         for connection in connections
     ]
+    late: set[asyncio.Task[Any]] = set()
     if listings:
-        _, late = await asyncio.wait(listings, timeout=max(0.0, ends - loop.time()))
-    else:
-        late = set()
+        try:
+            _, late = await asyncio.wait(listings, timeout=max(0.0, ends - loop.time()))
+        except asyncio.CancelledError:
+            # A stop here ends the turn, and nobody reads the listings.
+            for listing in listings:
+                listing.add_done_callback(partial(log_failure, level=logging.WARNING))
+                listing.cancel()
+            raise
     for listing in late:
         listing.cancel()
     for connection, listing in zip(connections, listings, strict=True):

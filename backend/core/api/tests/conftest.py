@@ -10,6 +10,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from ...service_gateway.agents.generalist import get_approval_registry
+from ...service_gateway.agents.steering import get_steer_store
+from ...service_gateway.agents.subagents import get_subagent_stops
 from .. import artificial_analysis, local_model_menu, model_catalog
 from .. import auth as auth_mod
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -37,6 +40,14 @@ def _no_host_cli_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     # A turn start with no cache lists this Mac's real CLIs in the background (SKY-1373).
     monkeypatch.setattr(local_model_menu, "_last_cli_rows", [])
     monkeypatch.setattr(local_model_menu, "_cli_warmup", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_agent_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unbind the process-wide agent stores, so a test's mock database does not reach the next test."""
+    # Each new agent router binds its database to these stores, and nothing in the app unbinds it.
+    for store in (get_approval_registry(), get_steer_store(), get_subagent_stops()):
+        monkeypatch.setattr(store, "_engine", None)
 
 
 def _offline_page(url: str) -> tuple[int, str, str]:

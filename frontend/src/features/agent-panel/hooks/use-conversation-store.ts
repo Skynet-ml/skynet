@@ -161,7 +161,7 @@ export interface ConversationStoreState {
   /** Show a binding the server already saved (the agent's own change), with no save. */
   noteWorkspace: (id: string, workspace: ChatWorkspace | null) => void;
   remove: (id: string) => Promise<boolean>;
-  upsertFromMeta: (id: string, title: string) => void;
+  upsertFromMeta: (id: string, title: string, updatedAt?: string) => void;
   /** Set a model title, only on a listed row that still shows ``cutTitle``. */
   applyTitle: (id: string, title: string, cutTitle: string) => void;
   /** Read a chat's saved title again, when its stream closed before the model title came.
@@ -380,18 +380,21 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [conversations, announce],
   );
 
-  const upsertFromMeta = React.useCallback((id: string, title: string) => {
+  const upsertFromMeta = React.useCallback((id: string, title: string, updatedAt?: string) => {
     setConversations((prev) => {
       // Read in the updater: ``applyTitle`` writes the map in its own updater,
       // which runs only when React processes the queue.
       const stale = replacedCutTitles.current.get(id) === title;
       const existing = prev.find((row) => row.id === id);
-      const now = new Date().toISOString();
+      // The server's time when the turn names it: it is compared with other server times.
+      const now = updatedAt ?? new Date().toISOString();
+      // The server marks the chat read at the same time, for the user who wrote the message.
+      const read = updatedAt ? { lastSeenAt: updatedAt } : {};
       if (existing) {
         // Conversation already in the index — just bump updated_at so it
         // floats to the top after the next sort.
         return prev.map((row) =>
-          row.id === id ? { ...row, updatedAt: now, title: stale ? row.title : title } : row,
+          row.id === id ? { ...row, ...read, updatedAt: now, title: stale ? row.title : title } : row,
         );
       }
       const stub: ConversationSummary = {
@@ -402,6 +405,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
         createdAt: now,
         updatedAt: now,
         preview: null,
+        ...read,
       };
       return [stub, ...prev];
     });

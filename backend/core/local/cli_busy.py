@@ -6,10 +6,13 @@ while a turn of that CLI runs, and a turn never starts while the CLI updates.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import threading
 from collections import Counter
 from collections.abc import Generator
+
+_UPDATE_POLL_SECONDS = 0.2
 
 _lock = threading.Lock()
 _turns: Counter[str] = Counter()
@@ -81,3 +84,14 @@ def is_updating(provider_id: str) -> bool:
     """
     with _lock:
         return provider_id in _updating
+
+
+async def wait_for_update(provider_id: str) -> None:
+    """Wait until no update holds the CLI.
+
+    Args:
+        provider_id: The host CLI provider.
+    """
+    # An update's claim can end on another thread, so no asyncio event can tell it.
+    while is_updating(provider_id):  # noqa: ASYNC110
+        await asyncio.sleep(_UPDATE_POLL_SECONDS)

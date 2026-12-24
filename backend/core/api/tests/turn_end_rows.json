@@ -1,0 +1,22 @@
+{
+  "stopped": {
+    "subagent": ["done", true, null, null],
+    "shell": ["done", null, "cancelled", "user"],
+    "lookup": ["error", null, null, null]
+  },
+  "failed": {
+    "subagent": ["error", null, null, null],
+    "shell": ["error", null, null, null],
+    "lookup": ["error", null, null, null]
+  },
+  "app_closed": {
+    "subagent": ["error", null, "lost", "app_closed"],
+    "shell": ["done", null, "lost", "app_closed"],
+    "lookup": ["error", null, null, null]
+  },
+  "connection_lost": {
+    "subagent": ["error", null, "lost", "connection_lost"],
+    "shell": ["done", null, "lost", "connection_lost"],
+    "lookup": ["error", null, null, null]
+  }
+}

@@ -5,14 +5,26 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import signal
 import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
+from core.api import app as app_module
+from core.api.routers.agent_history import conversation_detail
+from core.api.tests.test_generalist_persistence import _CONV_ID, _helper_turn
+from core.api.tests.turn_ends import TURN_KINDS, fork_chat
+from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, pi_bridge
 from core.service_gateway.agents import generalist as generalist_module
+from core.service_gateway.agents.chat_stop import TurnEnd, stoppable_turn
+from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, allow_commands
 from core.service_gateway.agents.subagent_runs import (
     SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
@@ -26,13 +38,19 @@ from core.service_gateway.agents.subagent_runs import (
     subagent_tasks_tool,
 )
 from core.service_gateway.agents.subagents import (
+    LOST_CONNECTION_REPORT,
+    LOST_REPORT,
     SUBAGENT_TOOL,
     SubagentPickError,
+    get_subagent_stops,
     lost_calls,
     stored_helpers,
     stored_notices,
 )
 from core.service_gateway.tests.test_model_tags import _Helpers, _tagged_turn
+from core.service_gateway.tests.test_subagents import _Turn
+from core.service_gateway.tests.test_subagents import wrapper_engine as wrapper_engine
+from core.storage.models import AgentConversationModel
 
 _NOTICE = SubagentNotice("c" * 12, "a" * 12, "codex-cli/gpt", "Read the docs", "failed", "Limit reached")
 
@@ -490,6 +508,9 @@ def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None
     }
     calls = lost_calls([running, known])
     assert [call["status"] for call in calls] == ["error", "done"]
+    assert calls[0]["payload"]["backgroundEnd"] == "lost"
+    assert calls[0]["payload"]["backgroundReason"] == "app_closed"
+    assert "backgroundEnd" not in calls[1]["payload"]
     assert running["status"] == "running"
     notices = stored_notices(calls)
     assert [notice.call_id for notice in notices] == ["a" * 12]
@@ -500,3 +521,125 @@ def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None
 def test_the_tasks_tool_runs_beside_waiting_calls() -> None:
     """The main CLI can stop a subagent while another call waits, so the tool takes no turn lock."""
     assert SUBAGENT_TASKS_TOOL in cli_turn.CONCURRENT_TOOLS
+
+
+def _shown_helper(engine: Engine, chat: str = _CONV_ID) -> tuple[Any, ...]:
+    """Read the chat's one subagent as a reload shows it.
+
+    Args:
+        engine: The database.
+        chat: The chat, or a fork of it.
+
+    Returns:
+        Its status, whether the user stopped it, its background end and reason, and its result.
+    """
+    with Session(engine) as session:
+        conversation = session.get_one(AgentConversationModel, chat)
+        # As after a restart: no server says that the turn still runs.
+        conversation.activity = conversation.activity_at = None
+        (call,) = conversation_detail(session, conversation).messages[-1].tool_calls or []
+        session.rollback()
+    payload = call["payload"]
+    keys = ("stopped", "backgroundEnd", "backgroundReason", "result")
+    return call["status"], *(payload.get(key) for key in keys)
+
+
+_LOST = ("error", None, "lost", LOST_APP_CLOSED, LOST_REPORT)
+
+
+@pytest.mark.parametrize("kind", TURN_KINDS)
+@pytest.mark.parametrize(
+    ("how", "expected"),
+    [
+        ("quit", _LOST),
+        ("quit after the reply", _LOST),
+        ("crash", _LOST),
+        ("cancelled request", ("error", None, "lost", LOST_CONNECTION, LOST_CONNECTION_REPORT)),
+        ("user stop", ("done", True, None, None, "stopped")),
+        ("failure", ("error", None, None, None, "limit reached")),
+        ("failure while the app quits", ("error", None, None, None, "limit reached")),
+    ],
+)
+async def test_a_helper_keeps_its_true_end_however_the_turn_ends(
+    wrapper_engine: Engine, monkeypatch: pytest.MonkeyPatch, kind: str, how: str, expected: tuple[Any, ...]
+) -> None:
+    """A server that goes away loses the helper's result; only a helper that failed says so, with its reason."""
+    source = TOKEN_SOURCE_BYOK if kind == "byok" else TOKEN_SOURCE_MANAGED
+
+    async def route(_turn: _Turn, model: str, effort: str | None) -> ModelConfig:
+        """Route the helper to the user's key or to a managed model.
+
+        Args:
+            _turn: Unused.
+            model: The model.
+            effort: Unused.
+
+        Returns:
+            The config.
+        """
+        return ModelConfig(name=model, token_source=source)
+
+    monkeypatch.setattr(_Turn, "route", route)
+    monkeypatch.setattr(app_module, "quit_commands", lambda: None)
+    monkeypatch.setattr(app_module.app_terminal, "close_all", lambda: None)
+    helpers = _Helpers(monkeypatch)
+    helpers.release.clear()
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start the helper, write the reply, then send the helper's events until its end."""
+        model = "codex-cli/gpt" if kind == "cli" else "openrouter/b/wide"
+        work = asyncio.create_task(helpers.run("look", model=model))
+        sent = 0
+        try:
+            await asyncio.wait_for(helpers.started.wait(), 10)
+            if how == "quit after the reply":
+                helpers.turn.events.append({"event": "message_patch", "data": {"chunk": "The reply"}})
+            while not work.done() or sent < len(helpers.turn.events):
+                for event in helpers.turn.events[sent:]:
+                    sent += 1
+                    yield event
+                await asyncio.sleep(0.01)
+            yield {"event": "done", "data": {}}
+        finally:
+            helpers.runs.closing.set()
+            helpers.release.set()
+            await asyncio.gather(work, return_exceptions=True)
+
+    def quit_app() -> None:
+        """Run the handler that the server has for its stop signal."""
+        if kind == "cli":
+            app_module._local_stop_handler(asyncio.get_running_loop(), None, signal.SIGTERM, None)
+        else:
+            app_module._graceful_shutdown_handler(None, None, signal.SIGTERM, None)
+
+    until = "The reply" if how == "quit after the reply" else "Found one bug."
+    end = TurnEnd()
+    wrapped, _ = await _helper_turn(wrapper_engine, turn(), end)
+    try:
+        with stoppable_turn(_CONV_ID, end):
+            async for event in wrapped:
+                if event["data"].get("chunk") != until:
+                    continue
+                if how == "user stop":
+                    assert get_subagent_stops().stop(helpers.runs.all()[0].call_id, "ada") == "stopped"
+                elif how.startswith("failure"):
+                    if how != "failure":
+                        quit_app()
+                    helpers.error = RuntimeError("limit reached")
+                    helpers.release.set()
+                else:
+                    break
+            if how == "crash":
+                shown = _shown_helper(wrapper_engine)
+            elif how.startswith("quit"):
+                quit_app()
+            await wrapped.aclose()
+    finally:
+        allow_commands()
+    if how != "crash":
+        shown = _shown_helper(wrapper_engine)
+    assert shown[:4] == expected[:4]
+    assert (expected[4] or "") in (shown[4] or "")
+    if how != "crash":
+        # A crash stores no reply that a fork could copy.
+        assert _shown_helper(wrapper_engine, fork_chat(wrapper_engine, _CONV_ID)) == shown

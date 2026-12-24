@@ -438,6 +438,81 @@ def test_sign_in_returns_the_url_and_reuses_the_running_sign_in(tmp_path: Path) 
     assert options["timeout_sec"] == cli_login_folders.LOGIN_SECONDS
 
 
+def _wait_login(cli: Any) -> None:
+    """Wait until the CLI's sign-in task ends.
+
+    Args:
+        cli: The vendor CLI.
+    """
+    task = cli_login_folders._logins[cli]["task"]
+    deadline = time.monotonic() + 5
+    while not task.done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex", "antigravity"])
+def test_a_sign_in_that_works_tells_the_first_caller_once(tmp_path: Path, cli: Any) -> None:
+    """The callback runs once, after the CLI's command ends, also when a second call reuses the sign-in."""
+    settings = _settings(tmp_path)
+    _install(settings, cli)
+    release = threading.Event()
+    FakeEnvironment.script = _hold_login("https://example.test/sign-in\n", release)
+    calls: list[str] = []
+    for name in ("first", "second"):
+        cli_login.start_cli_login(cli, settings, url_wait=0.2, on_signed_in=lambda name=name: calls.append(name))
+    assert calls == []
+    release.set()
+    _wait_login(cli)
+    assert calls == ["first"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [ExecResult(exit_code=1), ExecResult(exit_code=0, timed_out=True), SandboxInfraError("time limit"), "no VM"],
+    ids=["failed", "timed out", "VM error", "no VM"],
+)
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_a_sign_in_that_does_not_work_tells_nobody(tmp_path: Path, cli: Any, result: Any) -> None:
+    """A failed or late sign-in runs no callback, also while an older login is still valid."""
+    settings = _settings(tmp_path)
+    home = _install(settings, cli)
+    if cli == "claude":
+        _write_claude_token(home)
+        assert cli_login_folders.login_state(cli, settings)["status"] == "signed_in"
+
+    def script(_env: FakeEnvironment, _command: str, _options: dict[str, Any]) -> ExecResult:
+        """End the sign-in command with the test's result."""
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    FakeEnvironment.script = script
+    FakeEnvironment.fail_start = result == "no VM"
+    calls: list[str] = []
+    cli_login.start_cli_login(cli, settings, url_wait=1, on_signed_in=lambda: calls.append("signed in"))
+    _wait_login(cli)
+    assert len(FakeEnvironment.instances) == 1
+    assert calls == []
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_a_cancelled_sign_in_tells_nobody(tmp_path: Path, cli: Any) -> None:
+    """A sign-out that cancels the running sign-in leaves its callback uncalled."""
+    settings = _settings(tmp_path)
+    _install(settings, cli)
+    release = threading.Event()
+    FakeEnvironment.script = _hold_login("https://example.test/sign-in\n", release)
+    calls: list[str] = []
+    cli_login.start_cli_login(cli, settings, url_wait=0.2, on_signed_in=lambda: calls.append("signed in"))
+    task = cli_login_folders._logins[cli]["task"]
+    FakeEnvironment.script = None
+    cli_login.sign_out_cli(cli, settings)
+    release.set()
+    assert task.cancelled()
+    assert calls == []
+
+
 def test_claude_sign_in_uses_setup_token_and_keeps_the_token_in_the_vm() -> None:
     """The Claude sign-in runs setup-token, masks the token in the stream, and moves it into a 0600 file."""
     command = cli_login_folders._login_command("claude")

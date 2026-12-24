@@ -319,6 +319,9 @@ _FAKE = textwrap.dedent(
                 tool("end", call_id, "skynet_subagent", result={"content": [{"type": "text", "text": result["report"]}]},
                      isError=result["isError"])
             end()
+        elif scenario == "opentool":
+            tool("start", "o1", "bash", args={"command": "npm run dev"})
+            end()
         elif scenario == "error":
             end("error", "rate limited")
         elif scenario == "crash":
