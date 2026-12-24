@@ -203,8 +203,14 @@ class _ThinkThenAnswer(dspy.Signature):
 
 
 @pytest.mark.parametrize("model", [_GLM, _CLAUDE])
-def test_max_effort_keeps_reasoning_fields_native(sent: list[dict[str, Any]], model: str) -> None:
+def test_max_effort_keeps_reasoning_fields_native(
+    sent: list[dict[str, Any]], model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """At ``max``, dspy drops a ``Reasoning`` output field for native thinking, and the call sends one effort."""
+    if model == _GLM:
+        # The table in the litellm package does not know GLM under the proxy's name. Only the table on litellm's
+        # GitHub does, so without this line the result depends on a download.
+        monkeypatch.setattr(litellm, "supports_reasoning", lambda _model: True)
     lm = build_turn_lm(ModelConfig(name=model, extra={"reasoning_effort": "max"}))
     call_kwargs: dict[str, Any] = {}
 

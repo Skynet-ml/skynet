@@ -5,6 +5,7 @@ Each test that starts a shell sets ``HOME`` to a temp folder, so no dotfile of t
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import signal
@@ -27,6 +28,20 @@ from core.local.shell_integration import MarkReader, launch
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
+
+
+# The shell reports a command as started before it forks it, and a Ctrl+C in between reaches only the shell. This
+# line prints ``ready-7`` from the command itself, so a test can press Ctrl+C when there is a command to stop.
+_READY_SLEEP = "sh -c 'printf ready-%s 7; exec sleep 30'"
+
+
+async def _command_runs(terminal: app_terminal.AppTerminal) -> None:
+    """Wait until the command of ``_READY_SLEEP`` itself runs in the shell.
+
+    Args:
+        terminal: The shell.
+    """
+    assert await app_terminal._until(lambda: "ready-7" in terminal.output, 15.0)
 
 
 def _mark(nonce: str, body: str) -> str:
@@ -146,8 +161,9 @@ async def test_run_line_follows_the_command_to_its_exit_code(chat: str) -> None:
 async def test_run_line_waits_out_a_busy_shell_and_stop_ends_it(chat: str) -> None:
     """A second line while a command runs is ``busy``; Ctrl+C stops the command with 130."""
     terminal = app_terminal.ensure(chat, "agent")
-    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
+    assert await app_terminal.run_line(terminal, _READY_SLEEP) == "typed"
     assert await app_terminal.run_line(terminal, "echo late") == "busy"
+    await _command_runs(terminal)
     assert await app_terminal.stop(terminal) == "idle"
     assert terminal.last_exit == 130
 
@@ -159,7 +175,8 @@ async def test_stop_works_when_the_server_ignores_ctrl_c(chat: str) -> None:
         terminal = app_terminal.ensure(chat, "agent")
     finally:
         signal.signal(signal.SIGINT, before)
-    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
+    assert await app_terminal.run_line(terminal, _READY_SLEEP) == "typed"
+    await _command_runs(terminal)
     assert await app_terminal.stop(terminal) == "idle"
     assert terminal.last_exit == 130
 
@@ -249,7 +266,12 @@ def test_agent_stop_leaves_the_users_shell_alone(client: TestClient) -> None:
 
 def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
     """A command the agent started stops with Ctrl+C."""
-    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    client.post(
+        "/agent/terminal/run", json={"conversation_id": "chat-route", "command": _READY_SLEEP, "wait_seconds": 0}
+    )
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    asyncio.run(_command_runs(terminal))
     reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
     assert reply["terminal"]["phase"] == "idle"
     assert reply["terminal"]["last_exit"] == 130

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import re
 import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from core.service_gateway import safe_exec
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, sandbox_runtime_context
 
 
@@ -30,6 +33,22 @@ def local_scorer_runtime(request: pytest.FixtureRequest) -> Iterator[None]:
         return
     with sandbox_runtime_context(LocalSubprocessRuntime()):
         yield
+
+
+@pytest.fixture(autouse=True)
+def warm_validation_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fork each scorer validation from a server that already did the imports.
+
+    A spawned interpreter needs about 4 CPU seconds to import the validator, so
+    a loaded machine could pass the product's time limit. The code still loads
+    in its own process. ``test_safe_exec.py`` keeps the real spawn.
+
+    Args:
+        monkeypatch: Pytest fixture that replaces the start method.
+    """
+    server = multiprocessing.get_context("forkserver")
+    server.set_forkserver_preload([safe_exec.__name__])
+    monkeypatch.setattr(safe_exec, "mp", SimpleNamespace(get_context=lambda _method: server))
 
 
 @pytest.fixture

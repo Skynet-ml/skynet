@@ -13,6 +13,7 @@ import json
 import logging
 import queue
 import tarfile
+import threading
 from collections.abc import Iterator, Mapping
 from decimal import Decimal
 from pathlib import Path
@@ -77,7 +78,7 @@ from core.storage.step_log_store import StepLogStore
 from core.storage.tree_store import TreeStore
 from core.storage.workspace_store import WorkspaceStore
 from core.worker import loop_host
-from core.worker.actors import LEASE_COST_KIND, User
+from core.worker.actors import LEASE_COST_KIND, Agent, User
 from core.worker.engine import BackgroundWorker, reset_worker_for_tests
 from core.worker.engine_loop import (
     ROOT_AGENT_ID,
@@ -2624,8 +2625,26 @@ def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
     )
     call_model = loop.context().call_model
     assert call_model is not None
-    call_model("write app")
-    call_model("write more")
+    # A step is stored on the flusher's thread, and the caller settles it. The recovery refunds a settle that is
+    # newer than the last stored step, so each flush here waits for the settle of the step that it stores.
+    settled = threading.RLock()
+    step, flush = Agent.step, step_log.flush
+
+    def locked_step(*args: Any) -> str:
+        """Run a step and its settle with no flush between them."""
+        with settled:
+            return step(*args)
+
+    def locked_flush() -> None:
+        """Flush when no step waits for its settle."""
+        with settled:
+            flush()
+
+    with pytest.MonkeyPatch.context() as ordered:
+        ordered.setattr(Agent, "step", locked_step)
+        ordered.setattr(step_log, "flush", locked_flush)
+        call_model("write app")
+        call_model("write more")
     if close:
         loop.close()
     else:
