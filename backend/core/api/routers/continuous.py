@@ -36,7 +36,7 @@ from ...storage.models import ContinuousCycleModel, ContinuousPlanModel
 from ...worker import continuous as engine_mod
 from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs, runs_too_close
 from ...worker.repo_staging import is_repo_payload
-from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next, single_resume
+from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next, resume_counts, single_resume
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import job_owner
 from ..errors import DomainError
@@ -358,6 +358,21 @@ def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime, 
     plan.updated_at = now
 
 
+def _count_rerun(session: Session, plan: ContinuousPlanModel, now: datetime) -> None:
+    """Count a one-time plan that the customer starts again, or refuse it.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The plan.
+        now: Current time.
+
+    Raises:
+        DomainError: 429 at the hourly limit of the plan or of the account.
+    """
+    if not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
+        raise DomainError("continuous.hour_limit", status=429)
+
+
 def _plan_for_run(session: Session, optimization_id: str) -> ContinuousPlanModel | None:
     """Find the plan a run started, is the incumbent of, or was started by.
 
@@ -542,6 +557,8 @@ def create_continuous_router(*, job_store) -> APIRouter:
     def resume_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
         """Resume checks; the next one is the schedule's first time after now, or in a minute when its one time passed.
 
+        A one-time plan that ended without a result starts again too, and that counts as a start by hand.
+
         An allowance or funds limit still applies at that check.
 
         Args:
@@ -552,11 +569,12 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The resumed plan.
 
         Raises:
-            DomainError: 409 for a plan that waits or ended; 422 when its rule has no later time.
+            DomainError: 409 for a plan that waits or is done; 422 when its rule has no later time; 429 at the hourly limit.
         """
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
-            if plan.status in (engine_mod.PLAN_WAITING, engine_mod.PLAN_ENDED):
+            over = plan.status == engine_mod.PLAN_ENDED and plan.pause_reason not in engine_mod.RESUMABLE_ENDS
+            if plan.status == engine_mod.PLAN_WAITING or over:
                 raise DomainError("continuous.not_eligible", status=409)
             if plan.status == engine_mod.PLAN_ACTIVE:
                 return _plan_item(session, plan)
@@ -564,12 +582,15 @@ def create_continuous_router(*, job_store) -> APIRouter:
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
             single = engine_mod.plan_rule(plan).frequency == "once"
+            works = single and engine_mod.works_on(session, plan)
+            if single and not works and resume_counts(session, plan.id, engine_mod.plan_anchor(plan) or now):
+                _count_rerun(session, plan, now)
             earliest = single_resume(session, plan.id, now) if single else earliest_next(session, plan.id, now)
-            plan.next_check_at = engine_mod.next_check_after(plan, earliest)
-            if plan.next_check_at is None and single:
-                # Its check never ran: a one-time plan ends when it runs.
-                plan.next_check_at = earliest
-            if plan.next_check_at is None:
+            plan.next_check_at = engine_mod.next_check_after(plan, earliest) or (earliest if single else None)
+            if works:
+                # The outcome of the check that goes on decides what comes next.
+                plan.next_check_at = None
+            elif plan.next_check_at is None:
                 raise DomainError("continuous.invalid_schedule", status=422)
             plan.updated_at = now
             item = _plan_item(session, plan)
@@ -637,12 +658,17 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The updated plan.
 
         Raises:
-            DomainError: 422 for a rule that cannot run; 429 when too many plans were started again in this hour.
+            DomainError: 409 when the plan never started; 422 for a rule that cannot run; 429 when too many
+                plans were started again in this hour.
         """
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
             now = datetime.now(UTC)
-            again = plan.status == engine_mod.PLAN_ENDED and plan.pause_reason in engine_mod.ONE_TIME_ENDS
+            ended = plan.status == engine_mod.PLAN_ENDED
+            if ended and plan.pause_reason not in engine_mod.ONE_TIME_ENDS:
+                raise DomainError("continuous.not_eligible", status=409)
+            # While its one check goes on, an active plan has no time left either.
+            again = ended or (plan.status == engine_mod.PLAN_ACTIVE and plan.next_check_at is None)
             if again:
                 plan.status, plan.pause_reason = engine_mod.PLAN_ACTIVE, None
             # A single check that starts again counts as a start by hand below, so it may come at any time.
@@ -651,8 +677,8 @@ def create_continuous_router(*, job_store) -> APIRouter:
                 now if again and single else earliest_next(session, plan.id, now, plan.next_check_at, single=single)
             )
             _set_schedule(plan, body, now, earliest)
-            if again and not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
-                raise DomainError("continuous.hour_limit", status=429)
+            if again:
+                _count_rerun(session, plan, now)
             item = _plan_item(session, plan)
             session.commit()
             return item

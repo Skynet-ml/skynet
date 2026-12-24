@@ -155,12 +155,13 @@ def _started_again(session: Session, schedule_id: str, last: datetime) -> bool:
     return session.scalar(again.limit(1)) is not None
 
 
-def resume_counts(session: Session, schedule_id: str) -> bool:
+def resume_counts(session: Session, schedule_id: str, anchor: datetime) -> bool:
     """Tell whether Resume of a single run starts it once more, so that it counts as a start by hand.
 
     Args:
         session: The open session.
         schedule_id: The schedule.
+        anchor: When its time was set, or the time itself; a run before that belongs to an older time.
 
     Returns:
         False when the run never started, or when its next start is counted already.
@@ -172,7 +173,7 @@ def resume_counts(session: Session, schedule_id: str) -> bool:
             func.coalesce(ScheduleRunModel.outcome, "") != "skipped",
         )
     )
-    return last is not None and not _started_again(session, schedule_id, last)
+    return last is not None and as_utc(last) >= as_utc(anchor) and not _started_again(session, schedule_id, last)
 
 
 def single_resume(session: Session, schedule_id: str, now: datetime) -> datetime:

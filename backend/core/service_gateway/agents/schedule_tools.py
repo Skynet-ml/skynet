@@ -533,7 +533,7 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             time: As in ``create_schedule``.
             weekdays: As in ``create_schedule``.
             month_day: As in ``create_schedule``.
-            run_at: A new time for a single run.
+            run_at: Makes it a single run at this time.
 
         Returns:
             The changed schedule, or an error.
@@ -556,12 +556,15 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             row.prompt = prompt.strip() or row.prompt
             if run_at:
                 change_timing(session, row, now, run_at=_local_time(run_at, target.timezone))
+                row.timezone = target.timezone
             elif repeat == "every_minutes":
                 change_timing(session, row, now, interval=timedelta(minutes=every))
             elif repeat in _CALENDAR_REPEATS:
                 change_timing(session, row, now, rule=_rule(target, repeat, every, time, weekdays or [], month_day))
             elif repeat:
-                raise ScheduleRefusedError("invalid", "Create a new schedule for this kind of repetition.")
+                raise ScheduleRefusedError(
+                    "invalid", "Give run_at for a single run, or create a new schedule for this kind of repetition."
+                )
             return _answer(target, row, now)
 
         return await _change(target, work)
@@ -676,7 +679,7 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
                 **schedule_id,
                 "title": "A new name.",
                 "prompt": "A new message for each run.",
-                "repeat": "every_minutes, hourly, daily, weekly or monthly; empty keeps the timing.",
+                "repeat": "every_minutes, hourly, daily, weekly or monthly; empty keeps the timing. For a single run, set run_at.",
                 **timing,
             },
         ),

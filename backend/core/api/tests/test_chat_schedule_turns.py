@@ -506,18 +506,17 @@ async def test_a_single_run_moves_and_runs_again_at_a_new_time(world: _World) ->
     assert (again["status"], again["next_at"][:16]) == ("active", "2027-01-06T09:00")
 
 
-@pytest.mark.parametrize("kind", ["once", "self_paced"])
-async def test_a_schedule_without_a_rule_gets_none(world: _World, kind: str) -> None:
-    """A single run and a self-paced loop keep their own time."""
+async def test_a_loop_that_sets_its_own_times_gets_no_rule(world: _World) -> None:
+    """The agent alone sets the times of a self-paced loop."""
     await _loop_chat(world)
     with Session(world.engine) as session, session.begin():
         row = session.scalars(select(ChatScheduleModel)).one()
-        row.kind, row.interval_seconds = kind, None
+        row.kind, row.interval_seconds = "self_paced", None
         path = f"/chat-schedules/{row.id}/schedule"
         next_at = row.next_at
     refused = await world.call("PUT", path, json=_DAILY)
     assert (refused.status_code, refused.json()["code"]) == (422, "agent.schedule.invalid")
-    assert (world.rows()[0].kind, world.rows()[0].next_at) == (kind, next_at)
+    assert (world.rows()[0].kind, world.rows()[0].next_at) == ("self_paced", next_at)
 
 
 async def test_another_users_schedule_is_not_found(world: _World) -> None:
@@ -902,6 +901,25 @@ async def test_a_lost_database_interrupts_the_run_and_keeps_the_loop(
     assert await world.sweep("Never said.") == 1
     row = world.rows()[0]
     assert (row.status, row.last_error) == ("active", "interrupted")
+
+
+async def test_the_agent_switches_between_a_single_run_and_a_rule(world: _World) -> None:
+    """The agent's change moves a schedule from a rule to a single run and back, in the same row."""
+    chat = await _loop_chat(world)
+    schedule_id = world.rows()[0].id
+    day = (world.now + timedelta(days=2)).strftime("%Y-%m-%d")
+    changes: list[tuple[dict[str, Any], str]] = [
+        ({"repeat": "daily", "time": "08:30"}, "calendar"),
+        ({"run_at": f"{day}T10:00"}, "once"),
+        ({"repeat": "daily", "time": "08:30"}, "calendar"),
+    ]
+    for arguments, kind in changes:
+        call = ("update_schedule", {"schedule_id": schedule_id, **arguments})
+        assert (await world.say("Change it", call, "Changed.", chat=chat)).status_code == 200
+        [row] = world.rows()
+        assert (row.id, row.kind, row.status) == (schedule_id, kind, "active")
+        assert (row.rule is None) is (kind == "once")
+        assert (row.timezone, _next(world) > world.now) == ("Europe/Berlin", True)
 
 
 async def test_a_too_long_new_prompt_is_refused_and_not_cut(world: _World) -> None:

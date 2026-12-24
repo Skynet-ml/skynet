@@ -57,7 +57,6 @@ from ..chat_schedules import (
     recent_runs,
     release_run,
     resume_schedule,
-    run_again,
     run_now,
     schedule_marks,
     set_next_run,
@@ -846,12 +845,6 @@ def test_a_finished_single_run_never_runs_again(engine: Engine, how: str) -> Non
     if how == "pause_and_resume":
         soon = at + timedelta(minutes=1)
         _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, soon))
-        with pytest.raises(ScheduleRefusedError):
-            _change(
-                engine,
-                schedule_id,
-                lambda session, row: change_timing(session, row, soon, run_at=at + timedelta(days=1)),
-            )
     _settle(engine, run, at + timedelta(minutes=2), cents=40)
     row = _row(engine, schedule_id)
     assert (row.status, row.reason) == ("ended", "done")
@@ -1411,10 +1404,8 @@ def test_a_single_run_gets_a_new_time(engine: Engine) -> None:
     run = _claim(engine, schedule_id, at)
     assert run is not None
     again = at + timedelta(days=2)
-    with pytest.raises(ScheduleRefusedError):
-        _change(engine, schedule_id, lambda session, row: run_again(session, row, again, at))
     _settle(engine, run, at)
-    _change(engine, schedule_id, lambda session, row: run_again(session, row, again, at))
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, at, run_at=again, by_user=True))
     row = _row(engine, schedule_id)
     assert (row.status, row.reason, _next(engine, schedule_id)) == ("active", None, again)
     second = _claim(engine, schedule_id, again)
@@ -1427,6 +1418,61 @@ def test_a_single_run_gets_a_new_time(engine: Engine) -> None:
         assert [(record.trigger, record.outcome) for record in shown] == [("schedule", "ok")] * 2
 
 
+def test_a_stopping_run_takes_no_new_time(engine: Engine) -> None:
+    """Stop ends the schedule, so a time set before the run is over would be lost."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    assert _claim(engine, schedule_id, at) is not None
+    _change(engine, schedule_id, lambda session, row: stop_schedule(session, row, at))
+    again = at + timedelta(days=2)
+    with pytest.raises(ScheduleRefusedError) as refused:
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, at, run_at=again, by_user=True))
+    assert refused.value.code == "running"
+
+
+def test_the_agent_switches_a_schedule_but_never_restarts_one(engine: Engine) -> None:
+    """Without the user, a schedule keeps its hour and stays over once it ended."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at), first_at=at)
+    single = _START + timedelta(hours=3)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=single))
+    row = _row(engine, schedule_id)
+    assert (row.kind, row.status, _next(engine, schedule_id)) == ("once", "active", single)
+    daily = _daily(_START + timedelta(hours=4))
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, rule=daily))
+    row = _row(engine, schedule_id)
+    assert (row.kind, row.status) == ("calendar", "active")
+    assert _next(engine, schedule_id) == _START + timedelta(hours=4)
+
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=single))
+    run = _claim(engine, schedule_id, single)
+    assert run is not None
+    _settle(engine, run, single)
+    for timing in ({"rule": daily}, {"run_at": single + timedelta(days=1)}):
+        with pytest.raises(ScheduleRefusedError) as refused:
+            _change(engine, schedule_id, lambda session, row, new=timing: change_timing(session, row, single, **new))
+        assert refused.value.code == "finished"
+    assert _by_hand(engine, schedule_id) == 0
+
+
+def test_a_slot_that_serves_a_click_counts_from_its_start(engine: Engine) -> None:
+    """The run that took a waiting click over is one scheduled run, at the time it started."""
+    slot = _START + timedelta(minutes=50)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(slot), first_at=slot)
+    _run_now(engine, schedule_id, _START)
+    run = _claim(engine, schedule_id, slot)
+    assert run is not None
+    _settle(engine, run, slot)
+    soon = _daily(slot + timedelta(minutes=10))
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, slot, rule=soon, by_user=True))
+    assert _next(engine, schedule_id) == slot + timedelta(days=1, minutes=10)
+    _run_now(engine, schedule_id, slot + timedelta(minutes=1))
+    clicked = _claim(engine, schedule_id, slot + timedelta(minutes=1))
+    assert clicked is not None
+    _settle(engine, clicked, slot + timedelta(minutes=1))
+    assert _history(engine, schedule_id) == [("schedule", "ok"), ("manual", "ok")]
+
+
 def test_a_new_time_counts_as_a_run_by_hand(engine: Engine) -> None:
     """The way around Run now has the same limit."""
     at = _START + timedelta(minutes=5)
@@ -1434,7 +1480,7 @@ def test_a_new_time_counts_as_a_run_by_hand(engine: Engine) -> None:
     _change(engine, schedule_id, lambda session, row: stop_schedule(session, row, _START))
     _fill_hour(engine, "manual", _START - timedelta(minutes=30), 30, schedule_id)
     with pytest.raises(ScheduleRefusedError) as refused:
-        _change(engine, schedule_id, lambda session, row: run_again(session, row, at, _START))
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=at, by_user=True))
     assert refused.value.code == "hour_limit"
 
 

@@ -6,6 +6,7 @@ import calendar
 import importlib.util
 import logging
 import os
+import random
 import re
 import threading
 from collections.abc import Callable, Iterator
@@ -64,7 +65,16 @@ from core.storage.models import (
 from core.worker import continuous
 from core.worker.chat_schedules import NewSchedule, RunResult, claim_run, create_schedule, settle_run, start_run
 from core.worker.continuous_schedule import ScheduleRule
-from core.worker.schedule_core import lock_account, next_room, record_run, start_lease, take_lease
+from core.worker.schedule_core import (
+    RUN_NOW_PER_SCHEDULE,
+    TRIGGER_RERUN,
+    TRIGGER_SCHEDULE,
+    lock_account,
+    next_room,
+    record_run,
+    start_lease,
+    take_lease,
+)
 
 # The same local server as the chat schedule tests; the races below also run there.
 _PG = os.environ.get("SKYNET_SCHEDULE_TEST_DB_URL")
@@ -3599,7 +3609,7 @@ def test_a_single_check_that_waits_for_room_survives_pause_and_resume(env: _Env)
     assert (resumed.status_code, resumed.json()["status"]) == (200, "active")
     env.sweep(_due(env))
     assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
-    assert (env.plan().status, env.plan().pause_reason) == ("ended", "completed")
+    assert (env.plan().status, env.plan().next_check_at) == ("active", None)
 
 
 def test_a_single_check_too_old_to_catch_up_ends_as_missed(env: _Env) -> None:
@@ -3778,6 +3788,10 @@ def test_a_saved_edit_keeps_the_next_hourly_check(env: _Env, delay: timedelta, r
         env.client.post(f"/continuous/{plan['id']}/resume")
 
 
+# How a run that began may end, and the status of its job.
+_RUN_ENDS = {"ok": "success", "fail": "failed", "stop": "cancelled", "lose": ""}
+
+
 def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> list[tuple[int, str, int | None]]:
     """Do the steps on one schedule through its routes and its sweep.
 
@@ -3786,11 +3800,12 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         kind: What the schedule starts, ``optimization`` or ``chat``.
         first: The first rule, as in a step.
         steps: Minutes on the clock, and what happens then: ``once 45`` and ``daily 45`` edit the rule to
-            that minute, ``start`` lets the sweep start and end what is due, ``fail`` does the same with a
-            chat run that fails (a check ends its plan when it starts), and any other word is the route.
+            that minute, ``start`` lets the sweep start and end what is due, ``begin`` lets it only start,
+            ``ok``, ``fail``, ``stop`` and ``lose`` end a run that began, ``empty`` starts one with an empty
+            wallet, and any other word is the route.
 
     Returns:
-        After each step the status code (0 for a start or a fail), the state, and the minute of the next run.
+        After each step the status code (0 for what a worker does), the state, and the minute of the next run.
     """
     zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
     engine = env.store.engine
@@ -3832,21 +3847,72 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             session.commit()
         path = f"/chat-schedules/{schedule_id}"
 
+    def work_on_optimization(step: str, now: datetime) -> None:
+        """Do what the worker or the run does in a step.
+
+        Args:
+            step: The word of the step.
+            now: The time.
+        """
+        if step in ("begin", "empty"):
+            env.catalog(**CURRENT_MODELS, **{f"strong{len(trace)}": (60.0 + len(trace), 1e-6)})
+        if step == "empty":
+            env.set_balance(0)
+        for cycle in env.cycles():
+            if step in _RUN_ENDS and cycle.status == "optimizing":
+                assert cycle.optimization_id is not None
+                if step == "lose":
+                    env.store.delete_job(cycle.optimization_id)
+                else:
+                    worse = _result(0.9, 0.1) if step == "ok" else None
+                    _finish(env, cycle.optimization_id, _RUN_ENDS[step], worse)
+        # What waited for the end of a run starts in the sweep after it.
+        for _ in range(2):
+            env.sweep(now)
+        env.catalog(**CURRENT_MODELS)
+        env.set_balance(10_000)
+
+    def work_on_chat(step: str, now: datetime) -> None:
+        """Do what the worker or the run does in a step.
+
+        Args:
+            step: The word of the step.
+            now: The time.
+        """
+        with Session(engine) as session:
+            if step == "lose" and tokens:
+                tokens.clear()
+                session.get_one(ChatScheduleModel, schedule_id).lease_until = now
+                session.flush()
+            if step in _RUN_ENDS and tokens:
+                outcome = {"ok": "ok", "fail": "failed", "stop": "stopped"}[step]
+                assert settle_run(session, schedule_id, tokens.pop(), RunResult(outcome=outcome), now)
+            for _ in range(2):
+                run = claim_run(session, schedule_id, now, lambda _chat: False)
+                if run is None or not start_run(session, schedule_id, run.token, now):
+                    continue
+                if step == "begin":
+                    tokens.append(run.token)
+                    break
+                outcome = "balance" if step == "empty" else "ok"
+                assert settle_run(session, schedule_id, run.token, RunResult(outcome=outcome), now)
+            session.commit()
+
+    tokens: list[str] = []
     trace: list[tuple[int, str, int | None]] = []
     for minute, step in steps:
         now = zero + timedelta(minutes=minute)
         _at(env, now)
         code = 0
-        if step in ("start", "fail") and kind == "optimization":
-            env.sweep(now)
-        elif step in ("start", "fail"):
+        if tokens:
+            # The worker of a run that goes on keeps its lease.
             with Session(engine) as session:
-                run = claim_run(session, schedule_id, now, lambda _chat: False)
-                if run is not None:
-                    assert start_run(session, schedule_id, run.token, now)
-                    result = RunResult(outcome="ok" if step == "start" else "failed")
-                    assert settle_run(session, schedule_id, run.token, result, now)
-                session.commit()
+                running = session.get(ChatScheduleModel, schedule_id)
+                if running is not None:
+                    running.lease_until = now + timedelta(minutes=1)
+                    session.commit()
+        if step in ("start", "begin", "empty", *_RUN_ENDS):
+            (work_on_optimization if kind == "optimization" else work_on_chat)(step, now)
         elif step == "delete":
             code = env.client.delete(path).status_code
         elif " " in step:
@@ -3862,12 +3928,26 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             following = row.next_check_at if kind == "optimization" else row.next_at
             left = None if following is None else round((as_utc(following) - zero) / timedelta(minutes=1))
             trace.append((code, row.status, left))
+    with Session(engine) as session:
+        records = session.scalars(
+            select(ScheduleRunModel)
+            .where(ScheduleRunModel.schedule_id == schedule_id)
+            .order_by(ScheduleRunModel.created_at)
+        ).all()
+        last = None
+        for record in records:
+            if record.trigger == TRIGGER_RERUN:
+                last = None
+            elif record.trigger == TRIGGER_SCHEDULE:
+                started = as_utc(record.created_at)
+                assert last is None or started - last >= timedelta(hours=1), (first, steps, trace)
+                last = started
     return trace
 
 
 @pytest.mark.parametrize("kind", ["optimization", "chat"])
 @pytest.mark.parametrize(
-    ("first", "steps", "chat_differs"),
+    ("first", "steps"),
     [
         (
             "once 0",
@@ -3881,7 +3961,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (-24, "resume", 200, "active", 50),
                 (-23, "delete", 204, "gone", None),
             ],
-            {},
         ),
         (
             "once 0",
@@ -3897,7 +3976,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (21, "once 30", 200, "active", 30),
                 (22, "delete", 204, "gone", None),
             ],
-            {},
         ),
         (
             "once 0",
@@ -3910,7 +3988,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (2, "start", 0, "ended", None),
                 (3, "delete", 204, "gone", None),
             ],
-            {},
         ),
         (
             "once 0",
@@ -3923,7 +4000,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (-25, "pause", 200, "paused", None),
                 (-24, "start", 0, "paused", None),
             ],
-            {},
         ),
         (
             "once 0",
@@ -3933,7 +4009,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (1, "once 5", 200, "paused", None),
                 (2, "delete", 204, "gone", None),
             ],
-            {},
         ),
         (
             "daily 0",
@@ -3948,7 +4023,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (5, "resume", 200, "active", 70),
                 (6, "delete", 204, "gone", None),
             ],
-            {},
         ),
         (
             "daily 0",
@@ -3960,7 +4034,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (4, "daily 70", 200, "active", 70),
                 (5, "daily -5", 200, "active", 1435),
             ],
-            {},
         ),
         (
             "daily 0",
@@ -3977,7 +4050,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (6, "start", 0, "paused", None),
                 (7, "resume", 200, "active", 1470),
             ],
-            {},
         ),
         (
             "once 0",
@@ -3990,7 +4062,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (12, "start", 0, "active", 13),
                 (13, "start", 0, "ended", None),
             ],
-            {},
         ),
         (
             "once 0",
@@ -4001,35 +4072,24 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (3, "pause", 200, "ended", None),
                 (4, "run", 200, "ended", None),
             ],
-            {},
         ),
         (
             "once 0",
             [
-                (0, "fail", 0, "ended", None),
+                (0, "start", 0, "ended", None),
                 (30, "start", 0, "ended", None),
                 (31, "once 40", 200, "active", 40),
                 (32, "pause", 200, "paused", None),
                 (45, "resume", 200, "active", 46),
-                (46, "fail", 0, "ended", None),
+                (46, "start", 0, "ended", None),
                 (90, "start", 0, "ended", None),
             ],
-            {},
-        ),
-        (
-            "once 0",
-            [
-                (0, "fail", 0, "ended", None),
-                (1, "resume", 409, "ended", None),
-            ],
-            {1: (200, "active", 2)},
         ),
         (
             "daily 0",
             [
                 (-30, "once 45", 200, "active", 45),
             ],
-            {0: (422, "active", 0)},
         ),
         (
             "daily 0",
@@ -4039,14 +4099,12 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (2, "once 5", 200, "paused", None),
                 (6, "resume", 200, "active", 59),
             ],
-            {2: (422, "paused", None), 3: (200, "active", 1440)},
         ),
         (
             "once 0",
             [
                 (-30, "daily 45", 200, "active", 45),
             ],
-            {0: (422, "active", 0)},
         ),
         (
             "once 0",
@@ -4054,7 +4112,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (0, "start", 0, "ended", None),
                 (1, "daily 10", 200, "active", 1450),
             ],
-            {1: (409, "ended", None)},
         ),
         (
             "once 0",
@@ -4063,7 +4120,6 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (1, "once 30", 200, "active", 30),
                 (2, "daily 10", 200, "active", 1450),
             ],
-            {2: (422, "active", 30)},
         ),
         (
             "once 0",
@@ -4074,7 +4130,190 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (3, "daily 10", 200, "paused", None),
                 (4, "resume", 200, "active", 1450),
             ],
-            {3: (422, "paused", None), 4: (200, "active", 30)},
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (0, "fail", 0, "ended", None),
+                (1, "resume", 200, "active", 2),
+                (2, "begin", 0, "active", None),
+                (2, "fail", 0, "ended", None),
+                (3, "resume", 200, "active", 4),
+                (3, "pause", 200, "paused", None),
+                (4, "start", 0, "paused", None),
+                (5, "resume", 200, "active", 6),
+                (6, "start", 0, "ended", None),
+                (7, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (90, "lose", 0, "ended", None),
+                (91, "start", 0, "ended", None),
+                (92, "resume", 200, "active", 93),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "empty", 0, "ended", None),
+                (1, "resume", 200, "active", 2),
+                (2, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "empty", 0, "active", 1440),
+                (1, "pause", 200, "paused", None),
+                (2, "resume", 200, "active", 1440),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (15000, "start", 0, "ended", None),
+                (15001, "resume", 200, "active", 15002),
+                (15002, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "stop", 0, "ended", None),
+                (2, "resume", 200, "active", 3),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "stop", 0, "active", 1440),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "fail", 0, "active", 1440),
+                (1440, "begin", 0, "active", 2880),
+                (1530, "lose", 0, "active", 2880),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "resume", 200, "active", None),
+                (2, "run", 409, "active", None),
+                (3, "ok", 0, "ended", None),
+                (4, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "ok", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "fail", 0, "paused", None),
+                (3, "resume", 200, "active", 4),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "once 30", 200, "active", 30),
+                (2, "ok", 0, "active", 30),
+                (30, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "pause", 200, "paused", None),
+                (2, "once 30", 200, "paused", None),
+                (3, "ok", 0, "paused", None),
+                (4, "resume", 200, "active", 59),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (0, "begin", 0, "active", None),
+                (1, "daily 10", 200, "active", 1450),
+                (2, "fail", 0, "active", 1450),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "once 30", 422, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (2, "ok", 0, "active", 70),
+                (70, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (71, "start", 0, "active", 70),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (-30, "resume", 200, "active", 0),
+                (1, "resume", 200, "active", 0),
+                (1, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (-30, "resume", 200, "active", 0),
+                (1, "resume", 200, "active", 0),
+                (1, "start", 0, "active", 1440),
+            ],
+        ),
+        (
+            "once 5",
+            [
+                (5, "run", 200, "active", 5),
+                (5, "start", 0, "ended", None),
+            ],
+        ),
+        (
+            "daily 50",
+            [
+                (0, "run", 200, "active", 50),
+                (50, "start", 0, "active", 1490),
+                (51, "daily 60", 200, "active", 1500),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "begin", 0, "active", 1440),
+                (1, "delete", 204, "gone", None),
+            ],
         ),
     ],
     ids=[
@@ -4088,14 +4327,34 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         "a run by hand keeps the times of a repeating rule",
         "a single run whose time passed starts a minute after Resume, once",
         "pause after the end changes nothing, and drops a run by hand",
-        "a single run that failed never starts again by itself",
-        "differs: only a chat resumes a single run that failed",
-        "differs: only an optimization becomes a single run",
-        "differs: a single run that repeated before does not resume in the hour",
-        "differs: only an optimization starts to repeat",
-        "differs: an ended optimization repeats, but not in the hour",
-        "differs: a restarted optimization repeats, but not in the hour",
-        "differs: the same after pause and resume",
+        "a single run that is over never starts again by itself",
+        "a repeating rule becomes a single run",
+        "a single run that repeated before does not resume in the hour",
+        "a single run starts to repeat",
+        "an ended single run repeats, but not in the hour",
+        "a restarted single run repeats, but not in the hour",
+        "a restarted single run repeats after pause and resume, but not in the hour",
+        "a single run that failed starts again a minute after Resume",
+        "a single run that was lost starts again a minute after Resume",
+        "a single run without money starts again a minute after Resume",
+        "a repeating rule without money goes on",
+        "a single run missed for too long starts a minute after Resume",
+        "a stopped single run ends, and may start again",
+        "a stopped run leaves a repeating rule on",
+        "a failed or lost run leaves a repeating rule on",
+        "the end of a single run counts also after pause and resume",
+        "a single run that finishes while paused is over",
+        "a single run that fails while paused waits for Resume",
+        "a new time during a single run starts one more run",
+        "a new time during a paused single run keeps the hour",
+        "a single run repeats from now on while it goes on",
+        "a repeating rule becomes single while a run goes on",
+        "a single time that comes during another run waits for it",
+        "Resume of an active single run changes nothing",
+        "Resume of an active repeating rule keeps a time that is due",
+        "a click at the very time of a single run is one run",
+        "the hour counts from the start of a run that serves a click and a time",
+        "a schedule is deleted during its run",
     ],
 )
 def test_both_kinds_of_schedule_act_the_same(
@@ -4103,20 +4362,61 @@ def test_both_kinds_of_schedule_act_the_same(
     kind: str,
     first: str,
     steps: list[tuple[int, str, int, str, int | None]],
-    chat_differs: dict[int, tuple[int, str, int | None]],
 ) -> None:
-    """Each action gives both kinds the same answer, state and next time; the known differences are listed.
+    """Each action gives both kinds the same answer, state and next time.
 
     Args:
         env: Test environment.
         kind: What the schedule starts.
         first: The first rule.
         steps: The minute, the action, and then the status code, the state and the minute of the next run.
-        chat_differs: What a chat gives instead, by the number of the step.
     """
     expected = [(code, state, following) for _minute, _step, code, state, following in steps]
-    if kind == "chat":
-        for index, answer in chat_differs.items():
-            expected[index] = answer
-
     assert _walk(env, kind, first, [(minute, step) for minute, step, *_rest in steps]) == expected
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+def test_both_kinds_share_the_limit_of_starts_by_hand(env: _Env, kind: str) -> None:
+    """The 31st start by hand in an hour is refused, by Run now, Resume and an edit of a started run.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    clicks = [(1 + index, step) for index in range(RUN_NOW_PER_SCHEDULE) for step in ("run", "start")]
+    steps = [(0, "begin"), (0, "fail"), *clicks, (35, "run"), (35, "resume"), (35, "once 200"), (62, "run")]
+    codes = [code for code, _state, _next in _walk(env, kind, "once 0", steps)]
+    assert codes == [0, 0, *[200, 0] * RUN_NOW_PER_SCHEDULE, 429, 429, 429, 200]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
+    """Any order of actions gives both kinds the same answers, states and times.
+
+    Args:
+        env: Test environment.
+        seed: Which order.
+    """
+    chance = random.Random(seed)
+    minute, steps = -30, []
+    for _ in range(16):
+        minute += chance.choice((1, 1, 2, 9, 31, 61))
+        step = chance.choice(
+            ["start", "begin", "ok", "fail", "stop", "lose", "empty", "run", "pause", *["resume", "once", "daily"] * 2]
+        )
+        if step in ("once", "daily"):
+            step = f"{step} {minute + chance.choice((-5, 1, 10, 30, 70))}"
+        steps.append((minute, step))
+    first = chance.choice(("once 0", "daily 0"))
+
+    optimization, chat = (_walk(env, kind, first, steps) for kind in ("optimization", "chat"))
+    works, rule = False, first
+    for index, (minute, step) in enumerate(steps):
+        works = step == "begin" or (works and step not in _RUN_ENDS)
+        next_minute = chat[index][2]
+        rule = step if step.startswith(("once", "daily")) and chat[index][0] == 200 else rule
+        if works and rule.startswith("daily") and next_minute is not None and next_minute <= minute:
+            # The kinds differ here on purpose: a message that comes due during its own run is sent
+            # after it, and a check is skipped, because the run it would start is the one that goes on.
+            break
+        assert (minute, step, optimization[index]) == (minute, step, chat[index]), (first, steps[: index + 1])

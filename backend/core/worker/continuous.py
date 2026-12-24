@@ -31,7 +31,7 @@ from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -58,7 +58,7 @@ from ..models.common import ModelConfig, OptimizationStatus, ProviderRouting
 from ..service_gateway.agents.background_calls import as_utc
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
-from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel
+from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel, ScheduleRunModel
 from .continuous_schedule import ScheduleRule, legacy_rule, next_runs
 from .repo_staging import is_repo_payload
 from .schedule_core import (
@@ -98,12 +98,16 @@ PAUSE_FUNDS = "funds"
 PAUSE_FAILING = "failing"
 # An ended plan whose first run kept no test cases apart, so no check could ever replace it.
 END_NO_TEST_SPLIT = "no_test_split"
-# A one-time plan whose run was claimed; the customer can set a new time.
+# A one-time plan whose check is done; the customer can set a new time.
 END_COMPLETED = "completed"
+# Its one-time check failed, or its run was lost.
+END_FAILED = "check_failed"
 # Its one-time check is too old to catch up.
 END_MISSED = "missed"
-# The customer may give such a plan a new time.
-ONE_TIME_ENDS = frozenset({END_COMPLETED, END_MISSED})
+# Why a one-time plan is over without a result; a resume starts it again.
+RESUMABLE_ENDS = frozenset({END_MISSED, END_FAILED, PAUSE_ALLOWANCE, PAUSE_FUNDS})
+# Every end of a one-time plan; a new time starts it again.
+ONE_TIME_ENDS = RESUMABLE_ENDS | {END_COMPLETED}
 # No check sets these now either. A plan paused so by an earlier version turns active at its next check.
 SYSTEM_PAUSES = frozenset({PAUSE_ALLOWANCE, PAUSE_FUNDS})
 # A waiting plan whose first run did not succeed, kept so the owner sees why it never started, or a completed one.
@@ -113,6 +117,10 @@ MAX_CHECK_ATTEMPTS = 3
 # A candidate must beat the incumbent by this much on a 0..1 score, so scoring noise cannot win.
 WIN_MARGIN = 0.01
 
+# A check with such an outcome never looked at anything.
+_NOT_CHECKED = frozenset(
+    {"continuous.skip_missed", "continuous.skip_busy", "continuous.skip_review_pending", "continuous.skip_paused"}
+)
 CYCLE_CHECKING = "checking"
 CYCLE_SKIPPED = "skipped"
 CYCLE_FAILED = "failed"
@@ -733,6 +741,66 @@ def _finish_cycle(session: Session, cycle: ContinuousCycleModel, status: str, co
     cycle.detail_params = {**params, "by_hand": True} if _by_hand(cycle) else params
     free_lease(cycle)
     cycle.updated_at = datetime.now(UTC)
+    if status != CYCLE_OPTIMIZING:
+        _end_single(session, cycle, code)
+
+
+def serves_plan(plan: ContinuousPlanModel, cycle: ContinuousCycleModel) -> bool:
+    """Say whether a check is the one check of a one-time plan.
+
+    Args:
+        plan: The plan.
+        cycle: One of its checks.
+
+    Returns:
+        ``False`` for a repeating plan, a check by hand, or a check of a time that the customer replaced since.
+    """
+    if _by_hand(cycle) or plan_rule(plan).frequency != "once":
+        return False
+    anchor = plan_anchor(plan)
+    return anchor is None or datetime.fromisoformat(cycle.slot) >= anchor
+
+
+def _end_single(session: Session, cycle: ContinuousCycleModel, code: str | None) -> None:
+    """End a one-time plan with its check; one that brought no result can be resumed.
+
+    A plan that the customer paused meanwhile stays paused, unless its check is done.
+
+    Args:
+        session: Open session with the plan locked.
+        cycle: The check, with its outcome.
+        code: Why the check ended so.
+    """
+    plan = session.get(ContinuousPlanModel, cycle.plan_id)
+    if plan is None or not serves_plan(plan, cycle):
+        return
+    if cycle.status == CYCLE_FAILED:
+        reason = END_FAILED
+    elif cycle.status == CYCLE_PAUSED:
+        reason = PAUSE_ALLOWANCE if code == f"continuous.paused_{PAUSE_ALLOWANCE}" else PAUSE_FUNDS
+    elif code in _NOT_CHECKED:
+        reason = END_MISSED
+    else:
+        reason = END_COMPLETED
+    if reason == END_COMPLETED or plan.status == PLAN_ACTIVE:
+        plan.status, plan.pause_reason, plan.next_check_at = PLAN_ENDED, reason, None
+
+
+def works_on(session: Session, plan: ContinuousPlanModel) -> bool:
+    """Say whether the one check of a one-time plan goes on.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The plan.
+
+    Returns:
+        ``True`` until that check has an outcome.
+    """
+    going = select(ContinuousCycleModel).where(
+        ContinuousCycleModel.plan_id == plan.id,
+        ContinuousCycleModel.status.in_((CYCLE_CHECKING, CYCLE_OPTIMIZING)),
+    )
+    return any(serves_plan(plan, cycle) for cycle in session.scalars(going))
 
 
 def _run_key(cycle_id: str) -> str:
@@ -859,6 +927,8 @@ def process_cycle(
         if _link_accepted(job_store, session, plan.username, cycle):
             return
         if plan.status == PLAN_PAUSED and plan.pause_reason in (PAUSE_USER, PAUSE_FAILING) and not _by_hand(cycle):
+            # The check never started, so a resume starts it for the first time.
+            session.execute(delete(ScheduleRunModel).where(ScheduleRunModel.token == token))
             _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_paused")
             return
         busy = session.scalar(
@@ -1280,6 +1350,36 @@ def _settle_waiting_plans(job_store: Any, now: datetime) -> None:
         session.commit()
 
 
+def _waits_for_check(session: Session, plan: ContinuousPlanModel) -> bool:
+    """Make room for a due check, or say that it must wait for another check of its plan.
+
+    A check that the customer queued and no worker took yet is dropped: the due one serves both.
+    Any other open check makes a one-time plan wait, because it has no later time; a repeating
+    plan skips the time.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The due plan.
+
+    Returns:
+        ``True`` while another check goes on.
+    """
+    others = select(ContinuousCycleModel).where(
+        ContinuousCycleModel.plan_id == plan.id,
+        ContinuousCycleModel.status.in_((CYCLE_CHECKING, CYCLE_OPTIMIZING)),
+    )
+    waits = False
+    for cycle in session.scalars(others.with_for_update()).all():
+        queued = _by_hand(cycle) and cycle.status == CYCLE_CHECKING and cycle.lease_token is None
+        if queued:
+            session.delete(cycle)
+        else:
+            waits = plan_rule(plan).frequency == "once"
+    # The due check may take the same slot, and new rows are written before old ones go.
+    session.flush()
+    return waits
+
+
 def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     """Claim every due check exactly once.
 
@@ -1319,9 +1419,10 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                 if room is not None:
                     plan.next_check_at = room
                     continue
+                if not missed and _waits_for_check(session, plan):
+                    continue
+                # A one-time plan has no later time; the outcome of its check ends it.
                 plan.next_check_at = next_check_after(plan, now)
-                if plan.next_check_at is None:
-                    plan.status, plan.pause_reason = PLAN_ENDED, END_MISSED if missed else END_COMPLETED
                 cycle = ContinuousCycleModel(
                     plan_id=plan_id,
                     slot=as_utc(slot_at).isoformat(),
@@ -1425,7 +1526,8 @@ def run_due_checks(
     for cycle_id in optimizing:
         review_cycle(job_store, cycle_id)
     _settle_waiting_plans(job_store, now)
-    checked = _reclaim_stale(job_store, now) + _claim_due(engine, now)
+    # Due checks first: each one also serves a check that the customer queued.
+    checked = _claim_due(engine, now) + _reclaim_stale(job_store, now)
     for cycle_id, token in checked:
         try:
             process_cycle(job_store, cycle_id, token, now=now, pick_model=pick_model)
