@@ -44,6 +44,7 @@ from core.sandbox.providers import vercel
 from core.sandbox.providers.vercel import ImageCopyError, VercelEnvironment, box_name, policy_confirmed
 from core.sandbox.resources import ResourceRequest, SandboxSpec
 from core.sandbox.services import ComposeService, ServicesTooLargeError
+from core.sandbox.snapshots import SnapshotRefusedError
 from core.sandbox.telemetry import use_output_sink
 from core.service_gateway.optimization.blackbox import remote_sandbox
 from core.worker.scoped_relay import CallRecorder
@@ -1926,6 +1927,57 @@ async def test_live_policy_adds_and_drops_headers(client: FakeClient, log: list[
         await env.set_network_policy(
             NetworkPolicy(allowed_hosts=("other.example.com",), inject_headers=policy.inject_headers)
         )
+    await env.stop()
+
+
+@pytest.mark.parametrize("header", ["none", "start", "live", "gone", "failed"])
+@pytest.mark.parametrize("owner_only", [False, True])
+async def test_only_an_owner_only_snapshot_takes_a_box_that_had_headers(
+    client: FakeClient, log: list[str], header: str, owner_only: bool
+) -> None:
+    """Check one rule for a header of the start spec and of a live policy, also after it is gone or its call failed.
+
+    A host can echo the value and the box can keep it on its disk (SKY-1408).
+    """
+    client.readback = readback("custom", ("api.example.com",))
+    rules = {"api.example.com": {"/": {"X-Key": "hidden-value"}}}
+    env = make_env(
+        client,
+        log,
+        protected=False,
+        allowed_hosts=("api.example.com",),
+        inject_headers=rules if header == "start" else {},
+        options={"headers_in_snapshot": owner_only},
+    )
+    await env.start()
+    session = client.boxes[env.name].current_session
+    policy = NetworkPolicy(allowed_hosts=("api.example.com",), inject_headers=rules)
+    if header in ("live", "gone"):
+        await env.set_network_policy(policy)
+    if header == "gone":
+        await env.set_network_policy(NetworkPolicy(allowed_hosts=("api.example.com",)))
+    if header == "failed":
+        session.next_readback = readback("deny-all")
+        with pytest.raises(SandboxInfraError):
+            await env.set_network_policy(policy)
+
+    async def snapshot(*, expiration: Any = None) -> Any:
+        """Give a finished snapshot.
+
+        Args:
+            expiration: Unused.
+
+        Returns:
+            The snapshot handle.
+        """
+        return SimpleNamespace(id="snap-1", status="created", expires_at=1_000, size_bytes=2_048)
+
+    session.snapshot = snapshot
+    if header == "none" or owner_only:
+        assert (await env.snapshot(run_deadline=DEADLINE, now=NOW)).snapshot_id == "snap-1"
+    else:
+        with pytest.raises(SnapshotRefusedError):
+            await env.snapshot(run_deadline=DEADLINE, now=NOW)
     await env.stop()
 
 

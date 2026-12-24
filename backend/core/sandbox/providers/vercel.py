@@ -696,6 +696,7 @@ class VercelEnvironment(SandboxEnvironment):
         user_image_repository: str | None = None,
         count_network: bool = False,
         denied_subnets: Sequence[str] = (),
+        headers_in_snapshot: bool = False,
         read_limit_bytes: int | None = None,
     ) -> None:
         """Check the spec and prepare the box without a network call.
@@ -727,6 +728,10 @@ class VercelEnvironment(SandboxEnvironment):
                 ``network_use``. A protected box settles its transfer itself.
             denied_subnets: Address ranges that no policy of this box reaches,
                 also through an allowed host name that resolves into them.
+            headers_in_snapshot: Let a box with injected headers become a
+                snapshot. A host can echo a header value into the box's disk,
+                so set it only when the owner of the headers is the only one
+                who ever starts a box from that snapshot.
             read_limit_bytes: The most bytes that the backend takes from one
                 file or output stream. A box whose user has root needs it,
                 because no limit inside that box holds. ``None`` reads all.
@@ -789,6 +794,8 @@ class VercelEnvironment(SandboxEnvironment):
         self.snapshot_id = snapshot_id
         self._snapshot_usage_factory = snapshot_usage_factory
         self._secret_exposed = False
+        self._headers_injected = False
+        self._headers_in_snapshot = headers_in_snapshot
         self._snapshotted = False
         self._snapshot_orphaned = False
         self._recorder = recorder
@@ -2051,6 +2058,10 @@ class VercelEnvironment(SandboxEnvironment):
                 prove the policy.
         """
         session = self._require_session()
+        # A host can send the header back and the box can write it to its disk. That stays true after the
+        # header is gone, and also when this call fails after the provider applied it.
+        if policy.inject_headers:
+            self._headers_injected = True
         with self._stop_guard():
             updated = await session.update_network_policy(self._sdk_policy(policy, update=True))
         if not policy_confirmed(policy, updated.network_policy, self._denied_subnets):
@@ -2070,12 +2081,15 @@ class VercelEnvironment(SandboxEnvironment):
             The snapshot that trial boxes start from.
 
         Raises:
-            SnapshotRefusedError: The box holds env values or injected headers.
+            SnapshotRefusedError: The box has or had env values, or injected headers without
+                ``headers_in_snapshot``.
             SandboxInfraError: The box is not running or the snapshot did not finish.
         """
-        refuse_secrets(self.spec)
+        refuse_secrets(dataclasses.replace(self.spec, inject_headers={}) if self._headers_in_snapshot else self.spec)
         if self._secret_exposed:
             raise SnapshotRefusedError("A box that ran a command with env values cannot become a snapshot.")
+        if self._headers_injected and not self._headers_in_snapshot:
+            raise SnapshotRefusedError("A box that had injected headers cannot become a snapshot.")
         session = self._require_session()
         now = now or datetime.now(run_deadline.tzinfo)
         expiration = snapshot_expiration(run_deadline, now)
