@@ -505,7 +505,7 @@ test("only a 404 marks a conversation as gone", async () => {
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
-      toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
+      toSummary: (raw: any) => ({ id: raw.id }), toMessages: (rows: unknown) => rows,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
       paneTabsLoadMark: () => "mark",
     })("c1");
