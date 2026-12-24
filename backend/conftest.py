@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+import fast_test_setup
 from core.local import git_access
+
+fast_test_setup.install()
 
 
 @pytest.fixture(autouse=True)
