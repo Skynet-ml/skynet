@@ -458,15 +458,21 @@ for (const [kind, content] of Object.entries(formatted)) {
 }
 
 void test("an edit of a message with no tag keeps the path of a mention", async () => {
-  for (const content of ["read @src/__init__.py", "read @lib/_x_/y.ts"]) {
+  // Each row: the message, and the text of the box when it writes the format in another way.
+  for (const [content, written = content] of [
+    ["read @src/__init__.py"],
+    ["read @lib/_x_/y.ts"],
+    ["__see @src/_components__ ok", "**see @src/_components** ok"],
+    ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
+  ]) {
     const chat = await mountChat({ content });
-    assert.equal(chat.text(), content);
+    assert.equal(chat.text(), written);
     await chat.caret();
     await chat.keys(" now");
     await React.act(async () =>
       chat.form()!.querySelector<HTMLElement>('button[type="submit"]')!.click(),
     );
-    assert.equal(chat.saved[0]!.content, `${content} now`);
+    assert.equal(chat.saved[0]!.content, `${written} now`);
     await chat.unmount();
   }
 });

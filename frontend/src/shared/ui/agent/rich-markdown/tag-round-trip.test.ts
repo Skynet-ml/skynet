@@ -214,7 +214,7 @@ test("text goes out as typed: as before with no tag, and with a tag only needed 
     [String.raw`\--`, String.raw`\\--`],
     ["--", "--"],
     ["see @src/*.ts now", "see @src/*.ts now"],
-    ["see @src/*.ts and @src/**/x_*.py", "see @src/*.ts and @src/**/x_*.py", String.raw`see @src/\*.ts and @src/**/x_*.py`],
+    ["see @src/*.ts and @src/**/x_*.py", "see @src/*.ts and @src/**/x_*.py"],
     ["@src/__init__.py", "@src/__init__.py"],
     ["https://a.com/?a=1&b_c=2&amp=3", "https://a.com/?a=1&b_c=2&amp=3"],
     ["a &amp; b", "a &amp; b", String.raw`a \&amp; b`],
@@ -311,8 +311,8 @@ test("a mention keeps its path when the user adds a word to the text, in each wa
 
 test("a sign that closes a format after a mention closes it, and the signs of a path stay", () => {
   const tag = TAGS["@GPT-6"];
-  // Each row: the stored text, and the text that the editor writes.
-  const rows = [
+  // Each row: the stored text, the text that the editor writes, and that text with a tag if it differs.
+  const rows: ReadonlyArray<readonly [string, string, string?]> = [
     ["_see @src/a.py_", "*see @src/a.py*"],
     ["_see @src/a.py_ ok", "*see @src/a.py* ok"],
     ["_see @src/a.py_, ok", "*see @src/a.py*, ok"],
@@ -326,20 +326,110 @@ test("a sign that closes a format after a mention closes it, and the signs of a 
     ["_see @src/_base.scss_ ok", "*see @src/_base.scss* ok"],
     ["_see @src/__tests__ ok_", "*see @src/__tests__ ok*"],
     ["_see @src/__tests___ ok", "*see @src/__tests__* ok"],
+    ["__see @src/_components__ ok", "**see @src/_components** ok"],
+    ["__see @app/_lib__, ok", "**see @app/_lib**, ok"],
+    ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
+    ["_@src/__init__.py_ ok", "*@src/__init__.py* ok"],
+    ["_see @src/__tests__?_ ok", "*see @src/__tests__?* ok"],
+    ["_see @src/__tests__!_ ok", "*see @src/__tests__!* ok"],
+    ["_see @src/__tests__,_ ok", "*see @src/__tests__,* ok"],
+    ["_see @src/__tests__:_ ok", "*see @src/__tests__:* ok"],
+    ["_see @src/__tests__-_ ok", "*see @src/__tests__-* ok"],
+    ["_**see @src/__tests__**_ ok", "***see @src/__tests__*** ok"],
+    ["_see @src/foo_ now_ ok", "*see @src/foo_ now* ok"],
+    ["*see @src/a.py* ok", "*see @src/a.py* ok"],
+    ["**see @src/*.ts** ok", "**see @src/*.ts** ok"],
+    ["read @a*b*.md and @c/*d* ok", "read @a*b*.md and @c/*d* ok"],
+    ["_see @src/a.py_ and __ask @bob__ ok", "*see @src/a.py* and **ask @bob** ok"],
+    ["_see @src/a.py_ and _ask @bob_ ok", "*see @src/a.py* and *ask @bob* ok"],
+    // It is not clear if the sign is a part of the path, so the signs stay.
+    ["***see @src/a.py** now* ok", "\\*\\**see @src/a.py** now* ok"],
+    ["*see @src/a.* ok", "\\*see @src/a.* ok"],
+    // `.*` reads as a part of the path, so a draft with a tag loses the format.
+    ["_see @src/__tests__._ ok", "*see @src/__tests__.* ok", "see @src/__tests__. ok"],
+    ["_see @src/_components_ ok", "\\_see @src/_components_ ok"],
+    ["_see @src/foo_ and @src/bar_ ok", "\\_see @src/foo_ and @src/bar_ ok"],
+    ["_see @src/foo_ and __init__ of @src/bar_ ok", "\\_see @src/foo_ and **init** of @src/bar_ ok"],
+    ["_see @src/a.py_-style ok", "\\_see @src/a.py_-style ok"],
+    ["_see @bob_...then", "\\_see @bob_...then"],
+    ["_see @bob_(x) ok", "\\_see @bob_(x) ok"],
+    ["_see @bob_[l](http://x.co) ok", "\\_see @bob_[l](http://x.co) ok"],
+    ["_see @bob_**now** ok", "\\_see @bob_**now** ok"],
     ["@src/__init__.py ok", "@src/__init__.py ok"],
     ["@src/__init__.py_ ok", "@src/__init__.py_ ok"],
     ["@src/__init__.py, ok", "@src/__init__.py, ok"],
     ["@src/__tests__ ok", "@src/__tests__ ok"],
     ["@src/__tests__/ ok", "@src/__tests__/ ok"],
     ["@lib/_x_/y.ts ok", "@lib/_x_/y.ts ok"],
-  ] as const;
-  for (const [stored, written] of rows) {
+  ];
+  for (const [stored, written, withTag = written] of rows) {
     assert.equal(serializeTagged(parseMarkdown(stored)).text, written, "pasted text");
     assert.equal(serializeTagged(parseDraft(`a ${stored}`)).text, `a ${written}`, "a draft");
     const old = serializeTagged(parseDraft(`    f(*args)\n\n${stored}`)).text;
     assert.equal(old, `\`\`\`\nf(*args)\n\`\`\`\n\n${written}`, "an old message");
     const tagged = parseDraft(`@GPT-6 ${stored}`, [{ ...tag, at: [[0, 6]] }] as never);
     assert.equal(chipsOf(tagged).length, 1);
-    assert.equal(serializeTagged(tagged).text, `@GPT-6 ${written}`, "a draft with a tag");
+    assert.equal(serializeTagged(tagged).text, `@GPT-6 ${withTag}`, "a draft with a tag");
+  }
+});
+
+test("the path of a mention stays as typed in a random text, also after an edit and a new start", () => {
+  const seed = Number(process.env.ROUND_TRIP_SEED ?? 1);
+  const FORMATS = ["_", "*", "__", "**", "***", "___", "_**", "**_", "*__", "__*", "~~"];
+  const NAMES = ["a", "b_c", "_x", "x_", "_x_", "__x__", "_x_y", "*", "**", "*x", "x*", "x*y", "*x*", "a-b", "[id]", "שלום"];
+  const ENDS = ["", "", ".ts", ".test.py", "_*.py", ".*"];
+  const plain = (text: string) => text.replace(/[\\*_~]/g, "");
+  for (let i = 0; i < Number(process.env.ROUND_TRIP_DOCS ?? 3000); i++) {
+    const { below, pick } = randomOf(seed * 1_000_003 + i);
+    const paths: string[] = [];
+    const mention = () => {
+      const names = Array.from({ length: 1 + below(3) }, () => pick(NAMES));
+      paths.push(`@${names.join("/")}${pick(ENDS)}`);
+      return paths.at(-1)!;
+    };
+    const part = (): string => {
+      const text = Array.from({ length: 1 + below(3) }, () => (below(2) ? mention() : pick(["see", "a_b", "2 * 3"])));
+      const after = pick(["", "", "", ",", ".", "?", "!", ":", ")", '"', "'s"]);
+      if (!below(3)) return text.join(" ") + after;
+      const format = pick(FORMATS);
+      const inner = pick(["", "", ".", "?", ","]);
+      return `${pick(["", "", "("])}${format}${text.join(" ")}${inner}${[...format].reverse().join("")}${after}`;
+    };
+    const typed = Array.from({ length: 1 + below(3) }, part).join(pick([" ", " ", "\n"]));
+    // Each mention starts with its path, and only the signs after it can change. Right after a plain
+    // sign, as in `(@a`, the editor writes a mention as other text, so its signs have escapes there.
+    const mentionsIn = (text: string) =>
+      [...text.matchAll(/@\S+/g)].map(({ 0: word, index }) =>
+        /(?:\\[*_]|\()$/.test(text.slice(0, index)) ? word.replace(/\\([*_])/g, "$1") : word,
+      );
+    const check = (text: string, shown: string, step: string) => {
+      const about = `text ${i} of seed ${seed}, ${step}: ${JSON.stringify({ typed, text, shown })}`;
+      const [before, written, seen] = [typed, text, shown].map(mentionsIn) as [string[], string[], string[]];
+      assert.equal(written.length, paths.length, about);
+      paths.forEach((path, at) => {
+        assert.ok(written[at]!.startsWith(path) && seen[at]!.startsWith(path), about);
+        assert.equal(plain(written[at]!.slice(path.length)), plain(before[at]!.slice(path.length)), about);
+      });
+    };
+    const shownBy = (doc: PMNode) => doc.textBetween(0, doc.content.size, "\n", "\n").replaceAll("@GPT-6 ", "");
+    const tag = [{ ...TAGS["@GPT-6"], at: [[0, 6]] }] as never;
+    const ways: Array<[string, string, PMNode]> = [
+      ["pasted text", "", parseMarkdown(typed)],
+      ["a draft", "", parseDraft(typed)],
+      ["an old message", "```\nf(*args)\n```\n\n", parseDraft(`    f(*args)\n\n${typed}`)],
+      ["a draft with a tag", "@GPT-6 ", parseDraft(`@GPT-6 ${typed}`, tag)],
+    ];
+    for (const [way, before, doc] of ways) {
+      const state = EditorState.create({ schema, doc });
+      const edited = state.apply(state.tr.insertText(" now", doc.content.size - 1)).doc;
+      for (const [step, each] of [["opened", doc], ["edited", edited]] as const) {
+        const sent = serializeTagged(each);
+        assert.ok(sent.text.startsWith(before), way);
+        check(sent.text.slice(before.length), shownBy(each), `${way}, ${step}`);
+        const again = parseDraft(sent.text, sent.tags);
+        const second = serializeTagged(again).text;
+        check(second.slice(before.length), shownBy(again), `${way}, ${step}, new start`);
+      }
+    }
   }
 });
