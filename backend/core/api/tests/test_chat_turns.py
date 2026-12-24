@@ -54,6 +54,7 @@ class _Chat:
         self.monkeypatch = monkeypatch
         self.store = type("Store", (), {"engine": engine})()
         self.servers = {"here": ChatTurns(), "other": ChatTurns()}
+        self.claims: dict[str, Any] = {}
         self.turns: dict[str, tuple[str, Any]] = {}
         self.dead: list[Any] = []
         self.fails = ""
@@ -78,7 +79,7 @@ class _Chat:
         """Let one event happen.
 
         Args:
-            event: "missed beats", "restart", or a turn's name with "starts", "beats" or "ends".
+            event: "missed beats", "restart", or a turn's name with "claims", "begins", "starts" (both), "beats" or "ends".
             server: The process that runs the turn.
             fails: How the event's save fails.
         """
@@ -91,12 +92,14 @@ class _Chat:
                 self.dead.append(self.turns.pop(name)[1])
             return
         name, what = event.split()
-        if what != "starts" and name not in self.turns:
+        if what in ("beats", "ends") and name not in self.turns:
             return
         self.monkeypatch.setattr(agent_mod, "chat_turns", self.servers[server])
         self.fails = fails
-        if what == "starts":
-            claim = agent_mod._turn_owner(self.store, "c", "alice", False, known_ends=name == "auto")
+        if what in ("claims", "starts"):
+            self.claims[name] = agent_mod._turn_owner(self.store, "c", "alice", False, known_ends=name == "auto")
+        if what in ("begins", "starts"):
+            claim = self.claims.pop(name)
             stream = agent_mod._wrap_with_persistence(
                 self._beats(),
                 job_store=self.store,
@@ -108,9 +111,9 @@ class _Chat:
             self.turns[name] = (server, stream)
             await anext(stream)
             await anext(stream)
-        elif what == "beats":
+        if what == "beats":
             await anext(self.turns[name][1])
-        else:
+        if what == "ends":
             await self.turns.pop(name)[1].aclose()
         self.fails = ""
 
@@ -118,6 +121,11 @@ class _Chat:
         """Give an event that stores the turn's mark, as often as the test asks."""
         while True:
             yield {"event": "approval_resolved", "data": {"id": "none"}}
+
+    def other_chat_claims(self) -> None:
+        """Let a turn claim another chat of this process, which drops the old claims of all chats."""
+        self.monkeypatch.setattr(agent_mod, "chat_turns", self.servers["here"])
+        agent_mod._turn_owner(self.store, "d", "alice", False)
 
     def free(self, known_ends: bool = True) -> bool:
         """Tell whether this process would start a turn by itself now."""
@@ -132,7 +140,7 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     Base.metadata.create_all(made)
     with Session(made) as session:
         session.add(UserModel(email="alice", name="alice", password_hash="x"))
-        session.add(AgentConversationModel(id="c", username="alice", title="t"))
+        session.add_all(AgentConversationModel(id=chat, username="alice", title="t") for chat in ("c", "d"))
         session.commit()
     for module in (agent_history, chat_turns, agent_mod):
         monkeypatch.setattr(module, "datetime", _Clock)
@@ -289,6 +297,88 @@ def test_a_claim_that_waits_long_for_its_stream_holds_the_chat_after_the_others(
     row.activity_at = first + _STALE
     turns.end("c", first)
     assert turns.may_run(row)
+
+
+@pytest.mark.parametrize("fails", ["", *_FAILURES])
+@pytest.mark.parametrize("beats", [True, False])
+@pytest.mark.parametrize(("first", "second"), [("one", "two"), ("two", "one")])
+async def test_two_claims_that_wait_long_for_their_streams(
+    first: str, second: str, beats: bool, fails: str, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The end of the turn that begins first does not free the chat, as the other one can still begin."""
+    chat = _Chat(monkeypatch, engine)
+    await chat.step("one claims")
+    await chat.step("two claims")
+    await chat.step(_MISSED)
+    chat.other_chat_claims()
+    await chat.step(f"{first} begins")
+    if beats:
+        await chat.step(f"{first} beats")
+    await chat.step(f"{first} ends", fails=fails)
+    # Only the shared rule covers a turn that did not begin, and a lost end write leaves it nothing to go by.
+    assert chat.free() == chat.free(known_ends=False)
+    assert fails == "lost" or not chat.free()
+    await chat.step(f"{second} begins")
+    assert not chat.free()
+    await chat.step(f"{second} ends")
+    _Clock.time += _STALE
+    assert chat.free()
+
+
+async def test_late_claims_whose_turns_never_begin_do_not_block_the_chat(
+    engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat waits no longer than the shared rule, and the next turns then leave it free at once."""
+    chat = _Chat(monkeypatch, engine)
+    for name in ("one", "two", "three"):
+        await chat.step(f"{name} claims")
+    await chat.step(_MISSED)
+    chat.other_chat_claims()
+    assert chat.free()
+    await chat.step("three begins")
+    await chat.step("three ends")
+    assert not chat.free()
+    _Clock.time += _STALE
+    assert chat.free()
+    for event in ("auto starts", "user starts", "auto ends", "user ends"):
+        await chat.step(event)
+    assert chat.free()
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+def test_a_turn_with_no_dropped_claim_beside_it_does_not_delay_the_next_one(claimed: bool) -> None:
+    """A late claim that is still known, and the first turn of a new chat, which has no claim."""
+    turns = ChatTurns()
+    first = datetime.now(UTC) - (_STALE + timedelta(seconds=5) if claimed else timedelta())
+    row = AgentConversationModel(id="c", username="alice", activity=None, activity_at=None)
+    if claimed:
+        turns.mark(row, first, first)
+    turns.begin("c", first)
+    end = datetime.now(UTC) + _STALE
+    turns.mark(row, first, end)
+    row.activity_at = end
+    turns.end("c", first)
+    assert turn_may_run(row)
+    assert not turns.may_run(row)
+
+
+def test_late_claims_leave_nothing_in_memory() -> None:
+    """Neither the claims whose turns never begin nor those that begin late and end stay."""
+    turns = ChatTurns()
+    late = datetime.now(UTC) - _STALE - timedelta(seconds=5)
+    for number in range(200):
+        chat = f"chat {number}"
+        row = AgentConversationModel(id=chat, username="alice", activity=None, activity_at=None)
+        for at in (late, late + timedelta(seconds=1)):
+            turns.mark(row, at, at)
+            row.activity, row.activity_at = "working", at
+        if number % 2:
+            turns._forget_old()
+            turns.begin(chat, late)
+            turns.end(chat, late)
+    turns._forget_old()
+    assert not turns._chats
+    assert not turns._ended
 
 
 def test_the_shared_rule_does_not_change(engine: Any) -> None:

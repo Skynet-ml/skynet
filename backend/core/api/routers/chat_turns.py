@@ -20,6 +20,11 @@ from ...storage.models import AgentConversationModel
 from .agent_history import ACTIVITY_APPROVAL, ACTIVITY_STALE_SECONDS, ACTIVITY_WORKING, turn_may_run
 
 
+def _oldest_mark() -> datetime:
+    """Return the time before which a mark no longer counts."""
+    return datetime.now(UTC) - timedelta(seconds=ACTIVITY_STALE_SECONDS)
+
+
 @dataclass
 class _Turns:
     """The turns of one chat, from the first claim until none of them runs."""
@@ -76,6 +81,8 @@ class ChatTurns:
         """
         with self._lock:
             turns = self._chats.setdefault(chat, _Turns(marks=set(self._ended.get(chat, ()))))
+            # Its claim was dropped as old. Others can be dropped with it, and their turns can still begin.
+            turns.unknown |= first not in turns.claimed and first < _oldest_mark()
             turns.claimed.discard(first)
             turns.running.add(first)
             turns.marks.add(first)
@@ -118,7 +125,7 @@ class ChatTurns:
 
     def _forget_old(self) -> None:
         """Drop the claims whose request ended without a word, and the left marks that no longer count."""
-        oldest = datetime.now(UTC) - timedelta(seconds=ACTIVITY_STALE_SECONDS)
+        oldest = _oldest_mark()
         for chat, turns in list(self._chats.items()):
             fresh = {first for first in turns.claimed if first >= oldest}
             # Such a turn can still begin, so the others' ends do not free the chat.

@@ -1015,8 +1015,10 @@ def _turn_owner(
         attaches_media: True when the turn attaches files.
         replaces_turns: True when the turn edits a user message or
             regenerates a reply, which deletes stored turns.
-        known_ends: True to skip the wait after overlapped turns that all
-            ended in this process (:mod:`.chat_turns`).
+        known_ends: True to also use what this process knows of its own turns
+            (:mod:`.chat_turns`). A turn that runs here then holds the chat
+            until it ends, also when its mark is stale. Overlapped turns that
+            all ended here do not hold it. False uses only the chat's row.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
