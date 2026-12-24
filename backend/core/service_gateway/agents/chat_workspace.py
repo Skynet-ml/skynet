@@ -1089,7 +1089,8 @@ class _Known:
     # The commit's files that nobody changed, with the listing's meta.
     base: dict[str, str] = field(default_factory=dict)
     base_dirs: set[str] = field(default_factory=set)
-    files: dict[str, tuple[str, SavedFile]] = field(default_factory=dict)
+    # The saved files as the sandbox showed them, but with the size that is really stored.
+    files: dict[str, tuple[_Listed, SavedFile]] = field(default_factory=dict)
     # Every stored object of the last save.
     objects: set[str] = field(default_factory=set)
 
@@ -1283,6 +1284,8 @@ class DurableCopy:
         for path, item in files.items():
             if (there := listing.files.get(path)) is None or there.mode != item.mode:
                 raise WorkspaceError("A saved file did not reach the new sandbox.")
+        # The new sandbox's own word about a size is not enough for the limits.
+        sizes = self._store.sizes(self.saved.id, {item.object_id for item in files.values()})
         left_out = set(self.saved.left_out)
         base = {
             path: item.meta for path, item in listing.files.items() if path not in files and not _under(path, left_out)
@@ -1291,7 +1294,9 @@ class DurableCopy:
             listing=listing,
             base=base,
             base_dirs=_ancestors([*base, *self.saved.deleted]),
-            files={path: (listing.files[path].meta, item) for path, item in files.items()},
+            files={
+                path: (replace(listing.files[path], size=sizes[item.object_id]), item) for path, item in files.items()
+            },
             objects={*dirs.values(), *(item.object_id for item in files.values())},
         )
 
@@ -1449,25 +1454,25 @@ class DurableCopy:
         # A changed file of the commit counts as removed and added, so it is never taken for a new ignored file.
         removed = {*self.saved.deleted, *(known.base.keys() - base.keys()), *(known.base_dirs - base_dirs)}
         deleted = {path for path in removed if not any(parent in removed for parent in _parents(path))}
+        reused = {
+            path: old
+            for path, old in known.files.items()
+            if _under(path, shut) or ((item := listing.files.get(path)) is not None and item.meta == old[0].meta)
+        }
         changed = {path: item for path, item in listing.files.items() if path not in base and not _under(path, shut)}
+        # The limits are for the whole saved state, so the files that this save does not read count too.
+        changed |= {path: item for path, (item, _) in reused.items()}
         dirs = {path for path in listing.dirs - base_dirs if not _under(path, shut)}
-        kept = {path: old for path, old in known.files.items() if _under(path, shut)} if shut else {}
-        kept_dirs = {path for path in _ancestors(kept) if _under(path, shut)}
+        dirs |= {path for path in _ancestors(reused) if _under(path, shut)}
         left_out: set[str] = set()
         if _too_large(changed, dirs):
-            left_out = self._ignored_roots(box, [*changed, *dirs], listing, deleted)
+            left_out = self._ignored_roots(box, changed, dirs, listing, base, deleted)
             changed = {path: item for path, item in changed.items() if not _under(path, left_out)}
             dirs = {path for path in dirs if not _under(path, left_out)}
             if problem := _too_large(changed, dirs):
                 raise SaveError(problem)
-        files: dict[str, tuple[str, SavedFile]] = dict(kept)
-        dirs |= kept_dirs
-        to_read: dict[str, _Listed] = {}
-        for path, item in changed.items():
-            if (old := known.files.get(path)) is not None and old[0] == item.meta:
-                files[path] = old
-            else:
-                to_read[path] = item
+        files = {path: old for path, old in reused.items() if path in changed}
+        to_read = {path: item for path, item in changed.items() if path not in files}
         keep: set[str] = set()
 
         def write(trees: TreeStore) -> tuple[SavedWorkspace, set[str]]:
@@ -1479,14 +1484,15 @@ class DurableCopy:
             Returns:
                 The new state and its objects.
             """
-            total = 0
+            total = sum(item.size for item, _ in files.values())
             # The close frees the place in memory at once when the loop raises.
             with closing(_read_files(box, to_read)) as found:
                 for path, mode, data in found:
                     total += len(data)
                     if total > MAX_SAVED_BYTES + _GROWTH_BYTES:
                         raise SaveError(_LIMIT_TEXT)
-                    files[path] = (to_read[path].meta, SavedFile(mode, trees.put_blob(self.saved.id, data)))
+                    stored = SavedFile(mode, trees.put_blob(self.saved.id, data))
+                    files[path] = (replace(to_read[path], size=len(data)), stored)
             tree_id = _put_tree(
                 trees, self.saved.id, {path: item for path, (_, item) in files.items()}, dirs, known.objects, keep
             )
@@ -1506,13 +1512,23 @@ class DurableCopy:
         self.saved = self._store.save(self.saved, self.box_id, write, self._open_commands)
         self._known = _Known(listing=listing, base=base, base_dirs=base_dirs, files=files, objects=keep)
 
-    def _ignored_roots(self, box: _TimedBox, changed: Iterable[str], listing: _Listing, deleted: set[str]) -> set[str]:
+    def _ignored_roots(
+        self,
+        box: _TimedBox,
+        changed: Mapping[str, _Listed],
+        dirs: Collection[str],
+        listing: _Listing,
+        base: Collection[str],
+        deleted: set[str],
+    ) -> set[str]:
         """Find the ignored folders to leave out when the difference is too large.
 
         Args:
             box: The sandbox.
-            changed: The files and folders to save.
+            changed: The files to save, also the ones that cannot be read now.
+            dirs: The folders to save.
             listing: Everything in the sandbox.
+            base: The commit's files that nobody changed.
             deleted: The commit's files that changed or are gone.
 
         Returns:
@@ -1526,8 +1542,8 @@ class DurableCopy:
         # A folder with something in it goes or stays with its content.
         new = [
             path
-            for path in changed
-            if path.startswith(prefix) and not _under(path, deleted) and (path in listing.files or path in empty)
+            for path in (*changed, *dirs)
+            if path.startswith(prefix) and not _under(path, deleted) and (path in changed or path in empty)
         ]
         upload_bytes(box, f"{_STATE}/new", b"".join(b"./" + p.removeprefix(prefix).encode() + b"\0" for p in new))
         git = f"git --git-dir=$S/git --work-tree=$S/../{REPO_FOLDER}"
@@ -1541,7 +1557,7 @@ class DurableCopy:
                 raise _MovedError
             names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
         ignored = {path for path in new if path.removeprefix(prefix) in names}
-        stays = [path for path in (*listing.files, *empty) if path not in ignored]
+        stays = [path for path in {*listing.files, *changed, *base, *empty} if path not in ignored]
         kept = {*stays, *_ancestors(stays), REPO_FOLDER}
         roots: set[str] = set()
         for path in ignored:

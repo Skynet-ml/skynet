@@ -541,6 +541,133 @@ def test_a_path_that_is_readable_again_is_saved(rig: Rig, folder: bool) -> None:
     assert files_of(second) == files_of(box)
 
 
+def _hide(box: ShellBox, name: str, files: dict[str, int], folder: bool) -> None:
+    """Write files, or a folder with them, for a save that the test then makes unreadable.
+
+    Args:
+        box: The sandbox.
+        name: The folder, or the start of each file's name.
+        files: Each file's size.
+        folder: Whether the files go into a folder.
+    """
+    if folder:
+        (box.root / "repo" / name).mkdir()
+    for file, size in files.items():
+        (box.root / "repo" / (f"{name}/{file}" if folder else f"{name}-{file}")).write_bytes(os.urandom(size))
+
+
+def _shut(box: ShellBox, name: str) -> None:
+    """Make every path that starts with a name unreadable.
+
+    Args:
+        box: The sandbox.
+        name: The start of the name.
+    """
+    for path in (box.root / "repo").glob(f"{name}*"):
+        path.chmod(0)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+@pytest.mark.parametrize(("limit", "value"), [("MAX_SAVED_BYTES", 2000), ("MAX_SAVED_FILES", 5)])
+@pytest.mark.parametrize("reopen", [False, True])
+def test_unreadable_files_count_against_the_limits(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, folder: bool, limit: str, value: int, reopen: bool
+) -> None:
+    """Rounds of save, close and add never store more than the limit, and the last good save stays.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit.
+        folder: Whether the agent closes a folder, not the files.
+        limit: The limit's name.
+        value: The limit without folders.
+        reopen: Whether a new sandbox takes over between the rounds.
+    """
+    # Two rounds fit and a third one does not; a folder is one entry more for each round.
+    monkeypatch.setattr(chat_workspace, limit, value + 2 * folder)
+    box, copy = rig.open()
+    for index in range(2):
+        _hide(box, f"r{index}", {"a": 450, "b": 450}, folder)
+        copy.save()
+        if reopen:
+            box, copy = rig.open()
+        _shut(box, f"r{index}")
+        copy.save()
+    good = rig.row().tree_id
+    _hide(box, "r2", {"a": 450, "b": 450}, folder)
+    with pytest.raises(SaveError, match="above the limit"):
+        copy.save()
+    assert rig.row().tree_id == good
+    assert len(rig.store.tree(copy.saved)[0]) == 4
+
+
+@pytest.mark.parametrize(("limit", "value"), [("MAX_SAVED_BYTES", 1000), ("MAX_SAVED_FILES", 5)])
+def test_the_exact_limit_with_unreadable_files(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    """A state at the limit is saved, and one byte or one file more is not.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit.
+        limit: The limit's name.
+        value: The limit.
+    """
+    monkeypatch.setattr(chat_workspace, limit, value)
+    box, copy = rig.open()
+    _hide(box, "old", {"a": 300, "b": 300}, True)
+    copy.save()
+    _shut(box, "old")
+    _hide(box, "new", {"a": 200, "b": 200}, False)
+    copy.save()
+    assert len(rig.store.tree(copy.saved)[0]) == 4
+    (box.root / "repo/more").write_bytes(b"x")
+    with pytest.raises(SaveError, match="above the limit"):
+        copy.save()
+
+
+def test_growing_files_count_together_with_the_kept_ones(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bytes that arrive are added to the bytes of the files that the save does not read again.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limits and makes a file larger than its listed size.
+    """
+    monkeypatch.setattr(chat_workspace, "MAX_SAVED_BYTES", 2000)
+    monkeypatch.setattr(chat_workspace, "_GROWTH_BYTES", 0)
+    box, copy = rig.open()
+    _hide(box, "kept", {"a": 700}, True)
+    _hide(box, "same", {"a": 700}, False)
+    copy.save()
+    _shut(box, "kept")
+    (box.root / "repo/grows").write_bytes(b"x")
+    monkeypatch.setattr(
+        chat_workspace, "_read_files", lambda _box, files: ((path, "file", b"x" * 700) for path in files)
+    )
+    with pytest.raises(SaveError, match="above the limit"):
+        copy.save()
+
+
+def test_an_unreadable_ignored_folder_goes_out_with_the_others(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Above the limit an old saved version of an ignored file is left out, and one that git keeps is not.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(chat_workspace, "MAX_SAVED_BYTES", 2000)
+    box, copy = rig.open()
+    _hide(box, "node_modules", {"a": 900}, True)
+    _hide(box, "notes", {"a": 900}, True)
+    copy.save()
+    _shut(box, "node_modules")
+    _shut(box, "notes")
+    (box.root / "repo/new").write_bytes(b"x" * 900)
+    copy.save()
+    assert set(rig.store.tree(copy.saved)[0]) == {"repo/notes/a", "repo/new"}
+    assert rig.row().left_out == ["repo/node_modules"]
+
+
 def test_no_image_is_kept_of_a_box_with_unread_files(rig: Rig) -> None:
     """The image would hold content that the saved state does not know.
 
