@@ -84,6 +84,9 @@ _INITIALIZE_TIMEOUT_SECONDS = 60.0
 # T3's cancelBehavior "wait-for-prompt" bound: some agents never answer the cancelled prompt.
 _CANCEL_GRACE_SECONDS = 10.0
 _LATE_MODEL_OPTION_SECONDS = 5.0
+# Together these stay below the registry's limit for the whole list, which drops every model.
+_EFFORT_PROBE_SECONDS = 8.0
+_MODEL_RESTORE_SECONDS = 3.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
 _AUTH_REQUIRED = -32000
@@ -2440,7 +2443,7 @@ class AcpChatProvider:
             models: The session's models.
 
         Returns:
-            The models. One whose levels are unknown has none.
+            The models. One whose levels are unknown, or not read in time, has none.
         """
 
         def levels() -> tuple[str, ...]:
@@ -2456,16 +2459,22 @@ class AcpChatProvider:
         efforts = {first: levels()}
         modes = self.supported_modes()
         if self.probes_model_efforts:
-            for model in models:
-                if model.id == first:
-                    continue
-                with contextlib.suppress(AcpError):
-                    await self._apply_model(model.id)
-                    if self._current_model() == model.id:
-                        efforts[model.id] = levels()
-            # The CLI can save the last model as its default.
-            with contextlib.suppress(AcpError):
-                await self._apply_model(first)
+            try:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(_EFFORT_PROBE_SECONDS):
+                        for model in models:
+                            if model.id == first:
+                                continue
+                            with contextlib.suppress(AcpError):
+                                await self._apply_model(model.id)
+                                if self._current_model() == model.id:
+                                    efforts[model.id] = levels()
+            finally:
+                # The CLI can save the last model as its default, also one whose answer never came.
+                self.always_set_model = True
+                with contextlib.suppress(AcpError, TimeoutError):
+                    async with asyncio.timeout(_MODEL_RESTORE_SECONDS):
+                        await self._apply_model(first)
         return [replace(model, efforts=efforts.get(model.id, ()), modes=modes) for model in models]
 
     async def list_models(self) -> list[ProviderModel]:

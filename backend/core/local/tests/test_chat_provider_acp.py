@@ -26,7 +26,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local.chat_providers import acp_registry, antigravity, copilot, kiro
+from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
     AcpProviderFactory,
@@ -156,6 +156,8 @@ for line in sys.stdin:
         if modes is not None:
             loaded["modes"] = modes
         send({"id": rpc_id, "result": loaded})
+    elif method == "session/set_config_option" and params["value"] == os.environ.get("FAKE_SILENT_VALUE"):
+        pass
     elif method == "session/set_config_option":
         for option in options:
             if option["id"] == params["configId"]:
@@ -977,6 +979,35 @@ async def test_list_models_reads_model_option_then_available_models(
     assert [m.efforts for m in await provider.list_models()] == [("low", "high"), ()]
     available = {"availableModels": [{"modelId": "x", "name": "X"}]}
     assert [(m.id, m.label) for m in session_models([], available)] == [("x", "X")]
+
+
+async def test_list_models_returns_when_a_model_does_not_answer(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow level probe costs only the levels not read yet, and the first model is set again.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Sets the fake agent's options and a short probe limit.
+    """
+    provider = _PlainChatProvider(str(agent))
+    model = {**_MODEL_OPTION, "options": [{"value": f"m{n}", "name": f"M{n}"} for n in (1, 2, 3)]}
+    thought = {
+        "id": "thought",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "low",
+        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+    }
+    monkeypatch.setenv("FAKE_OPTIONS", json.dumps([model, thought]))
+    monkeypatch.setenv("FAKE_SILENT_VALUE", "m3")
+    monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
+    monkeypatch.setattr(provider, "probes_model_efforts", True)
+    monkeypatch.setattr(acp, "_EFFORT_PROBE_SECONDS", 1.0, raising=False)
+    models = await asyncio.wait_for(provider.list_models(), 15.0)
+    assert [m.efforts for m in models] == [("low", "high"), ("low", "high"), ()]
+    assert [p["value"] for p in _requests(tmp_path, "session/set_config_option")] == ["m2", "m3", "m1"]
 
 
 @pytest.mark.parametrize(("code", "signed_out"), [("-32000", True), ("-32603", False)])
