@@ -255,6 +255,8 @@ class OperationSnapshot:
     provider_request_id: str | None
     budget: BudgetSnapshot
     dispatch_claimed: bool = False
+    # The whole cents that the evidence of a settle took from the wallet; a repeat of the same settle tells the same.
+    billed_cents: int = 0
 
 
 @dataclass(frozen=True)
@@ -2112,7 +2114,7 @@ class BudgetService:
                     raise BudgetConflictError(
                         "Usage evidence is immutable; this identity already has different evidence."
                     )
-                issue = prior.issue
+                issue, billed = prior.issue, prior.billed_cents
             else:
                 # The fence settles a lease slice while its old worker can still be alive. That worker's
                 # in-flight call can still report usage, but recovery already settled and waived the slice, and
@@ -2201,7 +2203,7 @@ class BudgetService:
                         )
                         wallet.updated_at = datetime.now(UTC)
                 operation.updated_at = budget.updated_at = datetime.now(UTC)
-            snapshot = self._operation_snapshot(session, operation, budget, wallet)
+            snapshot = replace(self._operation_snapshot(session, operation, budget, wallet), billed_cents=billed)
         charges = _SETTLED_CENTS.get()
         if charges is not None and issue is None:
             charges[operation_id] = snapshot.actual_cents

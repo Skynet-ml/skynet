@@ -617,6 +617,52 @@ def test_a_command_whose_save_thread_cannot_start_is_saved_at_the_next_read(
     assert "x\n" in chat.run("cat repo/new.txt")
 
 
+def test_the_timer_saves_a_command_whose_save_thread_cannot_start(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a user who never comes back: the sandbox still saves the files and closes."""
+    chat.run("true")
+    with monkeypatch.context() as patch:
+        failed = no_thread(patch, "chat-sandbox-save")
+        chat.runner.exec_command("echo x > repo/new.txt", None, 250)
+        deadline = time.monotonic() + 10
+        while not failed and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert failed
+    assert chat.runner._late
+
+    chat.advance(2 * IDLE_CLOSE_SECONDS)
+
+    assert chat.open_boxes == []
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "x\n" in chat.run("cat repo/new.txt")
+
+
+def test_a_read_without_a_timer_does_not_wait_for_a_busy_sandbox(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the output of a running command comes while another step uses the sandbox."""
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeTimer, "start", _refuse)
+        started = str(chat.runner.exec_command("echo hi; while [ ! -e go ]; do sleep 0.02; done", None, 250))
+    session = re.search(r"session ID (\d+)", started)
+    assert session is not None
+    assert chat.runner._timer is None
+    reads: list[str] = []
+    read = threading.Thread(target=lambda: reads.append(str(chat.runner.write_stdin(int(session[1]), None, 250))))
+
+    with chat.runner._box_lock:
+        read.start()
+        read.join(10)
+        waited = read.is_alive()
+    read.join(10)
+    (chat.boxes[-1].root / "go").touch()
+
+    assert not waited
+    assert "session ID" in reads[0]
+
+
 @pytest.mark.parametrize("workspace", ["a repository", "no saved files"])
 def test_a_timer_that_cannot_start_starts_with_the_next_command(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, workspace: str
@@ -735,6 +781,23 @@ def test_a_command_streams_its_output_when_no_timer_starts(chat: RepoChat, monke
     assert "code 0" in result
     assert "hi" in result
     assert "".join(event["data"]["chunk"] for event in events) == "hi\n"
+
+
+def test_live_output_goes_on_after_one_timer_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the next output starts a new timer, with no flush in between."""
+    events: list[dict[str, Any]] = []
+    stream = ToolOutputStream("call-1", events.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Timer, "start", _refuse)
+        stream.write("one ")
+    assert events == []
+
+    stream.write("two")
+    deadline = time.monotonic() + 10
+    while not events and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert [event["data"]["chunk"] for event in events] == ["one two"]
 
 
 def test_a_deleted_chat_opens_no_sandbox_again(chat: RepoChat) -> None:

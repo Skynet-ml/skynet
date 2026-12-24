@@ -1152,15 +1152,15 @@ def drop_snapshots(
         forget: Gets the id of each image that nobody pays for any more.
 
     Returns:
-        The started thread, or None when there is nothing to delete or no thread started. The usage job ends
-        those images.
+        The started thread, or None when nothing is left to delete. Without a thread, this call deletes the images
+        itself, because the usage job never sees an image with no hold: one of a deleted account or of unknown size.
     """
     if not snapshots:
         return None
     drop = (keeper or VercelSnapshots()).drop
 
     def run() -> None:
-        """Delete each image; the usage job ends what fails here."""
+        """Delete each image; the usage job ends a charge that fails here."""
         for snapshot in snapshots:
             try:
                 if drop(snapshot) and forget is not None:
@@ -1169,7 +1169,7 @@ def drop_snapshots(
                 logger.warning("An old image was not deleted: %s", type(error).__name__)
 
     thread = threading.Thread(target=run, name="chat-snapshot-delete", daemon=True)
-    return thread if start_thread(thread) else None
+    return thread if start_thread(thread, or_run=True) else None
 
 
 @dataclass

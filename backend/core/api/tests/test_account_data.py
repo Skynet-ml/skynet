@@ -45,6 +45,8 @@ from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, loca
 from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
+from ...service_gateway.agents import chat_workspace
+from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
 from ...storage.models import (
     AgentConversationModel,
@@ -588,6 +590,40 @@ def test_delete_drops_only_the_account_sandbox_images(
 
     assert dropped == [{"id": "snap-mine"}]
     assert rows_left == ["ws-theirs"]
+
+
+def test_delete_drops_the_sandbox_images_when_no_thread_starts(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request deletes the images itself, because the account's holds are gone and no job knows them (SKY-1403).
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[str] = []
+    provider = SimpleNamespace(drop=lambda image: dropped.append(image["id"]) or True)
+    monkeypatch.setattr(chat_workspace, "VercelSnapshots", lambda: provider)
+    with Session(harness.engine) as session:
+        session.add(AgentConversationModel(id="mine", username=_EMAIL, title="t"))
+        session.flush()
+        session.add(
+            ChatWorkspaceModel(
+                id="ws-mine",
+                conversation_id="mine",
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": "snap-mine", "builder": "box"},
+            )
+        )
+        session.commit()
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert failed
+    assert dropped == ["snap-mine"]
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:
