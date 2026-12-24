@@ -30,6 +30,9 @@ _REPORT_END = re.compile(
 )
 _CAPTURED = re.compile(r"^-+ Captured .* -+$", re.MULTILINE)
 _PYTEST_ERROR = re.compile(r"(?:^E  .*\n?)+", re.MULTILINE)
+# pytest marks no line of an ``ExceptionGroup`` with ``E``. Only the report of a test
+# can hold these lines, because ruff also starts lines with ``|``.
+_REPORT_ERROR = re.compile(r"^(?:E  | +\| ).*\n?", re.MULTILINE)
 _MARK = re.compile(r"^E  +", re.MULTILINE)
 # Lines that can tell the cause. They only add lines to the start and the end of
 # a text, so a wrong guess cannot hide the cause.
@@ -121,8 +124,8 @@ def _pytest_messages(text: str) -> list[str]:
 
     Returns:
         The error lines of each test, or its whole report when pytest marks no
-        error line, for example for an ``ExceptionGroup``. Also each error that
-        comes outside the report of a test, for example from a ``conftest.py``.
+        error line. Also each error that comes outside the report of a test, for
+        example from a ``conftest.py``.
     """
     messages = []
     for part in _REPORT_END.split(text):
@@ -130,7 +133,7 @@ def _pytest_messages(text: str) -> list[str]:
         messages += [_excerpt(_MARK.sub("", e)) for e in _PYTEST_ERROR.findall(before)]
         for report in reports:
             error, *captured = _CAPTURED.split(report, maxsplit=1)
-            marked = _MARK.sub("", "".join(_PYTEST_ERROR.findall(error)))
+            marked = _MARK.sub("", "".join(_REPORT_ERROR.findall(error)))
             messages.append([*_excerpt(marked or error), *_excerpt("".join(captured))])
     return ["\n".join(message) for message in messages]
 
@@ -167,7 +170,7 @@ def failure_lines(stdout: str, stderr: str) -> list[str]:
     ]
     lines = [line for text in shown for line in text.splitlines()]
     return [
-        line if len(line) <= 300 else f"{line[:195]} ... {line[-100:]}"
+        line if len(line) <= 600 else f"{line[:495]} ... {line[-100:]}"
         for line in lines
     ]
 

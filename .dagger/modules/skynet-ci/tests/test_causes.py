@@ -51,6 +51,14 @@ _GROUP = (
     "def test_a():\n"
     "    raise ExceptionGroup('two parts failed', [ValueError('one'), KeyError('two')])\n"
 )
+_CAUGHT_GROUP = (
+    "def test_a():\n"
+    "    try:\n"
+    "        raise ExceptionGroup('two parts failed', [TypeError('REAL CAUSE'), KeyError('two')])\n"
+    "    except ExceptionGroup as error:\n"
+    "        raise ValueError('the tool request failed') from error\n"
+)
+_NO_TRACE = "import pytest\ndef test_a(): pytest.fail('plain cause', pytrace=False)\n"
 _DEEP = (
     "import warnings\n"
     "def fail():\n    raise OSError('deep')\n"
@@ -196,6 +204,23 @@ class _CommandError(RuntimeError):
             id="exception-group",
         ),
         pytest.param(
+            {"a/test_a.py": _CAUGHT_GROUP},
+            [],
+            [
+                "| TypeError: REAL CAUSE\n",
+                "| KeyError: 'two'\n",
+                "ValueError: the tool request failed\n",
+                "FAILED a/test_a.py::test_a - ",
+            ],
+            id="caught-exception-group",
+        ),
+        pytest.param(
+            {"a/test_a.py": _NO_TRACE},
+            [],
+            ["plain cause\nFAILED a/test_a.py::test_a - "],
+            id="no-marked-line",
+        ),
+        pytest.param(
             {"conftest.py": "import no_such\n"},
             [],
             ["1x ModuleNotFoundError: No module named 'no_such'"],
@@ -297,7 +322,7 @@ def test_each_kind_of_pytest_failure_shows_its_cause(
     assert not re.search(r"^std\w+: *$", report, re.MULTILINE), report
     # The limits keep the cause of another command on the screen.
     assert len(report.splitlines()) <= 40, report
-    assert max(map(len, report.splitlines())) <= 300, report
+    assert max(map(len, report.splitlines())) <= 600, report
 
 
 def test_node_failures_show_their_causes() -> None:
@@ -378,6 +403,11 @@ _NODE = {
         "\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/src/no-such.mjs'",
         "\n1 !== 0\n",
     ],
+    "late-error": [
+        """created the error "TypeError: Cannot set properties of undefined (setting 'scrollTop')" and would have caused the test to fail, but instead triggered an uncaughtException event."""
+        + _EXIT_1,
+    ],
+    "output-then-assert": ["1x error: '1 == 2'\n"],
     "child-exit-code": ["1x CHILD EXIT CAUSE\n4 !== 0\n"],
     "child-file-exit": ["\n# CHILD EXIT CAUSE\n", "\nexitCode: 4\n", "\n1 !== 0\n"],
     "child-timeout": ["\nok 1 - one\n", "\nnull !== 0\n"],
@@ -510,7 +540,19 @@ def test_a_long_line_keeps_its_end() -> None:
 
     assert lines[0].startswith("stderr: start xxx")
     assert lines[0].endswith("xxx the cause")
-    assert len(lines[0]) == 300
+    assert len(lines[0]) == 600
+
+
+def test_ruff_output_is_not_a_pytest_error() -> None:
+    """Ruff starts lines with ``|``, as pytest does for an ``ExceptionGroup``."""
+    output = (
+        "F821 Undefined name `no_such`\n --> a.py:5:12\n  |\n4 | def f():\n"
+        "5 |     return no_such\n  |            ^^^^^^^\n\nFound 1 error.\n"
+    )
+
+    lines = causes.failure_lines(output, "")
+
+    assert lines[0] == "stdout: F821 Undefined name `no_such`"
 
 
 def test_equal_lines_of_different_messages_stay_apart() -> None:
