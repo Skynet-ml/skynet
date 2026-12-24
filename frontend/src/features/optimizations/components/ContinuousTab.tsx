@@ -37,11 +37,9 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { Skeleton } from "@/shared/ui/skeleton";
 import { tI18n } from "@/shared/lib/i18n";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   deleteContinuous,
   enableContinuous,
@@ -73,10 +71,12 @@ import {
   scoreGain,
   type CycleTone,
 } from "../lib/continuous";
-import { describeSchedule } from "@/shared/ui/schedule/schedule-editor";
+import { describeSchedule, formatWhen } from "@/shared/ui/schedule/schedule-editor";
 import {
   DeleteButton,
   RunNowButton,
+  ScheduleLoadError,
+  ScheduleLoading,
   ScheduleNote,
   ScheduleState,
   ScheduleTimes,
@@ -140,14 +140,6 @@ const CHANGE_KEYS: Record<string, MessageKey> = {
 type Act = (run: () => Promise<ContinuousPlan>, success?: MessageKey) => Promise<void>;
 type Remove = () => Promise<void>;
 
-function formatWhen(iso: string | null): string {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleString(getActiveIntlLocale(), {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
 function formatScore(score: number | null): string {
   return score == null ? "—" : score.toFixed(3);
 }
@@ -163,15 +155,30 @@ function errorText(err: unknown): string {
  * that finds no better model starts no run and is left out of the history. A
  * candidate becomes the incumbent only when the owner approves it.
  */
-export function ContinuousTab({
-  optimizationId,
-  source,
-  minimize = false,
-}: {
+export function ContinuousTab(props: ContinuousTabProps) {
+  const [attempt, setAttempt] = useState(0);
+  // Another optimization and a new try start from nothing: no old plan and no old error stays.
+  return (
+    <ContinuousPanel
+      key={`${props.source ?? ""}:${props.optimizationId}:${attempt}`}
+      {...props}
+      reload={() => setAttempt((count) => count + 1)}
+    />
+  );
+}
+
+interface ContinuousTabProps {
   optimizationId: string;
   source?: ApiSource;
   minimize?: boolean;
-}) {
+}
+
+function ContinuousPanel({
+  optimizationId,
+  source,
+  minimize = false,
+  reload,
+}: ContinuousTabProps & { reload: () => void }) {
   const [state, setState] = useState<ContinuousState | null>(null);
   const [turnedOn, setTurnedOn] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -233,24 +240,17 @@ export function ContinuousTab({
       await deleteContinuous(state.plan.id, source);
       toast.success(msg("continuous_tab.toast.deleted"));
       window.dispatchEvent(new Event("optimizations-changed"));
-      setTurnedOn(false);
-      setState(await getContinuousState(optimizationId, source));
+      reload();
     } catch (err) {
       toast.error(errorText(err));
-    } finally {
       setBusy(false);
     }
   };
 
-  if (loadError) return <EmptyState icon={Repeat} title={msg("continuous_tab.load_error")} />;
-  if (!state) {
-    return (
-      <div className="mt-4 space-y-3" aria-busy="true">
-        <Skeleton height={96} containerClassName="block w-full" />
-        <Skeleton height={160} containerClassName="block w-full" />
-      </div>
-    );
+  if (loadError) {
+    return <ScheduleLoadError text={msg("continuous_tab.load_error")} onRetry={reload} />;
   }
+  if (!state) return <ScheduleLoading />;
   if (!state.plan) {
     if (!state.eligible) {
       const noTestSplit = state.held_out === false;
@@ -305,7 +305,16 @@ export function ContinuousTab({
   if (status === "waiting" || (status === "ended" && why !== "completed")) {
     return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
   }
-  return <PlanView plan={state.plan} busy={busy} act={act} source={source} minimize={minimize} />;
+  return (
+    <PlanView
+      plan={state.plan}
+      busy={busy}
+      act={act}
+      remove={remove}
+      source={source}
+      minimize={minimize}
+    />
+  );
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -345,7 +354,11 @@ function NotStartedView({
               )}
             </p>
           </div>
-          <DeleteButton busy={busy} onDelete={() => void remove()} />
+          <DeleteButton
+            busy={busy}
+            note={msg("continuous_tab.delete.note")}
+            onDelete={() => void remove()}
+          />
         </div>
         <dl>
           <SettingRow icon={CalendarBlank} label={msg("continuous_tab.schedule.label")}>
@@ -357,10 +370,11 @@ function NotStartedView({
   );
 }
 
-function PlanView({ plan, busy, act, source, minimize }: {
+function PlanView({ plan, busy, act, remove, source, minimize }: {
   plan: ContinuousPlan;
   busy: boolean;
   act: Act;
+  remove: Remove;
   source?: ApiSource;
   minimize: boolean;
 }) {
@@ -495,6 +509,14 @@ function PlanView({ plan, busy, act, source, minimize }: {
             </div>
           </div>
         </section>
+
+        <div className="flex flex-wrap items-center px-5 py-3 sm:px-6">
+          <DeleteButton
+            busy={busy}
+            note={msg("continuous_tab.delete.note")}
+            onDelete={() => void remove()}
+          />
+        </div>
       </CardContent>
     </Card>
   );

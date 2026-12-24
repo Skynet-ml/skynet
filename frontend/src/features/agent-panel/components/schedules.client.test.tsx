@@ -11,6 +11,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { formatTemplate } from "@/shared/lib/i18n";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { ScheduleRule } from "@/shared/types/continuous";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import type { ChatSchedule } from "../lib/chat-schedules";
 
@@ -36,6 +37,7 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
   customElements: dom.window.customElements,
+  PointerEvent: dom.window.PointerEvent,
   HTMLStyleElement: dom.window.HTMLStyleElement,
   DocumentFragment: dom.window.DocumentFragment,
   ShadowRoot: dom.window.ShadowRoot,
@@ -64,6 +66,12 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
   buildActiveCatalog("en");
 
 
+// jsdom has neither; an opening dropdown calls both.
+Object.assign(dom.window.Element.prototype, {
+  scrollIntoView() {},
+  hasPointerCapture: () => false,
+});
+
 registerHooks({
   load(url, context, nextLoad) {
     if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
@@ -75,9 +83,11 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ScheduleCard } = await import("./ScheduleCard");
 const { ScheduleStrip } = await import("./ScheduleStrip");
+const { SchedulesDialog } = await import("./SchedulesDialog");
 const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { UserBubble } = await import("@/shared/ui/agent/user-bubble");
 const { ChatSourceContext } = await import("./JobSummaryCard");
+const { repeatText } = await import("./ScheduleItem");
 const { browserTimeZone } = await import("@/shared/lib/schedule-rule");
 const { toast } = await import("react-toastify");
 
@@ -125,11 +135,13 @@ let reads = 0;
 /** A read takes the rows of now and answers after this. */
 let gate: Promise<void> | null = null;
 let refuse = 0;
+let unreadable = false;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const method = init?.method ?? "GET";
   if (method === "GET") {
     reads += 1;
+    if (unreadable) return Response.json({ detail: "Down" }, { status: 500 });
     const answer = Response.json(server);
     await gate;
     return answer;
@@ -149,6 +161,7 @@ beforeEach(async () => {
   sent = [];
   gate = null;
   refuse = 0;
+  unreadable = false;
   await refreshSchedules("local");
   reads = 0;
 });
@@ -192,6 +205,31 @@ const click = async (el: HTMLElement | undefined) => {
   await tick();
 };
 
+const press = (el: Element, key: string) =>
+  React.act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+/** Chooses how often the schedule repeats, in the editor's dropdown. */
+async function pickRepeat(root: ParentNode, name: string) {
+  await press(root.querySelector("[role=combobox][aria-label='Schedule']")!, "ArrowDown");
+  await tick();
+  const option = [...document.querySelectorAll("[role=option]")].find(
+    (el) => el.textContent === name,
+  );
+  assert.ok(option, name);
+  await press(option, "Enter");
+  await tick();
+}
+/** The editor's heading: the times that it edits, in words. */
+const heading = (root: ParentNode) => root.querySelector("[aria-live=polite]")?.textContent;
+const toasts = () => {
+  const shown: unknown[] = [];
+  const { success, error } = toast;
+  toast.success = ((text: unknown) => shown.push(text)) as unknown as typeof toast.success;
+  toast.error = ((text: unknown) => shown.push(text)) as unknown as typeof toast.error;
+  return { shown, restore: () => Object.assign(toast, { success, error }) };
+};
+
 const call = (result: unknown): AgentToolCall =>
   ({
     id: "t1",
@@ -199,6 +237,23 @@ const call = (result: unknown): AgentToolCall =>
     status: "done",
     payload: { arguments: { title: "Build check" }, result },
   }) as unknown as AgentToolCall;
+
+void test("a list that did not load offers to try again", async () => {
+  // This test is the first one: the store of the hosted side has no list yet.
+  unreadable = true;
+  const { unmount } = await mount(
+    <SchedulesDialog open onOpenChange={() => {}} source="hosted" onOpenChat={() => {}} />,
+  );
+  const dialog = document.querySelector("[role=dialog]")!;
+  assert.match(dialog.querySelector("[role=alert]")?.textContent ?? "", /did not load/);
+  await click(button(dialog, "Try again"));
+  assert.ok(dialog.querySelector("[role=alert]"), "a second failure says so again");
+  unreadable = false;
+  await click(button(dialog, "Try again"));
+  assert.ok(!dialog.querySelector("[role=alert]"));
+  assert.match(dialog.textContent ?? "", /Build check/);
+  await unmount();
+});
 
 void test("the card says what runs, how often, when, and when it ends", async () => {
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
@@ -378,12 +433,13 @@ void test("the pencil opens the shared editor, and Save sends the rule", async (
   await click(button(container, "Edit"));
   assert.ok(container.querySelector("[aria-label='Schedule']"));
   assert.doesNotMatch(words(container), /[Cc]heck schedule|No check/);
+  await pickRepeat(container, "Hourly");
   await click(button(container, "Save schedule"));
   assert.deepEqual(sent, [
     {
       method: "PUT",
       path: "/chat-schedules/s1/schedule",
-      body: { ...daily.rule, timezone: "Asia/Tokyo" },
+      body: { ...daily.rule, frequency: "hourly", every: 1, timezone: "Asia/Tokyo" },
     },
   ]);
   assert.ok(button(container, "Edit"), "the editor closes after the answer");
@@ -396,6 +452,7 @@ void test("a refused time stays open in the editor", async () => {
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
   try {
     await click(button(container, "Edit"));
+    await pickRepeat(container, "Daily");
     refuse = 422;
     await click(button(container, "Save schedule"));
     assert.equal((sent[0]?.body as { timezone: string }).timezone, browserTimeZone());
@@ -540,11 +597,16 @@ void test("a finished one-time run takes a new time, and nothing but one", async
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: once })} />);
   await click(button(container, "Edit"));
   assert.ok(!container.querySelector("[role=combobox][aria-label='Schedule']"));
+  await click(button(container, "Next month"));
+  const day = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.trim() === "15" && !b.disabled,
+  );
+  await click(day);
   await click(button(container, "Save schedule"));
   assert.equal(sent[0]?.path, "/chat-schedules/s1/schedule");
   const body = sent[0]?.body as { frequency: string; extra: string[] };
   assert.equal(body.frequency, "once");
-  assert.deepEqual(body.extra, ["2099-01-02T10:00"]);
+  assert.match(body.extra.join(), /^\d{4}-\d\d-15T10:00$/);
   await unmount();
 });
 
@@ -553,7 +615,149 @@ void test("a one-time run shows its time in plain sight", async () => {
   server = [once];
   await refreshSchedules("local");
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: once })} />);
-  assert.match(container.textContent ?? "", /Next run: /);
+  assert.match(container.textContent ?? "", /Once on Dec 23, 2026 at 10:00/);
+  await unmount();
+});
+
+const calendar = (rule: Partial<ScheduleRule>): Partial<ChatSchedule> => ({
+  kind: "calendar",
+  interval_seconds: null,
+  timezone: "Asia/Tokyo",
+  rule: {
+    frequency: "daily",
+    every: 1,
+    time: "09:00",
+    weekdays: [],
+    month_day: 1,
+    timezone: "Asia/Tokyo",
+    ...rule,
+  },
+});
+const oneTime: Partial<ChatSchedule> = { kind: "once", interval_seconds: null, ends_at: null };
+
+/** Every shape of times that the server can hold and the user can open. */
+const STORED: Record<string, Partial<ChatSchedule>> = {
+  "a loop of 1 minute": { interval_seconds: 60 },
+  "a loop of 10 minutes": { interval_seconds: 600 },
+  "a loop of 90 minutes": { interval_seconds: 5400 },
+  "a loop of 2 hours": { interval_seconds: 7200 },
+  "a loop of 3 days": { interval_seconds: 259200 },
+  "a paused loop": { status: "paused", reason: "user" },
+  "every 5 hours": calendar({ frequency: "hourly", every: 5 }),
+  "every 3 days": calendar({ every: 3 }),
+  "several days of the week": calendar({ frequency: "weekly", weekdays: [0, 2, 6] }),
+  "every second week": calendar({ frequency: "weekly", every: 2, weekdays: [3] }),
+  "the 31st of the month": calendar({ frequency: "monthly", month_day: 31 }),
+  "added and left-out days": calendar({ extra: ["2099-01-02T10:00"], skip: ["2099-01-03T09:00"] }),
+  "added times under one hour apart": calendar({
+    extra: ["2099-01-02T10:00", "2099-01-02T10:20"],
+  }),
+  "one time that comes": { ...oneTime, next_at: "2099-01-02T10:00:00Z" },
+  "one time that ran": {
+    ...oneTime,
+    status: "ended",
+    reason: "done",
+    next_at: null,
+    last_run_at: "2026-12-23T10:00:00Z",
+  },
+};
+
+void test("the editor shows the stored times, and Save without a change keeps them", async () => {
+  for (const [name, state] of Object.entries(STORED)) {
+    const schedule = { ...loop, ...state } as ChatSchedule;
+    server = [schedule];
+    await React.act(() => refreshSchedules("local"));
+    const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
+    await click(button(container, "Edit"));
+    // A time in the past shows its problem in place of its words, and Save stays off.
+    if (!button(container, "Save schedule")!.disabled) {
+      assert.equal(heading(container), repeatText(schedule), name);
+      await click(button(container, "Save schedule"));
+      assert.ok(button(container, "Edit"), `${name}: the editor closes`);
+    } else assert.equal(name, "one time that ran");
+    assert.deepEqual(sent, [], name);
+    await unmount();
+  }
+});
+
+void test("a loop changes only when the user picks a new repeat", async () => {
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  await click(button(container, "Edit"));
+  assert.ok(!container.querySelector("[id$='-time']"), "no time that is not the loop's");
+  await pickRepeat(container, "Daily");
+  await click(button(container, "Cancel"));
+  await click(button(container, "Edit"));
+  assert.equal(heading(container), "Every 10 minutes", "Cancel forgets the pick");
+  await pickRepeat(container, "Custom");
+  assert.notEqual(heading(container), "Every 10 minutes");
+  assert.ok(container.querySelector("[id$='-every']"));
+  await click(button(container, "Save schedule"));
+  assert.equal(sent.length, 1);
+  await unmount();
+});
+
+void test("Save is off while the picked times are not valid", async () => {
+  const past = { ...loop, ...STORED["one time that ran"] } as ChatSchedule;
+  server = [past];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: past })} />);
+  await click(button(container, "Edit"));
+  assert.equal(button(container, "Save schedule")?.disabled, true);
+  await click(button(container, "Next month"));
+  await click(button(container, "Next month"));
+  const day = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent?.trim() === "15" && !b.disabled,
+  );
+  await click(day);
+  assert.equal(button(container, "Save schedule")?.disabled, false);
+  await unmount();
+});
+
+void test("a finished one-time run says Completed and when it was", async () => {
+  const text = await cardText({
+    ...loop,
+    ...STORED["one time that ran"],
+    // Run now came later; it is not the time of the schedule.
+    last_run_at: "2026-12-24T17:00:00Z",
+    runs: [
+      { at: "2026-12-24T17:00:00Z", by_hand: true, outcome: "ok", error: null },
+      { at: "2026-12-23T10:00:00Z", by_hand: false, outcome: "ok", error: null },
+    ],
+  } as ChatSchedule);
+  assert.match(text, /Completed/);
+  assert.match(text, /Once on Dec 23, 2026 at 10:00/);
+  assert.doesNotMatch(text, /Ended|Done\./);
+});
+
+void test("each change says that it worked, as for a scheduled optimization", async () => {
+  const { shown, restore } = toasts();
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  try {
+    await click(button(container, "Run now"));
+    await click(toggle(container));
+    await click(toggle(container));
+    await click(button(container, "Edit"));
+    await pickRepeat(container, "Daily");
+    await click(button(container, "Save schedule"));
+    await click(button(container, "Delete schedule"));
+    assert.match(container.textContent ?? "", /The list of runs is deleted too. The chats stay./);
+    await click(button(container, "Delete now"));
+    assert.deepEqual(shown, [
+      "The run starts soon.",
+      "The scheduled run is paused.",
+      "The scheduled run is on again.",
+      "The schedule is saved.",
+      "The schedule is deleted.",
+    ]);
+  } finally {
+    restore();
+    await unmount();
+  }
+});
+
+void test("Run now sits beside the switch, as for a scheduled optimization", async () => {
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  assert.ok(toggle(container)?.parentElement?.contains(button(container, "Run now")!));
   await unmount();
 });
 

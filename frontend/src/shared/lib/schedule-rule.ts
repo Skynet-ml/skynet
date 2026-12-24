@@ -1,5 +1,5 @@
 /*
- * Pure helpers for a continuous plan's schedule editor: one-click presets,
+ * Pure helpers for a schedule's editor: one-click presets,
  * the checks that mirror the backend's ScheduleRule, and the plain-language
  * summary ("Every weekday at 09:00") as a message key with its parameters.
  */

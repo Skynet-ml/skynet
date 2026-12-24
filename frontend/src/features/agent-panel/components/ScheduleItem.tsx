@@ -27,7 +27,7 @@ import {
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { describeSchedule, type ScheduleWords } from "@/shared/ui/schedule/schedule-editor";
+import { describeSchedule, formatWhen, type ScheduleWords } from "@/shared/ui/schedule/schedule-editor";
 import {
   DeleteButton,
   RunNowButton,
@@ -64,7 +64,7 @@ const REASON_KEYS: Record<ScheduleReason, MessageKey> = {
   balance: "chat_schedule.reason.balance",
   failed: "chat_schedule.reason.failed",
   stopped: "chat_schedule.reason.stopped",
-  done: "chat_schedule.reason.done",
+  done: "continuous_tab.status.completed",
   expired: "chat_schedule.reason.expired",
   shared: "chat_schedule.reason.shared",
   archived: "chat_schedule.reason.archived",
@@ -99,10 +99,21 @@ function runWords(): ScheduleWords {
   };
 }
 
-/** How often the schedule runs, in words. */
-export function repeatText(
-  schedule: Pick<ChatSchedule, "kind" | "interval_seconds" | "rule" | "timezone">,
-): string {
+/**
+ * The one-time rule of a schedule; null when its time is not known. The server keeps
+ * only the next time, so after the run its start stands for it. A run by hand does not.
+ */
+function oneTimeRule(schedule: RepeatFacts): ScheduleRule | null {
+  const ran = schedule.runs?.find((run) => !run.by_hand)?.at ?? schedule.last_run_at;
+  const at = schedule.next_at ?? ran ?? schedule.created_at;
+  return at ? onceRule(localSlot(new Date(at), schedule.timezone), schedule.timezone) : null;
+}
+
+type RepeatFacts = Pick<ChatSchedule, "kind" | "interval_seconds" | "rule" | "timezone"> &
+  Partial<Pick<ChatSchedule, "next_at" | "runs" | "last_run_at" | "created_at">>;
+
+/** When the schedule runs, in words. */
+export function repeatText(schedule: RepeatFacts): string {
   if (schedule.kind === "self_paced") return msg("chat_schedule.self_paced");
   if (schedule.kind === "calendar" && schedule.rule) {
     return describeSchedule({ ...schedule.rule, timezone: schedule.timezone });
@@ -111,22 +122,13 @@ export function repeatText(
     const { unit, count } = intervalParts(schedule.interval_seconds);
     return formatMsg(INTERVAL_KEYS[unit], { count });
   }
-  return msg("chat_schedule.once");
-}
-
-/** A moment in the viewer's own zone, such as "Dec 24, 9:00 AM". */
-function moment(iso: string): string {
-  return new Date(iso).toLocaleString(getActiveIntlLocale(), {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  const once = oneTimeRule(schedule);
+  return once ? describeSchedule(once) : msg("chat_schedule.once");
 }
 
 /** When the next run starts. */
 export function nextText(iso: string): string {
-  return formatMsg("chat_schedule.next", { when: moment(iso) });
+  return formatMsg("chat_schedule.next", { when: formatWhen(iso) });
 }
 
 /** How often it runs, where, and with which rights. */
@@ -162,9 +164,7 @@ export function stateText(schedule: ChatSchedule): string {
 function endText(schedule: ChatSchedule): string | null {
   if (!schedule.ends_at) return null;
   const date = new Date(schedule.ends_at).toLocaleDateString(getActiveIntlLocale(), {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
+    dateStyle: "medium",
   });
   return formatMsg("chat_schedule.ends", { date });
 }
@@ -184,14 +184,12 @@ function failed(error: unknown) {
 
 /**
  * What the time editor starts from; null when the times cannot change. The
- * agent alone sets a fixed interval, so the user's first change of one starts
- * from the default times. A one-time run takes a new time also after it ran.
+ * agent alone sets a fixed interval, which no rule can show, so a change of one
+ * starts from the default times. A one-time run takes a new time also after it ran.
  */
 function editableRule(schedule: ChatSchedule): ScheduleRule | null {
   if (schedule.kind === "once") {
-    const at = schedule.next_at ?? schedule.last_run_at ?? schedule.created_at;
-    if (schedule.running || !at) return null;
-    return onceRule(localSlot(new Date(at), schedule.timezone), schedule.timezone);
+    return schedule.running ? null : oneTimeRule(schedule);
   }
   if (schedule.status === "ended") return null;
   if (schedule.kind === "interval") return defaultRule(browserTimeZone());
@@ -199,12 +197,15 @@ function editableRule(schedule: ChatSchedule): ScheduleRule | null {
   return { ...schedule.rule, timezone: schedule.timezone };
 }
 
-/** One write at a time: the controls wait for its answer, and a refusal says why. */
+/** One write at a time: the controls wait for its answer, and a toast tells how it went. */
 export function useScheduleWrite() {
   const [busy, setBusy] = React.useState(false);
-  const run = (work: () => Promise<void>) => {
+  const run = (work: () => Promise<void>, success?: MessageKey) => {
     setBusy(true);
     work()
+      .then(() => {
+        if (success) toast.success(msg(success));
+      })
       .catch(failed)
       .finally(() => setBusy(false));
   };
@@ -240,9 +241,32 @@ export function ScheduleControl({
       checked={schedule.status === "active"}
       disabled={busy}
       onCheckedChange={(on) =>
-        run(() => actOnSchedule(source, schedule.id, on ? "resume" : "pause"))
+        run(
+          () => actOnSchedule(source, schedule.id, on ? "resume" : "pause"),
+          on ? "continuous_tab.toast.resumed" : "continuous_tab.toast.paused",
+        )
       }
       aria-label={msg("continuous_tab.toggle")}
+    />
+  );
+}
+
+/** Delete for a chat's schedule: the conversations of its runs stay. */
+export function ScheduleDelete({
+  schedule,
+  source,
+  busy,
+  run,
+  iconOnly,
+}: { schedule: ChatSchedule; source: ApiSource; iconOnly?: boolean } & ScheduleWrite) {
+  return (
+    <DeleteButton
+      busy={busy}
+      iconOnly={iconOnly}
+      note={msg("chat_schedule.delete_note")}
+      onDelete={() =>
+        run(() => deleteSchedule(source, schedule.id), "continuous_tab.toast.deleted")
+      }
     />
   );
 }
@@ -268,7 +292,7 @@ function RecentRuns({
           return (
             <li key={run.at} className="flex items-center justify-between gap-3">
               <span className="text-muted-foreground tabular-nums">
-                {[moment(run.at), run.by_hand ? msg("chat_schedule.by_hand") : null]
+                {[formatWhen(run.at), run.by_hand ? msg("chat_schedule.by_hand") : null]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
@@ -327,9 +351,11 @@ export function ScheduleItem({
     ? msg("chat_schedule.status.deleted")
     : schedule.running
       ? msg("chat_schedule.running")
-      : msg(STATUS_KEYS[schedule.status]);
+      : schedule.reason === "done"
+        ? msg(REASON_KEYS.done)
+        : msg(STATUS_KEYS[schedule.status]);
   // The hint holds the next run of a schedule that simply goes on; anything else is in plain sight.
-  const plain = schedule.status === "active" && !schedule.reason && schedule.kind !== "once";
+  const plain = schedule.status === "active" && !schedule.reason;
   const state = deleted || schedule.running ? null : stateText(schedule);
   const note = plain || state === label ? null : state;
   return (
@@ -356,7 +382,20 @@ export function ScheduleItem({
           label={label}
           hint={plain && state !== label ? state : null}
         >
-          {!deleted && <ScheduleControl schedule={schedule} source={source} {...write} />}
+          {!deleted && (
+            <span className="flex shrink-0 items-center gap-2">
+              <RunNowButton
+                disabled={write.busy || schedule.running || schedule.run_waits}
+                onRun={() =>
+                  write.run(
+                    () => actOnSchedule(source, schedule.id, "run"),
+                    "chat_schedule.toast.run_now",
+                  )
+                }
+              />
+              <ScheduleControl schedule={schedule} source={source} {...write} />
+            </span>
+          )}
         </ScheduleState>
       </div>
       {note && <ScheduleNote>{note}</ScheduleNote>}
@@ -370,28 +409,23 @@ export function ScheduleItem({
           words={runWords()}
           text={[ruleText(schedule), endText(schedule)].filter(Boolean).join(" · ")}
           rule={deleted ? null : editableRule(schedule)}
+          keeps={schedule.kind === "interval" ? repeatText(schedule) : undefined}
           busy={write.busy}
           idPrefix={`chat-schedule-${schedule.id}`}
           presets={schedule.kind === "once" ? ONCE_ONLY : REPEATING_PRESETS}
           compact
           onSave={(rule, close) =>
-            write.run(() => changeScheduleTimes(source, schedule.id, rule).then(close))
+            write.run(
+              () => changeScheduleTimes(source, schedule.id, rule).then(close),
+              "continuous_tab.toast.schedule_saved",
+            )
           }
         />
         {!deleted && <RecentRuns schedule={schedule} onOpenChat={onOpenChat} />}
       </dl>
       {!deleted && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex flex-wrap items-center gap-1">
-            <RunNowButton
-              disabled={write.busy || schedule.running || schedule.run_waits}
-              onRun={() => write.run(() => actOnSchedule(source, schedule.id, "run"))}
-            />
-            <DeleteButton
-              busy={write.busy}
-              onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
-            />
-          </span>
+          <ScheduleDelete schedule={schedule} source={source} {...write} />
           {children}
         </div>
       )}

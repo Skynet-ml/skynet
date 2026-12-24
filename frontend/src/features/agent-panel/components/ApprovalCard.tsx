@@ -81,8 +81,9 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
 function ScheduleSummary({ schedule }: { schedule: ScheduleApproval }) {
   const mode = knownChatMode(schedule.trust_mode);
   const { plan } = schedule;
-  // A loop's next run moves with the time of the answer, so only a fixed time shows.
-  const when = plan && (plan.kind === "once" || plan.kind === "calendar") ? plan.next_at : null;
+  // A loop's next run moves with the time of the answer, so only a fixed time shows. The
+  // words of a one-time run hold its time.
+  const when = plan?.kind === "calendar" ? plan.next_at : null;
   return (
     <div
       className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]"

@@ -9,10 +9,10 @@ import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { ArrowSquareOut } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
-import { Spinner } from "@/shared/ui/spinner";
+import { ScheduleLoadError, ScheduleLoading } from "@/shared/ui/schedule/schedule-parts";
 
 import { sortSchedules } from "../lib/chat-schedules";
-import { useSchedules } from "../lib/chat-schedules-api";
+import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
 
 import { ScheduleItem } from "./ScheduleItem";
 
@@ -25,15 +25,18 @@ function ScheduleList({
   onOpenChat: (conversationId: string) => void;
 }) {
   const { schedules, failed } = useSchedules(source);
+  const [retrying, setRetrying] = React.useState(false);
   if (schedules === null) {
-    return failed ? (
-      <p role="alert" className="py-6 text-center text-sm text-destructive">
-        {msg("chat_schedule.load_failed")}
-      </p>
+    return failed && !retrying ? (
+      <ScheduleLoadError
+        text={msg("chat_schedule.load_failed")}
+        onRetry={() => {
+          setRetrying(true);
+          void refreshSchedules(source).finally(() => setRetrying(false));
+        }}
+      />
     ) : (
-      <div className="flex justify-center py-6">
-        <Spinner />
-      </div>
+      <ScheduleLoading />
     );
   }
   if (schedules.length === 0) {

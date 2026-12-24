@@ -7,12 +7,17 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Clock, ListBullets, Repeat } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { DeleteButton } from "@/shared/ui/schedule/schedule-parts";
 
 import { chatSchedules, sortSchedules, type ChatSchedule } from "../lib/chat-schedules";
-import { deleteSchedule, refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
+import { refreshSchedules, useSchedules } from "../lib/chat-schedules-api";
 
-import { ScheduleControl, ruleText, stateText, useScheduleWrite } from "./ScheduleItem";
+import {
+  ScheduleControl,
+  ScheduleDelete,
+  ruleText,
+  stateText,
+  useScheduleWrite,
+} from "./ScheduleItem";
 import { SchedulesDialog } from "./SchedulesDialog";
 
 // More rows would push the composer down; the list of all schedules holds the rest.
@@ -22,13 +27,9 @@ const MAX_ROWS = 3;
 function RowActions({ schedule, source }: { schedule: ChatSchedule; source: ApiSource }) {
   const write = useScheduleWrite();
   return (
-    <span className="flex shrink-0 items-center gap-1.5">
+    <span className="ms-auto flex max-w-full items-center gap-1.5">
       <ScheduleControl schedule={schedule} source={source} {...write} />
-      <DeleteButton
-        iconOnly
-        busy={write.busy}
-        onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
-      />
+      <ScheduleDelete schedule={schedule} source={source} iconOnly {...write} />
     </span>
   );
 }
@@ -73,9 +74,12 @@ export function ScheduleStrip({
             {rows.slice(0, MAX_ROWS).map((schedule) => {
               const Kind = schedule.kind === "once" ? Clock : Repeat;
               return (
-                <li key={schedule.id} className="flex min-h-7 items-center gap-2 text-xs">
+                <li
+                  key={schedule.id}
+                  className="flex min-h-7 flex-wrap items-center gap-2 text-xs"
+                >
                   <Kind className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                  <span className="flex min-w-0 shrink grow basis-32 flex-wrap items-baseline gap-x-2">
                     <span dir="auto" className="max-w-full truncate font-medium text-foreground">
                       {schedule.title}
                     </span>

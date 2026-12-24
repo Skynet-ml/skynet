@@ -12,8 +12,20 @@ import { msg } from "@/shared/lib/messages";
 import { scheduleProblem, type SchedulePreset } from "@/shared/lib/schedule-rule";
 import { cn } from "@/shared/lib/utils";
 import type { ScheduleRule } from "@/shared/types/continuous";
-import { CalendarBlank, Check, Info, PencilSimple, Play, Trash, X, type Icon } from "@/shared/ui/icons";
+import { EmptyState } from "@/shared/ui/empty-state";
+import {
+  CalendarBlank,
+  Check,
+  Info,
+  PencilSimple,
+  Play,
+  Repeat,
+  Trash,
+  X,
+  type Icon,
+} from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 
 import { ScheduleEditor, type ScheduleWords } from "./schedule-editor";
@@ -82,6 +94,29 @@ export function ScheduleState({
   );
 }
 
+/** The place of a schedule while it loads. */
+export function ScheduleLoading() {
+  return (
+    <div className="mt-4 space-y-3" aria-busy="true">
+      <Skeleton height={96} containerClassName="block w-full" />
+      <Skeleton height={160} containerClassName="block w-full" />
+    </div>
+  );
+}
+
+/** Schedules that did not load, with a way to read them again. */
+export function ScheduleLoadError({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <div role="alert">
+      <EmptyState
+        icon={Repeat}
+        title={text}
+        action={{ label: msg("settings.retry"), onClick: onRetry }}
+      />
+    </div>
+  );
+}
+
 /** Why the schedule is off or waits, under its state. */
 export function ScheduleNote({ children }: { children: React.ReactNode }) {
   return (
@@ -127,7 +162,7 @@ export function SettingRow({
 }
 
 /** The pencil that opens a setting. */
-export function EditButton({
+function EditButton({
   label,
   disabled,
   onClick,
@@ -155,7 +190,7 @@ export function EditButton({
 }
 
 /** Cancel and Save under an open setting. They match the editor's width, so they split it evenly. */
-export function SaveRow({
+function SaveRow({
   saveLabel,
   disabled,
   invalid = false,
@@ -198,6 +233,7 @@ export function ScheduleTimes({
   words,
   text,
   rule,
+  keeps,
   busy,
   onSave,
   idPrefix,
@@ -208,14 +244,21 @@ export function ScheduleTimes({
   text: string;
   /** What the editor starts from; null when the times cannot change. */
   rule: ScheduleRule | null;
+  /** The present times in words, when `rule` is only a start and cannot show them. */
+  keeps?: string;
   busy: boolean;
-  /** Save the new rule and call `close` once it is saved. */
+  /** Save a changed rule and call `close` once it is saved. */
   onSave: (rule: ScheduleRule, close: () => void) => void;
   idPrefix: string;
   presets?: readonly SchedulePreset[];
   compact?: boolean;
 }) {
+  const [start, setStart] = React.useState<ScheduleRule | null>(null);
   const [editing, setEditing] = React.useState<ScheduleRule | null>(null);
+  const kept = keeps != null && editing === start;
+  // Save must never replace times that the user did not touch.
+  const unchanged = keeps != null ? kept : JSON.stringify(editing) === JSON.stringify(start);
+  const close = () => setEditing(null);
   return (
     <SettingRow
       icon={CalendarBlank}
@@ -227,7 +270,10 @@ export function ScheduleTimes({
           <EditButton
             label={msg("continuous_tab.schedule.edit")}
             disabled={busy}
-            onClick={() => setEditing(rule)}
+            onClick={() => {
+              setStart(rule);
+              setEditing(rule);
+            }}
           />
         )
       }
@@ -243,13 +289,14 @@ export function ScheduleTimes({
             words={words}
             presets={presets}
             compact={compact}
+            keeps={kept ? keeps : undefined}
           />
           <SaveRow
             saveLabel={msg("continuous_tab.schedule.save")}
             disabled={busy}
             invalid={scheduleProblem(editing) != null}
-            onCancel={() => setEditing(null)}
-            onSave={() => onSave(editing, () => setEditing(null))}
+            onCancel={close}
+            onSave={() => (unchanged ? close() : onSave(editing, close))}
           />
         </div>
       )}
@@ -270,10 +317,13 @@ export function RunNowButton({ disabled, onRun }: { disabled: boolean; onRun: ()
 /** Deletes the schedule after a second click, so one stray click keeps it. */
 export function DeleteButton({
   busy,
+  note,
   onDelete,
   iconOnly = false,
 }: {
   busy: boolean;
+  /** What goes away with the schedule and what stays, said before the second click. */
+  note: string;
   onDelete: () => void;
   /** For a one-line row: the first button shows only its icon. */
   iconOnly?: boolean;
@@ -296,6 +346,7 @@ export function DeleteButton({
   const size = iconOnly ? "xs" : "sm";
   return (
     <div className="flex flex-wrap items-center gap-2">
+      <p className={cn("text-muted-foreground", iconOnly ? "text-xs" : "text-sm")}>{note}</p>
       <Button variant="destructive" size={size} disabled={busy} onClick={onDelete}>
         <Trash className={iconOnly ? undefined : "size-4"} aria-hidden />
         {msg("continuous_tab.delete.confirm")}

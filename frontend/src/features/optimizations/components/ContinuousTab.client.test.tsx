@@ -69,6 +69,8 @@ registerHooks({
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { toast } = await import("react-toastify");
+const { describeSchedule } = await import("@/shared/ui/schedule/schedule-editor");
 const { ContinuousTab } = await import("./ContinuousTab");
 
 const plan: ContinuousPlan = {
@@ -113,19 +115,28 @@ const cycle: ContinuousCycle = {
   created_at: "2026-12-23T09:00:00Z",
 };
 
-let server: ContinuousPlan = plan;
+let server: ContinuousPlan | null = plan;
+let unreadable = false;
 let sent: string[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname } = new URL(String(input), "https://example.test");
   const method = init?.method ?? "GET";
-  if (method === "GET") return Response.json({ plan: server, eligible: true });
+  if (method === "GET") {
+    if (unreadable) return Response.json({ detail: "Down" }, { status: 500 });
+    return Response.json({ plan: server, eligible: true });
+  }
   sent.push(`${method} ${pathname}`);
+  if (method === "DELETE") {
+    server = null;
+    return new Response(null, { status: 204 });
+  }
   return Response.json(server);
 }) as typeof fetch;
 
 beforeEach(() => {
   server = plan;
   sent = [];
+  unreadable = false;
 });
 after(() => dom.window.close());
 
@@ -136,21 +147,30 @@ async function open(shown: ContinuousPlan) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <TooltipProvider>
-        <ContinuousTab optimizationId="run" />
-      </TooltipProvider>,
-    ),
-  );
-  await tick();
-  return { container, unmount: () => React.act(async () => root.unmount()) };
+  const show = async (optimizationId: string) => {
+    await React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ContinuousTab optimizationId={optimizationId} />
+        </TooltipProvider>,
+      ),
+    );
+    await tick();
+  };
+  await show("run");
+  return { container, show, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const button = (root: ParentNode, label: string) =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find(
     (b) => (b.getAttribute("aria-label") ?? b.textContent) === label,
   );
+
+const click = async (el: HTMLElement | undefined) => {
+  assert.ok(el);
+  await React.act(async () => el.click());
+  await tick();
+};
 
 void test("Run now checks the plan once, also while it is paused", async () => {
   for (const status of ["active", "paused"] as const) {
@@ -207,4 +227,121 @@ void test("a plan whose first run failed still says that it did not start", asyn
   assert.match(container.textContent ?? "", /Did not start/);
   assert.ok(!button(container, "Run now"));
   await unmount();
+});
+
+const DELETABLE: Record<string, Partial<ContinuousPlan>> = {
+  active: {},
+  paused: { status: "paused", pause_reason: "user" },
+  completed: { status: "ended", pause_reason: "completed", next_check_at: null },
+  "not started": { status: "ended", pause_reason: "failed", next_check_at: null },
+  waiting: { status: "waiting", next_check_at: null },
+  "a check goes on": { cycles: [cycle] },
+  "a run goes on": { cycles: [{ ...cycle, status: "optimizing" }] },
+};
+
+void test("Delete asks first in every state, says what goes away, and then the tab is off", async () => {
+  const shown: unknown[] = [];
+  const { success } = toast;
+  toast.success = ((text: unknown) => shown.push(text)) as unknown as typeof toast.success;
+  try {
+    for (const [name, state] of Object.entries(DELETABLE)) {
+      sent = [];
+      shown.length = 0;
+      const { container, unmount } = await open({ ...plan, ...state });
+      await click(button(container, "Delete schedule"));
+      assert.deepEqual(sent, [], name);
+      assert.match(container.textContent ?? "", /The check history is deleted too. The runs stay./);
+      await click(button(container, "Delete now"));
+      assert.deepEqual(sent, ["DELETE /continuous/p1"], name);
+      assert.deepEqual(shown, ["The schedule is deleted."], name);
+      assert.equal(
+        container.querySelector("[role=switch]")?.getAttribute("aria-checked"),
+        "false",
+        name,
+      );
+      assert.ok(!button(container, "Run now"), name);
+      await unmount();
+    }
+  } finally {
+    toast.success = success;
+  }
+});
+
+void test("a plan that did not load can be tried again, and another run starts afresh", async () => {
+  unreadable = true;
+  const { container, show, unmount } = await open(plan);
+  assert.match(container.querySelector("[role=alert]")?.textContent ?? "", /could not load/);
+  unreadable = false;
+  await click(button(container, "Try again"));
+  assert.ok(!container.querySelector("[role=alert]"));
+  assert.ok(button(container, "Run now"));
+
+  unreadable = true;
+  await show("second");
+  assert.ok(container.querySelector("[role=alert]"), "the plan of the first run is gone");
+  unreadable = false;
+  await show("third");
+  assert.ok(button(container, "Run now"), "the error of the second run is gone");
+  await unmount();
+});
+
+const STORED: Record<string, Partial<ContinuousPlan["schedule"]>> = {
+  "every day": {},
+  "every hour": { frequency: "hourly" },
+  "every 5 hours": { frequency: "hourly", every: 5 },
+  "every second week on two days": { frequency: "weekly", every: 2, weekdays: [1, 4] },
+  "the 31st of the month": { frequency: "monthly", month_day: 31 },
+  "an older plan with checks under one hour apart": {
+    extra: ["2099-01-02T10:00", "2099-01-02T10:20"],
+  },
+  "a left-out day in another zone": { skip: ["2099-01-03T09:00"], timezone: "Asia/Tokyo" },
+  "one time": { frequency: "once", extra: ["2099-01-02T10:00"] },
+};
+
+void test("the editor shows the stored rule, and Save without a change sends nothing", async () => {
+  for (const [name, rule] of Object.entries(STORED)) {
+    const schedule = { ...plan.schedule, ...rule };
+    const { container, unmount } = await open({ ...plan, schedule });
+    await click(button(container, "Edit"));
+    assert.equal(
+      container.querySelector("[aria-live=polite]")?.textContent,
+      describeSchedule(schedule),
+      name,
+    );
+    await click(button(container, "Save schedule"));
+    assert.deepEqual(sent, [], name);
+    assert.ok(button(container, "Edit"), name);
+    await unmount();
+  }
+});
+
+void test("the repeats are segments only while every name fits in full", async () => {
+  const proto = dom.window.HTMLElement.prototype;
+  let room = 0;
+  Object.defineProperty(proto, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-preset-probe") ? 600 : 0;
+    },
+  });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => room });
+  try {
+    for (const [width, segments] of [
+      [599, false],
+      [600, true],
+    ] as const) {
+      room = width;
+      const { container, unmount } = await open(plan);
+      await click(button(container, "Edit"));
+      const dropdown = container.querySelector("[role=combobox][aria-label='Check schedule']");
+      assert.equal(Boolean(dropdown), !segments, `${width}`);
+      const names = [...container.querySelectorAll("[data-preset-probe] > span")];
+      assert.equal(names.length, 7);
+      assert.equal(names[5]?.textContent, "Once");
+      await unmount();
+    }
+  } finally {
+    delete (proto as { offsetWidth?: number }).offsetWidth;
+    delete (proto as { clientWidth?: number }).clientWidth;
+  }
 });
