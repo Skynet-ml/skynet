@@ -140,6 +140,8 @@ export function DocsAgentPanel({
   const [streaming, setStreaming] = React.useState(false);
   const [notice, setNotice] = React.useState<DocsAskNotice>(null);
   const [draft, setDraft] = React.useState("");
+  // Counts the chats, so a rewind of the old chat leaves the composer of a new one.
+  const [chatCount, setChatCount] = React.useState(0);
   const [mounted, setMounted] = React.useState(false);
   const messagesRef = React.useRef<DocsAgentMessage[]>([]);
   const abortRef = React.useRef<AbortController | null>(null);
@@ -346,6 +348,7 @@ export function DocsAgentPanel({
     abortRef.current = null;
     setStreaming(false);
     setNotice(null);
+    setChatCount((count) => count + 1);
     update([]);
     saveHistory([]);
   };
@@ -371,7 +374,7 @@ export function DocsAgentPanel({
     focusKey,
   } = useRewind({
     messages: transcript,
-    chatKey: 0,
+    chatKey: chatCount,
     busy: streaming,
     draft,
     modelTags: NO_TAGS,
