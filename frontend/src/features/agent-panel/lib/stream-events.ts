@@ -8,6 +8,8 @@ import type {
   UserInputQuestion,
 } from "./types";
 import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStartSteps } from "./start-steps.ts";
 import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
@@ -226,6 +228,11 @@ export function dispatchGeneralistEvent(
     case "plan": {
       const text = String(data.text ?? "").trim();
       if (text) handlers.onPlan?.(text);
+      break;
+    }
+    case "start_steps": {
+      const steps = parseStartSteps(data.steps);
+      if (steps.length) handlers.onStartSteps?.(steps);
       break;
     }
     case "tool_pending": {

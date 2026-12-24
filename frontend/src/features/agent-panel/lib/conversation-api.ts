@@ -44,6 +44,8 @@ export interface ConversationSummary {
   source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
+  /** The environment the chat's sandbox uses; null for the default one, absent when not read yet. */
+  environmentId?: string | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
@@ -65,6 +67,7 @@ interface RawSummary {
   updated_at: string;
   preview?: string | null;
   workspace?: unknown;
+  environment_id?: string | null;
   activity?: unknown;
   last_seen_at?: string | null;
 }
@@ -107,6 +110,7 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
     workspace: parseWorkspace(raw.workspace),
+    ...(raw.environment_id !== undefined ? { environmentId: raw.environment_id } : {}),
     ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
       ? { activity: raw.activity }
       : {}),
@@ -281,6 +285,8 @@ export interface ConversationPatch {
   pinned?: boolean;
   /** A workspace binds the chat to it; null clears the binding. */
   workspace?: ChatWorkspace | null;
+  /** The chat's environment; null goes back to the default one. */
+  environment_id?: string | null;
   /** The chat pane's tabs (SKY-1150). */
   pane_tabs?: unknown;
 }

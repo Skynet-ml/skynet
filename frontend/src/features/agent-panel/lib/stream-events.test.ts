@@ -19,6 +19,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onReasoningPatch: record("reasoning"),
       onThinkingSummary: record("thinkingSummary"),
       onPlan: record("plan"),
+      onStartSteps: record("startSteps"),
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
       onToolArgsPatch: record("toolArgsPatch"),
@@ -595,4 +596,36 @@ test("a reload words a stored CLI compaction in the viewer's language and keeps 
   // The agent cleared its list, so an older turn's list must not come back.
   assert.deepEqual(storedTodos({ steps: [] }), { explanation: "", steps: [] });
   assert.equal(storedTodos(null), undefined);
+});
+
+test("start steps reach their handler; an unknown step or state is left out", () => {
+  const calls = dispatch([
+    [
+      "start_steps",
+      {
+        steps: [
+          { id: "repository", state: "done" },
+          { id: "setup", state: "active", new: true },
+          { id: "sandbox", state: "odd" },
+          { id: "later", state: "done" },
+          null,
+        ],
+      },
+    ],
+    ["start_steps", { steps: [{ id: "setup", state: "done", saved_copy: true, new: 1 }] }],
+    ["start_steps", { steps: [{ id: "setup", state: "failed", problem: "exit 3" }] }],
+    ["start_steps", { steps: "no list" }],
+    ["start_steps", {}],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "startSteps",
+      [
+        { id: "repository", state: "done" },
+        { id: "setup", state: "active", fresh: true },
+      ],
+    ],
+    ["startSteps", [{ id: "setup", state: "done", savedCopy: true }]],
+    ["startSteps", [{ id: "setup", state: "failed", problem: "exit 3" }]],
+  ]);
 });

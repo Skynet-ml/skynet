@@ -218,6 +218,8 @@ export interface UseGeneralistAgentArgs {
   trustMode: ChatMode;
   /** The repository or folder a new chat's first turn binds it to. */
   workspace?: ChatWorkspace | null;
+  /** The environment a new web chat runs in; null for the default one. */
+  environmentId?: string | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
   onToolEnd?: (ev: ToolEndPayload, ctx: SessionEventContext) => void;
   onConversationMeta?: (id: string, title: string, ctx: SessionEventContext) => void;
@@ -310,6 +312,8 @@ interface PendingRun {
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
   workspace: ChatWorkspace | null;
+  /** The environment the turn gives the chat when it creates it. */
+  environmentId: string | null;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -455,7 +459,7 @@ function isBusy(session: SessionView): boolean {
  * projected from whichever session is currently displayed.
  */
 export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgentState {
-  const { wizardState, trustMode, workspace = null } = args;
+  const { wizardState, trustMode, workspace = null, environmentId = null } = args;
 
   const keyCounterRef = React.useRef(1);
   const nextKey = React.useCallback(() => `session-${keyCounterRef.current++}`, []);
@@ -534,10 +538,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
   // programmatic send sees the latest props.
-  const snapshotRef = React.useRef({ wizardState, trustMode, workspace });
+  const snapshotRef = React.useRef({ wizardState, trustMode, workspace, environmentId });
   React.useEffect(() => {
-    snapshotRef.current = { wizardState, trustMode, workspace };
-  }, [wizardState, trustMode, workspace]);
+    snapshotRef.current = { wizardState, trustMode, workspace, environmentId };
+  }, [wizardState, trustMode, workspace, environmentId]);
 
   // Controllers of streams past ``done`` that stay open for the chat title.
   const openTailsRef = React.useRef(new Set<AbortController>());
@@ -944,7 +948,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchMessages(key, (prev) => {
           const last = prev[prev.length - 1];
           const kept = last && last.role === "assistant" && !last.content &&
-            !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan
+            !last.toolCalls?.length && !last.thinkingSegments?.length && !last.plan && !last.startSteps
             ? prev.slice(0, -1) : prev;
           return [...kept, message,
             { role: "assistant", content: "", toolCalls: [] }];
@@ -996,6 +1000,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
+            ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
           },
           {
             signal: controller.signal,
@@ -1100,6 +1105,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPlan: (text) => {
               if (ended()) return;
               patchLast((last) => ({ ...last, plan: text }));
+            },
+            onStartSteps: (steps) => {
+              if (ended()) return;
+              patchLast((last) => ({ ...last, startSteps: steps }));
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
@@ -1584,7 +1593,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // (accumulated across turns from panel-side derivations like
       // ``staged_dataset_id``) <- this-turn override. The sticky layer
       // is what survives between turns when there's no wizardCtx writer.
-      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0 } = snapshotRef.current;
+      const { wizardState: snapshotWs, trustMode: tm, workspace: ws0, environmentId: env0 } = snapshotRef.current;
       const ws = {
         ...snapshotWs,
         ...rt.persistentExtras,
@@ -1606,6 +1615,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
         workspace: ws0,
+        environmentId: env0,
       };
 
       // The meter showed the old turns and the old model's window: an edit, a retry

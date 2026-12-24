@@ -126,6 +126,7 @@ import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
 
+import { useChatEnvironment } from "../hooks/use-chat-environment";
 import { isMarkedUnread, useConversationStore } from "../hooks/use-conversation-store";
 import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
@@ -239,6 +240,7 @@ import {
   NoticeRow,
   RunPlanButton,
 } from "./CliTurnParts";
+import { StartSteps } from "./StartSteps";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -612,6 +614,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       setWorkspaceOverride({ id, workspace });
     };
   });
+  const environment = useChatEnvironment({
+    conversations: store.conversations,
+    save: store.setEnvironment,
+  });
+  const { adopt: adoptEnvironment, remember: rememberEnvironment, reset: resetEnvironment } = environment;
 
   const shownChatRef = React.useRef<string | null>(null);
   const handleConversationMeta = React.useCallback(
@@ -628,12 +635,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         setWorkspaceOverride({ id, workspace: draftWorkspaceRef.current });
         setDraftWorkspace(null);
       }
+      adoptEnvironment(id);
       // The user is actively in this conversation — every new turn is "seen"
       // by definition. Without this, the row would render as unread the
       // moment the server bumps its updated_at.
       store.markSeen(id);
     },
-    [store, keepSetupChat],
+    [store, keepSetupChat, adoptEnvironment],
   );
 
   // Chats whose turn followed one that the server ran by itself, so the chat on view may lack its reply.
@@ -646,6 +654,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     wizardState: effectiveWizard,
     trustMode,
     workspace: setupChat ? null : draftWorkspace,
+    environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onAfterWake: noteMissedReply,
@@ -717,6 +726,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (!detail) return;
         agent.openConversation(id, hideKickoffs(detail.messages));
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
+        rememberEnvironment(id, detail.environmentId ?? null);
       } else {
         // The server may have run a turn of the kept chat while another chat showed.
         noteMissedReply(id);
@@ -724,14 +734,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       store.setActiveId(id);
       store.markSeen(id);
     },
-    [agent, store, noteMissedReply],
+    [agent, store, noteMissedReply, rememberEnvironment],
   );
 
   const handleNewConversation = React.useCallback(() => {
     agent.newSession();
     store.setActiveId(null);
     setDraftWorkspace(null);
-  }, [agent, store]);
+    resetEnvironment();
+  }, [agent, store, resetEnvironment]);
   const newChatFromLink = React.useCallback(
     (workspace: ChatWorkspace | null) => {
       handleNewConversation();
@@ -1720,7 +1731,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
-      hasCliTurnParts(message) ? (
+      message.startSteps ? (
+        <StartSteps
+          steps={message.startSteps}
+          streaming={message === lastMessage && activeBusy}
+        />
+      ) : hasCliTurnParts(message) ? (
         <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
       ) : null,
     [lastMessage, activeBusy],
@@ -2536,6 +2552,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               onChange={changeWorkspace}
               allowFolder={!webChat}
               chats={store.conversations}
+              // The Mac app's web account link is closed for environments, which hold the user's variables.
+              environment={
+                webChat && !isLocalMode()
+                  ? {
+                      value: environment.of(agentConversationId),
+                      onChange: (id) => environment.change(agentConversationId, id),
+                    }
+                  : undefined
+              }
             />
           )
         }

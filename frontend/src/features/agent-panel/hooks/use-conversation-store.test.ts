@@ -641,3 +641,29 @@ test("a failed pin or repository change puts back only that value", async () => 
     await unmount();
   }
 });
+
+for (const saved of [true, false]) {
+  test(`a chat's environment change is ${saved ? "kept" : "put back when the save fails"} (SKY-1406)`, async () => {
+    const patches: unknown[] = [];
+    Object.assign(globalThis, {
+      storeTestList: async () => [{ ...listRow("e-1"), environmentId: "env-old" }],
+      storeTestPatch: async (id: string, patch: unknown) => {
+        patches.push([id, patch]);
+        return saved ? { ...listRow(id), environmentId: null } : null;
+      },
+    });
+    const { store, unmount } = await mountStore();
+    try {
+      let ok: boolean | undefined;
+      await React.act(async () => {
+        ok = await store().setEnvironment("e-1", null);
+      });
+      assert.equal(ok, saved);
+      assert.deepEqual(patches, [["e-1", { environment_id: null }]]);
+      assert.equal(store().conversations[0]?.environmentId, saved ? null : "env-old");
+    } finally {
+      await unmount();
+      delete (globalThis as { storeTestPatch?: unknown }).storeTestPatch;
+    }
+  });
+}

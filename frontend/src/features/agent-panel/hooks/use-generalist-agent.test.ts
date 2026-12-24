@@ -81,7 +81,7 @@ interface Call {
 type Agent = ReturnType<typeof useGeneralistAgent>;
 
 /** Render the hook; ``titles`` records each ``onConversationTitle`` call. */
-async function mount() {
+async function mount(environmentId: string | null = null) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
@@ -98,6 +98,7 @@ async function mount() {
     agent.current = useGeneralistAgent({
       wizardState: {} as never,
       trustMode: "supervised",
+      environmentId,
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
@@ -238,6 +239,25 @@ test("a new chat keeps its session key when it gets its id, and a chat switch ch
     await act(() => calls[0]!.handlers.onDone!(done));
     await act(() => agent().newSession());
     assert.notEqual(agent().sessionKey, first, "a new chat drops a dataset read");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a web chat's first turn names its environment, a later one does not, and the start steps stay on the answer (SKY-1406)", async () => {
+  const { agent, calls, act, unmount } = await mount("env-1");
+  try {
+    await act(() => agent().send("one"));
+    assert.equal(calls[0]!.req.environment_id, "env-1");
+    const steps = [{ id: "setup", state: "failed", problem: "exit 7" }];
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "one" });
+      calls[0]!.handlers.onStartSteps!(steps);
+      calls[0]!.handlers.onDone!(done);
+    });
+    assert.deepEqual(agent().messages.at(-1)?.startSteps, steps);
+    await act(() => agent().send("two"));
+    assert.equal(calls[1]!.req.environment_id, undefined);
   } finally {
     await unmount();
   }

@@ -26,6 +26,21 @@ export interface AgentToolCall {
   userDeclined?: boolean;
 }
 
+export type StartStepId = "repository" | "setup" | "sandbox" | "agent";
+export type StartStepState = "waiting" | "active" | "done" | "skipped" | "failed";
+
+/** One step of the first start of a web chat's sandbox. */
+export interface StartStep {
+  id: StartStepId;
+  state: StartStepState;
+  /** The setup script really runs now, so this start is a slow one. */
+  fresh?: boolean;
+  /** The sandbox starts from the files that an earlier setup saved. */
+  savedCopy?: boolean;
+  /** Why the step failed; a setup script's output. */
+  problem?: string;
+}
+
 export interface AgentMessage {
   role: "assistant" | "user";
   content: string;
@@ -47,6 +62,8 @@ export interface AgentMessage {
   thinkingSegments?: readonly ThinkingSegment[];
   /** What the agent said it would do this turn, shown above its activity. */
   plan?: string | null;
+  /** How the start of the chat's sandbox goes. Only a live turn has it; it is not saved. */
+  startSteps?: readonly StartStep[];
   /** When the message was sent, in epoch ms. Older saved messages have none. */
   createdAt?: number;
   /**
