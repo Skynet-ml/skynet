@@ -3185,6 +3185,39 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         ('f() { "${E:-"$1"/prog}" a; }; f bin', {"bin"}),
         ("sh -c '\"${E:-$0/prog}\" a' bin", {"bin"}),
         ("${E:-${D:-bin}/prog}", {"bin"}),
+        # A pipe gives the words to anything but a program that only reads.
+        ("echo bin | sed 's,$,/prog,' | (sh)", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | { sh; }", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | { cat; sh; }", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | while :; do sh; done", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | if true; then sh; fi", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | cat | (cat; sh)", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | \\nsh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | \\n\\n(sh)", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | s\\\\h", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | s''h", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | 2>/dev/null sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | nice sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | env -i sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | timeout 5 sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | sudo -n sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | . /dev/stdin", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | $SHELL", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | tcsh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | cat $(sh)", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | sort --compress-program=sh", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | sed s/^//e", {"bin"}),
+        ("echo bin | sed 's,$,/prog,' | less '+|$sh'", {"bin"}),
+        ("PAGER=sh; echo bin | sed 's,$,/prog,' | delta", {"bin"}),
+        ("cat() { sh; }; echo bin | sed 's,$,/prog,' | cat", {"bin"}),
+        ("cd .; sh -c 'echo bin | sh'", {"bin"}),
+        # The default of a variable is a program with a full path, and a default that sets the variable.
+        ('"${PYTHON:-/usr/bin/python3}" bin', {"bin"}),
+        ("${NODE:-/opt/homebrew/bin/node} bin", {"bin"}),
+        ("${PYTHON:-/usr/bin/env python3} bin", {"bin"}),
+        ("${A:-${B:-/bin/sh}} bin", {"bin"}),
+        (": ${TOOLPATH:=bin}; $TOOLPATH/prog", {"bin"}),
+        (': "${TOOLPATH=bin}"; cd "$TOOLPATH"; ./prog', {"bin"}),
         # Quotes that only look like the text of awk or sed.
         ('for d in bin; do echo "awk \'a"; python3 $d; echo "b\'"; done', {"bin"}),
         ('for d in bin; do echo "sed \'s/a"; python3 $d; echo "/b/\'"; done', {"bin"}),
@@ -3195,6 +3228,15 @@ def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folde
     for name in ("tools/bin", "bin", "my tools"):
         (chat.folder / name).mkdir(parents=True)
     assert folders <= _closed(chat, (key, value.replace("{folder}", str(chat.folder))))
+
+
+@on_mac
+@pytest.mark.parametrize(
+    "program", ['"${PYTHON:-/usr/bin/python3}"', "${NODE:-node}", "$(command -v node)", "`which python3`", "'python3'"]
+)
+def test_a_missing_folder_that_an_interpreter_starts_is_closed(chat: Chat, program: str) -> None:
+    """Check a folder that a command could make, where the program is a default or the output of a command."""
+    assert "bin" in _closed(chat, ("core.editor", f"{program} bin"))
 
 
 @on_mac
@@ -3223,6 +3265,9 @@ def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: s
         "ssh -o ControlMaster=base bin",
         'sh -c \'bin "$1" "$2"\' -- "$LOCAL" "$REMOTE"',
         '"${VISUAL:-${EDITOR:-vim}}" bin',
+        "prog x | head -1 | cut -c1-9; less bin",
+        "prog x | while read -r d; do echo $d bin; done",
+        "${PAGER:-/usr/bin/less} bin",
         "`command -v bin` x",
     ],
 )
