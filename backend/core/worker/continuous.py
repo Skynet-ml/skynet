@@ -31,7 +31,7 @@ from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -74,8 +74,10 @@ from .schedule_core import (
     new_lease,
     next_room,
     record_run,
+    run_record,
     start_lease,
     take_lease,
+    waiting_run,
     write_if,
 )
 
@@ -883,6 +885,33 @@ def _link_accepted(job_store: Any, session: Session, username: str, cycle: Conti
     return True
 
 
+def _start_record(session: Session, cycle: ContinuousCycleModel) -> ScheduleRunModel | None:
+    """Load the record that counts a check as a start.
+
+    Args:
+        session: Open session that owns ``cycle``.
+        cycle: The check, still open.
+
+    Returns:
+        The record of its lease, or of the click that no worker took yet, or ``None``.
+    """
+    if cycle.lease_token is None:
+        return waiting_run(session, cycle.plan_id)
+    return run_record(session, cycle.lease_token)
+
+
+def _forget_start(session: Session, cycle: ContinuousCycleModel) -> None:
+    """Count a check that never ran as no start, before its lease is released.
+
+    Args:
+        session: Open session that owns ``cycle``.
+        cycle: The check.
+    """
+    record = _start_record(session, cycle)
+    if record is not None:
+        session.delete(record)
+
+
 def process_cycle(
     job_store: Any,
     cycle_id: str,
@@ -928,7 +957,7 @@ def process_cycle(
             return
         if plan.status == PLAN_PAUSED and plan.pause_reason in (PAUSE_USER, PAUSE_FAILING) and not _by_hand(cycle):
             # The check never started, so a resume starts it for the first time.
-            session.execute(delete(ScheduleRunModel).where(ScheduleRunModel.token == token))
+            _forget_start(session, cycle)
             _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_paused")
             return
         busy = session.scalar(
@@ -941,6 +970,7 @@ def process_cycle(
         )
         if busy is not None:
             code = "continuous.skip_review_pending" if busy == CYCLE_AWAITING_REVIEW else "continuous.skip_busy"
+            _forget_start(session, cycle)
             _finish_cycle(session, cycle, CYCLE_SKIPPED, code)
             return
         try:
@@ -1297,6 +1327,7 @@ def drop_run_now(session: Session, plan: ContinuousPlanModel) -> None:
     )
     for cycle in session.scalars(waiting.with_for_update()).all():
         if _by_hand(cycle):
+            _forget_start(session, cycle)
             _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_paused")
 
 
@@ -1380,6 +1411,24 @@ def _waits_for_check(session: Session, plan: ContinuousPlanModel) -> bool:
     return waits
 
 
+def _is_busy(session: Session, plan: ContinuousPlanModel) -> bool:
+    """Tell whether a check of the plan goes on or waits for review, so that a due one starts nothing.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The due plan.
+
+    Returns:
+        ``False`` also for a check that the customer queued and no worker took yet.
+    """
+    going_on = select(ContinuousCycleModel.id).where(
+        ContinuousCycleModel.plan_id == plan.id,
+        ContinuousCycleModel.status.in_((CYCLE_OPTIMIZING, CYCLE_AWAITING_REVIEW))
+        | ((ContinuousCycleModel.status == CYCLE_CHECKING) & ContinuousCycleModel.lease_token.is_not(None)),
+    )
+    return session.scalar(going_on.limit(1)) is not None
+
+
 def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     """Claim every due check exactly once.
 
@@ -1415,7 +1464,8 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                 plan = session.get_one(ContinuousPlanModel, plan_id)
                 missed = missed_too_long(slot_at, partial(next_check_after, plan), now)
                 lock_account(session, plan.username)
-                room = None if missed else next_room(session, plan.username, now)
+                # A time that comes during another check is skipped now, not kept for an hour with room.
+                room = None if missed or _is_busy(session, plan) else next_room(session, plan.username, now)
                 if room is not None:
                     plan.next_check_at = room
                     continue
@@ -1435,7 +1485,11 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                     continue
                 lease = new_lease(CYCLE_LEASE, now)
                 cycle.lease_token, cycle.lease_until = lease["lease_token"], lease["lease_until"]
-                record_run(session, plan.username, plan_id, TRIGGER_SCHEDULE, now, lease["lease_token"])
+                record = waiting_run(session, plan_id)
+                if record is None:
+                    record = record_run(session, plan.username, plan_id, TRIGGER_SCHEDULE, now)
+                # One check serves the customer's click and the time that came; the hour counts from its start.
+                record.trigger, record.created_at, record.token = TRIGGER_SCHEDULE, now, lease["lease_token"]
                 session.flush()
                 claimed.append((cycle.id, lease["lease_token"]))
         except IntegrityError:
@@ -1475,6 +1529,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             if cycle is None:
                 continue
             started = cycle.started_at is not None
+            record = _start_record(session, cycle)
             token = take_lease(
                 session,
                 ContinuousCycleModel,
@@ -1488,6 +1543,8 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             )
             if token is None:
                 continue
+            if record is not None:
+                record.token = token
             session.refresh(cycle)
             attempts = int((cycle.detail_params or {}).get("attempts", 1)) + 1
             if plan is None:

@@ -619,7 +619,7 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
             ScheduleRefusedError: When the schedule ended or has a wider permission mode.
         """
         _changeable(session, target, row.id)
-        if row.status not in (PAUSED, ACTIVE):
+        if row.status not in (PAUSED, ACTIVE) and row.reason != "done":
             raise ScheduleRefusedError("finished", "This schedule ended. The user can start it again on its card.")
         resume_schedule(session, row, now)
 

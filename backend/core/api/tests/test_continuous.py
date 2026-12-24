@@ -67,6 +67,7 @@ from core.worker.chat_schedules import NewSchedule, RunResult, claim_run, create
 from core.worker.continuous_schedule import ScheduleRule
 from core.worker.schedule_core import (
     RUN_NOW_PER_SCHEDULE,
+    RUNS_PER_HOUR,
     TRIGGER_RERUN,
     TRIGGER_SCHEDULE,
     lock_account,
@@ -3529,6 +3530,7 @@ def test_run_now_and_a_new_one_time_run_share_the_hourly_limits(env: _Env, own: 
     """
     plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
     env.edit_plan(status="ended", pause_reason="completed", next_check_at=None)
+    _fill_hour(env, 1, "schedule", datetime.now(UTC), plan["id"])
     _fill_hour(env, count, "rerun" if action == "run" else "manual", datetime.now(UTC), plan["id"] if own else "other")
     path = f"/continuous/{plan['id']}/{action}"
     new_time = _once(datetime.now(UTC) + timedelta(days=3))
@@ -3870,6 +3872,9 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             env.catalog(**CURRENT_MODELS, **{f"strong{len(trace)}": (60.0 + len(trace), 1e-6)})
         if step == "empty":
             env.set_balance(0)
+        if step in _RUN_ENDS and any(cycle.status == "optimizing" for cycle in env.cycles()):
+            # The sweep of each minute already saw the times that came during the run.
+            env.sweep(now)
         for cycle in env.cycles():
             if step in _RUN_ENDS and cycle.status == "optimizing":
                 assert cycle.optimization_id is not None
@@ -4327,6 +4332,35 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 (1, "delete", 204, "gone", None),
             ],
         ),
+        (
+            "daily 0",
+            [
+                (-5, "run", 200, "active", 0),
+                (-5, "begin", 0, "active", 0),
+                (5, "ok", 0, "active", 1440),
+                (6, "start", 0, "active", 1440),
+            ],
+        ),
+        (
+            "once 0",
+            [
+                (20000, "start", 0, "ended", None),
+                (20001, "once 20010", 200, "active", 20010),
+                (20010, "start", 0, "ended", None),
+                (20011, "resume", 409, "ended", None),
+            ],
+        ),
+        (
+            "daily 0",
+            [
+                (0, "start", 0, "active", 1440),
+                (1, "once 70", 200, "active", 70),
+                (2, "pause", 200, "paused", None),
+                (20000, "resume", 200, "active", 20001),
+                (40000, "start", 0, "ended", None),
+                (40001, "once 40005", 200, "active", 40005),
+            ],
+        ),
     ],
     ids=[
         "a single run is edited, paused, resumed and deleted",
@@ -4367,6 +4401,9 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         "a click at the very time of a single run is one run",
         "the hour counts from the start of a run that serves a click and a time",
         "a schedule is deleted during its run",
+        "a repeating time that comes during a run by hand is skipped",
+        "a missed single run takes a new time, and is done after it",
+        "a missed single run that repeated before takes a new time",
     ],
 )
 def test_both_kinds_of_schedule_act_the_same(
@@ -4401,6 +4438,181 @@ def test_both_kinds_share_the_limit_of_starts_by_hand(env: _Env, kind: str) -> N
     assert codes == [0, 0, *[200, 0] * RUN_NOW_PER_SCHEDULE, 429, 429, 429, 200]
 
 
+def _starts(env: _Env) -> list[tuple[str, datetime]]:
+    """List what counts as a start, of every schedule.
+
+    Args:
+        env: Test environment.
+
+    Returns:
+        The trigger and the time of each record, without missed times and dropped clicks.
+    """
+    with Session(env.store.engine) as session:
+        records = session.scalars(select(ScheduleRunModel).order_by(ScheduleRunModel.id)).all()
+        return [
+            (record.trigger, as_utc(record.created_at))
+            for record in records
+            if record.outcome != "skipped" and (record.token is not None or record.outcome is None)
+        ]
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+@pytest.mark.parametrize(
+    ("first", "steps", "starts"),
+    [
+        ("daily 50", [(0, "run"), (50, "start")], ["schedule"]),
+        ("once 50", [(0, "run"), (50, "start")], ["schedule"]),
+        ("daily 0", [(-5, "run"), (-5, "begin"), (5, "ok"), (6, "start")], ["manual"]),
+        ("daily 50", [(0, "run"), (1, "pause"), (2, "resume")], []),
+        ("once 0", [(20000, "start"), (20001, "resume")], []),
+        ("once 0", [(20000, "start"), (20001, "once 20010")], []),
+        ("once 0", [(20000, "start"), (20001, "daily 20010")], []),
+        ("once 0", [(0, "start"), (1, "once 10"), (2, "once 12")], ["schedule", "rerun"]),
+        ("once 0", [(0, "empty"), (1, "resume"), (1, "pause"), (1, "resume")], ["schedule", "rerun"]),
+    ],
+    ids=[
+        "a click and a repeating time are one start",
+        "a click and a single time are one start",
+        "a time that comes during a click starts nothing",
+        "a dropped click starts nothing",
+        "a missed time leaves Resume free",
+        "a missed time leaves a new time free",
+        "a missed time leaves a repeating rule free",
+        "a new time of a done run counts once",
+        "Resume of a run that began counts once",
+    ],
+)
+def test_only_a_run_that_started_counts(
+    env: _Env, kind: str, first: str, steps: list[tuple[int, str]], starts: list[str]
+) -> None:
+    """Both kinds count the same starts.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        first: The first rule.
+        steps: The minute and the action.
+        starts: What triggered each counted start.
+    """
+    _walk(env, kind, first, steps)
+    assert [trigger for trigger, _at in _starts(env)] == starts
+
+
+@pytest.mark.parametrize("kind", ["optimization", "chat"])
+def test_a_dropped_click_leaves_the_hour(env: _Env, kind: str) -> None:
+    """Run now and Pause, again and again, start nothing, so the limit is not reached.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    # Two clicks are never at the same moment.
+    steps = [(-55 + click, step) for click in range(RUN_NOW_PER_SCHEDULE + 1) for step in ("run", "pause")]
+    assert {code for code, _state, _next in _walk(env, kind, "once 0", steps)} == {200}
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_a_check_that_waits_for_a_review_counts_no_start(env: _Env, single: bool) -> None:
+    """A time that comes during a review is skipped, and leaves Resume and a new time free.
+
+    Args:
+        env: Test environment.
+        single: Whether the plan checks once.
+    """
+    noon = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    daily = {**DAILY, "timezone": "UTC", "time": "12:00"}
+    before = noon - timedelta(hours=1)
+    _at(env, before)
+    path = f"/continuous/{_enable(env, _incumbent(env), schedule=_once(noon) if single else daily)['id']}"
+    assert env.client.post(f"{path}/run").status_code == 200
+    env.better()
+    env.sweep(before)
+    job_id = env.cycles()[0].optimization_id
+    assert job_id is not None
+    _finish(env, job_id, "success", _result(0.5, 0.9))
+    env.sweep(before)
+    assert env.cycles()[0].status == "awaiting_review"
+
+    env.sweep(noon)
+    assert "continuous.skip_review_pending" in [cycle.detail_code for cycle in env.cycles()]
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+    _at(env, noon + timedelta(minutes=1))
+    if single:
+        assert (env.plan().status, env.plan().pause_reason) == ("ended", "missed")
+        assert env.client.post(f"{path}/resume").status_code == 200
+        assert _due(env) - timedelta(seconds=1) == noon + timedelta(minutes=2)
+    else:
+        soon = {**daily, "time": "12:30"}
+        assert env.client.put(f"{path}/schedule", json=soon).status_code == 200
+        assert _due(env) - timedelta(seconds=1) == noon + timedelta(minutes=30)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+
+
+def test_a_time_during_a_check_is_skipped_in_a_full_hour(env: _Env) -> None:
+    """The time does not move to the hour with room, where it would start a second check.
+
+    Args:
+        env: Test environment.
+    """
+    _enable(env, _incumbent(env), schedule=DAILY)
+    due = _due(env)
+    env.client.post(f"/continuous/{env.plan().id}/run")
+    env.better()
+    env.sweep(due - timedelta(minutes=5))
+    assert env.cycles()[0].status == "optimizing"
+    _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
+    env.sweep(due)
+    assert _due(env) - timedelta(days=1) == due
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_a_check_that_a_pause_stops_counts_no_start(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, taken_over: bool
+) -> None:
+    """A pause between the claim and the check leaves no record, also after a second worker took the check.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+        taken_over: Whether the first worker died.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    due = _due(env)
+    with monkeypatch.context() as held:
+        held.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+        env.sweep(due)
+        if taken_over:
+            due += continuous.CYCLE_LEASE + timedelta(minutes=1)
+            env.sweep(due)
+    assert [trigger for trigger, _at in _starts(env)] == ["schedule"]
+    _at(env, due)
+    assert env.client.post(f"/continuous/{plan['id']}/pause").status_code == 200
+    cycle = env.cycles()[0]
+    assert cycle.lease_token is not None
+    continuous.process_cycle(env.store, cycle.id, cycle.lease_token, now=due)
+    assert [c.detail_code for c in env.cycles()] == ["continuous.skip_paused"]
+    assert _starts(env) == []
+
+    assert env.client.post(f"/continuous/{plan['id']}/resume").status_code == 200
+    assert (_starts(env), _due(env) - timedelta(seconds=1)) == ([], due + timedelta(minutes=1))
+
+
+def test_a_pause_drops_a_click_that_a_worker_holds(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The click counts no start when its check did not begin.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Holds the check back.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.client.post(f"/continuous/{plan['id']}/run")
+    monkeypatch.setattr(continuous, "process_cycle", lambda *_args, **_kwargs: None)
+    env.sweep(datetime.now(UTC) + timedelta(minutes=1))
+    assert [trigger for trigger, _at in _starts(env)] == ["manual"]
+    env.client.post(f"/continuous/{plan['id']}/pause")
+    assert _starts(env) == []
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
     """Any order of actions gives both kinds the same answers, states and times.
@@ -4421,14 +4633,16 @@ def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
         steps.append((minute, step))
     first = chance.choice(("once 0", "daily 0"))
 
-    optimization, chat = (_walk(env, kind, first, steps) for kind in ("optimization", "chat"))
+    optimization = _walk(env, "optimization", first, steps)
+    of_optimization = _starts(env)
+    chat = _walk(env, "chat", first, steps)
     works, rule = False, first
     for index, (minute, step) in enumerate(steps):
         works = step == "begin" or (works and step not in _RUN_ENDS)
         next_minute = chat[index][2]
         rule = step if step.startswith(("once", "daily")) and chat[index][0] == 200 else rule
-        if works and rule.startswith("daily") and next_minute is not None and next_minute <= minute:
-            # The kinds differ here on purpose: a message that comes due during its own run is sent
-            # after it, and a check is skipped, because the run it would start is the one that goes on.
-            break
-        assert (minute, step, optimization[index]) == (minute, step, chat[index]), (first, steps[: index + 1])
+        skips = works and rule.startswith("daily") and next_minute is not None and next_minute <= minute
+        # Both kinds skip a time that comes during a run: a check at once, a chat when its run ends.
+        shown = 2 if skips else 3
+        assert optimization[index][:shown] == chat[index][:shown], (first, steps[: index + 1])
+    assert _starts(env)[len(of_optimization) :] == of_optimization, (first, steps)

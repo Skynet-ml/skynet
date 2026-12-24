@@ -795,6 +795,30 @@ async def test_a_stricter_chat_cannot_change_a_wider_schedule(world: _World) -> 
     assert world.rows()[0].title == "New"
 
 
+@pytest.mark.parametrize(
+    ("reason", "says"),
+    [
+        ("done", "The schedule is done. Create a new one."),
+        ("stopped", "This schedule ended. The user can start it again on its card."),
+    ],
+)
+async def test_the_agent_learns_what_starts_an_ended_schedule_again(world: _World, reason: str, says: str) -> None:
+    """The agent must not send the user to a card that has no switch.
+
+    Args:
+        world: Test world.
+        reason: Why the schedule ended.
+        says: What the tool answers.
+    """
+    await _loop_chat(world)
+    with Session(world.engine) as session:
+        session.execute(update(ChatScheduleModel).values(status="ended", reason=reason, next_at=None))
+        session.commit()
+    response = await world.say("Go on", ("resume_schedule", {"schedule_id": world.rows()[0].id}), "It ended.")
+    assert says in response.text
+    assert world.rows()[0].status == "ended"
+
+
 async def test_the_approval_names_the_home_chat_and_the_mode(world: _World) -> None:
     """The card says which chat the schedule belongs to and what its runs may do."""
     home = await _loop_chat(world, title="Build")

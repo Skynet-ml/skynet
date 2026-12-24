@@ -1505,11 +1505,52 @@ def test_a_new_time_counts_as_a_run_by_hand(engine: Engine) -> None:
     """The way around Run now has the same limit."""
     at = _START + timedelta(minutes=5)
     schedule_id = _add(engine, kind="once", interval=None, first_at=at)
-    _change(engine, schedule_id, lambda session, row: stop_schedule(session, row, _START))
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _settle(engine, run, at)
     _fill_hour(engine, "manual", _START - timedelta(minutes=30), 30, schedule_id)
+    new = at + timedelta(minutes=5)
     with pytest.raises(ScheduleRefusedError) as refused:
-        _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=at, by_user=True))
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, at, run_at=new, by_user=True))
     assert refused.value.code == "hour_limit"
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "way"),
+    [
+        ("once", "chat", "The user can set a new time on its card."),
+        ("calendar", "chat", "Create a new one."),
+        ("interval", "chat", "Create a new one."),
+        ("interval", "new_chat", "Create a new one."),
+        ("self_paced", "chat", "Create a new one."),
+    ],
+)
+def test_a_done_schedule_does_not_resume(engine: Engine, kind: str, target: str, way: str) -> None:
+    """A normal end is final for every kind; only a single run takes a new time."""
+    rule = _daily(_START + timedelta(hours=2)) if kind == "calendar" else None
+    interval = timedelta(hours=2) if kind == "interval" else None
+    first = _START + timedelta(minutes=30) if kind == "self_paced" else _START + timedelta(hours=2)
+    schedule_id = _add(engine, kind=kind, target=target, interval=interval, rule=rule, first_at=first)
+
+    def end(_session: Session, row: ChatScheduleModel) -> None:
+        """End the schedule as its own chat does."""
+        row.status, row.reason, row.next_at = "ended", "done", None
+
+    _change(engine, schedule_id, end)
+    with pytest.raises(ScheduleRefusedError) as refused:
+        _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, _START))
+    assert (refused.value.code, str(refused.value)) == ("finished", f"The schedule is done. {way}")
+    assert _row(engine, schedule_id).status == "ended"
+
+    new = _START + timedelta(hours=3)
+    if kind == "once":
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=new, by_user=True))
+        assert _next(engine, schedule_id) == new
+    else:
+        with pytest.raises(ScheduleRefusedError):
+            _change(
+                engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=new, by_user=True)
+            )
 
 
 def _by_hand(engine: Engine, schedule_id: str) -> int:

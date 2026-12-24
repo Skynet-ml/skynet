@@ -671,14 +671,11 @@ def create_continuous_router(*, job_store) -> APIRouter:
             again = ended or (plan.status == engine_mod.PLAN_ACTIVE and plan.next_check_at is None)
             if again:
                 plan.status, plan.pause_reason = engine_mod.PLAN_ACTIVE, None
-            # A single check that starts again counts as a start by hand below, so it may come at any time.
+                if resume_counts(session, plan.id, engine_mod.plan_anchor(plan) or now):
+                    _count_rerun(session, plan, now)
             single = body.frequency == "once"
-            earliest = (
-                now if again and single else earliest_next(session, plan.id, now, plan.next_check_at, single=single)
-            )
+            earliest = earliest_next(session, plan.id, now, plan.next_check_at, single=single)
             _set_schedule(plan, body, now, earliest)
-            if again:
-                _count_rerun(session, plan, now)
             item = _plan_item(session, plan)
             session.commit()
             return item

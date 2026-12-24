@@ -60,9 +60,11 @@ from .schedule_core import (
     record_run,
     renew_lease,
     resume_counts,
+    run_record,
     single_resume,
     start_lease,
     take_lease,
+    waiting_run,
 )
 
 KIND_INTERVAL = "interval"
@@ -275,30 +277,8 @@ def _pause(row: ChatScheduleModel, reason: str) -> None:
     row.next_at = None
 
 
-def _waiting_run(session: Session, row: ChatScheduleModel) -> ScheduleRunModel | None:
-    """Load the record of the run that the user started by hand and that has no lease yet.
-
-    Args:
-        session: The open session.
-        row: The schedule.
-
-    Returns:
-        The record, or ``None``.
-    """
-    return session.scalars(
-        select(ScheduleRunModel)
-        .where(
-            ScheduleRunModel.schedule_id == row.id,
-            ScheduleRunModel.trigger == TRIGGER_MANUAL,
-            ScheduleRunModel.token.is_(None),
-            ScheduleRunModel.outcome.is_(None),
-        )
-        .order_by(ScheduleRunModel.id.desc())
-    ).first()
-
-
 def _drop_run_now(session: Session, row: ChatScheduleModel, error: str | None = None) -> None:
-    """Forget a waiting Run now; it still counts toward the hour.
+    """Forget a waiting Run now; it never started, so it leaves the count of the hour.
 
     Args:
         session: The open session.
@@ -308,7 +288,7 @@ def _drop_run_now(session: Session, row: ChatScheduleModel, error: str | None = 
     if row.run_now_at is None:
         return
     row.run_now_at = None
-    record = _waiting_run(session, row)
+    record = waiting_run(session, row.id)
     if record is not None:
         record.outcome, record.error = ("failed" if error else "stopped"), error
 
@@ -727,6 +707,10 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
     end = loop_end(row)
     if end is not None and now >= end:
         raise ScheduleRefusedError("finished", "A loop ends after 30 days. Create a new one.")
+    if row.reason == "done":
+        # A repeating schedule is done too, when its chat ended it or its last time ran.
+        way = "The user can set a new time on its card." if row.kind == KIND_ONCE else "Create a new one."
+        raise ScheduleRefusedError("finished", f"The schedule is done. {way}")
     works = row.started_at is not None and _serves(row, run_record(session, row.lease_token or ""))
     next_at: datetime | None
     if works:
@@ -734,8 +718,6 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
         next_at = None
     elif row.kind == KIND_ONCE:
         # A waiting run keeps its time; one that was lost or cut starts again soon, once, and counts again.
-        if row.reason == "done":
-            raise ScheduleRefusedError("finished", "The run is done. The user can set a new time on its card.")
         if resume_counts(session, row.id, row.anchor_at):
             _count_manual(session, row, TRIGGER_RERUN, now)
         next_at = max(as_utc(row.anchor_at), single_resume(session, row.id, now))
@@ -816,7 +798,7 @@ def change_timing(
     """Give an existing schedule new times, also from a single run to a repeating rule and back.
 
     A run that goes on finishes, and the new times count from now. A single run that started already
-    runs once more then, so that counts as a start by hand.
+    runs once more then, so that counts as a start by hand; one that missed its time does not.
 
     Args:
         session: The open session.
@@ -843,7 +825,8 @@ def change_timing(
         _check_first_run(KIND_ONCE, run_at, now)
     if again:
         _check_not_shared(session, row.conversation_id)
-        _count_manual(session, row, TRIGGER_RERUN, now)
+        if resume_counts(session, row.id, row.anchor_at):
+            _count_manual(session, row, TRIGGER_RERUN, now)
     # A loop may come sooner than an hour, so its next time says nothing about the new rule.
     pending = None if was_loop else row.next_at
     earliest = earliest_next(session, row.id, now, pending, single=run_at is not None)
@@ -1015,19 +998,6 @@ def due_schedules(session: Session, now: datetime, limit: int) -> list[str]:
             .limit(limit)
         )
     )
-
-
-def run_record(session: Session, token: str) -> ScheduleRunModel | None:
-    """Load the history record of a started run.
-
-    Args:
-        session: The open session.
-        token: The run's lease.
-
-    Returns:
-        The record, or ``None``.
-    """
-    return session.scalars(select(ScheduleRunModel).where(ScheduleRunModel.token == token)).first()
 
 
 def recent_runs(session: Session, schedule_id: str, limit: int) -> list[ScheduleRunModel]:
@@ -1299,7 +1269,7 @@ def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> 
         return False
     # The user's click runs all the same, and leaves the slot to the next hour.
     slot_due = slot_due and not waits
-    record = _waiting_run(session, row) if manual else None
+    record = waiting_run(session, row.id) if manual else None
     if record is None:
         record = record_run(session, row.username, row.id, TRIGGER_LOOP if loop else TRIGGER_SCHEDULE, now)
     elif slot_due:
@@ -1480,5 +1450,5 @@ def _settle_row(session: Session, row: ChatScheduleModel, token: str, result: Ru
     # The run took longer than the time between two slots. A loop catches up with one run, a schedule skips.
     if row.kind == KIND_SELF_PACED:
         row.next_at = now + MIN_WAIT
-    elif row.kind != KIND_ONCE and not is_loop(row) and not manual:
+    elif row.kind != KIND_ONCE and not is_loop(row):
         _move_on(row, _next_slot(row, now), "done")

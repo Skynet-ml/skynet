@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from typing import Any, TypeVar, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, delete, func, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -119,13 +119,7 @@ def earliest_next(
     Returns:
         An hour after its last run, or ``now`` when that is over or the schedule runs on a Mac.
     """
-    last = session.scalar(
-        select(func.max(ScheduleRunModel.created_at)).where(
-            ScheduleRunModel.schedule_id == schedule_id,
-            # The runs of a loop may come every minute, so they hold nothing back.
-            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
-        )
-    )
+    last = _last_start(session, schedule_id)
     if last is None or settings.local_mode:
         return now
     if single and _started_again(session, schedule_id, last):
@@ -134,6 +128,26 @@ def earliest_next(
     if pending is not None:
         earliest = min(earliest, as_utc(pending) - timedelta(microseconds=1))
     return max(now, earliest)
+
+
+def _last_start(session: Session, schedule_id: str) -> datetime | None:
+    """Return when the schedule last started a run by itself.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+
+    Returns:
+        The time, or ``None``. A time that was missed started nothing.
+    """
+    return session.scalar(
+        select(func.max(ScheduleRunModel.created_at)).where(
+            ScheduleRunModel.schedule_id == schedule_id,
+            # The runs of a loop may come every minute, so they hold nothing back.
+            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
+            func.coalesce(ScheduleRunModel.outcome, "") != "skipped",
+        )
+    )
 
 
 def _started_again(session: Session, schedule_id: str, last: datetime) -> bool:
@@ -156,7 +170,7 @@ def _started_again(session: Session, schedule_id: str, last: datetime) -> bool:
 
 
 def resume_counts(session: Session, schedule_id: str, anchor: datetime) -> bool:
-    """Tell whether Resume of a single run starts it once more, so that it counts as a start by hand.
+    """Tell whether Resume or a new time starts a single run once more, which counts as a start by hand.
 
     Args:
         session: The open session.
@@ -166,13 +180,7 @@ def resume_counts(session: Session, schedule_id: str, anchor: datetime) -> bool:
     Returns:
         False when the run never started, or when its next start is counted already.
     """
-    last = session.scalar(
-        select(func.max(ScheduleRunModel.created_at)).where(
-            ScheduleRunModel.schedule_id == schedule_id,
-            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
-            func.coalesce(ScheduleRunModel.outcome, "") != "skipped",
-        )
-    )
+    last = _last_start(session, schedule_id)
     return last is not None and as_utc(last) >= as_utc(anchor) and not _started_again(session, schedule_id, last)
 
 
@@ -209,6 +217,8 @@ def may_run_now(session: Session, username: str, schedule_id: str, now: datetime
         ScheduleRunModel.username == username,
         ScheduleRunModel.trigger.in_((TRIGGER_MANUAL, TRIGGER_RERUN)),
         ScheduleRunModel.created_at > now - _HOUR,
+        # A click that was dropped before its run got a lease started nothing.
+        or_(ScheduleRunModel.token.is_not(None), ScheduleRunModel.outcome.is_(None)),
     )
     of_schedule = in_account.where(ScheduleRunModel.schedule_id == schedule_id)
     return (session.scalar(in_account) or 0) < RUN_NOW_PER_ACCOUNT and (
@@ -240,6 +250,41 @@ def record_run(
     row = ScheduleRunModel(username=username, schedule_id=schedule_id, trigger=trigger, token=token, created_at=now)
     session.add(row)
     return row
+
+
+def waiting_run(session: Session, schedule_id: str) -> ScheduleRunModel | None:
+    """Load the record of the run that the user started by hand and that has no lease yet.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+
+    Returns:
+        The record, or ``None``.
+    """
+    return session.scalars(
+        select(ScheduleRunModel)
+        .where(
+            ScheduleRunModel.schedule_id == schedule_id,
+            ScheduleRunModel.trigger == TRIGGER_MANUAL,
+            ScheduleRunModel.token.is_(None),
+            ScheduleRunModel.outcome.is_(None),
+        )
+        .order_by(ScheduleRunModel.id.desc())
+    ).first()
+
+
+def run_record(session: Session, token: str) -> ScheduleRunModel | None:
+    """Load the history record of a started run.
+
+    Args:
+        session: The open session.
+        token: The run's lease.
+
+    Returns:
+        The record, or ``None``.
+    """
+    return session.scalars(select(ScheduleRunModel).where(ScheduleRunModel.token == token)).first()
 
 
 def count_manual(session: Session, username: str, schedule_id: str, trigger: str, now: datetime) -> bool:
