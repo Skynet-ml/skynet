@@ -1218,6 +1218,8 @@ def _move_on(row: ChatScheduleModel, slot: datetime | None, end_reason: str) -> 
         _end(row, end_reason)
     else:
         row.next_at = slot
+        # The time that waited for room or for the chat is gone.
+        row.reason = None if row.reason in ("hour_limit", "busy") else row.reason
 
 
 def _wait_for_room(session: Session, row: ChatScheduleModel, now: datetime) -> bool:
@@ -1464,6 +1466,4 @@ def _settle_row(
     if row.kind == KIND_SELF_PACED:
         row.next_at = now + MIN_WAIT
     elif row.kind != KIND_ONCE and not is_loop(row):
-        # The skipped slot may be one that waited for room in the hour.
-        row.reason = None if row.reason == "hour_limit" else row.reason
         _move_on(row, _next_slot(row, ended), "done")
