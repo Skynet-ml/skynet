@@ -533,6 +533,8 @@ void it("starts a new shell when one ends, and shows no exit line", async () => 
   const view = await pane("chat-end");
   await view.show("terminal");
   assert.equal(calls.filter((c) => c === "POST chat-end#0").length, 2);
+  // The backend reads the ended shell to keep its owner, so the tab must not delete it.
+  assert.ok(!calls.includes("DELETE chat-end#0"));
   assert.ok(!view.host.textContent?.includes(msg("agent.terminal.restart")));
 });
 

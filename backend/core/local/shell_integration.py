@@ -42,10 +42,12 @@ ZDOTDIR=${{{env}:-$HOME}}
 ZDOTDIR={here}
 """
 # ``22`` ends only bold, so the prompt's colors stay. A prompt with code (``${``) or a date in it
-# can use ``%d`` or ``%c`` for something else, so its folder stays as it is.
+# can use ``%d`` or ``%c`` for something else, so its folder stays as it is. A prompt that sets the
+# window title (``ESC ]``) stays as it is, because bold marks inside the title would end it early.
 _ZSH_BOLD = r"""__sk_bold() {
   emulate -L zsh; setopt extendedglob
   [[ -n $__sk_bolded && $PROMPT == "$__sk_bolded" ]] && return
+  [[ $PROMPT == *$'\e]'* ]] && return
   __sk_plain=$PROMPT
   local on=$'%{\e[1m%}' off=$'%{\e[22m%}' p=$PROMPT
   local -a match mbegin mend
@@ -61,6 +63,7 @@ __sk_unbold() {
 """
 _BASH_BOLD = r"""__sk_bold() {
   [ -n "$__sk_bolded" ] && [ "$PS1" = "$__sk_bolded" ] && return
+  case "$PS1" in *'\e]'* | *'\033]'* | *$'\e]'*) return ;; esac
   __sk_plain=$PS1
   local on='\[\e[1m\]' off='\[\e[22m\]' p=$PS1 re='^((\([^()]*\) +)+)(.*)$'
   case "$p" in

@@ -213,7 +213,8 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
 
     Args:
         chat_id: The chat.
-        opened_by: Who starts the shell, when a new one starts.
+        opened_by: Who starts the shell, when a new one starts. The replacement of an
+            agent's shell that the user never typed in stays the agent's.
         draft_owner: The caller, when the chat is a draft; it owns the draft from its first shell on.
 
     Returns:
@@ -236,6 +237,9 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user", draft_own
         found = _TERMINALS.get(chat_id)
         if found is not None and found.status == "running":
             return found
+        # The Terminal tab replaces an ended shell by itself, and the agent must still be able to stop it.
+        if found is not None and found.opened_by == "agent" and not found.user_typed:
+            opened_by = "agent"
         terminal = AppTerminal(opened_by)
         argv, env, nonce = launch(default_shell(), shell_env())
         if nonce is not None:
