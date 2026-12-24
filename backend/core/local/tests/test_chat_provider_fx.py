@@ -1173,7 +1173,15 @@ async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
 
 def test_capabilities() -> None:
     """The factory declares exactly what fx implements."""
-    assert fx.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
+    assert fx.PROVIDER.capabilities == {
+        "attachments",
+        "auto_review",
+        "effort",
+        "interrupt",
+        "replay_rollback",
+        "steer",
+        "user_input",
+    }
     assert fx.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
 

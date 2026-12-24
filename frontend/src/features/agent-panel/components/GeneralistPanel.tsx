@@ -88,7 +88,11 @@ import { ChatHeader } from "./ChatHeader";
 import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
-import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  onByokModelCatalogChange,
+} from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
   modelDisplayName,
@@ -111,8 +115,10 @@ import {
   cliAccountName,
   HOST_CLI_PROVIDERS,
   hostCliChatModes,
+  hostCliProvider,
   isHostCliModelId,
   listPickedCli,
+  localTurnRow,
   MENU_GROUP_LABELS,
   menuPickState,
   modelMentions,
@@ -130,6 +136,8 @@ import {
   useSettingsActions,
   useUserPrefs,
 } from "@/features/settings";
+import { useBalance } from "@/features/billing";
+import { useLastCliUsage } from "@/features/local-usage";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal, setTerminalAccounts } from "@/features/artifacts";
@@ -153,6 +161,12 @@ import { useChatMedia } from "../hooks/use-chat-media";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { isCodeRun } from "../lib/code-run";
+import {
+  autoReviewAvailable,
+  savedKeyOf,
+  spentKeysAfterTurn,
+  type SpentKeys,
+} from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -185,6 +199,7 @@ import {
   useGeneralistAgent,
   type SavedMessages,
   type SessionEventContext,
+  type UseGeneralistAgentArgs,
 } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
@@ -203,7 +218,7 @@ import {
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useChatMode } from "../hooks/use-chat-mode";
-import { CHAT_MODE_HUE, supportedChatMode } from "@/shared/lib/chat-mode";
+import { availableChatModes, CHAT_MODE_HUE, effectiveChatMode, supportedChatMode } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
   SCREEN_KICKOFF,
@@ -374,6 +389,8 @@ interface GeneralistPanelProps {
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
   const { mode: savedMode, setMode: setTrustMode } = useChatMode();
+  // Set below, where the model is known. The saved pick stays, so Auto comes back with its review.
+  const [autoReview, setAutoReview] = React.useState(true);
   const { updatePrefs } = useUserPrefs();
   const dir = getActiveDir();
 
@@ -685,9 +702,46 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     missedRepliesRef.current.add(id);
   }, []);
 
+  // The saved keys whose budget is used up. They serve every chat, so a chat change keeps the marks.
+  const [spentKeys, setSpentKeys] = React.useState<SpentKeys>(() => new Map());
+  // A turn can start before the last end renders, so it reads the marks here.
+  const spentKeysRef = React.useRef(spentKeys);
+  const markSpentKeys = React.useCallback((next: SpentKeys) => {
+    spentKeysRef.current = next;
+    setSpentKeys(next);
+  }, []);
+  const turnKeyRef = React.useRef<string | null>(null);
+  const keyChangesRef = React.useRef(0);
+  React.useEffect(
+    () =>
+      onByokModelCatalogChange(() => {
+        keyChangesRef.current += 1;
+        markSpentKeys(new Map());
+      }),
+    [markSpentKeys],
+  );
+  // Any chat can start a turn, so on the Mac the key comes from the turn's own side, not from the menu.
+  const trackTurnKey = React.useCallback<NonNullable<UseGeneralistAgentArgs["onTurnStart"]>>(
+    (source, model) => {
+      const web = source === "hosted";
+      const atStart = spentKeysRef.current;
+      const changes = keyChangesRef.current;
+      const key = isLocalMode()
+        ? localTurnRow(model, web).then((row) => savedKeyOf(row, web ? "web" : "local"))
+        : Promise.resolve(turnKeyRef.current);
+      return (code) =>
+        void key.then((ranOn) => {
+          // The turn ran on a key that the user replaced or removed since then.
+          if (changes !== keyChangesRef.current) return;
+          markSpentKeys(spentKeysAfterTurn(spentKeysRef.current, ranOn, code, atStart));
+        });
+    },
+    [markSpentKeys],
+  );
+
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
-    trustMode: savedMode,
+    trustMode: effectiveChatMode(savedMode, autoReview),
     workspace: setupChat ? null : draftWorkspace,
     environmentId: setupChat ? null : environment.draft,
     onToolEnd: handleToolEnd,
@@ -695,6 +749,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     onAfterWake: noteMissedReply,
     onConversationTitle: store.applyTitle,
     onConversationTitleMissed: reloadTitleLater,
+    onTurnStart: trackTurnKey,
   });
   // Declared before the screen effect: a setup chat's server load reads it.
   const liveChatRef = React.useRef({
@@ -1826,7 +1881,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.
-  const chatModes = hostCliChatModes(cliModel);
+  const chatModes = availableChatModes(autoReview, hostCliChatModes(cliModel));
   const trustMode = supportedChatMode(savedMode, chatModes);
   const hue = CHAT_MODE_HUE[trustMode];
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
@@ -2088,6 +2143,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
     [localMenu.allModels, localMenu.models],
   );
+  // The model that the chip names runs the turn, so its source is the one that must pay for a review.
+  const { shown: shownBalance } = useBalance();
+  const cliUsage = useLastCliUsage();
+  const turnModel =
+    slashPick ??
+    menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
+    null;
+  const turnRow = pickSource?.find((m) => m.value === turnModel);
+  const turnKey = savedKeyOf(turnRow, localMenu.side);
+  // A layout effect runs before the agent hook's effects, which start the queued turns.
+  React.useLayoutEffect(() => {
+    turnKeyRef.current = turnKey;
+  }, [turnKey]);
+  const canAutoReview = autoReviewAvailable({
+    cli: hostCliProvider(turnModel),
+    capabilities: localMenu.capabilities?.get(turnModel ?? ""),
+    cliUsage,
+    row: turnRow,
+    balance: shownBalance,
+    keySpent: turnKey !== null && spentKeys.has(turnKey),
+    now: Date.now(),
+  });
+  if (canAutoReview !== autoReview) setAutoReview(canAutoReview);
   // /model offers what the model menu lists: its featured shortlist (the
   // first 50 when the catalog flags none) and a current pick outside it.
   const slashMenuModels = React.useMemo(() => {

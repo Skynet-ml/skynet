@@ -76,6 +76,7 @@ from ...local.chat_providers.kept_clis import (
 )
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
+from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
@@ -88,7 +89,14 @@ from ...service_gateway.agents.attachment_sandbox import (
     local_workspace,
     rewrite_paths,
 )
-from ...service_gateway.agents.auto_review import send_protected_review
+from ...service_gateway.agents.auto_review import (
+    AUTO_REVIEW_TIMEOUT_SECONDS,
+    runs_decisions,
+    send_byok_review,
+    send_chat_review,
+    send_hosted_review,
+    send_protected_review,
+)
 from ...service_gateway.agents.background_calls import (
     add_reply_notice,
     as_utc,
@@ -133,6 +141,7 @@ from ...service_gateway.agents.generalist import (
     WizardState,
     _repo_checkout,
     approval_key,
+    build_byok_review_lm,
     build_hosted_suggest_lm,
     build_local_suggest_lm,
     build_turn_lm,
@@ -4260,21 +4269,32 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
 def _auto_review_sender(
     model_config: ModelConfig, username: str, engine: Any
 ) -> Callable[[dict[str, Any]], bytes] | None:
-    """Choose whether a turn's Auto calls get the paid Jev review.
+    """Choose who pays for the review of a turn's Auto calls: the same source that pays for the turn.
 
-    The review is a managed call that reserves on the wallet before it runs.
-    A BYOK or local turn has no managed wallet route, so it gets no
-    review. Auto then runs safe mutations with no prompt, and asks for
-    Mac host commands and saved-secret changes.
+    A managed web review reserves on the wallet before it runs. A managed Mac
+    review goes through the linked account, which does the same on the hosted
+    server. A BYOK review runs on the user's own key and charges no wallet.
+    Skynet never pays.
 
     Args:
         model_config: The turn's resolved model.
         username: The wallet owner.
-        engine: The database engine of the wallet, or ``None``.
+        engine: The database engine of the wallet, or of the Mac's account link, or ``None``.
 
     Returns:
-        The sender bound to the managed wallet and key, or ``None`` for no review.
+        The sender bound to the payer, or ``None`` when no payer can run a review. Auto then asks the user.
     """
+    if settings.local_mode and model_config.extra.get(HOSTED_INFERENCE_KEY):
+        return partial(send_hosted_review, engine, username) if engine is not None else None
+    if model_config.token_source == TOKEN_SOURCE_BYOK:
+        api_key = model_config.extra.get("api_key")
+        if api_key and runs_decisions(model_config):
+            return partial(send_byok_review, str(api_key))
+        # Any other endpoint: the turn's own model reviews. It is built at the review, where an endpoint that
+        # cannot run it asks the user and does not end the turn.
+        return lambda request: send_chat_review(
+            build_byok_review_lm(model_config, AUTO_REVIEW_TIMEOUT_SECONDS), request
+        )
     if (
         metering_token_source(model_config) != TOKEN_SOURCE_MANAGED
         or model_config.token_source not in (None, TOKEN_SOURCE_MANAGED)

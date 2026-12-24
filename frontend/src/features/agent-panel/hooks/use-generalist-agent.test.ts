@@ -128,6 +128,8 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
   const titles: unknown[][] = [];
   const missed: unknown[][] = [];
   const afterWake: string[] = [];
+  const turnEnds: [turn: number, code: string | null][] = [];
+  const turnStarts: unknown[][] = [];
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
     agent.current = useGeneralistAgent({
@@ -137,13 +139,17 @@ async function mount(wizardState: Record<string, unknown> = {}, environmentId: s
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
       onAfterWake: (id) => afterWake.push(id),
+      onTurnStart: (...args) => {
+        const turn = turnStarts.push(args);
+        return (code) => turnEnds.push([turn, code]);
+      },
     });
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
   await React.act(async () => root.render(React.createElement(Probe)));
   const act = (fn: () => void) => React.act(async () => fn());
-  return { agent: () => agent.current!, calls, titles, missed, afterWake, act, unmount: () => React.act(async () => root.unmount()) };
+  return { agent: () => agent.current!, calls, titles, missed, afterWake, turnStarts, turnEnds, act, unmount: () => React.act(async () => root.unmount()) };
 }
 
 const done = { assistant_message: "hi", model: null, served_model: null, stats: null };
@@ -202,6 +208,31 @@ test("a turn that the user stops while its model is not known shows no refusal a
     }
   } finally {
     delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
+test("each turn reports its own end once, also while another chat shows", async () => {
+  const { agent, calls, turnStarts, turnEnds, act, unmount } = await mount();
+  try {
+    await act(() => agent().setModel("acme::c"));
+    await act(() => agent().send("first chat"));
+    assert.deepEqual(turnStarts, [["local", "acme::c"]]);
+    await act(() => agent().newSession());
+    await act(() => agent().send("second chat"));
+    await act(() => calls[0]!.handlers.onError!("used up", "provider_quota"));
+    assert.deepEqual(turnEnds, [[1, "provider_quota"]]);
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => calls[1]!.handlers.onError!("late", "provider_quota"));
+    assert.deepEqual(turnEnds.splice(0), [[1, "provider_quota"], [2, null]]);
+    // An error with no code is not a good end, and a stopped turn proves nothing.
+    await act(() => agent().send("third"));
+    await act(() => calls[2]!.handlers.onError!("broken"));
+    await act(() => agent().send("fourth"));
+    await act(() => agent().stop());
+    await act(() => calls[3]!.handlers.onDone!(done));
+    assert.deepEqual(turnEnds, [[3, ""]]);
+  } finally {
     await unmount();
   }
 });

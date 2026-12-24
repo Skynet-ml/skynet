@@ -388,6 +388,19 @@ export async function localAgentModel(
 }
 
 /**
+ * The menu row of the model that a turn of `pick` runs on, for the turn's own
+ * side. On the Local side only a key saved on this Mac gives a row.
+ */
+export async function localTurnRow(
+  pick: string | null,
+  web: boolean,
+): Promise<CatalogModel | undefined> {
+  const sent = await localAgentModel(pick, web);
+  const rows = web ? cachedHostedCatalog()?.models : customRows;
+  return rows?.find((row) => row.value === sent);
+}
+
+/**
  * The effort an agent request sends with `sent`, the model localAgentModel
  * resolved for `pick`: the composer's effort, unless the menu hid or dropped
  * the pick and `sent` does not take that effort. Hosted builds send the

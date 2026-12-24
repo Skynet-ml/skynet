@@ -956,6 +956,7 @@ def test_capabilities() -> None:
     """The factory declares every optional feature this module implements, and only known ones."""
     assert codex.PROVIDER.capabilities == {
         "attachments",
+        "auto_review",
         "effort",
         "fast_mode",
         "fork",

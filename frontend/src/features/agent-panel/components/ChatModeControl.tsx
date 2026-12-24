@@ -13,7 +13,7 @@ import type { ChatMode } from "../lib/types";
 interface ChatModeControlProps {
   mode: ChatMode;
   onChange: (mode: ChatMode) => void;
-  /** The modes the chat's CLI can run; all four by default. */
+  /** The modes on offer, from strict to free. */
   modes?: readonly ChatMode[];
   className?: string;
 }
@@ -27,7 +27,7 @@ const ICONS: Record<ChatMode, React.ComponentType<{ className?: string }>> = {
   full_access: FastForward,
 };
 
-/** The composer's permission button: a tap moves to the next mode, the tooltip lists the modes. */
+/** The composer's permission button: a tap moves to the next mode, the tooltip lists the modes on offer. */
 export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className }: ChatModeControlProps) {
   const Icon = ICONS[mode];
   const label = CHAT_MODE_LABEL[mode]();

@@ -15,6 +15,7 @@ from ...billing.model_dispatch import OpenRouterDispatcher
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.runtime import BudgetRuntime, UsagePendingError
 from ...config import settings
+from ...service_gateway.agents.auto_review import AUTO_REVIEW_MODEL, send_protected_review
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..model_catalog import require_known_model
 from .execution_budgets import budget_http_error
@@ -79,5 +80,36 @@ def create_managed_inference_router(*, job_store: Any) -> APIRouter:
         finally:
             if budget is not None:
                 service.stop_admission(budget.id, user.username, reason="inference_finished")
+
+    @router.post("/models/inference/v1/decisions", include_in_schema=False)
+    def decision(body: dict[str, Any], user: UserDep) -> Response:
+        """Reserve and settle one tool-call review of the signed-in account's Mac app.
+
+        Args:
+            body: Decisions API request for the review model.
+            user: Account resolved from the session or desktop link, never the body.
+
+        Returns:
+            The provider's JSON response after authoritative settlement.
+
+        Raises:
+            HTTPException: When hosted inference, pricing, or account funds are unavailable.
+        """
+        if settings.local_mode or settings.openrouter_api_key is None:
+            raise HTTPException(503, "Managed inference is unavailable on this server.")
+        if body.get("model") != AUTO_REVIEW_MODEL.removeprefix("openrouter/"):
+            raise HTTPException(422, "This route runs only the review model.")
+        api_key = settings.openrouter_api_key.get_secret_value()
+        try:
+            reply = send_protected_review(job_store.engine, user.username, api_key, body)
+        except BudgetError as error:
+            raise budget_http_error(error) from error
+        except UnpricedOperationError as error:
+            raise HTTPException(422, str(error)) from error
+        except UsagePendingError as error:
+            raise HTTPException(424, "Provider usage is awaiting settlement.") from error
+        except (httpx.HTTPError, RuntimeError) as error:
+            raise HTTPException(502, "The inference provider is unavailable.") from error
+        return Response(reply, media_type="application/json")
 
     return router

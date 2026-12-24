@@ -2,6 +2,7 @@ export {
   useLocalStatus,
   localAgentModel,
   localAgentEffort,
+  localTurnRow,
   hostCliCapabilities,
   hostCliChatModes,
   hostCliTurnModel,
@@ -16,6 +17,7 @@ export {
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
+  hostCliProvider,
   isHostCliModelId,
   menuModelGroup,
   modelMentions,

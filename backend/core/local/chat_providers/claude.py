@@ -853,6 +853,8 @@ def prompt_content(prompt: str, attachments: tuple[Attachment, ...]) -> list[dic
     return [*blocks, {"type": "text", "text": text}]
 
 
+# Where an organization's managed settings live on a Mac.
+_MANAGED_SETTINGS_DIR = Path("/Library/Application Support/ClaudeCode")
 # Claude Code keeps a project folder name up to this length as it is.
 _PROJECT_NAME_MAX = 200
 
@@ -3809,15 +3811,43 @@ def _known_models() -> list[ClaudeModel]:
     ]
 
 
+def _auto_mode_disabled() -> bool:
+    """Tell whether a Claude Code settings file of this host turns its auto mode off (T3 ``ClaudeModeAvailability``).
+
+    Returns:
+        Whether the organization's settings or the user's settings hold ``disableAutoMode``.
+    """
+    config_dir = _config_dir(claude_env())
+    files = [
+        _MANAGED_SETTINGS_DIR / "managed-settings.json",
+        *sorted((_MANAGED_SETTINGS_DIR / "managed-settings.d").glob("*.json")),
+        config_dir / "remote-settings.json",
+        config_dir / "settings.json",
+    ]
+    for path in files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        permissions = document.get("permissions")
+        nested = permissions.get("disableAutoMode") if isinstance(permissions, dict) else None
+        if "disable" in (document.get("disableAutoMode"), nested):
+            return True
+    return False
+
+
 class ClaudeCodeProviderFactory:
     """The module's ``PROVIDER``: finds ``claude``, lists its models and creates sessions."""
 
     provider_id = PROVIDER_ID
     label = "Claude Code"
     binary = "claude"
-    capabilities = frozenset(
+    _capabilities = frozenset(
         {
             "attachments",
+            "auto_review",
             "background_work",
             "effort",
             "fast_mode",
@@ -3832,6 +3862,11 @@ class ClaudeCodeProviderFactory:
             "user_input",
         }
     )
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """The features, without the auto review when a settings file of this host turns it off."""
+        return self._capabilities - {"auto_review"} if _auto_mode_disabled() else self._capabilities
 
     def available(self) -> bool:
         """Return whether ``claude`` is on this host.

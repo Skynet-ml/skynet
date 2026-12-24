@@ -660,6 +660,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/notifications", True),
     ("/sandbox-providers", True),
     ("/chat-schedules", True),
+    ("/models/inference/v1/decisions", True),
     ("/admin/quotas", False),
     ("/settings/api-token", False),
     ("/settings/desktop-links", False),

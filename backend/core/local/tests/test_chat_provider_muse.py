@@ -829,7 +829,7 @@ async def test_unsupported_requests_are_errors(
 
 def test_capabilities() -> None:
     """The factory declares what this provider implements, all of them known capabilities."""
-    assert muse.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "steer", "user_input"}
+    assert muse.PROVIDER.capabilities == {"attachments", "auto_review", "effort", "interrupt", "steer", "user_input"}
     assert muse.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
 

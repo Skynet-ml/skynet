@@ -2334,7 +2334,7 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
             config = SessionConfig(
                 model=local_model,
                 cwd=Path.home(),
-                mode=mode,
+                mode=await asyncio.to_thread(cli_chat_mode, model, mode),
                 mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
                 system_prompt="",
                 env=env,
@@ -2346,6 +2346,23 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
             return await prewarm(config)
     except AccountError:
         return False
+
+
+def cli_chat_mode(model: str, mode: ChatMode) -> ChatMode:
+    """Return the chat mode that a host CLI model really runs in.
+
+    Args:
+        model: The host CLI model.
+        mode: The chat mode that the user picked.
+
+    Returns:
+        Supervised in place of Auto when the CLI has no review of its own, so an old chat asks the user
+        and no call runs unchecked. Else the picked mode.
+    """
+    if mode is not ChatMode.AUTO:
+        return mode
+    resolved = registry.resolve(model)
+    return mode if resolved is not None and "auto_review" in resolved[0].capabilities else ChatMode.SUPERVISED
 
 
 def can_plan(model: str) -> bool:
@@ -2427,6 +2444,7 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
+    mode = await asyncio.to_thread(cli_chat_mode, model, mode)
     async with contextlib.AsyncExitStack() as held:
         try:
             held.enter_context(cli_busy.turn(factory.provider_id))

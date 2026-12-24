@@ -2194,6 +2194,7 @@ class _CodexFactory:
     capabilities = frozenset(
         {
             "attachments",
+            "auto_review",
             "background_work",
             "effort",
             "fast_mode",

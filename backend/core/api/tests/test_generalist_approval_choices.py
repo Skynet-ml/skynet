@@ -27,7 +27,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from ...billing.budgets import BudgetError
+from ...billing.budgets import BudgetInsufficientError
 from ...billing.tests.test_decision_dispatch import CATALOG
 from ...config import settings
 from ...models import ModelConfig
@@ -244,18 +244,22 @@ def test_chat_rules_keep_a_bounded_list() -> None:
 def test_the_turn_request_bounds_its_chat_rules() -> None:
     """The turn request refuses an over-long list or name."""
     too_many = ["toggle_pin_job_optimizations"] * (CHAT_RULES_MAX_TOOLS + 1)
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         GeneralistAgentRequest.model_validate({"user_message": "hi", "chat_allowed_tools": too_many})
-    with pytest.raises(ValidationError):
+    assert [error["loc"] for error in refused.value.errors()] == [("chat_allowed_tools",)]
+    with pytest.raises(ValidationError) as refused:
         GeneralistAgentRequest.model_validate({"user_message": "hi", "chat_allowed_tools": ["x" * 129]})
+    assert [error["loc"] for error in refused.value.errors()] == [("chat_allowed_tools", 0)]
 
 
 def test_the_confirm_request_bounds_the_note_and_the_scope() -> None:
     """A note over 500 characters or an unknown scope is refused."""
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         ConfirmApprovalRequest(call_id="c", approved=False, note="n" * (DECLINE_NOTE_MAX_CHARS + 1))
-    with pytest.raises(ValidationError):
+    assert [error["loc"] for error in refused.value.errors()] == [("note",)]
+    with pytest.raises(ValidationError) as refused:
         ConfirmApprovalRequest.model_validate({"call_id": "c", "approved": True, "scope": "forever"})
+    assert [error["loc"] for error in refused.value.errors()] == [("scope",)]
     assert ConfirmApprovalRequest(call_id="c", approved=True).scope == "once"
 
 
@@ -604,8 +608,9 @@ def test_a_trust_mode_that_is_not_text_fails_validation(trust_mode: object) -> N
     Args:
         trust_mode: A value that is not text.
     """
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         GeneralistAgentRequest.model_validate({"user_message": "hi", "trust_mode": trust_mode})
+    assert {error["loc"][0] for error in refused.value.errors()} == {"trust_mode"}
 
 
 class _BrokenStore:
@@ -792,22 +797,27 @@ async def test_a_failed_review_asks_the_user_and_never_allows(reply: Any) -> Non
     events: list[dict[str, Any]] = []
     registry = ApprovalRegistry()
     flag = _TurnAuthoringFlag()
-    flag.auto_review, _ = _reviewer(reply)
+    flag.auto_review, prompts = _reviewer(reply)
     call = asyncio.create_task(
         _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto").func._async_body()
     )
     pending = await _pending(events)
     assert "auto_review" not in pending
+    assert len(prompts) == 1
     registry.resolve(approval_key(pending["id"], "alice"), False)
     assert await call == "User declined"
 
 
 async def test_a_review_that_times_out_asks_the_user() -> None:
     """A slow review counts as failed."""
-    reviewer, _ = _reviewer(_decision())
+    reviewer, prompts = _reviewer(_decision())
+    send = reviewer._send
     reviewer._timeout = 0.01
-    reviewer._send = lambda _request: time.sleep(0.5) or _decision()
+    reviewer._send = lambda request: time.sleep(0.5) or send(request)
     assert await reviewer.review("rename_job_optimizations", {}) is None
+    assert prompts == []
+    reviewer._timeout = 5
+    assert await reviewer.review("rename_job_optimizations", {}) is not None
 
 
 async def test_the_review_masks_secrets_in_the_arguments() -> None:
@@ -1065,7 +1075,7 @@ async def test_an_empty_wallet_skips_the_review_and_asks_the_user(wallet: Any, m
     _route(monkeypatch, provider)
     body = review_request("rename", {}, "x")
     assert body is not None
-    with pytest.raises(BudgetError):
+    with pytest.raises(BudgetInsufficientError):
         send_protected_review(wallet, "alice", "synthetic-platform-key", body)
     events: list[dict[str, Any]] = []
     registry = ApprovalRegistry()
@@ -1189,13 +1199,55 @@ def test_a_managed_turn_gets_the_review_bound_to_its_own_wallet(model_config: Mo
         ModelConfig(name="anthropic/claude-sonnet-4.5", token_source="byok", byok_provider="anthropic"),
     ],
 )
-def test_byok_turns_never_get_the_paid_review(model_config: ModelConfig) -> None:
-    """A BYOK turn gets no sender, so its approvals can never charge the managed wallet for Jev.
+def test_byok_turns_never_get_the_paid_review(monkeypatch: pytest.MonkeyPatch, model_config: ModelConfig) -> None:
+    """A BYOK turn is reviewed on its own model, so its approvals can never charge the managed wallet.
 
     Args:
+        monkeypatch: Records the review and its payer.
         model_config: A turn that does not run on the managed route.
     """
-    assert agent_mod._auto_review_sender(model_config, "alice", object()) is None
+    paid: list[object] = []
+    own: list[ModelConfig] = []
+    asked: list[str] = []
+
+    def own_model(config: ModelConfig, _timeout: float) -> Any:
+        """Record the model that reviews, and each question that it gets.
+
+        Args:
+            config: The turn's model.
+            _timeout: Unused.
+
+        Returns:
+            A model that gives no answer.
+        """
+        own.append(config)
+
+        def answer(messages: list[dict[str, str]]) -> list[str]:
+            """Record the question and give no answer.
+
+            Args:
+                messages: The review's messages.
+
+            Returns:
+                No output.
+            """
+            asked.append(messages[-1]["content"])
+            return []
+
+        return answer
+
+    monkeypatch.setattr(agent_mod, "send_protected_review", lambda *args, **_kwargs: paid.append(args))
+    monkeypatch.setattr(agent_mod, "build_byok_review_lm", own_model)
+    sender = agent_mod._auto_review_sender(model_config, "alice", object())
+    assert sender is not None
+    body = review_request("rename_job_optimizations", {"job_id": "j1"}, "Rename it")
+    assert body is not None
+    # The model gives no answer. The review must fail and not fall back to the wallet.
+    with pytest.raises(ClassificationError):
+        sender(body)
+    assert own == [model_config]
+    assert [json.loads(question) for question in asked] == [body["state"]]
+    assert paid == []
 
 
 def test_a_local_turn_gets_no_review(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -381,7 +381,8 @@ def acp_disposition(mode: ChatMode, cwd: Path, params: dict[str, Any]) -> Dispos
     kind = request_kind(params)
     if kind in _READ_KINDS:
         return "allow"
-    if mode is ChatMode.SUPERVISED:
+    # T3 allows all in auto. Here no plain ACP agent has a review of its own, so the user decides.
+    if mode in (ChatMode.SUPERVISED, ChatMode.AUTO):
         return "ask"
     if mode is ChatMode.AUTO_ACCEPT_EDITS:
         mutation = kind in _MUTATION_KINDS and stays_in_workspace(cwd, changed_paths(tool_call))

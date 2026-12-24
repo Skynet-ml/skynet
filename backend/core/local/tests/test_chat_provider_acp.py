@@ -1066,12 +1066,14 @@ def test_changed_paths_and_workspace_policy(tmp_path: Path) -> None:
         (ChatMode.AUTO_ACCEPT_EDITS, "edit", "x", "allow"),
         (ChatMode.AUTO_ACCEPT_EDITS, "edit", "/etc/x", "ask"),
         (ChatMode.AUTO_ACCEPT_EDITS, "execute", "x", "ask"),
-        (ChatMode.AUTO, "execute", "x", "allow"),
+        (ChatMode.AUTO, "execute", "x", "ask"),
+        (ChatMode.AUTO, "edit", "x", "ask"),
+        (ChatMode.AUTO, "read", "x", "allow"),
         (ChatMode.FULL_ACCESS, "delete", "/etc/x", "allow"),
     ],
 )
 def test_acp_disposition(mode: ChatMode, kind: str, path: str, expected: str, tmp_path: Path) -> None:
-    """The chat mode decides a request as T3 ``acpPermissionDisposition`` does.
+    """The chat mode decides a request; Auto asks as Supervised does, because ACP has no review.
 
     Args:
         mode: The chat mode that decides.

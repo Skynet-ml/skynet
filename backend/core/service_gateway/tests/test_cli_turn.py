@@ -23,7 +23,7 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 
 from core.exceptions import ServiceError
-from core.local.chat_providers import registry
+from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
@@ -111,7 +111,7 @@ class _FakeFactory:
     provider_id = "fake"
     label = "Fake CLI"
     binary = "fake"
-    capabilities: frozenset[str] = frozenset()
+    capabilities: frozenset[str] = frozenset({"auto_review"})
 
     def __init__(self, script: Script) -> None:
         """Bind the factory to the script every session plays.
@@ -542,6 +542,55 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
     await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, mode=ChatMode.AUTO), 10)
     await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
     assert asked == ["rm -rf build"] * 3
+
+
+@pytest.mark.parametrize("reviews", [True, False])
+async def test_auto_without_an_own_review_runs_as_supervised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reviews: bool
+) -> None:
+    """An old chat stored with Auto asks the user when its CLI has no review of its own.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        reviews: Whether the CLI has its own review.
+    """
+    modes: list[ChatMode] = []
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Record the mode that the CLI starts in.
+
+        Args:
+            config: The session's settings.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        modes.append(config.mode)
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", frozenset({"auto_review"} if reviews else ()))
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], mode=ChatMode.AUTO), 10)
+    assert modes == [ChatMode.AUTO if reviews else ChatMode.SUPERVISED]
+
+
+def test_each_cli_keeps_auto_only_with_its_own_review(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Auto stays for the CLIs that review calls themselves, and is Supervised for all others.
+
+    Args:
+        monkeypatch: Points Claude at an empty config folder.
+        tmp_path: The empty folder.
+    """
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path)
+    own = {"antigravity", "claude-code", "codex-cli", "fx", "muse"}
+    assert own | {"copilot", "kiro", "opencode", "pi"} <= set(registry.PROVIDERS)
+    for provider in registry.PROVIDERS:
+        expected = ChatMode.AUTO if provider in own else ChatMode.SUPERVISED
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.AUTO) is expected, provider
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.FULL_ACCESS) is ChatMode.FULL_ACCESS
 
 
 async def test_a_session_allowance_asks_again_when_the_cli_offers_no_session_answer(
@@ -1101,7 +1150,7 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "provider": "fake",
             "provider_label": "Fake CLI",
             "reasoning_efforts": ["low", "high"],
-            "capabilities": [],
+            "capabilities": ["auto_review"],
             "modes": ["supervised", "auto_accept_edits", "auto", "full_access"],
         }
     ]

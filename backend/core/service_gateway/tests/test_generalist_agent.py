@@ -2619,10 +2619,15 @@ async def test_ask_mode_shows_no_card_for_a_screen_move_the_tool_refuses(
 
 
 class _CountingReviewer:
-    """Stand in for the paid auto-review and record each tool it reviews."""
+    """Stand in for the auto-review and record each tool it reviews."""
 
-    def __init__(self) -> None:
-        """Start with no reviews."""
+    def __init__(self, keeps_prompts: bool = False) -> None:
+        """Start with no reviews.
+
+        Args:
+            keeps_prompts: Whether Mac commands and secret changes still ask the user.
+        """
+        self.keeps_prompts = keeps_prompts
         self.reviewed: list[str] = []
 
     async def review(self, tool: str, arguments: dict[str, Any]) -> None:
@@ -4192,10 +4197,10 @@ async def test_a_chat_rule_covers_an_import_only_while_its_read_tool_is_auto() -
 
 
 async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
-    """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
+    """With no auto-review, or one that keeps the prompts, Auto asks for a Mac command or a secret change.
 
     The Mac host shell adds exec_command and write_stdin for its turn. A web
-    chat's sandboxed command still runs with no card, and a turn with a review
+    chat's sandboxed command still runs with no card, and a managed web turn
     sends these tools to the review.
     """
     calls: dict[str, dict[str, Any]] = {
@@ -4224,6 +4229,13 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         flag.auto_review = cast(Any, reviewer)
         assert isinstance(await _pending_or_result(name, "auto", flag, **kwargs), dict)
         assert reviewer.reviewed == [name]
+        # A BYOK or Mac turn has a review too, and it never takes the place of this prompt.
+        reviewer = _CountingReviewer(keeps_prompts=True)
+        flag.auto_review = cast(Any, reviewer)
+        pending = await _pending_or_result(name, "auto", flag, **kwargs)
+        assert isinstance(pending, dict), name
+        assert "auto_review" not in pending
+        assert reviewer.reviewed == []
 
 
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:

@@ -3414,6 +3414,7 @@ class _Reviewer:
             verdict: The verdict, or ``None`` for a script that the reviewer cannot judge.
         """
         self.verdict = verdict
+        self.keeps_prompts = False
         self.seen: list[tuple[str, dict[str, Any]]] = []
 
     async def review(self, name: str, arguments: dict[str, Any]) -> AutoReviewVerdict | None:
