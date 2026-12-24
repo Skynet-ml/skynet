@@ -87,6 +87,8 @@ from .folder_workspace import close_workspace
 from .host_shell import stop_host_runner
 from .local_command_runner import CommandSession, LocalCommandRunner, SessionTable, clamp_yield_ms
 from .repo_browser import RepoCheckoutError
+from .skills import Skill
+from .web_skills import account_skill_key, is_skill_key, load_account_skill, skill_archives
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +160,8 @@ class ChatFile:
 
 # Takes the ids a workspace holds; gives the ids the chat holds now, and the chat's other files.
 FileLoader = Callable[[set[str]], tuple[set[str], Iterable[ChatFile]]]
+# Takes the skill folders a box needs and the ones to skip; gives the ones that are on now, and the other archives.
+SkillLoader = Callable[[set[str], set[str]], tuple[set[str], Iterable[tuple[str, bytes]]]]
 
 
 class CommandRunner(Protocol):
@@ -240,6 +244,18 @@ def attachment_path(media_id: str, name: str) -> str:
         The path relative to the workspace.
     """
     return f"attachments/{media_id}/{path_name(name)}"
+
+
+def _box_folder(name: str) -> str:
+    """Return the box folder of an attached file or an account skill.
+
+    Args:
+        name: The file's id, or the skill's folder.
+
+    Returns:
+        The path relative to the workspace.
+    """
+    return name if is_skill_key(name) else f"attachments/{name}"
 
 
 def rewrite_paths(text: str, held: Mapping[str, str]) -> str:
@@ -479,6 +495,7 @@ class SandboxCommandRunner(SessionTable):
         hold: Callable[[float], BoxHold] | None = None,
         timer: Callable[[float, Callable[[], None]], threading.Timer] = threading.Timer,
         environment: ChatBoxEnvironment | None = None,
+        load_skills: SkillLoader | None = None,
     ) -> None:
         """Prepare the runner; the box opens on the first command.
 
@@ -492,8 +509,12 @@ class SandboxCommandRunner(SessionTable):
             hold: Makes the wallet hold of a new box, from its lifetime.
             timer: Builds the timer that looks after an open box.
             environment: Prepares each new box with the setup and the variables of the chat's environment.
+            load_skills: Returns the files of the owner's account skills (SKY-1404).
         """
         super().__init__()
+        self._load_skills = load_skills
+        # The folders of the skills that the agent loaded in this chat; each new box gets them.
+        self._wanted_skills: set[str] = set()
         self._environment = environment
         self._conversation_id = conversation_id
         self._load_files = load_files
@@ -820,6 +841,15 @@ class SandboxCommandRunner(SessionTable):
         """
         self._step_listener = listener
 
+    def want_skill(self, key: str) -> None:
+        """Put an account skill's files into the box before the next command.
+
+        Args:
+            key: The skill's folder in the box.
+        """
+        self._failed.discard(key)
+        self._wanted_skills.add(key)
+
     def selected_repo(self) -> RepoChoice | None:
         """Return the repository that the chat edits now.
 
@@ -936,18 +966,36 @@ class SandboxCommandRunner(SessionTable):
             self._sync_repo(env, prefetched)
             return env
 
+    def _sync_skills(self) -> tuple[set[str], Iterable[tuple[str, bytes]]]:
+        """Find the skills that the box may hold, and the archives that it needs.
+
+        Returns:
+            The folders of the skills that are on now, and each missing archive with its folder.
+        """
+        have = self._copied | self._failed
+        wanted = self._wanted_skills | {key for key in have if is_skill_key(key)}
+        if not wanted or self._load_skills is None:
+            return set(), ()
+        live, archives = self._load_skills(wanted, have)
+        self._wanted_skills -= wanted - live
+        return live, archives
+
     def _sync_files(self, env: SandboxEnvironment) -> None:
-        """Copy the chat's new files into the box and remove the ones that left it; the caller holds ``_box_lock``.
+        """Copy the chat's new files and skills into the box and remove the ones that left it.
+
+        The caller holds ``_box_lock``.
 
         Args:
             env: The running box.
         """
-        held, new = self._load_files(self._copied | self._failed)
+        held, new = self._load_files({name for name in self._copied | self._failed if not is_skill_key(name)})
+        skills, archives = self._sync_skills()
+        held = held | skills
         self._failed &= held
         # A file that left the chat (a delete, or an edit that dropped it) leaves the box too.
         gone = sorted(self._copied - held)
         if gone:
-            folders = " ".join(shlex.quote(f"attachments/{media_id}") for media_id in gone)
+            folders = " ".join(shlex.quote(_box_folder(name)) for name in gone)
             try:
                 result = sync_bridge.run(partial(env.exec, f"rm -rf {folders}", timeout_sec=COMMAND_TIMEOUT_SECONDS))
                 if not result.ok:
@@ -959,22 +1007,34 @@ class SandboxCommandRunner(SessionTable):
                 raise
             self._copied -= set(gone)
         for file in new:
-            try:
-                self._put(env, file)
-            except Exception:
-                # One file that cannot be copied must not close the workspace for every other file.
-                logger.warning("Could not copy a chat file into the box for %s", self._conversation_id, exc_info=True)
-                self._failed.add(file.id)
-                with contextlib.suppress(Exception):
-                    sync_bridge.run(
-                        partial(
-                            env.exec,
-                            f"rm -rf {_UPLOAD_DIR}/{file.id}.* {shlex.quote(f'attachments/{file.id}')}",
-                            timeout_sec=COMMAND_TIMEOUT_SECONDS,
-                        )
+            self._copy_in(env, file.id, partial(self._put, env, file))
+        for key, archive in archives:
+            self._copy_in(env, key, partial(self._put_archive, env, archive, key, f"{key}.new"))
+
+    def _copy_in(self, env: SandboxEnvironment, name: str, put: Callable[[], None]) -> None:
+        """Copy one attached file or skill into the box, and keep a failed one out.
+
+        Args:
+            env: The running box.
+            name: The file's id, or the skill's folder.
+            put: Copies it.
+        """
+        try:
+            put()
+        except Exception:
+            # One file that cannot be copied must not close the workspace for every other file.
+            logger.warning("Could not copy a chat file into the box for %s", self._conversation_id, exc_info=True)
+            self._failed.add(name)
+            with contextlib.suppress(Exception):
+                sync_bridge.run(
+                    partial(
+                        env.exec,
+                        f"rm -rf {_UPLOAD_DIR}/{posixpath.basename(name)}.* {shlex.quote(_box_folder(name))}",
+                        timeout_sec=COMMAND_TIMEOUT_SECONDS,
                     )
-                continue
-            self._copied.add(file.id)
+                )
+            return
+        self._copied.add(name)
 
     def _start(self, env: SandboxEnvironment, hold: BoxHold | None, *, network: bool) -> SandboxEnvironment:
         """Start a new box on a fresh wallet hold.
@@ -1269,7 +1329,7 @@ class SandboxCommandRunner(SessionTable):
             Args:
                 env: The new box.
             """
-            self._put_repo(env, archive)
+            self._put_archive(env, archive, REPO_FOLDER, _REPO_TEMP)
             copy.restore()
 
         self._fill_box(copy, restore, archive=archive)
@@ -1564,7 +1624,8 @@ class SandboxCommandRunner(SessionTable):
             self._repo.held = None
             return
         try:
-            self._put_repo(env, prefetched[1] if prefetched is not None and prefetched[0] == key else repo[1]())
+            archive = prefetched[1] if prefetched is not None and prefetched[0] == key else repo[1]()
+            self._put_archive(env, archive, REPO_FOLDER, _REPO_TEMP)
         except Exception as exc:
             logger.warning("Could not copy the repository checkout into the box for %s", self._conversation_id)
             self._repo.fail(repo[0], exc)
@@ -1579,31 +1640,34 @@ class SandboxCommandRunner(SessionTable):
             return
         self._repo.held = key
 
-    def _put_repo(self, env: SandboxEnvironment, archive: bytes) -> None:
-        """Unpack a checkout's archive into the box at ``repo/``, in place of any older checkout.
+    def _put_archive(self, env: SandboxEnvironment, archive: bytes, folder: str, temp: str) -> None:
+        """Unpack an archive into the box at a folder, in place of any older one.
 
         Args:
             env: The running box.
-            archive: The gzip tar archive from :func:`.repo_browser.checkout_tarball`.
+            archive: The gzip tar archive that the backend built.
+            folder: The folder, which needs no shell quotes.
+            temp: The folder that takes the files until all are there.
         """
+        upload = f"{_UPLOAD_DIR}/{posixpath.basename(folder)}"
         # One part at a time keeps a large archive's base64 text out of memory. A part of whole 3-byte
         # groups encodes with no padding, so the joined parts decode as the whole archive does.
         view = memoryview(archive)
         step = _UPLOAD_PART_CHARS // 4 * 3
         for index, start in enumerate(range(0, max(len(view), 1), step)):
             part = base64.b64encode(view[start : start + step]).decode("ascii")
-            sync_bridge.run(env.upload_files, {f"{_UPLOAD_DIR}/{REPO_FOLDER}.{index:06d}": part})
+            sync_bridge.run(env.upload_files, {f"{upload}.{index:06d}": part})
         result = sync_bridge.run(
             partial(
                 env.exec,
-                f"rm -rf {REPO_FOLDER} {_REPO_TEMP} && mkdir {_REPO_TEMP}"
-                f" && cat {_UPLOAD_DIR}/{REPO_FOLDER}.* | base64 -d | tar -xzf - -C {_REPO_TEMP} --no-same-owner"
-                f" && mv {_REPO_TEMP} {REPO_FOLDER} && rm -f {_UPLOAD_DIR}/{REPO_FOLDER}.*",
+                f"rm -rf {folder} {temp} && mkdir -p {temp}"
+                f" && cat {upload}.* | base64 -d | tar -xzf - -C {temp} --no-same-owner"
+                f" && mv {temp} {folder} && rm -f {upload}.*",
                 timeout_sec=COMMAND_TIMEOUT_SECONDS,
             )
         )
         if not result.ok:
-            raise RuntimeError(f"Could not unpack the repository checkout: {result.stderr[-500:]}")
+            raise RuntimeError(f"Could not unpack an archive into {folder}: {result.stderr[-500:]}")
 
     def _put(self, env: SandboxEnvironment, file: ChatFile) -> None:
         """Write one file into the box at its workspace path.
@@ -2166,6 +2230,7 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
                             engine, username, partial(environment_of_chat, engine, username, conversation_id)
                         )
                     ),
+                    load_skills=partial(skill_archives, engine, username),
                 )
             )
             _RUNNERS[conversation_id] = runner
@@ -2192,6 +2257,38 @@ def write_local_chat_files(engine: Any, username: str, conversation_id: str) -> 
     if isinstance(runner, _LocalFilesRunner):
         runner.write_files()
     return local_workspace(conversation_id).resolve() / "attachments"
+
+
+def chat_skill_loader(engine: Any, username: str, conversation_id: str) -> Callable[[Skill], Skill | None]:
+    """Build the reader of a web chat's skills, which also puts their files into the chat's box.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        A function that gives a skill with its instructions, or None when it is off or deleted now.
+    """
+
+    def load(skill: Skill) -> Skill | None:
+        """Read one skill.
+
+        Args:
+            skill: A skill of this turn.
+
+        Returns:
+            The skill with its instructions, or None.
+        """
+        key = account_skill_key(skill)
+        if key is None:
+            return skill
+        found = load_account_skill(engine, username, skill)
+        if found is not None and isinstance(runner := held_chat_runner(conversation_id), SandboxCommandRunner):
+            runner.want_skill(key)
+        return found
+
+    return load
 
 
 def held_chat_runner(conversation_id: str) -> CommandRunner | None:
@@ -2434,6 +2531,7 @@ __all__: Iterable[str] = (
     "charge_chat_sandbox",
     "chat_command_tools",
     "chat_runner",
+    "chat_skill_loader",
     "close_all_chat_boxes",
     "command_tools",
     "held_chat_runner",

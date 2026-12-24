@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import AsyncMock, Mock
 
+import dspy
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +19,9 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...models import ModelConfig
+from ...service_gateway.agents import generalist, pi_react, web_skills
+from ...service_gateway.tests.test_pi_react import _simulated_pi
+from ...service_gateway.tests.test_workspace_tools import _FakeSession, _mcp_tool, _ScriptedLM
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -294,3 +300,115 @@ def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
     monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
     _post(engine, {"repository": "acme/shop"})
     assert seen == [cause if cause == "connectors.unreachable" else "connectors.expired"]
+
+
+def _plain_turn(engine: Engine, wizard_state: dict[str, Any] | None = None) -> str:
+    """Send one turn of a new plain chat.
+
+    Args:
+        engine: The SQLite engine behind the store.
+        wizard_state: The turn's wizard state.
+
+    Returns:
+        The event stream.
+    """
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=_Store(engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
+    res = TestClient(app).post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "hi", "chat_history": [], "wizard_state": wizard_state or {}, "trust_mode": "ask"},
+    )
+    assert res.status_code == 200, res.text
+    return res.text
+
+
+def _store_skill(engine: Engine, username: str, *, script: bool) -> None:
+    """Store the skill ``greet``.
+
+    Args:
+        engine: The SQLite engine.
+        username: Its account.
+        script: Whether it has a script.
+    """
+    files = [("greet/SKILL.md", b"---\ndescription: Greets people\n---\nSay hello to the crew.")]
+    files += [("greet/hi.sh", b"echo hi\n")] if script else []
+    web_skills.store_skill(engine, username, web_skills.read_upload(files))
+
+
+@pytest.mark.parametrize(
+    ("username", "script", "wizard_state", "charged"),
+    [
+        (_USER, True, {}, [_RUNNER]),
+        (_USER, False, {}, []),
+        ("bob@example.com", True, {}, []),
+        (_USER, True, {"wizard_screen": "brief"}, []),
+    ],
+    ids=["own script", "one file", "another account", "setup chat"],
+)
+def test_a_chat_charges_its_box_when_only_a_skill_needs_it(
+    engine: Engine,
+    turn: dict[str, list[Any]],
+    username: str,
+    script: bool,
+    wizard_state: dict[str, Any],
+    charged: list[object],
+) -> None:
+    """Check that only a skill with files of the chat's owner gives a plain chat its runner (SKY-1404)."""
+    _store_skill(engine, username, script=script)
+    _plain_turn(engine, wizard_state)
+    assert turn["charged"] == charged
+
+
+@pytest.mark.parametrize("source", ["managed", "byok"])
+def test_an_account_skill_loads_with_both_model_sources(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+    turn: dict[str, list[Any]],
+    source: Literal["managed", "byok"],
+) -> None:
+    """Check a whole turn, from the route to the model: the skill is listed, and the tool gives its text (SKY-1404)."""
+    config = ModelConfig(name="openrouter/anthropic/claude-sonnet-4.5", token_source=source, byok_provider="openrouter")
+    lm = _ScriptedLM([("Skill", {"skill": "greet"}), ("submit", {"assistant_message": "Hello, crew."})])
+    built: list[str | None] = []
+    summaries = Mock(next_label=AsyncMock(return_value=False))
+
+    def build(given: ModelConfig) -> _ScriptedLM:
+        """Give the scripted model.
+
+        Args:
+            given: The turn's model.
+
+        Returns:
+            The model.
+        """
+        built.append(given.token_source)
+        return lm
+
+    @asynccontextmanager
+    async def session(_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Stand in for the Skynet MCP server.
+
+        Args:
+            auth_header: Ignored.
+
+        Yields:
+            A session with one tool.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
+    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", generalist.run_generalist_agent)
+    monkeypatch.setattr(generalist, "build_turn_lm", build)
+    monkeypatch.setattr(generalist, "_thinking_summaries", lambda *_args: summaries)
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    _store_skill(engine, _USER, script=False)
+    events = _plain_turn(engine)
+    assert "Hello, crew." in events
+    assert built == [source]
+    assert "- greet: Greets people" in str(lm.requests[0]["messages"])
+    assert "Say hello to the crew." in str(lm.requests[1]["messages"])

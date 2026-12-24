@@ -22,6 +22,7 @@ from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots
 from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
+from core.service_gateway.agents.web_skills import skill_archives
 from core.service_gateway.tests.chat_shell_box import (
     FolderSnapshots,
     ShellBox,
@@ -308,6 +309,7 @@ class RepoChat:
                 hold=partial(BoxHold, self.engine, "alice", 2),
                 timer=timer,
                 environment=environment,
+                load_skills=partial(skill_archives, self.engine, "alice"),
             )
 
         self.open_runner = open_runner

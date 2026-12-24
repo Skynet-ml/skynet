@@ -127,6 +127,7 @@ from ...service_gateway.agents.subagents import (
     stored_notices,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
+from ...service_gateway.agents.web_skills import has_skill_files
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
@@ -4078,6 +4079,16 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
                 # same cached runner here, so its shown cost holds the box time it debits.
                 file_runner = None if guest else chat_runner(engine, owner, conversation_id)
+            if (
+                file_runner is None
+                and not guest
+                and conversation_id
+                and not settings.local_mode
+                and "wizard_screen" not in wizard_state
+                and await asyncio.to_thread(has_skill_files, engine, owner)
+            ):
+                # The scripts of the owner's skills run in the chat's box too, so the turn charges it (SKY-1404).
+                file_runner = chat_runner(engine, owner, conversation_id)
             agent_message = _with_media_references(
                 rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
             )

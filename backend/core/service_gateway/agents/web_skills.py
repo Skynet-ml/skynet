@@ -356,16 +356,40 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
 
 
 def _box_key(row_id: str, digest: str) -> str:
-    """Name one version of an account skill's files in a sandbox.
+    """Name the sandbox folder of one version of an account skill's files.
 
     Args:
         row_id: The skill's id.
         digest: The digest of its files.
 
     Returns:
-        The folder name in ``BOX_SKILLS_FOLDER``.
+        The folder, relative to the workspace.
     """
-    return f"{row_id}-{digest[:8]}"
+    return f"{BOX_SKILLS_FOLDER}/{row_id}-{digest[:8]}"
+
+
+def is_skill_key(name: str) -> bool:
+    """Tell the sandbox folder of an account skill from the id of an attached file.
+
+    Args:
+        name: The name of something that a chat's sandbox holds.
+
+    Returns:
+        True for a folder of :func:`account_skill_key`.
+    """
+    return name.startswith(f"{BOX_SKILLS_FOLDER}/")
+
+
+def _row_id(key: str) -> str:
+    """Read the skill's id from its sandbox folder.
+
+    Args:
+        key: The folder.
+
+    Returns:
+        The id.
+    """
+    return key.removeprefix(f"{BOX_SKILLS_FOLDER}/").rpartition("-")[0]
 
 
 def account_skills(engine: Any, username: str) -> list[Skill]:
@@ -394,7 +418,7 @@ def account_skills(engine: Any, username: str) -> list[Skill]:
         Skill(
             name=row.name,
             description=row.description,
-            path=PurePosixPath(BOX_SKILLS_FOLDER, _box_key(row.id, row.digest), SKILL_FILE),
+            path=PurePosixPath(_box_key(row.id, row.digest), SKILL_FILE),
             body="",
             model_invocable=row.listed,
         )
@@ -412,30 +436,34 @@ def has_skill_files(engine: Any, username: str) -> bool:
     Returns:
         True when one has.
     """
-    with Session(engine) as session:
-        found = session.scalar(
-            select(AccountSkillModel.id)
-            .where(
-                AccountSkillModel.username == username,
-                AccountSkillModel.enabled.is_(True),
-                AccountSkillModel.file_count > 1,
+    try:
+        with Session(engine) as session:
+            found = session.scalar(
+                select(AccountSkillModel.id)
+                .where(
+                    AccountSkillModel.username == username,
+                    AccountSkillModel.enabled.is_(True),
+                    AccountSkillModel.file_count > 1,
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
+    except Exception as error:
+        logger.warning("Could not look for the skill files of an account: %s", type(error).__name__)
+        return False
     return found is not None
 
 
 def account_skill_key(skill: Skill) -> str | None:
-    """Return the sandbox folder name of an account skill.
+    """Return the sandbox folder of an account skill.
 
     Args:
         skill: A skill of a web chat.
 
     Returns:
-        The name for :func:`skill_archives`, or None for a skill of the repository.
+        The folder, for :func:`skill_archives`, or None for a skill of the repository.
     """
-    parts = skill.path.parts
-    return parts[1] if parts[0] == BOX_SKILLS_FOLDER else None
+    key = str(skill.base_dir)
+    return key if is_skill_key(key) else None
 
 
 def load_account_skill(engine: Any, username: str, skill: Skill) -> Skill | None:
@@ -455,7 +483,7 @@ def load_account_skill(engine: Any, username: str, skill: Skill) -> Skill | None
     with Session(engine) as session:
         instructions = session.scalar(
             select(AccountSkillModel.instructions).where(
-                AccountSkillModel.id == key.rpartition("-")[0],
+                AccountSkillModel.id == _row_id(key),
                 AccountSkillModel.username == username,
                 AccountSkillModel.enabled.is_(True),
             )
@@ -474,13 +502,13 @@ def skill_archives(
     Args:
         engine: The SQLAlchemy engine.
         username: The account of the chat's owner.
-        wanted: The folder names from :func:`account_skill_key`.
-        skip: The names whose archives are not needed.
+        wanted: The folders from :func:`account_skill_key`.
+        skip: The folders whose archives are not needed.
 
     Returns:
-        The names that are on in this account now, and each other archive with its name.
+        The folders of the skills that are on in this account now, and each other archive with its folder.
     """
-    ids = {key.rpartition("-")[0] for key in wanted}
+    ids = {_row_id(key) for key in wanted}
     with Session(engine) as session:
         rows = session.execute(
             select(AccountSkillModel.id, AccountSkillModel.digest).where(
@@ -495,13 +523,13 @@ def skill_archives(
         """Read one archive at a time.
 
         Yields:
-            Each name with its archive.
+            Each folder with its archive.
         """
         for key in sorted(live - skip):
             with Session(engine) as session:
                 archive = session.scalar(
                     select(AccountSkillModel.archive).where(
-                        AccountSkillModel.id == key.rpartition("-")[0], AccountSkillModel.username == username
+                        AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
                     )
                 )
             if archive is not None:
@@ -623,6 +651,7 @@ __all__ = [
     "chat_skills",
     "exported_files",
     "has_skill_files",
+    "is_skill_key",
     "load_account_skill",
     "read_upload",
     "repo_skills",

@@ -118,3 +118,42 @@ def test_bad_paths_are_refused_before_any_read(monkeypatch: pytest.MonkeyPatch, 
     assert raised.value.code == "connectors.invalid_ref"
     assert raised.value.status_code == 400
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            [
+                {"type": "dir", "name": "ship"},
+                {"type": "file", "name": "README.md"},
+                {"type": "symlink", "name": "linked"},
+                {"type": "dir"},
+            ],
+            ["ship"],
+        ),
+        ({"type": "file", "name": "skills"}, []),
+    ],
+)
+def test_folder_names_lists_only_real_folders(monkeypatch: pytest.MonkeyPatch, body: Any, expected: list[str]) -> None:
+    """Files and links are left out, and a path that is a file has no folders."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def get_json(url: str, **options: Any) -> Any:
+        """Record the call and return the canned listing.
+
+        Args:
+            url: The endpoint.
+            **options: The request's options.
+
+        Returns:
+            ``body``.
+        """
+        calls.append((url, options["params"]))
+        return body
+
+    monkeypatch.setattr(github, "get_json", get_json)
+    assert github.folder_names("tok", "octo/app", "abc123", ".claude/skills") == expected
+    [(url, params)] = calls
+    assert url.endswith("/repos/octo/app/contents/.claude/skills")
+    assert params == {"ref": "abc123"}

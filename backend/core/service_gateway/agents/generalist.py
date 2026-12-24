@@ -101,6 +101,7 @@ from .attachment_sandbox import (
     SandboxCommandRunner,
     chat_file_loader,
     chat_runner,
+    chat_skill_loader,
     command_tools,
     held_chat_runner,
     local_workspace,
@@ -184,6 +185,7 @@ from .secret_manage import (
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .skills import (
     SKILL_TOOL,
+    Skill,
     discover_skills,
     listed_skills,
     mentioned_skills,
@@ -211,6 +213,7 @@ from .subagents import (
 )
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
+from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
     EDIT_FILE_TOOL,
@@ -6379,6 +6382,8 @@ async def _drive_generalist_agent(
                 )
         host_tools: list[dspy.Tool] = []
         publish_tools: list[dspy.Tool] = []
+        web_skills: list[Skill] = []
+        load_skill: Callable[[Skill], Skill | None] | None = None
         # The folder shell has the attachment shell's tool names, and its commands run in the folder copy.
         files_prompt = FILE_TOOLS_PROMPT if file_tools else None
         if host is not None and feedback_target is not None:
@@ -6466,6 +6471,23 @@ async def _drive_generalist_agent(
                 )
             elif files_prompt:
                 files_prompt = f"{files_prompt}\n\n{CHAT_FILES_PROMPT}"
+            elif await asyncio.to_thread(has_skill_files, feedback_target.engine, feedback_target.username):
+                # The scripts of a skill need the chat's box, also with no attached file (SKY-1404).
+                file_tools = command_tools(
+                    chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
+                )
+                files_prompt = f"{SKILL_WORKSPACE_PROMPT}\n\n{CHAT_FILES_PROMPT}"
+            # A hosted server never reads its own home folder: the skills are the account's and the repository's.
+            web_skills = await asyncio.to_thread(
+                chat_skills,
+                feedback_target.engine,
+                feedback_target.username,
+                github_token,
+                repo_runner.selected_repo() if isinstance(repo_runner, SandboxCommandRunner) else None,
+            )
+            load_skill = chat_skill_loader(
+                feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+            )
             if isinstance(box := held_chat_runner(feedback_target.conversation_id), SandboxCommandRunner):
                 box.set_step_listener(emit)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
@@ -6582,13 +6604,13 @@ async def _drive_generalist_agent(
         found_skills = (
             await asyncio.to_thread(discover_skills, skills_folder or None)
             if settings.local_mode and screen is None
-            else []
+            else web_skills
         )
         skills = listed_skills(found_skills)
         if skills:
             dspy_tools.append(
                 _wrap_tool_with_approval(
-                    skill_tool(skills, session_key or ""),
+                    skill_tool(skills, session_key or "", load_skill),
                     trust_mode=trust_mode,
                     registry=registry,
                     emit=emit,
@@ -6816,11 +6838,16 @@ async def _drive_generalist_agent(
         host_cli = resolve_host_cli(cli_model)
         # Claude Code lists the same skills itself, so a second listing only fills the context.
         own_skills = host_cli is not None and "own_skills" in host_cli[0].capabilities
+        if web_skills and file_tools:
+            signature = signature.with_instructions(f"{signature.instructions}\n\n{WEB_SKILLS_PROMPT}")
+            subagent_notes.append(WEB_SKILLS_PROMPT)
         if listing_text := skills_prompt(skills):
             if not own_skills:
                 signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
         picked = mentioned_skills(user_message, found_skills)
+        if load_skill is not None:
+            picked = [read for skill in picked if (read := await asyncio.to_thread(load_skill, skill)) is not None]
         if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
