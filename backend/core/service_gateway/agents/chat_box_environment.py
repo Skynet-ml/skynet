@@ -90,6 +90,7 @@ class ChatBoxEnvironment:
         self._image: BoxImage | None = None
         self._told_hosts: tuple[str, ...] = ()
         self._ran = False
+        self._setup_note = ""
         # Set before the runner takes its lock to close, so a long setup does not hold the close.
         self.stopped = threading.Event()
 
@@ -100,8 +101,8 @@ class ChatBoxEnvironment:
 
     @property
     def has_script(self) -> bool:
-        """Tell whether the environment of the last :meth:`options` has a setup script."""
-        return self._open is not None and bool(self._open.setup_script.strip())
+        """Tell whether the environment of the last :meth:`options` has a setup script that its image can run."""
+        return self._open is not None and bool(self._open.setup_script.strip()) and not self._setup_note
 
     def options(
         self, *, resumed: bool, archive: bytes | None = None, on_run: Callable[[], None] | None = None
@@ -116,13 +117,13 @@ class ChatBoxEnvironment:
         Returns:
             Extra arguments of the sandbox factory.
         """
-        self._copy_id, self._image, self._ran = None, None, False
+        self._copy_id, self._image, self._ran, self._setup_note = None, None, False, ""
         if resumed:
             self._open = self._setup.load()
         else:
             prepared = self._setup.prepare(archive=archive, stopped=self.stopped, on_run=on_run)
             self._open, self._copy_id, self._ran = prepared.environment, prepared.snapshot_id, prepared.ran
-            self._image = prepared.image
+            self._image, self._setup_note = prepared.image, prepared.note
         options: dict[str, Any] = {"allowed_hosts": self._open.allowed_hosts}
         if self._copy_id is not None:
             options["snapshot_id"] = self._copy_id
@@ -164,7 +165,7 @@ class ChatBoxEnvironment:
         environment = self._open
         if environment is None:
             return ""
-        notes = [] if self._image is None else [self._image.note]
+        notes = [] if self._image is None else [self._image.note, self._setup_note]
         if self._ran:
             notes.append(f"Note: the setup script of the environment {environment.name!r} ran in this sandbox.\n")
         if environment.allowed_hosts != self._told_hosts:

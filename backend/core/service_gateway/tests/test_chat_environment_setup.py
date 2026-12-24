@@ -569,6 +569,46 @@ def test_a_failed_setup_shows_its_output_and_opens_no_sandbox(tmp_path: Path) ->
     assert open_holds(rig.engine) == 0
 
 
+def test_an_image_with_no_sudo_opens_the_chat_without_its_setup(tmp_path: Path) -> None:
+    """The user reads the cause, the chat still has a sandbox, and no other chat pays for the same failure."""
+    rig = Rig(tmp_path)
+    rig.has_sudo = False
+    runner = rig.runner()
+
+    text = run(runner, "echo hello; cat tool.txt")
+
+    assert "has no `sudo`" in text
+    assert "hello" in text.replace("echo hello", "")
+    assert "made" not in text
+    setup = rig.row().setup or {}
+    assert (setup["state"], "no `sudo`" in setup["reason"]) == ("failed", True)
+    assert len(rig.boxes) == 2, "one box for the setup and one for the chat"
+    assert "`sudo`" not in run(runner, "echo again")
+    runner.close()
+
+    rig.today += FAILURE_KEPT
+    other = rig.runner()
+    assert "has no `sudo`" in run(other, "echo hello")
+    assert len(rig.boxes) == 3, "the image cannot change, so its failure is kept longer than a script's"
+    other.close()
+
+    rig.has_sudo = True
+    assert rig.setup().prepare(again=True).snapshot_id, "the user's test always runs"
+    assert open_holds(rig.engine) == 0
+
+
+def test_another_refusal_of_the_provider_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a missing ``sudo`` is a fault of the image; a refusal for another reason keeps no failure."""
+    rig = Rig(tmp_path)
+    rig.has_sudo = False
+    monkeypatch.setattr(f"{__name__}._no_sudo", lambda: SandboxApiError(httpx.Response(400), "bad"))
+
+    with pytest.raises(attachment_sandbox.WorkspaceError, match="did not run"):
+        rig.setup().prepare()
+
+    assert (rig.row().setup or {})["state"] == "stopped"
+
+
 def test_a_correct_script_runs_at_once_after_a_failure(tmp_path: Path) -> None:
     """A kept failure stands only for the script that failed, and never stops the user's test run."""
     rig = Rig(tmp_path, script="exit 1")

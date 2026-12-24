@@ -81,7 +81,7 @@ from ..models.blackbox import (
 )
 from ..models.common import ModelConfig
 from ..models.hardening import HardeningJob, HardeningJobModel
-from ..sandbox.errors import SandboxInfraError, SandboxTransientError, sandbox_api_error
+from ..sandbox.errors import SandboxInfraError, SandboxTransientError, program_refused
 from ..sandbox.image_build import (
     CODEBUILD_PLATFORM,
     BuildLimits,
@@ -2926,7 +2926,7 @@ def _check_box_image(
         except _NOT_IMAGE_ERRORS:
             raise
         except Exception as error:
-            if not _program_refused(error):
+            if not program_refused(error):
                 raise
             raise BoxImageError(
                 NO_SETPRIV.format(
@@ -3049,29 +3049,10 @@ def _run_root_probe(session: Any, role: str) -> Any:
         raise
     except Exception as error:
         # Only a refusal of the command itself says the image has no usable root.
-        if not _program_refused(error):
+        if not program_refused(error):
             raise
         logger.info("The image check box could not start a root command.", exc_info=True)
         return None
-
-
-def _program_refused(error: BaseException) -> bool:
-    """Tell whether the provider refused a command because the image lacks its program.
-
-    Vercel answers with a 400 ``executable_not_found`` error when the image has
-    no sudo (checked on a real box), and so also when it has no setpriv, the
-    first program of every box-user command. Other providers start commands with no such
-    program, and the bridge turns their refusals into ``ServiceError``, so they
-    have no image refusal to match.
-
-    Args:
-        error: The error that the command raised.
-
-    Returns:
-        ``True`` for Vercel's ``executable_not_found`` answer.
-    """
-    api = sandbox_api_error(error)
-    return getattr(api, "status_code", None) == 400 and getattr(api, "code", None) == "executable_not_found"
 
 
 def _unwritable_workdir(result: Any) -> str | None:
