@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import type { StartStep } from "@/shared/ui/agent/types";
+
 /**
  * Mark the chat on view seen when its turn ends, when the user switches to
  * another chat, and when the chat stops showing. A hidden chat is never marked.
@@ -111,4 +113,45 @@ export function useReloadOnServerTurn(
     // A running turn saves too; its end brings the read.
     if (ended || (saved && !serverBusy.has(shownId))) reload(shownId);
   }, [shownId, busy, serverBusy, rows, reload]);
+}
+
+const START_STEPS_POLL_MS = 3_000;
+
+/**
+ * Follow the sandbox start of a turn that this tab does not stream: after a
+ * reload, or in a second tab. The saved chat holds the steps while they run.
+ *
+ * Args:
+ *   shownId: The chat on view, or null for a new chat with no id yet.
+ *   busy: Whether this tab runs or queues a turn on the chat on view.
+ *   serverBusy: The chats with a turn running on the server.
+ *   steps: The start steps of the last message on view.
+ *   reload: Reads the chat again and shows it.
+ */
+export function useFollowStartSteps(
+  shownId: string | null,
+  busy: boolean,
+  serverBusy: ReadonlySet<string>,
+  steps: readonly StartStep[] | undefined,
+  reload: (id: string) => void,
+): void {
+  const working = shownId !== null && serverBusy.has(shownId);
+  const was = React.useRef({ id: shownId, working });
+  React.useEffect(() => {
+    const before = was.current;
+    was.current = { id: shownId, working };
+    // The turn began elsewhere, so this tab does not have its message or its steps.
+    if (shownId && !busy && working && before.id === shownId && !before.working) reload(shownId);
+  }, [shownId, busy, working, reload]);
+
+  const starting =
+    working &&
+    !busy &&
+    !!steps?.some((step) => step.state === "active" || step.state === "waiting") &&
+    !steps.some((step) => step.state === "failed");
+  React.useEffect(() => {
+    if (!shownId || !starting) return;
+    const timer = window.setInterval(() => reload(shownId), START_STEPS_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [shownId, starting, reload]);
 }

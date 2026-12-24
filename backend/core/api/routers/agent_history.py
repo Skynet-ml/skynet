@@ -224,6 +224,8 @@ class ConversationMessage(BaseModel):
     media: list[dict[str, Any]] | None = None
     # The models tagged in a user turn (value, label), from router_metadata.
     model_tags: list[dict[str, Any]] | None = None
+    # How the chat's sandbox started in this user turn, from router_metadata. Only the owner gets it.
+    start_steps: list[dict[str, Any]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -250,6 +252,19 @@ class ConversationForkRequest(BaseModel):
 _ChatView = TypeVar("_ChatView", ConversationSummary, ConversationDetail)
 
 
+def _owns(row: AgentConversationModel, reader: str | None) -> bool:
+    """Tell whether the reader owns the chat.
+
+    Args:
+        row: The chat.
+        reader: Who gets the answer, or None for a view that nobody owns.
+
+    Returns:
+        True for the owner.
+    """
+    return reader is not None and reader.strip().lower() == row.username.strip().lower()
+
+
 def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None) -> _ChatView:
     """Keep the owner's private fields only for the owner.
 
@@ -262,7 +277,7 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
         The same view for the owner, else one without the repository binding,
         the environment and the pane tabs (which can hold a local path).
     """
-    if reader is not None and reader.strip().lower() == row.username.strip().lower():
+    if _owns(row, reader):
         return view
     hidden = {"workspace", "environment_id", "pane_tabs"} & type(view).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
@@ -1041,6 +1056,7 @@ def conversation_detail(
     if turn_may_run(row):
         lost.pop(len(msgs), None)
     messages = []
+    owned = _owns(row, reader)
     for index, m in enumerate(msgs):
         if index in lost:
             messages.append(_lost_reply(lost[index], msgs[index - 1]))
@@ -1064,6 +1080,8 @@ def conversation_detail(
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
+                # A failed setup step holds the output of the owner's own script.
+                start_steps=meta.get("start_steps") if owned else None,
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )
@@ -1257,7 +1275,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. The subagents of a turn that still runs belong to the source chat.
+    its cost goes. The subagents of a turn that still runs and the start of the
+    sandbox belong to the source chat.
 
     Args:
         meta: The source row's ``router_metadata``.
@@ -1268,7 +1287,8 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers")}
+    dropped = ("stats", "side_cents", "helpers", "start_steps")
+    copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         copy["compaction"] = {**copy["compaction"], "cents": None}
     if isinstance(copy.get("media"), list):

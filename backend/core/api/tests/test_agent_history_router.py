@@ -279,6 +279,22 @@ def test_a_subagent_of_a_turn_that_skynet_did_not_finish_shows_its_end(monkeypat
     assert _fork_metadata({"helpers": [call]}, {}) == {}
 
 
+def test_the_start_of_the_sandbox_shows_on_its_turn_and_no_fork_takes_it() -> None:
+    """The owner reads the saved start steps again after a reload; a fork has its own sandbox."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "go")])
+    steps = [{"id": "setup", "state": "failed", "problem": "no such package"}]
+    with store._session_factory() as session:
+        session.query(AgentMessageModel).one().router_metadata = {"start_steps": steps}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["start_steps"] for message in messages] == [steps]
+    assert _fork_metadata({"start_steps": steps}, {}) == {}
+
+
 def test_fork_saves_a_copy_that_loads_again() -> None:
     """A fork saves the turns before the chosen user turn in a new owned chat."""
     client, store = _client(_ALICE)

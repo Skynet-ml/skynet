@@ -299,6 +299,29 @@ def test_editor_gets_no_owner_workspace_or_pane_tabs() -> None:
     assert [m["content"] for m in editor_view["messages"]] == ["hi", "hello"]
 
 
+def test_only_the_owner_gets_the_setup_output() -> None:
+    """A failed setup's output stays with the owner: no editor and no link reader gets it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    steps = [{"id": "setup", "state": "failed", "problem": "private-package not found"}]
+    with Session(store.engine) as session:
+        session.query(AgentMessageModel).filter_by(role="user").one().router_metadata = {"start_steps": steps}
+        session.commit()
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    token = _share_anyone(alice, chat_id)
+
+    assert alice.get(f"/agent/conversations/{chat_id}").json()["messages"][0]["start_steps"] == steps
+    for answer in (
+        bob.get(f"/agent/conversations/{chat_id}"),
+        carol.get(f"/agent/share/{token}"),
+        alice.get(f"/agent/share/{token}"),
+    ):
+        assert answer.status_code == 200, answer.text
+        assert "hello" in answer.text
+        assert "private-package" not in answer.text
+
+
 def test_revoking_the_link_and_removing_members() -> None:
     """Restricting the link and removing a grant both close access."""
     store = _MemStore()

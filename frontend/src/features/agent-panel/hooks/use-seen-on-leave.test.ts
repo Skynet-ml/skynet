@@ -3,9 +3,8 @@ import { test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 
-const { useReloadOnServerTurn, useResyncOnTurnEnd, useSeenOnLeave } = await import(
-  "./use-seen-on-leave.ts"
-);
+const { useFollowStartSteps, useReloadOnServerTurn, useResyncOnTurnEnd, useSeenOnLeave } =
+  await import("./use-seen-on-leave.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Props {
@@ -175,6 +174,59 @@ test("the chat on view is read again when its saved time moves with no turn in t
     assert.deepEqual(reloads, ["a", "a"]);
     await show("a", false, at("6", "9"));
     assert.deepEqual(reloads, ["a", "a", "a"]);
+  } finally {
+    await React.act(async () => root.unmount());
+  }
+});
+
+test("a tab that does not stream the turn follows the sandbox start until it ends", async (t) => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  dom.window.setInterval = globalThis.setInterval as never;
+  dom.window.clearInterval = globalThis.clearInterval as never;
+  const reloads: string[] = [];
+  const reload = (id: string) => reloads.push(id);
+  type State = "active" | "done" | "failed";
+  function Probe(p: { id: string; busy: boolean; server: string[]; state?: State }) {
+    const steps = p.state && [{ id: "setup" as const, state: p.state }];
+    useFollowStartSteps(p.id, p.busy, new Set(p.server), steps, reload);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  const show = (id: string, busy: boolean, server: string[], state?: State) =>
+    React.act(async () => root.render(React.createElement(Probe, { id, busy, server, state })));
+  const reads = () => {
+    reloads.length = 0;
+    t.mock.timers.tick(3_000);
+    return reloads.length;
+  };
+  try {
+    // A turn that another tab starts is read once, so its message and steps show.
+    await show("a", false, []);
+    await show("a", false, ["a"]);
+    assert.deepEqual(reloads, ["a"]);
+    assert.equal(reads(), 0);
+    await show("a", false, ["a"], "active");
+    assert.equal(reads(), 1);
+    assert.equal(reads(), 1);
+    await show("a", false, ["a"], "done");
+    assert.equal(reads(), 0);
+    await show("a", false, ["a"], "failed");
+    assert.equal(reads(), 0);
+    // The server works no more, or this tab streams the turn itself.
+    await show("a", false, [], "active");
+    assert.equal(reads(), 0);
+    await show("a", true, ["a"], "active");
+    assert.equal(reads(), 0);
+    // Opening a chat reads it already.
+    reloads.length = 0;
+    await show("b", false, ["b"]);
+    assert.deepEqual(reloads, []);
   } finally {
     await React.act(async () => root.unmount());
   }

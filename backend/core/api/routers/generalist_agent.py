@@ -67,6 +67,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
+from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
 from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
@@ -2067,7 +2068,7 @@ async def _wrap_with_persistence(
         try:
             await _finish_in_thread(_save_late_metadata, job_store, user_message_id, updates)
         except Exception:
-            logger.exception("Failed to save the turn's subagents on its message")
+            logger.exception("Failed to save the turn's %s on its message", ", ".join(updates))
 
     async def _save_helpers() -> None:
         """Keep the turn's subagents on its user row, so they survive a crash before the reply is stored."""
@@ -2236,6 +2237,9 @@ async def _wrap_with_persistence(
                     begun["payload"].pop("not_started", None)
                     await _save_helpers()
                 continue
+            elif name == START_STEPS_EVENT:
+                # On the user row, as no reply is stored while the sandbox starts, or after it failed.
+                await _save_on_user_row({"start_steps": data.get("steps")})
             elif name == SUBAGENT_NOTICES_EVENT:
                 await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
                 continue

@@ -62,7 +62,7 @@ export interface AgentMessage {
   thinkingSegments?: readonly ThinkingSegment[];
   /** What the agent said it would do this turn, shown above its activity. */
   plan?: string | null;
-  /** How the start of the chat's sandbox goes. Only a live turn has it; it is not saved. */
+  /** How the start of the chat's sandbox goes. Only the chat's owner gets it from a saved chat. */
   startSteps?: readonly StartStep[];
   /** When the message was sent, in epoch ms. Older saved messages have none. */
   createdAt?: number;

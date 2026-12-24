@@ -21,6 +21,7 @@ import { parseCompaction } from "./compaction";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { hideKickoffs } from "./screen-agent";
+import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
@@ -73,6 +74,7 @@ interface RawSummary {
 }
 
 interface RawMessage {
+  start_steps?: unknown;
   role: string;
   content: string;
   tool_calls?: Array<Record<string, unknown>> | null;
@@ -155,6 +157,28 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };
+}
+
+/**
+ * Map the saved rows. The server keeps the sandbox start on the user row, as no reply is saved
+ * while it runs or after it fails; the chat shows it on the reply, so a turn without one gets an empty reply.
+ */
+function toMessages(rows: RawMessage[]): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  let startSteps: AgentMessage["startSteps"];
+  for (const row of rows) {
+    const message = toMessage(row);
+    if (startSteps && message.role === "assistant") {
+      messages.push({ ...message, startSteps });
+    } else {
+      if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+      messages.push(message);
+    }
+    const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
+    startSteps = saved.length ? saved : undefined;
+  }
+  if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+  return messages;
 }
 
 // Tool-call payloads are stored as the same JSON shape the frontend keeps in
@@ -272,7 +296,7 @@ export async function loadConversation(
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     return {
-      detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
+      detail: { ...toSummary(raw, source), messages: toMessages(raw.messages) },
       missing: false,
     };
   } catch {

@@ -462,6 +462,45 @@ def _user_meta(engine: Engine, message_id: int) -> dict[str, Any]:
         return session.get_one(AgentMessageModel, message_id).router_metadata or {}
 
 
+async def test_the_sandbox_start_is_on_the_user_row_while_it_runs_and_after_it_fails(wrapper_engine: Engine) -> None:
+    """A reload reads the steps of a turn that has no reply yet, and of one that never gets a reply."""
+
+    def event(state: str, **details: str) -> dict[str, Any]:
+        """Build the event of one start step.
+
+        Args:
+            state: The step's state.
+            **details: More of the step.
+
+        Returns:
+            The event.
+        """
+        return {"event": "start_steps", "data": {"steps": [{"id": "setup", "state": state, **details}]}}
+
+    active, failed = event("active"), event("failed", problem="no such package")
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Start the sandbox, and fail.
+
+        Yields:
+            The events.
+        """
+        yield active
+        yield failed
+        yield {"event": "error", "data": {"error": "setup failed"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    seen = []
+    async for item in wrapped:
+        if item["event"] == "start_steps":
+            seen.append(item)
+            assert _user_meta(wrapper_engine, user_id)["start_steps"] == item["data"]["steps"]
+
+    assert seen == [active, failed]
+    assert _user_meta(wrapper_engine, user_id)["start_steps"] == failed["data"]["steps"]
+    assert _assistant_rows(wrapper_engine) == []
+
+
 def _helper_start(call_id: str) -> dict[str, Any]:
     """Build the start event of a subagent.
 

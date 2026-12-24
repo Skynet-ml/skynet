@@ -160,6 +160,7 @@ import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-gener
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
+  useFollowStartSteps,
   useReloadOnServerTurn,
   useResyncOnTurnEnd,
   useSeenOnLeave,
@@ -1225,6 +1226,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     store.conversations,
     reloadShownChat,
   );
+  useFollowStartSteps(
+    shownChatId,
+    activeBusy,
+    store.serverActivity.busy,
+    agent.messages[agent.messages.length - 1]?.startSteps,
+    reloadShownChat,
+  );
   // An error stays on view with its Retry, so the read waits for a turn that ends well.
   const turnFailed = Boolean(agent.error);
   React.useEffect(() => {
@@ -1729,17 +1737,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSend],
   );
+  // A turn that another tab or the time before a reload started still runs on the server.
+  const chatWorks =
+    activeBusy || (shownChatId !== null && store.serverActivity.busy.has(shownChatId));
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
       message.startSteps ? (
         <StartSteps
           steps={message.startSteps}
-          streaming={message === lastMessage && activeBusy}
+          streaming={message === lastMessage && chatWorks}
         />
       ) : hasCliTurnParts(message) ? (
         <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
       ) : null,
-    [lastMessage, activeBusy],
+    [lastMessage, activeBusy, chatWorks],
   );
   const rollbackBlocked = rollbackRefused(cliCaps);
 

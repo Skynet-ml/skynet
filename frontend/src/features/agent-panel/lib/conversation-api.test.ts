@@ -243,3 +243,43 @@ test("a shared chat hides the turn that the app started when background work end
     globalThis.fetch = realFetch;
   }
 });
+
+test("the saved start of a sandbox shows on the turn's reply, also when the turn has none", async () => {
+  const realFetch = globalThis.fetch;
+  const steps = [
+    { id: "repository", state: "done" },
+    { id: "setup", state: "failed", problem: "no such package" },
+  ];
+  const user = (content: string, start_steps: unknown = null) => ({
+    role: "user",
+    content,
+    start_steps,
+  });
+  const reply = { role: "assistant", content: "done" };
+  const shown = async (messages: unknown[]) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages });
+    const { detail } = await loadConversation("c-steps");
+    return detail?.messages.map((m) => [m.role, m.content, m.startSteps]);
+  };
+  try {
+    assert.deepEqual(await shown([user("a", steps), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "done", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps)]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps), user("b"), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+      ["user", "b", undefined],
+      ["assistant", "done", undefined],
+    ]);
+    for (const none of [null, [], "bad"]) {
+      assert.deepEqual(await shown([user("a", none)]), [["user", "a", undefined]]);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
