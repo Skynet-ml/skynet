@@ -1017,8 +1017,10 @@ def test_reconnect_signs_in_after_a_401_when_initialize_needs_no_auth(
     oauth_server: OAuthServerState,  # noqa: F811
 ) -> None:
     """Start OAuth on reconnect after a tools call got a 401, and do not loop back to no auth."""
-    oauth_server.open_methods = {"initialize"}
+    oauth_server.no_auth = True
     connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.no_auth = False
+    oauth_server.open_methods = {"initialize"}
     refused = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
 
@@ -1089,9 +1091,11 @@ def test_the_proxy_asks_a_no_auth_connection_to_sign_in_after_a_refusal(
     app = _app()
     app.include_router(mcp_proxy.create_mcp_proxy_router())
     api = TestClient(app, follow_redirects=False)
+    oauth_server.no_auth = True
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.no_auth = False
     oauth_server.open_methods = open_methods
     oauth_server.method_failures = failures
-    connection_id = _add(api, oauth_server)["connection"]["id"]
 
     answer = api.post(f"/v1/mcp/{connection_id}", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 

@@ -2,7 +2,7 @@
 
 ``POST /mcp/connections`` adds a connection from a preset or an HTTPS URL and
 returns the server's sign-in URL, or connects at once a server that needs no
-sign-in. The browser comes back to ``GET
+sign-in or that takes the access key in the request. The browser comes back to ``GET
 /mcp/connections/callback``, which has no Skynet session. It checks the state
 and the issuer, keeps the code on the server and sends the browser back to the
 web app or to the Mac app with a one-time completion handle (SKY-1232). The

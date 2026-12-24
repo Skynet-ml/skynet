@@ -6,8 +6,8 @@ server by its URL.
 
 A preset can name the settings that hold a pre-registered OAuth client
 (SKY-1231). When the client id setting has a value, Skynet uses that client.
-Otherwise it uses its client metadata document (CIMD) or dynamic client
-registration, whichever the authorization server supports.
+Otherwise it registers a client dynamically, and uses its client metadata
+document (CIMD) when the authorization server refuses the registration.
 
 The data sources connect here too (SKY-1321): each one is the vendor's own
 remote MCP server. A server that accepts only a client that its vendor knows
@@ -141,9 +141,15 @@ PRESETS: dict[str, McpServerPreset] = {
         McpServerPreset("jina", "Jina", "https://mcp.jina.ai/v1", "search", sign_in=False),
         McpServerPreset("context7", "Context7", "https://mcp.context7.com/mcp", "search", sign_in=False),
         McpServerPreset("deepwiki", "DeepWiki", "https://mcp.deepwiki.com/mcp", "search", sign_in=False),
-        McpServerPreset("microsoft_learn", "Microsoft Learn", "https://learn.microsoft.com/api/mcp", "search", sign_in=False),
-        McpServerPreset("aws_knowledge", "AWS Knowledge", "https://knowledge-mcp.global.api.aws", "search", sign_in=False),
-        McpServerPreset("cloudflare_docs", "Cloudflare Docs", "https://docs.mcp.cloudflare.com/mcp", "search", sign_in=False),
+        McpServerPreset(
+            "microsoft_learn", "Microsoft Learn", "https://learn.microsoft.com/api/mcp", "search", sign_in=False
+        ),
+        McpServerPreset(
+            "aws_knowledge", "AWS Knowledge", "https://knowledge-mcp.global.api.aws", "search", sign_in=False
+        ),
+        McpServerPreset(
+            "cloudflare_docs", "Cloudflare Docs", "https://docs.mcp.cloudflare.com/mcp", "search", sign_in=False
+        ),
         # These vendors accept only an OAuth app that they know or approved.
         _preset("asana", "Asana", "https://mcp.asana.com/v2/mcp", "issues", requires_client=True),
         _preset("slack", "Slack", "https://mcp.slack.com/mcp", "communication", requires_client=True),
