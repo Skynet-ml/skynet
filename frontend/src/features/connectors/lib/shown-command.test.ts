@@ -40,6 +40,24 @@ void test("a value that can be a secret is hidden in its place", () => {
     ["npx", ["r", "https://x.example/mcp?key=abc"], "npx r https://x.example/mcp?•••"],
     ["npx", ["r", "https://x.example/abc/mcp#abc"], "npx r https://x.example/•••/mcp#•••"],
     ["npx", ["pg", "postgres://u:abc@db.example/abc"], "npx pg postgres://•••@db.example/•••"],
+    // Padded text has "=" at its end, so it is not an assignment with an empty value.
+    ["srv", ["c2VjcmV0cGFzczE="], "srv •••"],
+    ["srv", ["c2VjcmV0cGFzcw=="], "srv •••"],
+    ["srv", ["--c2VjcmV0cGFzczE="], "srv •••"],
+    ["srv", ["ab+/cmV0cGFzcw=="], "srv •••"],
+    ["srv", ["a.b=secret"], "srv •••"],
+    // An address or a login without a scheme.
+    ["srv", ["//u:p@h.example/x"], "srv •••"],
+    ["srv", ["//h.example/x"], "srv •••"],
+    ["srv", ["u:p@h.example/x"], "srv u:•••"],
+    ["srv", ["u.name:p@h.example"], "srv u.name:•••"],
+    ["srv", ["a.b:secret"], "srv a.b:•••"],
+    ["srv", ["u@h.example:secret"], "srv u@h.example:•••"],
+    ["srv", ["/x:secret"], "srv /x:•••"],
+    ["srv", ["./x:secret"], "srv ./x:•••"],
+    ["srv", ["a:1:secret"], "srv a:•••"],
+    ["srv", ["/a b:secret"], "srv •••"],
+    ["srv", ["C:\\x:secret"], "srv •••"],
   ];
   for (const [command, args, text] of cases)
     assert.deepEqual(shownCommand(command, args), { text, hidden: true }, text);
@@ -56,6 +74,8 @@ void test("a normal command is shown in full", () => {
       ["run", "-i", "--rm", "-e", "MY_TOKEN", "ghcr.io/x/y:latest"],
       "docker run -i --rm -e MY_TOKEN ghcr.io/x/y:latest",
     ],
+    ["srv", ["localhost:3000", "h.example:8080"], "srv localhost:3000 h.example:8080"],
+    ["srv", ["C:\\data", "./x", "~/y"], 'srv "C:\\\\data" ./x ~/y'],
   ];
   for (const [command, args, text] of cases)
     assert.deepEqual(shownCommand(command, args), { text, hidden: false }, text);

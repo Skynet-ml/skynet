@@ -77,7 +77,8 @@ export function shownUrl(raw: string): Shown {
 /** One word of a command by its own form, without the word before it. */
 function shownWord(word: string): Shown {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(word)) return shownUrl(word);
-  if (looksLikeKey(word) || /[?]|:\/\//.test(word)) return masked();
+  // Padded base64 also ends in "=", so an assignment with no value cannot show its name.
+  if (looksLikeKey(word) || /[?]|:\/\/|^\/\/|^[^=]*=+$/.test(word)) return masked();
   const assigned = /^(-{0,2}[a-z_][\w-]*)=(.*)$/is.exec(word);
   if (assigned) {
     const [, name = "", value = ""] = assigned;
@@ -86,13 +87,16 @@ function shownWord(word: string): Shown {
     return { ...shown, text: `${name}=${shown.text}` };
   }
   if (word.includes("=")) return masked();
-  if (/^(~|\.{1,2})?\/|^[a-z]:\\/i.test(word)) {
+  const drive = /^[a-z]:\\/i.exec(word)?.[0] ?? "";
+  // A header, an image tag, a port, or a user name with its password.
+  const named = drive ? null : /^([^\s:]+:)(.+)$/s.exec(word);
+  if (named) return /^(latest|v?\d[\d.]*)$/.test(named[2]!) ? plain(word) : masked(named[1]);
+  if (drive || /^(~|\.{1,2})?\//.test(word)) {
     // A path can hold spaces, but not a second command line with a secret in it.
     const words = word.split(/\s+/).slice(1);
-    return words.some((w) => w.startsWith("-") || SECRET_WORD.test(w)) ? masked() : plain(word);
+    const secret = words.some((w) => w.startsWith("-") || SECRET_WORD.test(w));
+    return secret || /:./s.test(word.slice(drive.length)) ? masked() : plain(word);
   }
-  const header = /^([\w-]+:)(.+)$/s.exec(word);
-  if (header) return /^(latest|v?\d[\d.]*)$/.test(header[2]!) ? plain(word) : masked(header[1]);
   if (/\s/.test(word)) return masked();
   if (!word.startsWith("-") || /^(--?|-[a-z]|--[a-z][a-z-]{0,31})$/i.test(word)) return plain(word);
   // A short flag can have its value attached, as in "-pVALUE".
@@ -106,7 +110,8 @@ function shownWord(word: string): Shown {
  * be a secret is hidden in its place: every value after a flag that is not in
  * the list of safe flags, every header, assignment and script, and the unknown
  * parts of a URL. A plain word with no flag before it is shown, so this cannot
- * find a secret that looks like a normal word.
+ * find a secret that looks like a normal word, such as short base64 with no
+ * padding, or like a port or a version after a colon.
  */
 export function shownCommand(command: string, args: readonly string[]): Shown {
   const program = command.split(/[/\\]/).pop() ?? "";
