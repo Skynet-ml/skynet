@@ -30,8 +30,9 @@ from core.service_gateway.agents.generalist import _needs_approval, chat_rule_al
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
 
 
-# The shell reports a command as started before it forks it, and a Ctrl+C in between reaches only the shell. This
-# line prints ``ready-7`` from the command itself, so a test can press Ctrl+C when there is a command to stop.
+# The shell reports a command as started before it forks it, and a Ctrl+C in between reaches only the shell
+# (SKY-1430). This line prints ``ready-7`` from the command itself, so a test can press Ctrl+C when there is a
+# command to stop.
 _READY_SLEEP = "sh -c 'printf ready-%s 7; exec sleep 30'"
 
 

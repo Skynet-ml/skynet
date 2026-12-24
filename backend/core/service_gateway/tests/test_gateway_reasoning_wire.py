@@ -209,7 +209,7 @@ def test_max_effort_keeps_reasoning_fields_native(
     """At ``max``, dspy drops a ``Reasoning`` output field for native thinking, and the call sends one effort."""
     if model == _GLM:
         # The table in the litellm package does not know GLM under the proxy's name. Only the table on litellm's
-        # GitHub does, so without this line the result depends on a download.
+        # GitHub does, so without this line the result depends on a download (SKY-1428).
         monkeypatch.setattr(litellm, "supports_reasoning", lambda _model: True)
     lm = build_turn_lm(ModelConfig(name=model, extra={"reasoning_effort": "max"}))
     call_kwargs: dict[str, Any] = {}

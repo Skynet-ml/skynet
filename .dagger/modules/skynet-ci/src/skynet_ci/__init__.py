@@ -20,6 +20,8 @@ from dagger_clients.core import (
     core,
 )
 
+from .pytest_output import failure_lines
+
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
 POSTGRES_IMAGE = "postgres:16-alpine"
@@ -56,6 +58,21 @@ SOURCE_EXCLUDE = [
     "**/id_rsa*",
     "**/*credentials*.json",
 ]
+
+
+def _describe(error: BaseException) -> str:
+    """Return an error's text and, for a failed command, the end of its output.
+
+    Args:
+        error: The error of a check or of one part of a check.
+
+    Returns:
+        The text for the report.
+    """
+    if not isinstance(error, ExecError):
+        return str(error)
+    output = f"{error.stdout}\n{error.stderr}".splitlines()
+    return "\n".join([str(error), " ".join(error.command), *output[-30:]])
 
 
 @object_type
@@ -199,10 +216,10 @@ class SkynetCi:
         shard_run = self._core_shard(shard)
         exit_code = await shard_run.exit_code()
         if exit_code != 0:
-            output = (await shard_run.stdout()).splitlines()
-            failed = [line for line in output if line.startswith(("FAILED", "ERROR"))]
+            stdout = await shard_run.stdout()
+            causes = failure_lines(stdout, await shard_run.stderr())
             raise RuntimeError(
-                "\n".join([*failed, *output[-1:]]) + "\n"
+                "\n".join([*causes, *stdout.splitlines()[-1:]]) + "\n"
                 f"core shard {shard} failed: pytest exit code {exit_code}."
                 f" Run `dagger call skynet-ci summary --shard {shard}` for the failed tests."
                 " The local engine caches this result. To run the shard again,"
@@ -287,7 +304,11 @@ class SkynetCi:
     @function
     @check
     async def backend_gates(self) -> None:
-        """Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents and SLO gates."""
+        """Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents, SLO and module tests.
+
+        Raises:
+            RuntimeError: One or more of the gates failed.
+        """
         postgres = (
             core()
             .container()
@@ -404,10 +425,26 @@ class SkynetCi:
                 ]
             )
         )
-        other_tests = backend.with_exec(
-            ["uv", "run", "pytest", "../.agents", "-q"]
-        ).with_exec(["uv", "run", "pytest", "tests/unit/test_load_test_slo.py", "-q"])
-        await asyncio.gather(static.sync(), postgres_tests.sync(), other_tests.sync())
+        other_tests = (
+            backend.with_exec(["uv", "run", "pytest", "../.agents", "-q"])
+            .with_exec(
+                ["uv", "run", "pytest", "tests/unit/test_load_test_slo.py", "-q"]
+            )
+            # The source has no .dagger folder, so that a module change does not
+            # run the core shards again. The module's tests come from the module.
+            .with_directory("/skynet-ci", core().current_module().source())
+            .with_exec(["uv", "run", "pytest", "/skynet-ci/tests", "-q"])
+        )
+        # Wait for all three, so that one failure does not hide or stop the others.
+        results = await asyncio.gather(
+            static.sync(),
+            postgres_tests.sync(),
+            other_tests.sync(),
+            return_exceptions=True,
+        )
+        errors = [result for result in results if isinstance(result, BaseException)]
+        if errors:
+            raise RuntimeError("\n".join(_describe(error) for error in errors))
 
     def _collected(self) -> Container:
         """Collect the full core suite without a shard filter."""
@@ -518,11 +555,7 @@ class SkynetCi:
                     await run_check()
                 except Exception as error:  # noqa: BLE001
                     result = "FAIL"
-                    details = [f"--- {name} ---", str(error)]
-                    if isinstance(error, ExecError):
-                        output = f"{error.stdout}\n{error.stderr}".splitlines()
-                        details += [" ".join(error.command), *output[-30:]]
-                    errors.append("\n".join(details))
+                    errors.append(f"--- {name} ---\n{_describe(error)}")
                 line = f"{result} {name} {time.monotonic() - start:.0f}s"
                 lines.append(line)
                 print(line, flush=True)
@@ -558,17 +591,7 @@ class SkynetCi:
     @check
     async def frontend_unit(self) -> None:
         """Run the frontend unit tests."""
-        await (
-            self._frontend()
-            # The client tests compile their files with jiti, which names each
-            # cached file by the hash of its content.
-            .with_mounted_cache(
-                "/src/frontend/node_modules/.cache/jiti",
-                core().cache_volume("skynet-jiti"),
-            )
-            .with_exec(["npm", "run", "test:unit"])
-            .sync()
-        )
+        await self._frontend().with_exec(["npm", "run", "test:unit"]).sync()
 
     @function
     @check

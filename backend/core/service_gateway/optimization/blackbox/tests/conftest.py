@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import multiprocessing
+import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -35,20 +37,41 @@ def local_scorer_runtime(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
 
 
+def _run_with_environment(environment: dict[str, str], target: Callable[..., None], *args: Any) -> None:
+    """Run a validation worker with the environment of the test that started it.
+
+    Args:
+        environment: The environment variables of the test process.
+        target: The worker of ``safe_exec``.
+        *args: The arguments of the worker.
+    """
+    os.environ.clear()
+    os.environ.update(environment)
+    target(*args)
+
+
 @pytest.fixture(autouse=True)
 def warm_validation_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fork each scorer validation from a server that already did the imports.
 
     A spawned interpreter needs about 4 CPU seconds to import the validator, so
-    a loaded machine could pass the product's time limit. The code still loads
-    in its own process. ``test_safe_exec.py`` keeps the real spawn.
+    a loaded machine could pass the product's time limit (SKY-1431). The code
+    still loads in its own process. A forked child has the environment of the
+    first test, so each child gets the current one. ``test_safe_exec.py`` keeps
+    the real spawn.
 
     Args:
         monkeypatch: Pytest fixture that replaces the start method.
     """
     server = multiprocessing.get_context("forkserver")
-    server.set_forkserver_preload([safe_exec.__name__])
-    monkeypatch.setattr(safe_exec, "mp", SimpleNamespace(get_context=lambda _method: server))
+    server.set_forkserver_preload([safe_exec.__name__, __name__])
+    context = SimpleNamespace(
+        Queue=server.Queue,
+        Process=lambda target, args: server.Process(
+            target=_run_with_environment, args=(dict(os.environ), target, *args)
+        ),
+    )
+    monkeypatch.setattr(safe_exec, "mp", SimpleNamespace(get_context=lambda _method: context))
 
 
 @pytest.fixture

@@ -2626,7 +2626,7 @@ def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
     call_model = loop.context().call_model
     assert call_model is not None
     # A step is stored on the flusher's thread, and the caller settles it. The recovery refunds a settle that is
-    # newer than the last stored step, so each flush here waits for the settle of the step that it stores.
+    # newer than the last stored step, so each flush here waits for the settle of the step that it stores (SKY-1427).
     settled = threading.RLock()
     step, flush = Agent.step, step_log.flush
 
