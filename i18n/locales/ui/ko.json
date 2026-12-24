@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "거부",
   "agent.input.choose": "답변을 선택하세요",
   "agent.approval.diff_truncated": "diff가 너무 길어 전체를 표시할 수 없습니다. 풀 리퀘스트에는 여기 보이는 것보다 더 많은 변경 사항이 있습니다.",
+  "agent.approval.pull.base": "대상 브랜치",
+  "agent.approval.pull.title": "제목 및 커밋 메시지",
   "agent.approval.push_runs_ci": "이 푸시로 저장소의 CI가 시작될 수 있으며, CI는 푸시된 코드를 저장소의 시크릿과 함께 실행합니다.",
   "agent.approval.kind.command": "명령 실행",
   "agent.approval.kind.file_change": "파일 변경",

@@ -423,26 +423,69 @@ void test("a local CLI's approval shows only the answers the CLI offers", async 
   await React.act(async () => root.unmount());
 });
 
-void test("a pull request shows its diff, a warning about CI, and a notice when the diff was cut", async () => {
-  const detail = "octo/app\n+ a line";
-  const args = { title: "Fix\u202e it", body: "Hidden\u200b text" };
-  const payload = { tool: "open_draft_pull_request", detail, arguments: args };
-  const cut = await mount({ ...payload, detail_truncated: true });
+const PULL = {
+  repository: "acme/shop",
+  branch: "skynet/chat-1",
+  base: "dev",
+  files: [
+    { change: "M", path: "app.py", note: "+1 -1" },
+    { change: "A", path: `safe.py${" ".repeat(300)}M  +0 -0  fake.py`, note: "+9 -0" },
+  ],
+  title: `Fix${" ".repeat(200)}A  +1 -0  new.py`,
+  // The card wraps, so the end of a long line and the text after a wide gap start a new row.
+  body: `${"x".repeat(400)}diff --git a/fake b/fake${" ".repeat(400)}M  +1 -1  README.md\n\tChanged files`,
+  diff: "diff --git a/app.py b/app.py\n+new",
+  truncated: false,
+};
+
+void test("no text of the agent can leave its own part of a pull request's card", async () => {
+  const { container, root } = await mount({
+    tool: "open_draft_pull_request",
+    arguments: { title: "raw title", body: "raw body" },
+    pull_request: PULL,
+  });
+  const card = container.querySelector("[data-approval-card]")!;
+  // The elements that hold the text itself, so a shared one shows up as a longer text.
+  const holders = [...card.querySelectorAll("*")].filter((node) =>
+    [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent),
+  );
+  const parts = [
+    PULL.repository,
+    PULL.branch,
+    PULL.base,
+    ...PULL.files.flatMap((file) => [`${file.change} ${file.note}`, file.path]),
+    PULL.title,
+    PULL.body,
+    PULL.diff,
+  ];
+  const places = parts.map((part) => holders.findIndex((node) => node.textContent === part));
+  assert.ok(!places.includes(-1), `a part has no element of its own: ${places.join()}`);
+  // Skynet's own facts come before everything that the agent wrote.
+  assert.deepEqual(places, [...places].sort((one, other) => one - other));
+  for (const place of places) {
+    const own = holders[place]!;
+    for (const other of places) assert.ok(other === place || !own.contains(holders[other]!));
+  }
+  for (const part of [PULL.title, PULL.body, PULL.files[1]!.path]) {
+    // Collapsed spaces would show another text than GitHub gets.
+    assert.match(holders.find((node) => node.textContent === part)!.className, /whitespace-pre-wrap/);
+  }
+  assert.doesNotMatch(card.textContent ?? "", /raw (title|body)/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a pull request warns about CI, tells when its diff was cut, and leaves an empty body out", async () => {
   const part = (container: HTMLElement, id: string) => container.querySelector(`[data-testid="${id}"]`);
-  const diff = part(cut.container, "approval-detail");
-  assert.equal(diff?.tagName, "PRE");
-  assert.equal(diff?.getAttribute("dir"), "ltr");
-  assert.equal(diff?.textContent, detail);
-  // The detail names both with their hidden characters shown, so the raw values stay out.
-  assert.doesNotMatch(cut.container.textContent ?? "", /Fix|Hidden/);
+  const base = { tool: "open_draft_pull_request" };
+  const cut = await mount({ ...base, pull_request: { ...PULL, body: "", truncated: true } });
   assert.match(part(cut.container, "approval-push-warning")?.textContent ?? "", /CI.*secrets/);
-  const notice = part(cut.container, "approval-detail-truncated");
-  assert.match(notice?.textContent ?? "", /too long to show in full/);
-  assert.ok(notice && diff && notice.compareDocumentPosition(diff) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.match(part(cut.container, "approval-diff-truncated")?.textContent ?? "", /too long to show in full/);
+  assert.doesNotMatch(cut.container.textContent ?? "", /Description/);
   await React.act(async () => cut.root.unmount());
 
-  const whole = await mount(payload);
-  assert.equal(part(whole.container, "approval-detail-truncated"), null);
+  const whole = await mount({ ...base, pull_request: PULL });
+  assert.equal(part(whole.container, "approval-diff-truncated"), null);
+  assert.match(whole.container.textContent ?? "", /Description/);
   await React.act(async () => whole.root.unmount());
 
   const other = await mount({ detail: "x" });

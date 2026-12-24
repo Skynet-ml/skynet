@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "Відхилити",
   "agent.input.choose": "Виберіть відповідь",
   "agent.approval.diff_truncated": "Diff задовгий, щоб показати його повністю. У pull request більше змін, ніж видно тут.",
+  "agent.approval.pull.base": "Цільова гілка",
+  "agent.approval.pull.title": "Заголовок і повідомлення коміту",
   "agent.approval.push_runs_ci": "Push може запустити CI цього репозиторію, який виконує надісланий код із секретами репозиторію.",
   "agent.approval.kind.command": "Виконати команду",
   "agent.approval.kind.file_change": "Змінити файли",

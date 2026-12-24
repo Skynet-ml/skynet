@@ -21,6 +21,7 @@ from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo_publish, repo_browser
 from core.service_gateway.agents.chat_repo_publish import (
     ChangeRefusedError,
+    PreparedChange,
     prepare_change,
     prepare_for_approval,
 )
@@ -42,6 +43,18 @@ def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RepoChat:
     return RepoChat(tmp_path, monkeypatch)
 
 
+def _files(change: PreparedChange) -> dict[str, tuple[str, str]]:
+    """Read the file list of the card.
+
+    Args:
+        change: The prepared change.
+
+    Returns:
+        Each path's change letter and note.
+    """
+    return {file["path"]: (file["change"], file["note"]) for file in change.card["files"]}
+
+
 def test_an_approved_edit_reaches_a_new_branch_and_a_draft_pull_request(chat: RepoChat) -> None:
     """Check the whole path: read, edit, a later turn that sees the edit, and the exact pushed files."""
     assert "print('old')" in chat.run("cat repo/app.py")
@@ -58,15 +71,13 @@ def test_an_approved_edit_reaches_a_new_branch_and_a_draft_pull_request(chat: Re
     change = chat.prepare()
 
     assert chat.branches() == ["dev"]
-    assert change.detail.startswith(f"acme/shop\n{change.branch} \u2192 dev\n")
-    for line in (
-        "M  \u2066app.py\u2069  +1 -1",
-        "D  \u2066docs/a.md\u2069  +0 -1",
-        "A  \u2066קובץ חדש.md\u2069  +1 -0",
-    ):
-        assert line in change.detail
-    assert "M  \u2066logo.bin\u2069  (binary)" in change.detail
-    assert "node_modules" not in change.detail
+    assert [change.card[key] for key in ("repository", "branch", "base")] == ["acme/shop", change.branch, "dev"]
+    files = _files(change)
+    assert files["app.py"] == ("M", "+1 -1")
+    assert files["docs/a.md"] == ("D", "+0 -1")
+    assert files["קובץ חדש.md"] == ("A", "+1 -0")
+    assert files["logo.bin"] == ("M", "(binary)")
+    assert not [path for path in files if "node_modules" in path]
 
     result = chat.send(change)
 
@@ -94,7 +105,7 @@ def test_an_approved_edit_reaches_a_new_branch_and_a_draft_pull_request(chat: Re
     assert "docs/a.md" not in tree
     assert "node_modules" not in tree
     assert ":(top)c.txt" in tree
-    assert "kept.log" in change.detail
+    assert "kept.log" in files
 
 
 def test_nothing_leaves_without_an_approved_change(chat: RepoChat) -> None:
@@ -174,30 +185,25 @@ def test_the_card_shows_the_text_diff_and_the_mode_changes(chat: RepoChat) -> No
     change = chat.prepare()
 
     for line in ("-print('old')", "+print('new')", "+hi"):
-        assert line in change.detail.splitlines()
-    assert "M  \u2066run.sh\u2069  +0 -0  mode 100644 \u2192 100755 (executable)" in change.detail
-    assert "A  \u2066tool.sh\u2069  +1 -0  mode 100755 (executable)" in change.detail
-    assert not change.truncated
+        assert line in change.card["diff"].splitlines()
+    assert _files(change)["run.sh"] == ("M", "+0 -0  mode 100644 \u2192 100755 (executable)")
+    assert _files(change)["tool.sh"] == ("A", "+1 -0  mode 100755 (executable)")
+    assert change.card["truncated"] is False
 
 
 def test_the_card_shows_the_title_and_the_body_that_go_to_github(chat: RepoChat) -> None:
-    """Hidden characters show as codes, and no line of the body can pass for a part of the diff."""
+    """Hidden characters and other line ends show as codes, and each text is a field of its own."""
     chat.run("echo x > repo/new.txt")
-    title, body = "Fix\u200b the \u202eapp", "ok\u200b\u202e<!-- hid -->\n\ndiff --git a/x b/x"
+    title, body = "Fix\u200b the \u202eapp", "ok\u200b\u202e<!-- hid -->\n\n\tdiff\r\v\f\x85\u2028\u2029x"
 
     change = chat.prepare(title=title, body=body)
 
-    head, _, rest = change.detail.partition("\n\n")
-    assert head.splitlines()[2:] == [
-        "Title: Fix\\u200b the \\u202eapp",
-        "Description:",
-        "| ok\\u200b\\u202e<!-- hid -->",
-        "| ",
-        "| diff --git a/x b/x",
-    ]
-    assert "new.txt" in rest
+    assert change.card["title"] == "Fix\\u200b the \\u202eapp"
+    assert change.card["body"] == ("ok\\u200b\\u202e<!-- hid -->\n\n\tdiff\u240d\\u000b\\u000c\\u0085\\u2028\\u2029x")
+    assert _files(change) == {"new.txt": ("A", "+1 -0")}
+    assert "Fix" not in change.card["diff"]
     assert (change.title, change.body) == (title, body)
-    assert "Description" not in chat.prepare(title="Fix", body=" ").detail
+    assert chat.prepare(title="Fix", body=" ").card["body"] == ""
 
 
 def test_a_long_diff_is_cut_with_every_file_still_listed(chat: RepoChat) -> None:
@@ -206,11 +212,9 @@ def test_a_long_diff_is_cut_with_every_file_still_listed(chat: RepoChat) -> None
 
     change = chat.prepare()
 
-    assert change.truncated
-    assert len(change.detail) < chat_repo_publish.MAX_SHOWN_DIFF_BYTES + 1000
-    assert "A  \u2066z.txt\u2069  +1 -0" in change.detail
-    notice = change.detail.index("DIFF TRUNCATED")
-    assert notice < change.detail.index("a.txt") < change.detail.index("diff --git")
+    assert change.card["truncated"] is True
+    assert len(change.card["diff"]) <= chat_repo_publish.MAX_SHOWN_DIFF_BYTES
+    assert _files(change)["z.txt"] == ("A", "+1 -0")
 
 
 def test_no_code_point_that_a_reader_cannot_see_passes() -> None:
@@ -280,7 +284,7 @@ def test_invisible_text_in_the_diff_is_visible(chat: RepoChat) -> None:
     """Check that a changed line cannot reorder or hide its text on the card, and that Hebrew stays."""
     chat.run("cd repo && printf 'a\\342\\200\\256b \\033[8m שלום\\r\\n' > new.txt")
 
-    assert "+a\\u202eb \\u001b[8m שלום\u240d" in chat.prepare().detail
+    assert "+a\\u202eb \\u001b[8m שלום\u240d" in chat.prepare().card["diff"]
 
 
 def test_large_files_of_the_commit_are_refused_before_they_are_read(
@@ -329,9 +333,7 @@ def test_a_nested_git_folder_is_left_out(chat: RepoChat) -> None:
     )
     chat.run("echo x > repo/new.txt")
 
-    assert [line for line in chat.prepare().detail.splitlines() if "\u2066" in line] == [
-        "A  \u2066new.txt\u2069  +1 -0"
-    ]
+    assert _files(chat.prepare()) == {"new.txt": ("A", "+1 -0")}
 
 
 def test_a_folder_can_replace_a_file_and_a_file_a_folder(chat: RepoChat) -> None:
@@ -373,7 +375,7 @@ def test_a_forged_saved_path_is_never_written(chat: RepoChat, monkeypatch: pytes
 
     if path == "/etc/outside":
         # Only files under repo/ are part of the change.
-        assert "outside" not in chat.prepare().detail
+        assert list(_files(chat.prepare())) == ["new.txt"]
     else:
         with pytest.raises(ChangeRefusedError):
             chat.prepare()
@@ -401,7 +403,7 @@ def test_a_deletion_removes_only_its_own_path(chat: RepoChat, deleted: tuple[str
             tar.addfile(member, io.BytesIO(b"x\n"))
     saved = SavedWorkspace(id="w", repository="acme/shop", ref="dev", commit=chat.commit, deleted=deleted)
 
-    patch, _, _ = chat_repo_publish._compare(chat.store, saved, buffer.getvalue(), [])
+    patch, _ = chat_repo_publish._compare(chat.store, saved, buffer.getvalue(), [])
 
     assert {line.split(" b/", 1)[1] for line in patch.splitlines() if line.startswith("diff --git ")} == gone
 
@@ -480,13 +482,13 @@ def test_an_unreadable_path_stops_the_card(chat: RepoChat, path: str) -> None:
     assert path in str(caught.value)
     assert path not in chat.run("true")
     chat.run(f"chmod 755 {path}")
-    assert "other.txt" in chat.prepare().detail
+    assert "other.txt" in _files(chat.prepare())
 
 
 def test_an_unreadable_path_outside_the_repository_does_not_stop_the_card(chat: RepoChat) -> None:
     """Check that only the repository's own paths count for the pull request."""
     chat.run("echo x > repo/new.txt; echo y > private; chmod 000 private")
-    assert "new.txt" in chat.prepare().detail
+    assert "new.txt" in _files(chat.prepare())
 
 
 def test_another_selected_branch_does_not_send_the_old_edits(chat: RepoChat) -> None:

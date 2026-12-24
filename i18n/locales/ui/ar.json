@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "رفض",
   "agent.input.choose": "اختر إجابة",
   "agent.approval.diff_truncated": "الفروق أطول من أن تُعرض كاملة. يحتوي طلب السحب على تغييرات أكثر مما تراه هنا.",
+  "agent.approval.pull.base": "الفرع الهدف",
+  "agent.approval.pull.title": "العنوان ورسالة الالتزام",
   "agent.approval.push_runs_ci": "قد يشغّل الدفع نظام CI لهذا المستودع، وهو يشغّل الكود المدفوع مع أسرار المستودع.",
   "agent.approval.kind.command": "تشغيل أمر",
   "agent.approval.kind.file_change": "تغيير الملفات",

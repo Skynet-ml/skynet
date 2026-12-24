@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "拒否",
   "agent.input.choose": "回答を選んでください",
   "agent.approval.diff_truncated": "差分が長すぎるため、全体を表示できません。プルリクエストには、ここに表示されている以上の変更が含まれます。",
+  "agent.approval.pull.base": "ターゲットブランチ",
+  "agent.approval.pull.title": "タイトルとコミットメッセージ",
   "agent.approval.push_runs_ci": "このプッシュでリポジトリの CI が起動することがあります。CI はプッシュされたコードをリポジトリのシークレット付きで実行します。",
   "agent.approval.kind.command": "コマンドを実行",
   "agent.approval.kind.file_change": "ファイルを変更",

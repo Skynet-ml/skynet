@@ -36,6 +36,8 @@
   "agent.approval.decline": "Decline",
   "agent.input.choose": "Choose an answer",
   "agent.approval.diff_truncated": "The diff is too long to show in full. The pull request holds more changes than you see here.",
+  "agent.approval.pull.base": "Target branch",
+  "agent.approval.pull.title": "Title and commit message",
   "agent.approval.push_runs_ci": "The push can start this repository's CI, which runs the pushed code with the repository's secrets.",
   "agent.approval.kind.command": "Run a command",
   "agent.approval.kind.file_change": "Change files",

@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "Reddet",
   "agent.input.choose": "Bir yanıt seçin",
   "agent.approval.diff_truncated": "Diff tamamı gösterilemeyecek kadar uzun. Pull request burada gördüğünüzden daha fazla değişiklik içeriyor.",
+  "agent.approval.pull.base": "Hedef dal",
+  "agent.approval.pull.title": "Başlık ve commit mesajı",
   "agent.approval.push_runs_ci": "Bu push, deponun CI'ını başlatabilir; CI, gönderilen kodu deponun gizli bilgileriyle çalıştırır.",
   "agent.approval.kind.command": "Komut çalıştır",
   "agent.approval.kind.file_change": "Dosyaları değiştir",

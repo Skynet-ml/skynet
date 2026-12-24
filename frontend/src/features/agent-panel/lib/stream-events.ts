@@ -1,5 +1,6 @@
 import type { GeneralistAgentHandlers } from "./stream";
 import type {
+  PullRequestApproval,
   ApprovalKind,
   ApprovalOffer,
   FileChange,
@@ -292,7 +293,9 @@ export function dispatchGeneralistEvent(
         ...(isApprovalKind(data.kind) ? { kind: data.kind } : {}),
         ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
         ...(typeof data.detail === "string" && data.detail ? { detail: data.detail } : {}),
-        ...(data.detail_truncated === true ? { detail_truncated: true } : {}),
+        ...(data.pull_request && typeof data.pull_request === "object"
+          ? { pull_request: data.pull_request as PullRequestApproval }
+          : {}),
         ...(text(data.reason) ? { reason: text(data.reason) } : {}),
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),

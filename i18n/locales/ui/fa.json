@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "رد کردن",
   "agent.input.choose": "یک پاسخ انتخاب کنید",
   "agent.approval.diff_truncated": "تفاوت‌ها طولانی‌تر از آن است که کامل نمایش داده شود. pull request تغییرات بیشتری از آنچه اینجا می‌بینید دارد.",
+  "agent.approval.pull.base": "شاخهٔ مقصد",
+  "agent.approval.pull.title": "عنوان و پیام commit",
   "agent.approval.push_runs_ci": "این push ممکن است CI این مخزن را اجرا کند که کد ارسال‌شده را با اسرار مخزن اجرا می‌کند.",
   "agent.approval.kind.command": "اجرای یک فرمان",
   "agent.approval.kind.file_change": "تغییر فایل‌ها",

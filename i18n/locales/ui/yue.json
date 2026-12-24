@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "拒絕",
   "agent.input.choose": "揀一個答案",
   "agent.approval.diff_truncated": "差異太長，無法完整顯示。拉取請求包含嘅改動比你喺呢度見到嘅多。",
+  "agent.approval.pull.base": "目標分支",
+  "agent.approval.pull.title": "標題同提交訊息",
   "agent.approval.push_runs_ci": "推送可能會啟動呢個儲存庫嘅 CI，佢會用儲存庫嘅密鑰執行推送嘅程式碼。",
   "agent.approval.kind.command": "執行指令",
   "agent.approval.kind.file_change": "修改檔案",

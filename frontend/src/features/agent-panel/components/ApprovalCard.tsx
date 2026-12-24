@@ -5,13 +5,13 @@ import { titleDir } from "@/features/artifacts";
 import { formatCentsUsd } from "@/features/billing";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { cn } from "@/shared/lib/utils";
 import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons";
 
 import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
+import { PullRequestDetails } from "./PullRequestDetails";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { getToolMeta } from "../lib/tool-meta";
@@ -105,11 +105,10 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const opensPull = payload.tool === "open_draft_pull_request";
-  // The detail shows the pull request's title and body with hidden characters made visible.
-  const inDetail = (key: string) => opensPull && Boolean(payload.detail) && (key === "title" || key === "body");
-  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
-    ([key]) => key !== detailKey && !(shownReason && key === "reason") && !inDetail(key),
+  const pull = payload.pull_request;
+  // A pull request's own details show its title and body with hidden characters made visible.
+  const entries: Array<[string, unknown]> = Object.entries((!pull && payload.arguments) || {}).filter(
+    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
@@ -122,29 +121,19 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
-      {opensPull && (
+      {payload.tool === "open_draft_pull_request" && (
         <p className="mb-1.5 px-2 pt-1 text-[0.75rem] text-foreground" data-testid="approval-push-warning">
           {msg("agent.approval.push_runs_ci")}
         </p>
       )}
-      {payload.detail_truncated && (
-        <p
-          className="mb-1.5 px-2 pt-1 text-[0.75rem] font-medium text-foreground"
-          data-testid="approval-detail-truncated"
-        >
-          {msg("agent.approval.diff_truncated")}
-        </p>
-      )}
+      {pull && <PullRequestDetails pull={pull} />}
       {payload.detail &&
-        (payload.kind === "command" || opensPull ? (
+        (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
           <pre
             dir="ltr"
             tabIndex={0}
-            className={cn(
-              "mb-1.5 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground",
-              opensPull ? "max-h-80" : "max-h-40",
-            )}
+            className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
             {payload.detail}

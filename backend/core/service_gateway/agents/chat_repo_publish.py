@@ -81,11 +81,6 @@ _IGNORABLE = (
 # Not in that property, but drawn as empty space: blank Braille, two Egyptian blanks, the Khitan filler and the
 # null notehead.
 _BLANK = frozenset("\u2800\U00013441\U00013442\U00016fe4\U0001d159")
-# The first line, so a reader who does not scroll sees it.
-_CUT_NOTICE = (
-    f"DIFF TRUNCATED: only the first {MAX_SHOWN_DIFF_BYTES // 1000} KB of the diff show here. The pull request holds "
-    "all of it.\n\n"
-)
 _TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
 _GONE = f"This chat holds no edits of the repository and branch that it selects now. Make the edits in {REPO_FOLDER}/ first."
 _MOVING = "Skynet could not read the saved files. Stop running commands and try again."
@@ -106,10 +101,9 @@ class PreparedChange:
     patch: str
     title: str
     body: str
-    # The card's text: where the change goes, each file with its counts and mode, and the text diff.
-    detail: str
-    # Whether the diff in ``detail`` stops before its end.
-    truncated: bool = False
+    # What the card shows: the target, each file with its counts and mode, the title, the body and the text diff.
+    # Each is a field of its own, because the card wraps lines and one text could pass for the next part.
+    card: dict[str, Any]
 
 
 # The approval gate sets the change it showed, so the tool can send nothing else.
@@ -420,8 +414,8 @@ def _ignored(rules: dict[str, bytes], paths: set[str]) -> set[str]:
 
 def _build_patch(
     base: dict[str, bytes], edited: dict[str, bytes], changed: set[str], executable: tuple[set[str], set[str]]
-) -> tuple[str, str, bool]:
-    """Build the change's patch, and the text that shows it, with git.
+) -> tuple[str, dict[str, Any]]:
+    """Build the change's patch, and the parts of the card that show it, with git.
 
     Args:
         base: The commit's version of the changed files and of every ``.gitattributes`` file.
@@ -430,7 +424,7 @@ def _build_patch(
         executable: The executable paths of the commit, and of the edited copy.
 
     Returns:
-        The patch, the card's text, and whether that text stops before the end of the diff.
+        The patch, and the card's ``files``, ``diff`` and ``truncated``, which tells whether the diff stops early.
 
     Raises:
         ChangeRefusedError: When git sees no change, or a changed file is in Git LFS.
@@ -473,19 +467,19 @@ def _build_patch(
     for row, path in zip(status[::2], status[1::2], strict=False):
         before, after, _, _, kind = row.removeprefix(":").split(" ")
         added, removed = lines.get(path, ("0", "0"))
-        counts = "(binary)" if added == "-" else f"+{added} -{removed}"
-        mode = ""
+        note = "(binary)" if added == "-" else f"+{added} -{removed}"
         if kind[:1] == "M" and before != after:
-            mode = f"  mode {before} \u2192 {after}"
+            note += f"  mode {before} \u2192 {after}"
         elif kind[:1] == "A" and after == "100755":
-            mode = f"  mode {after}"
-        if mode and after == "100755":
-            mode += " (executable)"
-        # The marks keep a path with right-to-left letters in one readable piece.
-        shown.append(f"{kind[:1]}  \u2066{path}\u2069  {counts}{mode}")
-    truncated = len(text) > MAX_SHOWN_DIFF_BYTES
-    body = _visible(text[:MAX_SHOWN_DIFF_BYTES].decode("utf-8", "replace")).rstrip("\n")
-    return patch, "\n".join(shown) + f"\n\n{body}", truncated
+            note += f"  mode {after}"
+        if "mode" in note and after == "100755":
+            note += " (executable)"
+        shown.append({"change": kind[:1], "path": _visible(path), "note": note})
+    return patch, {
+        "files": shown,
+        "diff": _visible(text[:MAX_SHOWN_DIFF_BYTES].decode("utf-8", "replace")).rstrip("\n"),
+        "truncated": len(text) > MAX_SHOWN_DIFF_BYTES,
+    }
 
 
 def _refuse_gaps(changed: set[str], gaps: Iterable[str]) -> None:
@@ -511,7 +505,7 @@ def _refuse_gaps(changed: set[str], gaps: Iterable[str]) -> None:
 
 def _compare(
     store: WorkspaceStore, saved: SavedWorkspace, archive: bytes, gaps: Iterable[str]
-) -> tuple[str, str, bool]:
+) -> tuple[str, dict[str, Any]]:
     """Compare the saved copy with its commit.
 
     Args:
@@ -521,7 +515,7 @@ def _compare(
         gaps: The paths where the archive does not hold what the commit holds.
 
     Returns:
-        The patch, the card's text, and whether that text stops before the end of the diff.
+        The patch, and the card's ``files``, ``diff`` and ``truncated``, which tells whether the diff stops early.
 
     Raises:
         ChangeRefusedError: When the edits cannot be sent.
@@ -606,7 +600,7 @@ def _compare(
     attributes = {path: data for path, data in base_rules.items() if path.endswith(".gitattributes")}
     constraints = _base_contents(archive, {CONSTRAINTS_FILE}).get(CONSTRAINTS_FILE)
     protected = _protected_paths(constraints, changed)
-    patch, shown, truncated = _build_patch(
+    patch, shown = _build_patch(
         attributes | _base_contents(archive, changed),
         read(changed & set(files)),
         changed,
@@ -617,7 +611,7 @@ def _compare(
     )
     if problems := patch_violations(patch, ["."], protected_paths=protected):
         raise ChangeRefusedError(problems[0])
-    return patch, shown, truncated
+    return patch, shown
 
 
 def prepare_change(engine: Any, username: str, conversation_id: str, arguments: dict[str, Any]) -> PreparedChange:
@@ -663,14 +657,11 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         resolve_commit(token, checkout.repository, base)
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
         gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit)
-        patch, shown, truncated = _compare(store, checkout, archive, gaps)
+        patch, shown = _compare(store, checkout, archive, gaps)
     except (RepoFetchError, RepoCheckoutError) as error:
         raise ChangeRefusedError(str(error)) from error
     digest = hashlib.sha256(f"{checkout.commit}\n{patch}".encode()).hexdigest()[:12]
     head = f"skynet/chat-{digest}"
-    # The sign before each line of the body keeps it from passing for a part of the change below.
-    about = "\n".join([f"Title: {_visible(title)}", *(["Description:"] if body else [])])
-    about += "".join(f"\n| {line}" for line in _visible(body).split("\n") if body)
     return PreparedChange(
         repository=checkout.repository,
         commit=checkout.commit,
@@ -679,11 +670,14 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
-        detail=(
-            f"{_CUT_NOTICE if truncated else ''}{checkout.repository}\n{head} \u2192 {_visible(base)}\n"
-            f"{about}\n\n{shown}"
-        ),
-        truncated=truncated,
+        card={
+            "repository": _visible(checkout.repository),
+            "branch": head,
+            "base": _visible(base),
+            "title": _visible(title),
+            "body": _visible(body),
+            **shown,
+        },
     )
 
 

@@ -415,15 +415,10 @@ test("pending_approval passes the reason and a false session scope only", () => 
   ]);
 });
 
-test("pending_approval says that its detail was cut", () => {
-  const calls = dispatch([
-    ["pending_approval", { id: "a", tool: "x", detail: "diff", detail_truncated: true }],
-    ["pending_approval", { id: "b", tool: "x", detail: "diff", detail_truncated: false }],
-  ]);
-  assert.deepEqual(calls, [
-    ["pendingApproval", { id: "a", tool: "x", arguments: {}, detail: "diff", detail_truncated: true }],
-    ["pendingApproval", { id: "b", tool: "x", arguments: {}, detail: "diff" }],
-  ]);
+test("pending_approval passes the pull request that it asks for", () => {
+  const pull = { repository: "acme/shop", files: [], diff: "+a", truncated: true };
+  const calls = dispatch([["pending_approval", { id: "a", tool: "x", pull_request: pull }]]);
+  assert.deepEqual(calls, [["pendingApproval", { id: "a", tool: "x", arguments: {}, pull_request: pull }]]);
 });
 
 test("pending_approval keeps the CLI's known options and drops an empty list", () => {

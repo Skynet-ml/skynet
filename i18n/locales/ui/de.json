@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "Ablehnen",
   "agent.input.choose": "Wählen Sie eine Antwort",
   "agent.approval.diff_truncated": "Der Diff ist zu lang, um ihn vollständig anzuzeigen. Der Pull Request enthält mehr Änderungen, als hier zu sehen sind.",
+  "agent.approval.pull.base": "Zielbranch",
+  "agent.approval.pull.title": "Titel und Commit-Nachricht",
   "agent.approval.push_runs_ci": "Der Push kann die CI dieses Repositorys starten. Sie führt den gepushten Code mit den Secrets des Repositorys aus.",
   "agent.approval.kind.command": "Befehl ausführen",
   "agent.approval.kind.file_change": "Dateien ändern",

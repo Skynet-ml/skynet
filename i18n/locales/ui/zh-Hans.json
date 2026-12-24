@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "拒绝",
   "agent.input.choose": "选择一个答案",
   "agent.approval.diff_truncated": "差异太长，无法完整显示。拉取请求包含的更改比您在此看到的更多。",
+  "agent.approval.pull.base": "目标分支",
+  "agent.approval.pull.title": "标题和提交消息",
   "agent.approval.push_runs_ci": "推送可能会启动此仓库的 CI，它会使用仓库的密钥运行推送的代码。",
   "agent.approval.kind.command": "运行命令",
   "agent.approval.kind.file_change": "修改文件",

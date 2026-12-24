@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "अस्वीकार करें",
   "agent.input.choose": "एक उत्तर चुनें",
   "agent.approval.diff_truncated": "डिफ़ इतना लंबा है कि पूरा नहीं दिखाया जा सकता। पुल रिक्वेस्ट में यहाँ दिख रहे बदलावों से ज़्यादा बदलाव हैं।",
+  "agent.approval.pull.base": "लक्ष्य ब्रांच",
+  "agent.approval.pull.title": "शीर्षक और कमिट संदेश",
   "agent.approval.push_runs_ci": "यह पुश इस रिपॉज़िटरी का CI शुरू कर सकता है, जो पुश किए गए कोड को रिपॉज़िटरी के सीक्रेट के साथ चलाता है।",
   "agent.approval.kind.command": "एक कमांड चलाएँ",
   "agent.approval.kind.file_change": "फ़ाइलें बदलें",

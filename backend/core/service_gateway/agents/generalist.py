@@ -1589,8 +1589,7 @@ class _ApprovalGatedTool:
                     "chat_rule": self._rule_allowed(),
                 }
                 if change is not None:
-                    pending["detail"] = change.detail
-                    pending["detail_truncated"] = change.truncated
+                    pending["pull_request"] = change.card
                 if denied:
                     pending["auto_review"] = {"denied": True}
                 self._emit({"event": "pending_approval", "data": pending})

@@ -36,6 +36,8 @@
   "agent.approval.decline": "דחייה",
   "agent.input.choose": "בחרו תשובה",
   "agent.approval.diff_truncated": "ההשוואה ארוכה מכדי להציג אותה במלואה. ה-pull request מכיל יותר שינויים ממה שמוצג כאן.",
+  "agent.approval.pull.base": "ענף היעד",
+  "agent.approval.pull.title": "כותרת והודעת ה-commit",
   "agent.approval.push_runs_ci": "הדחיפה עשויה להפעיל את ה-CI של המאגר, שמריץ את הקוד שנדחף עם הסודות של המאגר.",
   "agent.approval.kind.command": "הרצת פקודה",
   "agent.approval.kind.file_change": "שינוי קבצים",

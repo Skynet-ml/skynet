@@ -280,7 +280,7 @@ _CHANGE = PreparedChange(
     patch="patch",
     title="Fix",
     body="",
-    detail="acme/shop",
+    card={"repository": "acme/shop"},
 )
 
 
@@ -1245,7 +1245,7 @@ async def test_a_pull_request_sends_the_change_of_its_card_in_every_mode(mode: T
     for count, approved in enumerate((False, True), start=1):
         call = asyncio.create_task(cast(Any, tool.func)._async_body(title="Fix"))
         pending = await _pending(events, count)
-        assert pending["detail"] == "acme/shop"
+        assert pending["pull_request"] == {"repository": "acme/shop"}
         assert sent == []
         registry.resolve(approval_key(pending["id"], "alice"), approved)
         assert await call == ("sent" if approved else "User declined")

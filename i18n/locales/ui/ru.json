@@ -4210,6 +4210,8 @@
   "agent.approval.decline": "Отклонить",
   "agent.input.choose": "Выберите ответ",
   "agent.approval.diff_truncated": "Diff слишком длинный, чтобы показать его целиком. В pull request больше изменений, чем видно здесь.",
+  "agent.approval.pull.base": "Целевая ветка",
+  "agent.approval.pull.title": "Заголовок и сообщение коммита",
   "agent.approval.push_runs_ci": "Push может запустить CI этого репозитория, который выполняет отправленный код с секретами репозитория.",
   "agent.approval.kind.command": "Выполнить команду",
   "agent.approval.kind.file_change": "Изменить файлы",
