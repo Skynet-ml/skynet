@@ -1323,7 +1323,6 @@ class CodexChatSession:
         self._interrupting = False
         self._compacting = False
         self._error = None
-        self._code = None
         self._emit(event)
 
     async def _on_server_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
