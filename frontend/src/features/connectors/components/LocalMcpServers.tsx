@@ -39,7 +39,7 @@ export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000] as const;
 export const SIGN_IN_POLL_MS = 2000;
 
 // The backend runs a tool with no saved mode as "prompt".
-const DEFAULT_MODE: McpToolApproval = "prompt";
+export const DEFAULT_MODE: McpToolApproval = "prompt";
 // The probe error of a server that did not start or answer. Only this failure
 // retries by itself: a sign-in error would open the browser again on each retry.
 const TRANSPORT_FAILURE = "mcp_connection.tools_unavailable";
@@ -466,6 +466,8 @@ export function useLocalMcpServers() {
   const follows = React.useRef(new Map<string, number>());
   const followSeq = React.useRef(0);
   const mounted = React.useRef(false);
+  // Only the newest read of the list counts: an older one can still hold a removed server.
+  const loadSeq = React.useRef(0);
 
   const replace = React.useCallback((name: string, next: LocalMcpServer | null) => {
     setServers((list) =>
@@ -540,16 +542,18 @@ export function useLocalMcpServers() {
   }, []);
 
   const load = React.useCallback(async () => {
-    setError(false);
+    const id = ++loadSeq.current;
     try {
       const list = (await listLocalMcpServers()).servers;
+      if (id !== loadSeq.current) return;
       setServers(list);
+      setError(false);
       // A sign-in can outlive this page; follow it again after a remount.
       for (const server of list) if (signingIn(server)) follow(server);
     } catch {
-      setError(true);
+      if (id === loadSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (id === loadSeq.current) setLoading(false);
     }
   }, [follow]);
 
@@ -595,10 +599,13 @@ export function useLocalMcpServers() {
   };
 
   /** Show the new state of a row, or drop the row with ``null``. */
-  const update = (name: string, next: LocalMcpServer | null) => {
-    stopFollow(name);
-    replace(name, next);
-  };
+  const update = React.useCallback(
+    (name: string, next: LocalMcpServer | null) => {
+      stopFollow(name);
+      replace(name, next);
+    },
+    [replace, stopFollow],
+  );
 
   return { servers, loading, error, busy, submitting, reload: load, connect, add, update };
 }

@@ -61,7 +61,14 @@ dom.window.matchMedia = (query: string) => ({
   removeEventListener() {},
   dispatchEvent: () => true,
 });
-Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
+});
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
@@ -215,12 +222,15 @@ function field(id: string): HTMLElement {
   return el;
 }
 
+// antd, which the connector icons load, starts this timer on each click.
+const ANTD_CLICK_MS = 100;
+
 /** Run `body` with each retry timer firing at once; return the delays it asked for. */
 async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
+    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -370,7 +380,7 @@ void test("a sign-in is read every few seconds, not with the retry backoff", asy
   servers = [waiting];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The load and two polls see the sign-in; the third poll sees it end.
     return reads <= 3 ? undefined : { body: { servers: [server({ ...NOTES })] } };
@@ -466,7 +476,7 @@ void test("connect starts the sign-in, then reads the list until the sign-in end
   const realSetTimeout = globalThis.setTimeout;
   // Run each retry timer at once, and keep its delay.
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
+    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -492,7 +502,7 @@ void test("a server that does not answer retries with backoff, then stops", asyn
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms) delays.push(ms);
+    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -553,7 +563,7 @@ void test("a request in flight at unmount starts no new timer", async () => {
   const held = deferred();
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The first read loads the list; the second is the poll, held until after unmount.
     return reads === 2 ? { body: { servers }, wait: held.promise } : undefined;
@@ -613,7 +623,7 @@ void test("a sign-in poll changes only its own row", async () => {
   let reads = 0;
   extra = (call) => {
     if (call.method === "DELETE") return { status: 204, body: null };
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     // The second read is the poll; it answers with the old list after "files" is removed.
     return reads === 2
@@ -639,7 +649,7 @@ void test("a sign-in that runs at mount is followed until it ends", async () => 
   servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
   let reads = 0;
   extra = (call) => {
-    if (call.method !== "GET") return undefined;
+    if (call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
     reads += 1;
     return reads === 1 ? undefined : { body: { servers: [server({ ...NOTES })] } };
   };

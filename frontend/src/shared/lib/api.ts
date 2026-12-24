@@ -3905,6 +3905,14 @@ export interface LocalMcpServer {
   /** The variables or headers whose values the Keychain holds. */
   secret_names?: string[];
   bearer_token_env_var?: string | null;
+  headers?: Record<string, string>;
+  headers_helper?: string | null;
+  scopes?: string[] | null;
+  oauth_resource?: string | null;
+  oauth?: { client_id: string | null } | null;
+  /** The only tools that a run can use, or null for all. */
+  enabled_tools?: string[] | null;
+  disabled_tools?: string[];
   tool_approvals: Record<string, McpToolApproval>;
   /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
   status: string | null;

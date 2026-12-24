@@ -70,7 +70,12 @@ import {
 import { shownUrl } from "../lib/shown-command";
 import { ConnectorDirectory, PRESET_MARKS } from "./ConnectorDirectory";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
-import { CommandServerForm, LocalServerRow, useLocalMcpServers } from "./LocalMcpServers";
+import {
+  CommandServerForm,
+  DEFAULT_MODE,
+  LocalServerRow,
+  useLocalMcpServers,
+} from "./LocalMcpServers";
 import { McpToolApprovals, ToolsReveal } from "./McpToolApprovals";
 import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
@@ -85,6 +90,10 @@ const PENDING_KEY = "skynet.mcp.pending";
 // reloads, also for an older sign-in whose id is no longer the pending one.
 // It holds no id and no handle.
 const CHANGED_KEY = "skynet.mcp.changed";
+
+// The Mac servers that move to the account: name -> the account connection and
+// the URL. A sign-in can end while the list is closed, so the move outlives the page.
+const MOVING_KEY = "skynet.mcp.moving";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -101,6 +110,50 @@ function writePending(id: string) {
   try {
     window.localStorage.setItem(PENDING_KEY, id);
   } catch {}
+}
+
+type Moves = Record<string, { connection: string; url: string }>;
+
+function readMoves(): Moves {
+  try {
+    return JSON.parse(window.localStorage.getItem(MOVING_KEY) ?? "{}") as Moves;
+  } catch {
+    return {};
+  }
+}
+
+/** Remember the move of a Mac server, or forget it with null. */
+function writeMove(name: string, move: Moves[string] | null) {
+  const { [name]: _, ...rest } = readMoves();
+  try {
+    window.localStorage.setItem(
+      MOVING_KEY,
+      JSON.stringify(move ? { ...rest, [name]: move } : rest),
+    );
+  } catch {}
+}
+
+/**
+ * Tell whether the account can take a Mac server: it needs only its URL and a
+ * sign-in, so no key leaves the Mac. The account row cannot carry an off
+ * state, a tool limit or a tool mode, so a server with one stays on the Mac.
+ */
+function fitsAccount(server: LocalMcpServer): boolean {
+  return (
+    server.enabled &&
+    isValidMcpUrl(server.url ?? "") &&
+    !shownUrl(server.url ?? "").hidden &&
+    !server.secret_names?.length &&
+    !server.bearer_token_env_var &&
+    !Object.keys(server.headers ?? {}).length &&
+    !server.headers_helper &&
+    !server.scopes?.length &&
+    !server.oauth_resource &&
+    !server.oauth &&
+    !server.enabled_tools &&
+    !server.disabled_tools?.length &&
+    Object.values(server.tool_approvals).every((mode) => mode === DEFAULT_MODE)
+  );
 }
 
 /** Tell the other tabs that a web sign-in ended. */
@@ -1268,30 +1321,46 @@ export function McpConnectionsList({
       replace(connection.id, null);
       return started;
     });
-  // The account takes a server that needs only its URL and a sign-in: no key
-  // leaves the Mac. The account row then replaces the Mac row.
   const canMove = (server: LocalMcpServer) =>
-    remoteOpen &&
-    !names.has(server.name) &&
-    !server.secret_names?.length &&
-    !server.bearer_token_env_var &&
-    isValidMcpUrl(server.url ?? "") &&
-    !shownUrl(server.url ?? "").hidden;
+    remoteOpen && !names.has(server.name) && fitsAccount(server);
   const moveToAccount = (server: LocalMcpServer) =>
     void begin(server.name, async () => {
+      const url = server.url ?? "";
       const started = await addMcpConnection(
-        directory.some((preset) => preset.name === server.name && preset.url === server.url)
+        directory.some((preset) => preset.name === server.name && preset.url === url)
           ? { preset: server.name, client }
-          : { name: server.name, url: server.url ?? "", client },
+          : { name: server.name, url, client },
         "hosted",
       );
-      // A failed removal must not stop the sign-in; the row then stays and the user can remove it.
-      void deleteLocalMcpServer(server.name).then(
-        () => mac.update(server.name, null),
-        (err) => showToast(userErrorMessage(err, msg("connectors.toast.failed"))),
-      );
+      writeMove(server.name, { connection: started.connection.id, url });
       return started;
     });
+  // The account row replaces the Mac row only after its sign-in ends, so a
+  // cancelled sign-in loses no server.
+  const { servers: macServers, loading: macLoading, error: macError } = mac;
+  const { update: updateMac, reload: reloadMac } = mac;
+  React.useEffect(() => {
+    if (macLoading || macError) return;
+    for (const [name, move] of Object.entries(readMoves())) {
+      const server = macServers.find((s) => s.name === name);
+      const connected = connections.some(
+        (c) => c.id === move.connection && c.status === "connected",
+      );
+      if (server && !connected) continue;
+      // The move ends here in each case, so a failed removal shows one error and
+      // the user can remove the row.
+      writeMove(name, null);
+      if (!server || server.url !== move.url || !fitsAccount(server)) continue;
+      void deleteLocalMcpServer(name).then(
+        () => {
+          updateMac(name, null);
+          // The end of the sign-in also reads the list, and that read can be older than the removal.
+          void reloadMac();
+        },
+        (err) => toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS),
+      );
+    }
+  }, [connections, macServers, macLoading, macError, updateMac, reloadMac]);
   const reconnect = (connection: McpConnection) => {
     if (connection.uses_key && !connection.legacy) {
       openPanel(false);

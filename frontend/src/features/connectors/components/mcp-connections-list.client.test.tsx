@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type {
   ConnectorStatus,
+  LocalMcpServer,
   McpConnection,
   McpDirectoryEntry,
   McpToolApproval,
@@ -122,7 +123,10 @@ let macConnections: McpConnection[] = [];
 let presets: McpDirectoryEntry[] = [];
 // The dataset links of `GET /connectors`; none is linked unless a test says so.
 let links: ConnectorStatus[] = [];
-let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
+// `wait` holds the answer back, to test what happens while a request is in flight.
+let extra: (
+  call: Call,
+) => { status?: number; body: unknown; wait?: Promise<unknown> } | undefined = () => undefined;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
@@ -142,6 +146,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       headers: { "Content-Type": "application/json" },
     });
   const custom = extra(call);
+  if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (method === "GET" && call.path === "/mcp/connections")
     return reply({
@@ -1926,4 +1931,334 @@ void test("a row with a refused key asks for a new key in place of a sign-in", a
     credentials: { token: "fake-new-key" },
   });
   assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
+});
+
+const NOTES_URL = "https://mcp.notes.example/mcp";
+const MOVE_NOTES = "Move notes to your account";
+const NOTES_PATH = "/local/mcp/servers/notes";
+
+function macServer(over: Partial<LocalMcpServer> = {}): LocalMcpServer {
+  return {
+    name: "notes",
+    type: "http",
+    command: null,
+    args: [],
+    env: [],
+    url: NOTES_URL,
+    enabled: true,
+    source: "Cursor",
+    secret_names: [],
+    bearer_token_env_var: null,
+    headers: {},
+    headers_helper: null,
+    scopes: null,
+    oauth_resource: null,
+    oauth: null,
+    enabled_tools: null,
+    disabled_tools: [],
+    tool_approvals: {},
+    status: "needs_auth",
+    error: null,
+    tools: null,
+    authorization_url: null,
+    ...over,
+  };
+}
+
+const notesConnection = (over: Partial<McpConnection> = {}) =>
+  connection({ name: "notes", title: "Notes", server_url: NOTES_URL, status: "pending", ...over });
+
+/**
+ * A linked Mac that runs `servers`. The account starts and finishes a sign-in;
+ * `answer` runs first and can replace an answer.
+ */
+function fakeMacServers(servers: LocalMcpServer[], answer: typeof extra = () => undefined) {
+  const send = fakeMac();
+  connections = [];
+  const state = { servers };
+  extra = (call) => {
+    const custom = answer(call);
+    if (custom) return custom;
+    if (call.method === "GET" && call.path === "/local/mcp/servers")
+      return { body: { servers: state.servers } };
+    if (call.method === "DELETE" && call.path.startsWith("/local/mcp/servers/")) {
+      state.servers = state.servers.filter((s) => !call.path.endsWith(`/${s.name}`));
+      return { status: 204, body: null };
+    }
+    if (call.method === "POST" && call.path === "/mcp/connections") {
+      connections = [notesConnection()];
+      return { body: { connection: connections[0], authorize_url: "https://notes.example/auth" } };
+    }
+    if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
+      connections = [notesConnection({ status: "connected" })];
+      return { body: connections[0] };
+    }
+    return undefined;
+  };
+  return { send, state };
+}
+
+const macRow = (name = "notes") =>
+  document.querySelector<HTMLElement>(`[data-local-mcp-server="${name}"]`);
+const deletes = () => calls.filter((c) => c.method === "DELETE").map((c) => c.path);
+const signedIn: McpDesktopCallback = {
+  status: "authorized",
+  connection: LINEAR_ID,
+  handle: "move-handle",
+  error: null,
+};
+
+void test("mac: account, dataset and Mac servers share one list with one add button", async () => {
+  fakeMacServers([macServer(), macServer({ name: "files" })]);
+  connections = [connection()];
+  macConnections = [dataset("langfuse", "Langfuse")];
+  await mount();
+  const rows = [row(LINEAR_ID), row("ds-langfuse"), macRow(), macRow("files")];
+  assert.ok(rows[0]?.parentElement);
+  assert.ok(rows.every((el) => el?.parentElement === rows[0]?.parentElement));
+  const adds = [...document.querySelectorAll("button")].filter((b) =>
+    /Add a server/.test(b.textContent ?? ""),
+  );
+  assert.equal(adds.length, 1);
+});
+
+void test("move to the account: the Mac server goes only after the sign-in ends", async () => {
+  const { send } = fakeMacServers([macServer()]);
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  const start = calls.find((c) => c.method === "POST");
+  assert.ok(start?.hosted);
+  assert.deepEqual(start?.body, { name: "notes", url: NOTES_URL, client: "mac" });
+  assert.deepEqual(
+    opened.map((o) => o.args[0]),
+    ["https://notes.example/auth"],
+  );
+  assert.deepEqual(deletes(), [], "the sign-in is still open");
+  assert.ok(macRow());
+
+  await send(signedIn);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(!macRow());
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+  assert.deepEqual(toastErrors, []);
+});
+
+void test("move to the account: a preset goes by its name", async () => {
+  fakeMacServers([macServer()]);
+  presets = [{ name: "notes", title: "Notes", url: NOTES_URL, connected: false }];
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    preset: "notes",
+    client: "mac",
+  });
+});
+
+void test("move to the account: a server that needs no sign-in moves at once", async () => {
+  fakeMacServers([macServer()], (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? { body: { connection: notesConnection({ status: "connected" }), authorize_url: null } }
+      : undefined,
+  );
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(!macRow());
+  assert.equal(opened.length, 0);
+});
+
+void test("move to the account: a failed start keeps the Mac server and shows the error", async () => {
+  fakeMacServers([macServer()], (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? { status: 502, body: { detail: "no answer" } }
+      : undefined,
+  );
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  assert.deepEqual(deletes(), []);
+  assert.ok(macRow());
+  assert.equal(toastErrors.length, 1);
+  assert.equal(opened.length, 0);
+  assert.ok(byLabel(MOVE_NOTES), "the user can try again");
+});
+
+void test("move to the account: a cancelled sign-in keeps the Mac server, and a later one ends the move", async () => {
+  const { send } = fakeMacServers([macServer()], (call) =>
+    call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/reconnect`
+      ? { body: { connection: notesConnection(), authorize_url: "https://notes.example/again" } }
+      : undefined,
+  );
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  await send({
+    status: "failed",
+    connection: LINEAR_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.deepEqual(deletes(), []);
+  assert.ok(macRow());
+
+  await click(byLabel("Connect Notes"));
+  assert.ok(calls.some((c) => c.path === `/mcp/connections/${LINEAR_ID}/reconnect`));
+  assert.deepEqual(deletes(), []);
+  await send(signedIn);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(!macRow());
+});
+
+void test("move to the account: a sign-in that ends while the list is closed ends the move at the next open", async () => {
+  const { send } = fakeMacServers([macServer()]);
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+  await send(signedIn);
+  assert.deepEqual(deletes(), []);
+
+  await mount();
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(!macRow());
+});
+
+void test("move to the account: a failed removal keeps the Mac server, shows one error and does not repeat", async () => {
+  const { send } = fakeMacServers([macServer()], (call) =>
+    call.method === "DELETE" ? { status: 500, body: { detail: "no" } } : undefined,
+  );
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  await send(signedIn);
+  await React.act(flush);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(macRow());
+  assert.equal(toastErrors.length, 1);
+});
+
+void test("move to the account: a list read that began before the removal does not bring the row back", async () => {
+  let answer: () => void = () => {};
+  const wait = new Promise<void>((done) => (answer = done));
+  let ended = false;
+  const { send } = fakeMacServers([macServer()], (call) => {
+    if (call.path.endsWith("/finish")) ended = true;
+    // The end of the sign-in reloads the list; that first read still holds the server.
+    if (!ended || call.method !== "GET" || call.path !== "/local/mcp/servers") return undefined;
+    ended = false;
+    return { body: { servers: [macServer()] }, wait };
+  });
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  await send(signedIn);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+  assert.ok(!macRow());
+  answer();
+  await React.act(flush);
+  assert.ok(!macRow());
+});
+
+for (const [change, over] of [
+  ["turned off", { enabled: false }],
+  ["limited to some tools", { enabled_tools: ["read"] }],
+  ["sent to another URL", { url: "https://other.example/mcp" }],
+] as Array<[string, Partial<LocalMcpServer>]>) {
+  void test(`move to the account: a Mac server that is ${change} during the sign-in stays`, async () => {
+    const { send, state } = fakeMacServers([macServer()]);
+    await mount();
+    await click(byLabel(MOVE_NOTES));
+    unmount?.();
+    unmount = null;
+    document.body.innerHTML = "";
+    state.servers = [macServer(over)];
+    await send(signedIn);
+    await mount();
+    assert.deepEqual(deletes(), []);
+    assert.ok(macRow());
+  });
+}
+
+void test("move to the account: a Mac list that loads only on the second try still ends the move", async () => {
+  let failed = false;
+  const { send } = fakeMacServers([macServer()], (call) =>
+    failed && call.method === "GET" && call.path === "/local/mcp/servers"
+      ? { status: 503, body: {} }
+      : undefined,
+  );
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+  failed = true;
+  await send(signedIn);
+  await mount();
+  assert.deepEqual(deletes(), []);
+  failed = false;
+  await click(byLabel("Retry"));
+  await React.act(flush);
+  assert.deepEqual(deletes(), [NOTES_PATH]);
+});
+
+void test("a Mac server that the user adds after a hand removal is not part of an old move", async () => {
+  const { send, state } = fakeMacServers([macServer()]);
+  await mount();
+  await click(byLabel(MOVE_NOTES));
+  await click(byLabel("Remove notes"));
+  await click(buttonByText("Remove"));
+  assert.ok(!macRow());
+  await send(signedIn);
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+  calls = [];
+  state.servers = [macServer({ source: null })];
+  await mount();
+  assert.deepEqual(deletes(), []);
+  assert.ok(macRow());
+});
+
+void test("the account takes only a server that needs nothing but its URL and has no limits", async () => {
+  const cases: Array<[string, Partial<LocalMcpServer>, boolean]> = [
+    ["plain", {}, true],
+    ["ask-each", { tool_approvals: { write: "prompt" } }, true],
+    ["off", { enabled: false }, false],
+    ["allowlist", { enabled_tools: ["read"] }, false],
+    ["no-tools", { enabled_tools: [] }, false],
+    ["denylist", { disabled_tools: ["write"] }, false],
+    ["blocked-tool", { tool_approvals: { write: "approve" } }, false],
+    ["auto-tool", { tool_approvals: { write: "auto" } }, false],
+    ["keychain-key", { secret_names: ["Authorization"] }, false],
+    ["bearer", { bearer_token_env_var: "NOTES_TOKEN" }, false],
+    ["header", { headers: { "X-Team": "a" } }, false],
+    ["header-command", { headers_helper: "print-headers" }, false],
+    ["scopes", { scopes: ["read"] }, false],
+    ["resource", { oauth_resource: "https://notes.example" }, false],
+    ["oauth-client", { oauth: { client_id: "abc" } }, false],
+    ["this-mac", { url: "http://localhost:3000/mcp" }, false],
+    ["command", { type: "stdio", command: "npx", url: null }, false],
+  ];
+  fakeMacServers(cases.map(([name, over]) => macServer({ name, ...over })));
+  await mount();
+  for (const [name, , movable] of cases) {
+    assert.ok(macRow(name), name);
+    const action = document.querySelector(`[aria-label="Move ${name} to your account"]`);
+    assert.equal(action !== null, movable, name);
+  }
+});
+
+void test("a server whose name the account already has, and an unlinked Mac, offer no move", async () => {
+  fakeMacServers([macServer()]);
+  connections = [notesConnection({ status: "connected" })];
+  await mount();
+  assert.ok(macRow());
+  assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
+  assert.deepEqual(deletes(), [], "only a started move removes a Mac server");
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+
+  dom.window.localStorage.clear();
+  connections = [];
+  await mount();
+  assert.ok(macRow());
+  assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
 });
