@@ -365,8 +365,14 @@ _WRITES_FILE = re.compile(
     r"[>|&]?(?:\\?\s)*[\"'\\]*[^\s\"'\\;|&<>)]"
 )
 _NEXT_COMMAND = re.compile(r"[;\n`]|\$\(|\|\||(?<![<>])&(?!>)")
-# The group is no folder: the name of a variable that the shell replaces, and the command in a last "; test $? -eq 0".
-_NO_FOLDER = re.compile(r"\\.|\$\{?(\w+)|[;&|]\s*(test)\s+\$\?[^\"]{0,20}$", re.DOTALL)
+# The group is no folder: the name of a variable that the shell replaces, and the command in a last "; test $? -eq 0"
+# and in "$(if test -f x".
+_NO_FOLDER = re.compile(r"\\.|\$\{?(\w+)|[;&|]\s*(test)\s+\$\?[^\"]{0,20}$|\$\(if\s+(test)\s+-\w\s", re.DOTALL)
+# A program with no slash comes from PATH, never from a folder of this name. sh -c '...' starts it too.
+_FIRST_WORD = re.compile(r"\s*(?:!\s*)?(?:\w*sh\s+-c\s+[\"'])?([\w-]+)(?=\s)")
+# The variables that git sets for the command of a merge or diff tool.
+_TOOL_KEY = re.compile(r"(?:merge|diff)tool\..*\bcmd")
+_GIT_TOOL_VARIABLES = ("BASE", "LOCAL", "MERGED", "REMOTE")
 # The shell keeps a $ in these, so another command can take it away: echo '$tools' | tr -d '$'.
 _KEEPS_DOLLAR = re.compile(r"'|<<")
 # These change what the name of a reader starts, or what less and delta start.
@@ -1421,11 +1427,12 @@ def _find_folder_words(command: str) -> tuple[bool, set[str]]:
 
 
 @functools.lru_cache(maxsize=4096)
-def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
+def _value_words(value: str, is_command: bool) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
     """Return the texts in a git value that can be paths.
 
     Args:
         value: The value. A leading ! is git's sign for a shell command.
+        is_command: Whether the key holds a command, so that the first word is a program.
 
     Returns:
         The words as sh reads them, the words of each word (``sh -c`` takes a command) and the whole value. A
@@ -1475,6 +1482,8 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
     no_folders = set()
     if not _KEEPS_DOLLAR.search(value):
         no_folders = {match.span(match.lastindex or 0) for match in _NO_FOLDER.finditer(value)}
+    if is_command and (first := _FIRST_WORD.match(value)):
+        no_folders.add(first.span(1))
     folders = set() if is_sure else {text for span, text in texts.items() if span not in no_folders}
     for word in words:
         name, text = match.groups() if (match := _ASSIGNMENT.fullmatch(word)) else ("", word)
@@ -1515,6 +1524,21 @@ def _is_of_another_tool(key: str) -> bool:
     return bool(key) and (section not in _GIT_SECTIONS or "-" in name) and not _FOLDER_KEY.search(name)
 
 
+def _rename_git_tool_variables(value: str) -> str:
+    """Return the command of a merge or diff tool with other names for the variables that git sets.
+
+    The Mac disk ignores case, so ``BASE`` in ``$BASE`` would name the folder ``base``. A name that the command also
+    uses as a word (``for BASE in``, ``'$BASE' | tr -d '$'``) stays.
+
+    Args:
+        value: The command.
+    """
+    for name in _GIT_TOOL_VARIABLES:
+        if not re.search(rf"(?<![^'\\]\$)(?<![^'\\]\$\{{)\b{name}\b(?!=)", value):
+            value = re.sub(rf"\b{name}\b", f"_{name}_", value)
+    return value
+
+
 def _named_places(key: str, value: str, worktree: str) -> list[str]:
     """Return the places that a value of a git config can start or load.
 
@@ -1537,7 +1561,11 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
     kind = _key_kind(key)
     if kind in ("data", "branch"):
         return []
-    words, parts, lists, folders = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
+    if _TOOL_KEY.fullmatch(key):
+        value = _rename_git_tool_variables(value)
+    words, parts, lists, folders = _value_words(
+        _HOME_VARIABLE.sub(lambda _: str(Path.home()), value), kind == "program"
+    )
     paths = {word for word in words if re.search(r"[/.]", word)}
     places = [place for text in words | parts for place in _places(worktree, text) if _may_be(stat.S_ISREG, place)]
     if not kind and not _is_of_another_tool(key):

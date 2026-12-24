@@ -3242,11 +3242,17 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         ('d=$(cat <<"E" | tr -d "$"\n$bin\nE\n); python3 $d', {"bin"}),
         ("echo \\$bin | cut -c2- | xargs python3", {"bin"}),
         ("echo 'my tools' | (read -r d; python3 \"$d\")", {"my tools"}),
+        ("echo $bin; d=$(echo bin | cat); python3 $d", {"bin"}),
+        ("bin x; d=$(echo bin | cat); python3 $d", {"bin"}),
+        ('echo "; test $?" | cut -d" " -f2 | xargs python3', {"test"}),
+        ('echo "; test -f $x" | cut -d" " -f2 | xargs python3', {"test"}),
+        ('echo "\\$(if test -f x" | cut -d" " -f2 | xargs python3', {"test"}),
+        ('x=$(if test -f "$1"; then echo test; fi); python3 $x', {"test"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
     """Check folders that are there, where a program looks for other programs."""
-    for name in ("tools/bin", "bin", "my tools"):
+    for name in ("tools/bin", "bin", "my tools", "test"):
         (chat.folder / name).mkdir(parents=True)
     assert folders <= _closed(chat, (key, value.replace("{folder}", str(chat.folder))))
 
@@ -3294,6 +3300,7 @@ def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: s
         'f() { test -n "$1" >/dev/null 2>&1 || exit; find bin -name x 2>/dev/null; echo no >&2; }; f',
         "echo bin | awk '{print $1}' | sort -u -k1,1 > f",
         "cd .; awk '{print $1}' bin > f",
+        "prog ${BIN} $(x)",
     ],
 )
 def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> None:
@@ -3330,6 +3337,47 @@ def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> No
             r'/Applications/Araxis\ Merge.app/Contents/Utilities/compare -wait -merge -3 -a1 "$BASE" "$LOCAL" "$REMOTE" "$MERGED"',
             'opendiff "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" | cat',
             "/usr/bin/opendiff $LOCAL $REMOTE -merge ${MERGED}; sleep 1",
+            # vim and nvim, with an option in each kind of quotes.
+            "nvim -d $LOCAL $BASE $REMOTE $MERGED -c '$wincmd w' -c 'wincmd J'",
+            "nvim -d ${LOCAL} ${REMOTE} ${MERGED} -c '$wincmd w' -c 'wincmd J'",
+            'nvim -f -d -c "4wincmd w | wincmd J" "$LOCAL" "$BASE" "$REMOTE" "$MERGED"',
+            'nvim "$MERGED" -c "Gdiffsplit! | wincmd ="',
+            "nvim -c 'DiffviewOpen'",
+            'vim -f -d -c \'4wincmd w | wincmd J\' "$LOCAL" "$BASE" "$REMOTE" "$MERGED"',
+            'vim -f -c "Gdiffsplit!" -c \'wincmd J | wincmd =\' "$MERGED"',
+            "gvim -f -d -M -c 'set noro | :wincmd J' $LOCAL $BASE $REMOTE $MERGED",
+            "nvr -s -d $LOCAL $BASE $REMOTE $MERGED -c 'wincmd J | wincmd ='",
+            "$EDITOR -d $LOCAL $BASE $REMOTE $MERGED -c '$wincmd w' -c 'wincmd J'",
+            'sh -c \'nvim -d "$LOCAL" "$REMOTE" "$MERGED" -c "wincmd J | wincmd ="\'',
+            "vim -f -d -c \"set hidden diffopt-=hiddenoff | echo | leftabove split | execute 'tabdo windo diffthis' | tabfirst\""
+            ' "$LOCAL" "$BASE" "$REMOTE" "$MERGED"',
+            # Emacs.
+            "emacs --eval '(ediff-merge-files-with-ancestor \"'$LOCAL'\" \"'$REMOTE'\" \"'$BASE'\" nil \"'$MERGED'\")'",
+            'emacs --eval "(ediff-merge-files-with-ancestor \\"$LOCAL\\" \\"$REMOTE\\" \\"$BASE\\" nil \\"$MERGED\\")"',
+            'emacs -f emerge-files-with-ancestor-command "$LOCAL" "$REMOTE" "$BASE" "$(basename "$MERGED")"',
+            # A command that looks for the base first.
+            'diffmerge --merge --result="$MERGED" "$LOCAL" "$(if test -f "$BASE"; then echo "$BASE"; else echo "$LOCAL"; fi)" "$REMOTE"',
+            'opendiff "$LOCAL" "$REMOTE" "$(if test -f $BASE; then echo "-ancestor $BASE"; fi)" -merge "$MERGED"',
+            # The variables again as names, in the environment of the tool.
+            'env LOCAL="${LOCAL}" BASE="${BASE}" REMOTE="${REMOTE}" MERGED="${MERGED}" ediff.sh | cat',
+            # A script gets them.
+            "sh ~/.dotfiles/kdiff3.sh $BASE $LOCAL $REMOTE -o $MERGED",
+            'sh -c \'~/.dotfiles/diff.sh "$LOCAL" "$REMOTE"\'',
+            # Other tools, with the options of git's own scripts and of the documentation.
+            '\'/Applications/Araxis Merge.app/Contents/Utilities/araxisgitmerge\' "$REMOTE" "$BASE" "$LOCAL" "$MERGED"',
+            '"/Applications/Beyond Compare.app/Contents/MacOS/bcomp" $LOCAL $REMOTE $BASE $MERGED',
+            'bcompare "$LOCAL" "$REMOTE" "$BASE" -mergeoutput="$MERGED"',
+            'codecompare -MF="$LOCAL" -TF="$REMOTE" -BF="$BASE" -RF="$MERGED"',
+            'deltawalker "$LOCAL" "$REMOTE" "$BASE" -merged="$(pwd)/$MERGED" >/dev/null 2>&1',
+            'diffuse "$LOCAL" "$MERGED" "$REMOTE" "$BASE" | cat',
+            'ecmerge "$BASE" "$LOCAL" "$REMOTE" --default --mode=merge3 --to="$MERGED"',
+            'ksdiff --merge --output "$MERGED" --base "$BASE" -- "$LOCAL" --snapshot "$REMOTE" --snapshot',
+            'meld --diff "$BASE" "$LOCAL" --diff "$BASE" "$REMOTE" --diff "$LOCAL" "$MERGED" "$REMOTE" --output=${MERGED}',
+            'p4merge "$BASE" "$LOCAL" "$REMOTE" "$MERGED" || echo \'no merge\'',
+            "smerge mergetool $BASE $LOCAL $REMOTE -o $MERGED",
+            'tkdiff -a "$BASE" -o "$MERGED" "$LOCAL" "$REMOTE"',
+            'xxdiff -X --show-merged-pane --merged-file "$MERGED" "$LOCAL" "$BASE" "$REMOTE"',
+            "zed --wait $MERGED; test $? -eq 0",
         )
     ]
     + [
@@ -3340,18 +3388,46 @@ def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> No
         ("difftool.x.cmd", r'/Applications/IntelliJ\ IDEA.app/Contents/MacOS/idea diff "$LOCAL" "$REMOTE"'),
         ("difftool.x.cmd", 'difft "$MERGED" "$LOCAL" "abcdef1" "100644" "$REMOTE" "abcdef2" "100644"'),
         ("difftool.x.cmd", 'delta "$LOCAL" "$REMOTE"'),
+        ("difftool.x.cmd", "nvim -d $LOCAL $REMOTE -c 'wincmd J | wincmd ='"),
+        ("difftool.x.cmd", "delta --paging=always $LOCAL $REMOTE | less -R"),
+        ("difftool.x.cmd", "nvim -R -f -d -c 'wincmd l' -c 'cd $GIT_PREFIX' \"$LOCAL\" \"$REMOTE\""),
+        ("difftool.x.cmd", 'ksdiff --partial-changeset --relative-path "$MERGED" -- "$LOCAL" "$REMOTE"'),
+        ("difftool.x.cmd", '[ "$LOCAL" = /dev/null ] || opendiff "$LOCAL" "$REMOTE" | cat'),
         ("diff.external", "difft --display inline"),
+        ("credential.helper", "!git credential-x $1 | my-reader"),
         ("interactive.diffFilter", "delta --color-only"),
         ("core.pager", "delta --side-by-side"),
     ],
 )
 def test_the_usual_merge_tools_close_no_folder(chat: Chat, key: str, value: str) -> None:
     """Check the documented settings of merge and diff tools against the usual folders of a project."""
-    names = set("base local remote merged merge test tests docs tools scripts src".split())  # noqa: SIM905
+    names = set("base local remote merged merge test tests docs tools scripts src vim nvim git meld".split())  # noqa: SIM905
     for name in names:
         (chat.folder / name).mkdir()
     # The Mac disk ignores case: BASE is base.
     assert not names & {place.casefold() for place in _closed(chat, (key, value))}
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("key", "value", "folder"),
+    [
+        ("mergetool.x.cmd", "python3 $BASE BASE", "BASE"),
+        ("mergetool.x.cmd", "for d in BASE; do python3 $d; done", "BASE"),
+        ("mergetool.x.cmd", "echo '$BASE' | tr -d '$' | xargs python3", "BASE"),
+        ("mergetool.x.cmd", "echo \\${BASE} | tr -d '${}' | xargs python3", "BASE"),
+        ("mergetool.x.cmd", "d=base; python3 $d $BASE", "base"),
+        ("mergetool.x.cmd", "BASE=nvim; python3 $BASE", "nvim"),
+        ("mergetool.x.cmd", "nvim x; d=nvim; python3 $d", "nvim"),
+        # Only the command of a tool gets these variables, and only a command starts with a program.
+        ("core.editor", 'd=$(cat <<"E" | tr -d "$"\n$BASE\nE\n); python3 $d', "BASE"),
+        ("a.newPath", "nvim $(x) | y", "nvim"),
+    ],
+)
+def test_a_folder_with_the_name_of_a_merge_variable_is_closed(chat: Chat, key: str, value: str, folder: str) -> None:
+    """Check that the names that git sets, and the first word, count where they can still be a folder."""
+    (chat.folder / folder).mkdir()
+    assert folder in _closed(chat, (key, value))
 
 
 @on_mac
