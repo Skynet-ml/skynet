@@ -273,3 +273,17 @@ def test_the_note_finds_the_error_at_the_end_of_a_long_output() -> None:
     said = network_note("make", "x\n" * 200_000 + "curl: (6) Could not resolve host: evil.example.org", LIMITED)
     assert said is not None
     assert "evil.example.org" in said
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "any-bucket.s3.amazonaws.com",
+        "x.execute-api.us-east-1.amazonaws.com",
+        "s3.us-east-1.api.aws",
+        "storage.googleapis.com",
+    ],
+)
+def test_the_package_hosts_open_no_cloud_storage(host: str) -> None:
+    """Check that the default list does not open a cloud host where anyone can own a bucket."""
+    assert not host_is_listed(host, PACKAGE_MANAGER_HOSTS)

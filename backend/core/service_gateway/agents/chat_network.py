@@ -102,16 +102,12 @@ _REGISTRY_HOSTS = (
     "test.pypi.org",
     "www.npmjs.com",
 )
-# SKY-1408 asks for the cloud SDK hosts. Anyone can own a bucket below the wildcards, so Limited with this list does
-# not stop code in the sandbox that wants to send data out; only None, or Limited without the list, does.
+# Only the hosts that install a cloud SDK or tool. The API domains of the clouds stay out: anyone can own a bucket
+# below them, so a wildcard would let code in the sandbox send data out.
 _CLOUD_SDK_HOSTS = (
-    "*.amazonaws.com",
-    "*.api.aws",
-    "*.googleapis.com",
-    "accounts.google.com",
     "apt.releases.hashicorp.com",
-    "login.microsoftonline.com",
-    "management.azure.com",
+    "awscli.amazonaws.com",
+    "packages.cloud.google.com",
     "releases.hashicorp.com",
 )
 PACKAGE_MANAGER_HOSTS = (*_GITHUB_HOSTS, *_CONTAINER_HOSTS, *_REGISTRY_HOSTS, *_CLOUD_SDK_HOSTS)
