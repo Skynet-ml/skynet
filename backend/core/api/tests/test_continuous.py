@@ -38,6 +38,7 @@ from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import continuous as continuous_routes
 from core.api.routers import execution_budgets, submissions
 from core.api.routers._helpers import automated_run_ids
+from core.api.routers.chat_schedules import _set_rule as set_chat_rule
 from core.api.routers.continuous import _HISTORY_LIMIT, create_continuous_router
 from core.api.tests.test_protected_submissions import _Gateway, _Harness, _SQLiteJobStore
 from core.billing import budgets, byok_vault
@@ -46,9 +47,11 @@ from core.billing.budgets import BudgetService
 from core.billing.byok_vault import ProviderKeyVault
 from core.service_gateway.agents.background_calls import as_utc
 from core.storage.models import (
+    AgentConversationModel,
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
+    ChatScheduleModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ExecutionBudgetModel,
@@ -58,6 +61,8 @@ from core.storage.models import (
     UserModel,
 )
 from core.worker import continuous
+from core.worker.chat_schedules import NewSchedule, create_schedule
+from core.worker.continuous_schedule import ScheduleRule
 from core.worker.schedule_core import lock_account, next_room, record_run, start_lease, take_lease
 
 # The same local server as the chat schedule tests; the races below also run there.
@@ -3656,6 +3661,97 @@ def test_a_finished_single_check_may_run_again_within_the_hour(env: _Env) -> Non
     soon = ran.replace(second=0, microsecond=0) + timedelta(minutes=10)
     again = env.client.put(f"/continuous/{plan['id']}/schedule", json=_once(soon))
     assert (again.status_code, datetime.fromisoformat(again.json()["next_check_at"])) == (200, soon)
+
+
+@_both_databases
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+@pytest.mark.parametrize(
+    ("ran", "edits"),
+    [
+        (True, [45]),
+        (True, [45, 45]),
+        (True, [45, 30]),
+        (True, [45, 50]),
+        (True, [45, 30, 50, 45]),
+        (False, [45, 30, 50, 45]),
+    ],
+    ids=["first edit", "same time", "earlier", "later", "back", "never ran"],
+)
+def test_a_single_run_moves_freely_until_it_starts(env: _Env, kind: str, ran: bool, edits: list[int]) -> None:
+    """Both kinds of schedule accept each new time; a run that is over starts again as one start by hand.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        ran: Whether it ran a minute ago.
+        edits: The new times, in minutes after now.
+    """
+    now = (datetime.now(UTC) + timedelta(days=1)).replace(second=0, microsecond=0)
+    started = now - timedelta(minutes=1)
+    engine = env.store.engine
+    if kind == "optimization":
+        schedule_id = _enable(env, _incumbent(env), schedule=_once(started if ran else now + timedelta(hours=9)))["id"]
+        if ran:
+            env.sweep(started)
+            assert env.plan().status == "ended"
+    else:
+        with Session(engine) as session:
+            session.add(AgentConversationModel(id="chat", username="alice", title="Chat"))
+            session.flush()
+            at = started if ran else now + timedelta(hours=9)
+            new = NewSchedule(title="Build", prompt="Check.", kind="once", trust_mode="auto", first_at=at)
+            row = create_schedule(session, "alice", "chat", new, now - timedelta(days=1))
+            schedule_id = row.id
+            if ran:
+                row.status, row.reason, row.next_at = "ended", "done", None
+                record_run(session, "alice", row.id, "schedule", started)
+            session.commit()
+    _at(env, now)
+
+    for minutes in edits:
+        at = now + timedelta(minutes=minutes)
+        rule = ScheduleRule(**_once(at))
+        if kind == "optimization":
+            answer = env.client.put(f"/continuous/{schedule_id}/schedule", json=rule.model_dump())
+            assert answer.status_code == 200, (minutes, answer.text)
+            following = env.plan().next_check_at
+        else:
+            with Session(engine) as session:
+                row = session.get_one(ChatScheduleModel, schedule_id)
+                set_chat_rule(session, row, rule, now)
+                session.commit()
+                following = row.next_at
+        assert following is not None and as_utc(following) == at
+
+    with Session(engine) as session:
+        runs = select(ScheduleRunModel.trigger).where(ScheduleRunModel.schedule_id == schedule_id)
+        assert sorted(session.scalars(runs)) == (["rerun", "schedule"] if ran else [])
+
+
+def test_a_start_by_hand_frees_one_check_only(env: _Env) -> None:
+    """After the check that it paid for, the hour holds a repeating plan that becomes a single check.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    path = f"/continuous/{plan['id']}/schedule"
+    ran = _due(env).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    again = ran + timedelta(minutes=10)
+    assert env.client.put(path, json=_once(again)).status_code == 200
+    assert env.client.put(path, json={**DAILY, "time": again.strftime("%H:%M")}).status_code == 200
+    env.sweep(again)
+    _at(env, again + timedelta(minutes=1))
+
+    refused = env.client.put(path, json=_once(again + timedelta(minutes=30)))
+    assert (refused.status_code, refused.json()["code"]) == (422, "continuous.invalid_schedule")
+    later = again + timedelta(hours=1, minutes=1)
+    assert env.client.put(path, json=_once(later)).status_code == 200
+    # The waiting check is a single one now, and still no user started it. Run now is another check.
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    assert env.client.put(path, json=_once(again + timedelta(minutes=30))).status_code == 422
 
 
 @pytest.mark.parametrize(("delay", "resumed"), [(timedelta(seconds=55), 1), (timedelta(minutes=30), 2)])

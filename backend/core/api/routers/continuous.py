@@ -642,8 +642,10 @@ def create_continuous_router(*, job_store) -> APIRouter:
             if again:
                 plan.status, plan.pause_reason = engine_mod.PLAN_ACTIVE, None
             # A single check that starts again counts as a start by hand below, so it may come at any time.
-            by_hand = again and body.frequency == "once"
-            earliest = now if by_hand else earliest_next(session, plan.id, now, plan.next_check_at)
+            single = body.frequency == "once"
+            earliest = (
+                now if again and single else earliest_next(session, plan.id, now, plan.next_check_at, single=single)
+            )
             _set_schedule(plan, body, now, earliest)
             if again and not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
                 raise DomainError("continuous.hour_limit", status=429)

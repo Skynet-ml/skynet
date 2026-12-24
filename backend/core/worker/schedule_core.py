@@ -99,7 +99,9 @@ def next_room(session: Session, username: str, now: datetime) -> datetime | None
     return as_utc(starts[-1]) + _HOUR if len(starts) >= RUNS_PER_HOUR else None
 
 
-def earliest_next(session: Session, schedule_id: str, now: datetime, pending: datetime | None = None) -> datetime:
+def earliest_next(
+    session: Session, schedule_id: str, now: datetime, pending: datetime | None = None, *, single: bool = False
+) -> datetime:
     """Return the moment after which an edited or resumed schedule may run by itself again.
 
     Without it, an edit after each run would start a run every few minutes.
@@ -109,6 +111,8 @@ def earliest_next(session: Session, schedule_id: str, now: datetime, pending: da
         schedule_id: The schedule.
         now: The current time.
         pending: The next time that the schedule had before; it may keep it.
+        single: Whether the new time is for one run. A run that the user started again already
+            counts as a start by hand, so its time moves freely until it starts.
 
     Returns:
         An hour after its last run, or ``now`` when that is over or the schedule runs on a Mac.
@@ -121,6 +125,16 @@ def earliest_next(session: Session, schedule_id: str, now: datetime, pending: da
         )
     )
     if last is None or settings.local_mode:
+        return now
+    if single and session.scalar(
+        select(ScheduleRunModel.id)
+        .where(
+            ScheduleRunModel.schedule_id == schedule_id,
+            ScheduleRunModel.trigger == TRIGGER_RERUN,
+            ScheduleRunModel.created_at > last,
+        )
+        .limit(1)
+    ):
         return now
     earliest = as_utc(last) + MIN_GAP - _START_DELAY
     if pending is not None:

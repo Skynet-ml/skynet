@@ -2802,11 +2802,13 @@ def test_a_progress_publish_locks_its_two_jobs_in_key_order(full_schema_engine: 
         assert session.get(JobModel, target_id).latest_metrics == {"score": 1}
 
 
-def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: Engine) -> None:
-    """A worker claims the plan right after the delete removed the counted runs; nothing of the account stays.
+@pytest.mark.parametrize("table", ["continuous_cycles", "schedule_runs"])
+def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: Engine, table: str) -> None:
+    """A worker claims the plan right after the delete emptied a table; nothing of the account stays.
 
     Args:
         full_schema_engine: Engine holding the full schema.
+        table: The table whose rows the delete just removed.
     """
     if full_schema_engine.dialect.name != "postgresql":
         pytest.skip("Row locks need PostgreSQL.")
@@ -2818,7 +2820,7 @@ def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: E
     claims: list[threading.Thread] = []
 
     def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
-        """Start the worker after the delete of the runs, and give it time to end if nothing holds it.
+        """Start the worker after the delete of the table, and give it time to end if nothing holds it.
 
         Args:
             _connection: Not used.
@@ -2826,7 +2828,7 @@ def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: E
             statement: The SQL.
             *_rest: Not used.
         """
-        if claims or "DELETE FROM schedule_runs" not in statement:
+        if claims or f"DELETE FROM {table}" not in statement:
             return
         claims.append(threading.Thread(target=_claim_due, args=(full_schema_engine, now + timedelta(seconds=1))))
         claims[0].start()
@@ -2839,5 +2841,5 @@ def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: E
         event.remove(full_schema_engine, "after_cursor_execute", after)
     claims[0].join(30)
     with Session(full_schema_engine) as session:
-        for table in (ScheduleRunModel, ContinuousPlanModel, ContinuousCycleModel):
-            assert session.scalars(select(table)).all() == []
+        for model in (ScheduleRunModel, ContinuousPlanModel, ContinuousCycleModel):
+            assert session.scalars(select(model)).all() == []
