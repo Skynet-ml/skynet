@@ -728,7 +728,10 @@ def delete_account(
 
     Lock order: the jobs in key order, their run rows, the wallet and the
     budgets, the tree packs, then the user row. A run delete and a resume lock
-    the job before the wallet, so the jobs come first. No writer locks the
+    the job before the wallet, so the jobs come first. The chats, their
+    schedules and the continuous plans come after the wallet, so no other path
+    may wait for a wallet while it holds one of them, also not on a second
+    connection: PostgreSQL does not see that deadlock. No writer locks the
     user row and then a wallet or budget, so the wallet can come before the
     user row; a writer that does would deadlock with this delete (SKY-733).
 

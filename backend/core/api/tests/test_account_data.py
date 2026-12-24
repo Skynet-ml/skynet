@@ -92,7 +92,8 @@ from ...storage.remote import RemoteDBJobStore
 from ...storage.run_call_store import PostgresRunCallStore
 from ...storage.shard_map import ShardMap
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs, mark_run_packs
-from ...worker.continuous import _claim_due
+from ...worker.chat_schedule_runner import ChatScheduleRunner
+from ...worker.continuous import CYCLE_OPTIMIZING, ContinuousSweeper, _claim_due
 from .. import account_data_service
 from ..account_data_service import _anonymized_username, delete_account
 from ..account_export_formats import EXPORT_FORMATS
@@ -2842,4 +2843,175 @@ def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: E
     claims[0].join(30)
     with Session(full_schema_engine) as session:
         for model in (ScheduleRunModel, ContinuousPlanModel, ContinuousCycleModel):
+            assert session.scalars(select(model)).all() == []
+
+
+def _seed_due_work(session: Session, work: str, now: datetime) -> None:
+    """Add an account with a wallet and one thing that a sweep does now.
+
+    Args:
+        session: Open session; the caller commits.
+        work: ``review`` for a finished run of a check, ``check`` for a due check, ``chat`` for a due chat run.
+        now: The current time.
+    """
+    # A check writes a wallet with no first grant, so only then it waits for the wallet's lock.
+    grant = None if work == "check" else 0
+    session.add_all(
+        [
+            UserModel(email=_EMAIL, name="Owner", password_hash="x"),
+            BillingCustomerModel(
+                username=_EMAIL, stripe_customer_id="cus-race", balance_cents=500, grant_remaining=grant
+            ),
+            JobModel(optimization_id=f"job-{_EMAIL}", username=_EMAIL, status="success", payload={}),
+        ]
+    )
+    session.flush()
+    # The delete locks the wallet early only for a run with a budget.
+    session.add(
+        ExecutionBudgetModel(
+            id="budget-race",
+            username=_EMAIL,
+            job_id=f"job-{_EMAIL}",
+            creation_key="budget-race",
+            creation_fingerprint="f",
+            total_cents=100,
+            state="attached",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    if work == "chat":
+        session.add(AgentConversationModel(id="chat-race", username=_EMAIL, title="Chat"))
+        session.flush()
+        session.add(
+            ChatScheduleModel(
+                id="schedule-race",
+                username=_EMAIL,
+                conversation_id="chat-race",
+                title="Build",
+                prompt="Check.",
+                kind="interval",
+                interval_seconds=3600,
+                target="chat",
+                timezone="UTC",
+                trust_mode="auto",
+                status="active",
+                anchor_at=now,
+                next_at=now - timedelta(seconds=1),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return
+    plan = _plan(_EMAIL, now - timedelta(seconds=1))
+    session.add(plan)
+    if work == "review":
+        plan.next_check_at = now + timedelta(days=1)
+        session.add(
+            ContinuousCycleModel(
+                id="cycle-race",
+                plan_id=plan.id,
+                slot="slot",
+                month="2026-12",
+                status=CYCLE_OPTIMIZING,
+                optimization_id=f"job-{_EMAIL}",
+                execution_budget_id="budget-race",
+            )
+        )
+
+
+@pytest.mark.parametrize("work", ["review", "check", "chat"])
+def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
+    full_schema_engine: Engine, monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """A sweep that works on an account while the delete holds its wallet ends, and so does the delete.
+
+    PostgreSQL does not see a wait that goes through two connections of one thread. Without
+    a time limit such a wait never ends, and it stops the checks of all accounts.
+
+    Args:
+        full_schema_engine: Engine holding the full schema.
+        monkeypatch: Pytest fixture that keeps the delete away from an image registry.
+        work: What the sweep finds.
+    """
+    if full_schema_engine.dialect.name != "postgresql":
+        pytest.skip("Row locks need PostgreSQL.")
+    monkeypatch.setattr(account_data_service, "image_registry", lambda pull: None)
+    with Session(full_schema_engine) as session:
+        _seed_due_work(session, work, datetime.now(UTC))
+        session.commit()
+    store = object.__new__(RemoteDBJobStore)
+    store._engine = full_schema_engine
+    store._session_factory = sessionmaker(bind=full_schema_engine)
+    app = FastAPI()
+    app.include_router(create_account_data_router(job_store=store))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_EMAIL, role="user", groups=()
+    )
+
+    def sweep() -> None:
+        """Do one pass of the real sweep of this kind."""
+        if work != "chat":
+            ContinuousSweeper(store).sweep_once()
+            return
+        runner = ChatScheduleRunner(store)
+        for run in runner._claim(1, frozenset()):
+            runner._start(run)
+
+    sweeps: list[threading.Thread] = []
+    errors: list[BaseException] = []
+    touched: list[str] = []
+
+    def limit(connection: Any) -> None:
+        """End a wait for a lock after some seconds, so a deadlock fails the test.
+
+        Args:
+            connection: The connection that begins a transaction.
+        """
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '4s'")
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the sweep once the delete holds the wallet, and wait until it waits for a lock.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if threading.current_thread() in sweeps:
+            touched.append(statement)
+        if sweeps or "FROM billing_customers" not in statement or "FOR UPDATE" not in statement:
+            return
+        sweeps.append(threading.Thread(target=sweep))
+        sweeps[0].start()
+        deadline = time.monotonic() + 3
+        while sweeps[0].is_alive() and not _waits_for_a_lock(full_schema_engine) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    def failed(context: Any) -> None:
+        """Keep a database error, also one that the sweep only logs.
+
+        Args:
+            context: SQLAlchemy's description of the error.
+        """
+        errors.append(context.original_exception)
+
+    listeners = (("begin", limit), ("after_cursor_execute", after), ("handle_error", failed))
+    for name, listener in listeners:
+        event.listen(full_schema_engine, name, listener)
+    try:
+        response = TestClient(app).post("/account/delete")
+        sweeps[0].join(30)
+    finally:
+        for name, listener in listeners:
+            event.remove(full_schema_engine, name, listener)
+
+    assert not sweeps[0].is_alive()
+    assert errors == []
+    assert response.status_code == 200
+    table = "chat_schedules" if work == "chat" else "continuous_cycles"
+    assert any(table in statement for statement in touched)
+    with Session(full_schema_engine) as session:
+        for model in (ScheduleRunModel, ChatScheduleModel, ContinuousPlanModel, ContinuousCycleModel):
             assert session.scalars(select(model)).all() == []

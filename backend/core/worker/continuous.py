@@ -753,6 +753,10 @@ def _locked_check(session: Session, cycle_id: str) -> tuple[ContinuousPlanModel 
     The plan is locked first everywhere, so a customer's pause, edit or delete
     waits for a check's outcome, and the two never wait for each other.
 
+    Read the wallet before this lock, never while you hold it. An account
+    delete holds the wallet and waits for the plan, and PostgreSQL does not see
+    the deadlock when the wallet waits on a second connection.
+
     Args:
         session: Open session.
         cycle_id: The check.
@@ -826,6 +830,9 @@ def process_cycle(
     delete. The run is submitted under an idempotency key derived from the
     cycle, so one check has at most one run and one budget.
 
+    The wallet is read before the plan is locked (see ``_locked_check``). The
+    funds gate only saves a useless submit: the submit reserves the money.
+
     Args:
         job_store: Job store.
         cycle_id: The claimed cycle.
@@ -835,6 +842,16 @@ def process_cycle(
     """
     now = now or datetime.now(UTC)
     engine = job_store.engine
+    with Session(engine) as session:
+        found = session.execute(
+            select(ContinuousPlanModel.username, ContinuousCycleModel.execution_budget_id)
+            .join(ContinuousPlanModel, ContinuousPlanModel.id == ContinuousCycleModel.plan_id)
+            .where(ContinuousCycleModel.id == cycle_id)
+        ).first()
+    if found is None:
+        return
+    # A cycle that has its budget keeps it, so its gate below needs no funds.
+    funds = StripeBillingService(engine=engine).spendable_cents(found[0]) if found[1] is None else 0
     with Session(engine) as session, session.begin():
         plan, cycle = _locked_check(session, cycle_id)
         if plan is None or cycle is None or cycle.status != CYCLE_CHECKING or cycle.lease_token != token:
@@ -893,7 +910,7 @@ def process_cycle(
                 and plan.monthly_limit_cents - month_committed(session, plan, cycle.month) < plan.cycle_budget_cents
             ):
                 gate = PAUSE_ALLOWANCE
-            elif StripeBillingService(engine=engine).spendable_cents(plan.username) < plan.cycle_budget_cents:
+            elif funds < plan.cycle_budget_cents:
                 gate = PAUSE_FUNDS
         if plan.status == PLAN_PAUSED and plan.pause_reason in SYSTEM_PAUSES:
             plan.status, plan.pause_reason = PLAN_ACTIVE, None
@@ -1047,22 +1064,42 @@ def review_cycle(job_store: Any, cycle_id: str) -> None:
     tried, so a run that failed (a provider outage) or could not be compared
     tries the same models again on the next check.
 
+    The run and its cost are read before the plan is locked (see
+    ``_locked_check``). Both are final: a cycle keeps its run and budget, and
+    only an ended run is judged.
+
     Args:
         job_store: Job store.
         cycle_id: A cycle in ``optimizing``.
     """
+    with Session(job_store.engine) as session:
+        found = session.execute(
+            select(
+                ContinuousPlanModel.username,
+                ContinuousCycleModel.optimization_id,
+                ContinuousCycleModel.execution_budget_id,
+            )
+            .join(ContinuousPlanModel, ContinuousPlanModel.id == ContinuousCycleModel.plan_id)
+            .where(ContinuousCycleModel.id == cycle_id, ContinuousCycleModel.status == CYCLE_OPTIMIZING)
+        ).first()
+    if found is None or found[1] is None:
+        return
+    username, optimization_id, budget_id = found
+    try:
+        job = job_store.get_job(optimization_id, include_payload=True)
+    except KeyError:
+        job = None
+    if job is not None and job["status"] not in _TERMINAL_JOB:
+        return
+    spent = _billed_cents(job_store, budget_id, username) if job is not None else None
     with Session(job_store.engine) as session, session.begin():
         plan, cycle = _locked_check(session, cycle_id)
-        if plan is None or cycle is None or cycle.status != CYCLE_OPTIMIZING or cycle.optimization_id is None:
+        if plan is None or cycle is None or cycle.status != CYCLE_OPTIMIZING:
             return
-        try:
-            job = job_store.get_job(cycle.optimization_id, include_payload=True)
-        except KeyError:
+        if job is None:
             _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_failed", reason="missing")
             return
-        if job["status"] not in _TERMINAL_JOB:
-            return
-        cycle.spent_cents = _billed_cents(job_store, cycle.execution_budget_id, plan.username)
+        cycle.spent_cents = spent
         plan.updated_at = datetime.now(UTC)
         if job["status"] != OptimizationStatus.success.value:
             _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.run_failed", reason=job["status"])
