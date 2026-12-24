@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "主模型冇啟動佢",
   "agent.subagent.start_failure.plan": "呢個模型冇規劃模式",
   "agent.subagent.start_failure.start": "無法啟動",
+  "agent.subagent.waiting_memory": "等緊有可用記憶體",
   "agent.subagent.wakes_paused": "Skynet 喺呢度暫停咗自動回覆。你下一個訊息會帶返等緊嘅結果。",
   "agent.tool.message_to": "畀 {name}",
   "agent.choices.no_answer": "冇回答",

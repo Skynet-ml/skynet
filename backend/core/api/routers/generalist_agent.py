@@ -144,6 +144,7 @@ from ...service_gateway.agents.subagent_runs import (
     SUBAGENT_BEGAN_EVENT,
     SUBAGENT_COLLECTED_EVENT,
     SUBAGENT_NOTICES_EVENT,
+    SUBAGENT_WAITING_EVENT,
     SubagentNotice,
     cut_utf16,
 )
@@ -2910,6 +2911,11 @@ async def _wrap_with_persistence(
                     begun["payload"].pop("not_started", None)
                     await _save_helpers()
                 continue
+            elif name == SUBAGENT_WAITING_EVENT:
+                queued = tool_calls.get(str(data.get("id", "")))
+                if queued is not None:
+                    _set_waiting(queued, data)
+                    await _save_helpers()
             elif name == SUBAGENT_NOTICES_EVENT:
                 await _save_on_user_row({"helper_notices": list(data.get("ids") or ())})
                 continue
@@ -3272,8 +3278,22 @@ def _close_call(call: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     if stopped:
         payload["stopped"] = True
     payload |= _card_end(data)
+    payload.pop("waiting", None)
     call["payload"] = payload
     return payload
+
+
+def _set_waiting(call: dict[str, Any], data: dict[str, Any]) -> None:
+    """Store whether a subagent waits for free memory on the server.
+
+    Args:
+        call: The subagent's row; changed in place.
+        data: The event's data.
+    """
+    if data.get("waiting"):
+        call["payload"]["waiting"] = True
+    else:
+        call["payload"].pop("waiting", None)
 
 
 def _fold_late_event(calls: dict[str, dict[str, Any]], event: dict[str, Any]) -> None:
@@ -3299,6 +3319,8 @@ def _fold_late_event(calls: dict[str, dict[str, Any]], event: dict[str, Any]) ->
         call["payload"].pop("uncollected", None)
     elif name == SUBAGENT_BEGAN_EVENT:
         call["payload"].pop("not_started", None)
+    elif name == SUBAGENT_WAITING_EVENT:
+        _set_waiting(call, data)
 
 
 def _card_start(data: dict[str, Any]) -> dict[str, Any]:

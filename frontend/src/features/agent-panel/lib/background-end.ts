@@ -37,3 +37,26 @@ export function withBackgroundEnd(messages: AgentMessage[], end: BackgroundEndPa
       : m,
   );
 }
+
+/**
+ * Put on a subagent call whether it waits for free memory, as the backend saves it.
+ *
+ * Args:
+ *   messages: The chat's messages.
+ *   id: The subagent's call.
+ *   waiting: Whether it waits now.
+ *
+ * Returns:
+ *   The messages; the same ones when no call has the id.
+ */
+export function withSubagentWaiting(messages: AgentMessage[], id: string, waiting: boolean): AgentMessage[] {
+  if (!messages.some((m) => m.toolCalls?.some((c) => c.id === id))) return messages;
+  return messages.map((m) =>
+    m.toolCalls?.some((c) => c.id === id)
+      ? {
+          ...m,
+          toolCalls: m.toolCalls.map((c) => (c.id === id ? { ...c, payload: { ...c.payload, waiting } } : c)),
+        }
+      : m,
+  );
+}

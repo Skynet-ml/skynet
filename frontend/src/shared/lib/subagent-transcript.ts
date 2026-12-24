@@ -161,6 +161,19 @@ export function subagentEnd(call: AgentToolCall): { status: BackgroundState; end
   return { status: state, endedAt };
 }
 
+/**
+ * Tell whether a subagent still waits for free memory on the server, so its model did not start.
+ *
+ * Args:
+ *   call: The subagent call.
+ *
+ * Returns:
+ *   False once the subagent started or ended.
+ */
+export function waitsForMemory(call: AgentToolCall): boolean {
+  return call.payload?.waiting === true && subagentEnd(call).status === "running";
+}
+
 /** One subagent call of the chat, with its own calls. */
 export interface SubagentItem {
   call: AgentToolCall;

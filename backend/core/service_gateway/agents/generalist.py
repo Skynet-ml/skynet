@@ -190,6 +190,7 @@ from .skills import (
     skill_tool,
     skills_prompt,
 )
+from .start_line import get_start_line
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagent_runs import (
     SUBAGENT_NOTICES_EVENT,
@@ -6742,6 +6743,8 @@ async def _drive_generalist_agent(
                     plan=PlanLimits(can_plan, plan_reads) if planning else None,
                     tags=model_tags or (),
                     tagged=tagged,
+                    # On the Mac the user's own computer runs the subagents.
+                    line=None if settings.local_mode else get_start_line(),
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.

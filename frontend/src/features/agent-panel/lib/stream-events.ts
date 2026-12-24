@@ -392,6 +392,9 @@ export function dispatchGeneralistEvent(
       if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
+    case "subagent_waiting":
+      if (data.id) handlers.onSubagentWaiting?.({ id: String(data.id), waiting: data.waiting === true });
+      break;
     case "background_end":
       if (data.id && data.backgroundEnd) {
         handlers.onBackgroundEnd?.({

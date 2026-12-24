@@ -424,6 +424,20 @@ const mark = (el: Element) => [
   el.querySelector("[data-reason]")?.textContent ?? null,
 ];
 
+void test("a subagent that waits for memory says so in place of its state, and never after its end", async () => {
+  const label = async (over: Record<string, unknown>, top: Partial<AgentToolCall> = {}) => {
+    const row = await mount(<ToolCallRow call={{ ...backgroundAgent({ waiting: true, ...over }), ...top }} />);
+    const labels = [...row.container.querySelectorAll("[data-state-label]")].map((el) => el.textContent);
+    await row.unmount();
+    return labels;
+  };
+  const waiting = [msg("agent.subagent.waiting_memory")];
+  assert.deepEqual(await label({ backgroundEnd: undefined, backgroundEndedAt: undefined }), waiting, "after a reload");
+  assert.deepEqual(await label({ background: false, backgroundEnd: undefined }, { status: "running", endedAt: null }), waiting);
+  assert.deepEqual(await label({}), [msg("agent.subagents.status.done")]);
+  assert.deepEqual(await label({ backgroundEnd: "lost" }, { status: "error" }), [msg("agent.subagents.status.lost")]);
+});
+
 void test("a command that its CLI left says so on the closed row, and keeps its last output", async () => {
   const left = call("commandExecution", {
     kind: "command",

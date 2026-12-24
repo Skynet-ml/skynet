@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "the main model did not start it",
   "agent.subagent.start_failure.plan": "this model has no plan mode",
   "agent.subagent.start_failure.start": "could not start",
+  "agent.subagent.waiting_memory": "Waiting for free memory",
   "agent.subagent.wakes_paused": "Skynet paused its automatic replies here. Your next message brings the waiting results.",
   "agent.tool.message_to": "To {name}",
   "agent.choices.no_answer": "No answer",

@@ -340,6 +340,10 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(run!.elapsedMs, 12_000, "a running subagent shows its live time");
   assert.equal(run!.activity, "grep docs");
   assert.equal(run!.report, null);
+  const waits = { kind: "subagent", waiting: true };
+  const queued = call("q", { status: "running", endedAt: null }, waits);
+  assert.equal(tab.subagentInfo({ call: queued, children: [] }, T0).activity, msg("agent.subagent.waiting_memory"));
+  assert.equal(tab.subagentInfo({ call: call("e", { status: "error" }, waits), children: [] }, T0).activity, null);
   const failed = tab.subagentInfo({ call: call("f", { status: "error" }, { kind: "subagent" }), children: [] }, T0);
   assert.equal(failed.status, "failed");
   assert.equal(failed.name, msg("agent.subagents.unnamed"));

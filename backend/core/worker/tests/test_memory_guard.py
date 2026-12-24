@@ -6,14 +6,19 @@ limit is readable, because ``None`` is what keeps the gate inert on dev
 machines and unlimited pods.
 """
 
+import io
+import json
 import threading
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from core.config import settings
+from core.worker import memory_guard
 from core.worker.engine import BackgroundWorker
-from core.worker.memory_guard import memory_usage_fraction
+from core.worker.memory_guard import container_memory, memory_usage_fraction
 
 
 def _paths(tmp_path: Path, **files: str) -> dict[str, Path]:
@@ -94,3 +99,72 @@ def test_defer_for_memory_pressure_gates_on_threshold(monkeypatch):
     monkeypatch.setattr(settings, "job_admission_max_memory_fraction", 0.0)
     monkeypatch.setattr("core.worker.engine.memory_usage_fraction", lambda: 0.99)
     assert defer(stub) is False
+
+
+def _container(tmp_path: Path, **files: str) -> tuple[int, int] | None:
+    """Read the container's memory from fake cgroup files.
+
+    Args:
+        tmp_path: Holds the files.
+        **files: ``name -> content`` of the files that exist.
+
+    Returns:
+        The used bytes and the limit.
+    """
+    kwargs = _paths(tmp_path, **files)
+    return container_memory(**kwargs, stat_path=tmp_path / "stat", v1_stat_path=tmp_path / "v1_stat")
+
+
+@pytest.fixture
+def ecs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Run in an ECS task whose metadata answers are the list's items; an error is raised."""
+    answers: list[Any] = []
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        """Give the next answer."""
+        assert url == "http://169.254.170.2/v4/x/task"
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(json.dumps(answer).encode())
+
+    memory_guard._task_limit.cache_clear()
+    monkeypatch.setenv("ECS_CONTAINER_METADATA_URI_V4", "http://169.254.170.2/v4/x")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return answers
+
+
+def test_the_container_memory_leaves_out_idle_file_cache(tmp_path, monkeypatch):
+    """The kernel drops idle cache before it kills, in both cgroup layouts."""
+    monkeypatch.delenv("ECS_CONTAINER_METADATA_URI_V4", raising=False)
+    v2 = {"current": "900", "max": "1000", "stat": "anon 5\ninactive_file 300\n"}
+    assert _container(tmp_path, **v2) == (600, 1000)
+    v1 = tmp_path / "v1"
+    v1.mkdir()
+    files = {"v1_usage": "900", "v1_limit": "2000", "v1_stat": "inactive_file 1\ntotal_inactive_file 200\n"}
+    assert _container(v1, **files) == (700, 2000)
+
+
+def test_a_container_without_a_limit_uses_the_ecs_tasks_limit(tmp_path, ecs):
+    """Fargate can limit only the task. A failed answer is asked again; a good one is kept."""
+    files = {"current": "100", "max": "max"}
+    ecs += [OSError("no answer"), {"Limits": {"CPU": 0.5}}, {"Limits": {"CPU": 0.5, "Memory": 3072}}]
+    assert _container(tmp_path, **files) is None
+    assert _container(tmp_path, **files) is None
+    assert _container(tmp_path, **files) == (100, 3072 * 1024 * 1024)
+    assert _container(tmp_path, **files) == (100, 3072 * 1024 * 1024)
+    v1 = tmp_path / "v1"
+    v1.mkdir()
+    assert _container(v1, v1_usage="50", v1_limit=str(1 << 62)) == (50, 3072 * 1024 * 1024)
+
+
+def test_the_containers_own_limit_wins_over_the_tasks(tmp_path, ecs):
+    """ECS is not asked at all then."""
+    assert _container(tmp_path, current="100", max="1000") == (100, 1000)
+
+
+def test_unknown_container_memory_reads_as_none(tmp_path, monkeypatch):
+    """No limit anywhere, or no usage: never a guess, and never the host's memory."""
+    monkeypatch.delenv("ECS_CONTAINER_METADATA_URI_V4", raising=False)
+    assert _container(tmp_path) is None
+    assert _container(tmp_path, current="100", max="max") is None

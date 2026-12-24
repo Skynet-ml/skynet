@@ -27,6 +27,7 @@ from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.agents.start_line import StartLine
 from core.service_gateway.agents.subagent_runs import SubagentNotice, SubagentRuns
 from core.service_gateway.agents.subagents import (
     SUBAGENT_TOOL,
@@ -178,6 +179,7 @@ class _Helpers:
         hold: Any = None,
         route: Any = None,
         can_plan: bool = True,
+        line: StartLine | None = None,
     ) -> None:
         """Build the tool.
 
@@ -189,6 +191,7 @@ class _Helpers:
             hold: Reserves the credit of a subagent, or ``None`` for no reserve.
             route: Routes a pick, or ``None`` for the fake turn's route.
             can_plan: Whether each CLI has a plan mode.
+            line: Where a new subagent waits for free memory, or ``None`` for no wait.
         """
         self.turn = _Turn()
         self.cli_efforts: list[str | None] = []
@@ -225,6 +228,7 @@ class _Helpers:
             plan=PlanLimits(lambda model: can_plan, frozenset()) if plan else None,
             tags=tags,
             tagged=self.tagged,
+            line=line,
         )
 
     async def _work(self, emit: Any) -> None:

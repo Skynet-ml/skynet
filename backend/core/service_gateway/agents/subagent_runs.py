@@ -33,6 +33,8 @@ SUBAGENT_COLLECTED_EVENT = "subagent_collected"
 SUBAGENT_NOTICES_EVENT = "subagent_notices"
 # The stream event that says a queued subagent task began. Also not streamed.
 SUBAGENT_BEGAN_EVENT = "subagent_began"
+# The stream event that says a new subagent waits for free memory on the server, or that its wait ended.
+SUBAGENT_WAITING_EVENT = "subagent_waiting"
 # A CLI's own limit for one tool call can be a minute, so one wait stays under it.
 MAX_WAIT_SECONDS = 45
 _POLL_SECONDS = 0.25
@@ -95,6 +97,7 @@ class SubagentRun:
         writes: Whether it can change files in the chat's folder.
         beside: The tasks of other subagents that can change files there and did not end before this one was asked for.
         began: Whether its model started. A task that only waited for its place changed nothing.
+        waiting: Whether it waits for free memory on the server.
         end_note: The folder note of its end, or an empty string.
         state: What it does now.
         report: Its report, or the reason it has none.
@@ -115,6 +118,7 @@ class SubagentRun:
     writes: bool = False
     beside: list[SubagentRun] = field(default_factory=list, repr=False)
     began: bool = False
+    waiting: bool = False
     end_note: str = ""
     state: RunState = "working"
     report: str = ""
@@ -294,7 +298,19 @@ class SubagentRuns:
             run: The task.
         """
         run.began = True
+        if run.waiting:
+            run.waiting = False
+            self._emit({"event": SUBAGENT_WAITING_EVENT, "data": {"id": run.call_id, "waiting": False}})
         self._emit({"event": SUBAGENT_BEGAN_EVENT, "data": {"id": run.call_id}})
+
+    def queue(self, run: SubagentRun) -> None:
+        """Record that a task waits for free memory on the server before its model can start.
+
+        Args:
+            run: The task.
+        """
+        run.waiting = True
+        self._emit({"event": SUBAGENT_WAITING_EVENT, "data": {"id": run.call_id, "waiting": True}})
 
     def collect(self, runs: Iterable[SubagentRun]) -> None:
         """Mark ended tasks as known to the main agent.
@@ -400,6 +416,8 @@ def run_state(run: SubagentRun, room: int | None = None) -> dict[str, Any]:
     }
     if run.ended.is_set():
         state |= cut_result(run.report, room)
+    elif run.waiting:
+        state["waits_for"] = "free memory on the server. It starts by itself."
     elif run.question:
         state["asks_the_user"] = run.question
     if note := run.folder_note():
@@ -637,6 +655,7 @@ __all__ = [
     "SUBAGENT_COLLECTED_EVENT",
     "SUBAGENT_NOTICES_EVENT",
     "SUBAGENT_TASKS_TOOL",
+    "SUBAGENT_WAITING_EVENT",
     "SubagentNotice",
     "SubagentRun",
     "SubagentRuns",

@@ -38,7 +38,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -74,6 +74,7 @@ from .subagent_runs import (
 )
 
 if TYPE_CHECKING:
+    from .start_line import StartLine
     from .tagged_models import StartFailure, TaggedModels
 
 logger = logging.getLogger(__name__)
@@ -909,6 +910,53 @@ class SubagentHeadroom:
             raise SubagentPickError(BALANCE_RAN_OUT) from error
 
 
+class _HeldHeadroom:
+    """The wallet headroom of one subagent, which it gives back while it waits to start."""
+
+    def __init__(self, hold: Callable[[], contextlib.AbstractContextManager[Callable[[], None] | None]]) -> None:
+        """Check the wallet and hold the headroom.
+
+        Args:
+            hold: Checks the wallet and holds the headroom until its block ends.
+
+        Raises:
+            SubagentPickError: When the wallet cannot cover the subagent.
+        """
+        self._hold = hold
+        self._lock = threading.Lock()
+        self._held: contextlib.AbstractContextManager[Callable[[], None] | None] | None = None
+        self._closed = False
+        self.before_call: Callable[[], None] | None = None
+        self.take()
+
+    def take(self) -> None:
+        """Check the wallet and hold the headroom, unless the subagent ended.
+
+        Raises:
+            SubagentPickError: When the wallet cannot cover the subagent.
+        """
+        with self._lock:
+            # A stop can end the subagent while a thread still checks the wallet for it.
+            if self._closed or self._held is not None:
+                return
+            held = self._hold()
+            self.before_call = held.__enter__()
+            self._held = held
+
+    def release(self) -> None:
+        """Give the headroom back."""
+        with self._lock:
+            held, self._held = self._held, None
+            if held is not None:
+                held.__exit__(None, None, None)
+
+    def close(self) -> None:
+        """Give the headroom back for good."""
+        with self._lock:
+            self._closed = True
+        self.release()
+
+
 def _check_before_each_call(lm: Any, check: Callable[[], None]) -> None:
     """Make the LM run ``check`` before each of its model calls.
 
@@ -1364,6 +1412,7 @@ def subagent_tool(
     plan: PlanLimits | None = None,
     tags: Sequence[Mapping[str, str]] = (),
     tagged: TaggedModels | None = None,
+    line: StartLine | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -1536,7 +1585,7 @@ def subagent_tool(
     async def run_nested(
         task: str,
         config: Any,
-        before_call: Callable[[], None] | None,
+        headroom: _HeldHeadroom,
         call_id: str,
         thread: HelperThread,
     ) -> str:
@@ -1545,8 +1594,8 @@ def subagent_tool(
         Args:
             task: The task.
             config: The subagent's routed model config.
-            before_call: Runs before each model call of the subagent; it
-                raises to stop the subagent. ``None`` runs nothing.
+            headroom: Its wallet headroom. The check of it runs before each
+                model call of the subagent, and raises to stop the subagent.
             call_id: The subagent call's id.
             thread: The subagent and its ended tasks.
 
@@ -1554,8 +1603,8 @@ def subagent_tool(
             The subagent's report.
         """
         lm = build_lm(config)
-        if before_call is not None:
-            _check_before_each_call(lm, before_call)
+        if headroom.before_call is not None:
+            _check_before_each_call(lm, headroom.before_call)
         inputs: dict[str, Any] = {"task": task}
         if thread.earlier:
             thread.on_restart()
@@ -1791,16 +1840,46 @@ def subagent_tool(
                 asyncio.run_coroutine_threadsafe(current.route(picked, picked_effort), outer_loop),
                 "The agent turn stopped before the subagent started",
             )
-        with starting("credit"), current.hold(config) as before_call:
-            return run_picked(partial(run_nested, task, config, before_call))
+        with starting("credit"), contextlib.closing(_HeldHeadroom(partial(current.hold, config))) as headroom:
+            return run_picked(partial(run_nested, task, config, headroom), partial(in_line, headroom))
+
+    @contextlib.asynccontextmanager
+    async def in_line(headroom: _HeldHeadroom, run: SubagentRun) -> AsyncGenerator[None]:
+        """Keep a subagent's place on the server, from its wait for free memory to its end.
+
+        Args:
+            headroom: Its wallet headroom. A subagent that waits holds none.
+            run: The task's record.
+
+        Yields:
+            Once its process may start.
+        """
+        if line is None:
+            yield
+            return
+
+        async def on_wait() -> None:
+            """Give the headroom back and show the wait."""
+            # In a thread: another subagent's wallet check can hold the same lock.
+            await asyncio.to_thread(headroom.release)
+            table.queue(run)
+
+        async with line.place(owner or "", on_wait) as waited:
+            if waited:
+                await asyncio.to_thread(headroom.take)
+            yield
 
     async def in_turn(
-        start: Callable[[str, HelperThread], Coroutine[Any, Any, str]], run: SubagentRun, task: str
+        start: Callable[[str, HelperThread], Coroutine[Any, Any, str]],
+        place: Callable[[SubagentRun], contextlib.AbstractAsyncContextManager[None]] | None,
+        run: SubagentRun,
+        task: str,
     ) -> str:
         """Run a task once its subagent ended the task before it.
 
         Args:
             start: Builds the subagent's run from its call id and its thread.
+            place: Waits until the subagent may start, and keeps its place; ``None`` when it never waits.
             run: The task's record.
             task: The task.
 
@@ -1813,13 +1892,14 @@ def subagent_tool(
         async with table.one_task(run.helper):
             # Kept before the lock is free, so the subagent's next task always knows this one.
             try:
-                # A stop ends the task that works first, and it must start no queued task.
-                if turn_stopped():
-                    raise RuntimeError("The agent turn stopped before the subagent started")
-                with lock:
-                    earlier = thread_of(run.helper)
-                table.begin(run)
-                report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
+                async with place(run) if place else contextlib.nullcontext():
+                    # A stop ends the task that works first, and it must start no queued task.
+                    if turn_stopped():
+                        raise RuntimeError("The agent turn stopped before the subagent started")
+                    with lock:
+                        earlier = thread_of(run.helper)
+                    table.begin(run)
+                    report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
             except BaseException as error:
                 if isinstance(error, asyncio.CancelledError):
                     keep(run, task, "stopped", _stop_reason(run))
@@ -1846,6 +1926,7 @@ def subagent_tool(
         title: str,
         started: concurrent.futures.Future[SubagentRun],
         start: Callable[[str, HelperThread], Coroutine[Any, Any, str]],
+        place: Callable[[SubagentRun], contextlib.AbstractAsyncContextManager[None]] | None = None,
     ) -> str:
         """Run one checked subagent, with its row, its stop and its report.
 
@@ -1857,6 +1938,7 @@ def subagent_tool(
             title: The task's short name, or an empty string.
             started: Gets the run once its row shows.
             start: Builds the subagent's run from its call id and its thread.
+            place: Waits until the subagent may start, and keeps its place; ``None`` when it never waits.
 
         Returns:
             The subagent's report, or :data:`STOPPED_REPORT` when the user
@@ -1901,7 +1983,7 @@ def subagent_tool(
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(in_turn(start, run, task), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(in_turn(start, place, run, task), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
             with lock:

@@ -13,7 +13,7 @@ import {
   type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-import { backgroundOf, subagentEnd, transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
+import { backgroundOf, subagentEnd, transcriptOf, waitsForMemory, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { cancelJob } from "@/shared/lib/api";
 import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
@@ -175,7 +175,11 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
     effort,
     status,
     elapsedMs: call.startedAt && end ? end - call.startedAt : null,
-    activity: status === "running" && last ? (str(last.reason) ?? last.tool) : null,
+    activity: waitsForMemory(call)
+      ? msg("agent.subagent.waiting_memory")
+      : status === "running" && last
+        ? (str(last.reason) ?? last.tool)
+        : null,
     report: status !== "running" && result ? result : null,
   };
 }

@@ -26,6 +26,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
       onBackgroundEnd: record("backgroundEnd"),
+      onSubagentWaiting: record("subagentWaiting"),
       onPendingApproval: record("pendingApproval"),
       onApprovalResolved: record("approvalResolved"),
       onMessagePatch: record("message"),
@@ -674,4 +675,18 @@ test("a report that comes while the turn works says so", () => {
     [string, { usedTokens: number }, boolean],
   ];
   assert.deepEqual([name, report.usedTokens, live], ["contextUsage", 5, true]);
+});
+
+test("a subagent's wait for memory reaches its handler, one with no call never", () => {
+  assert.deepEqual(
+    dispatch([
+      ["subagent_waiting", { id: "a1", waiting: true }],
+      ["subagent_waiting", { waiting: true }],
+      ["subagent_waiting", { id: "a1", waiting: false }],
+    ]),
+    [
+      ["subagentWaiting", { id: "a1", waiting: true }],
+      ["subagentWaiting", { id: "a1", waiting: false }],
+    ],
+  );
 });

@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "основная модель не запустила её",
   "agent.subagent.start_failure.plan": "у этой модели нет режима планирования",
   "agent.subagent.start_failure.start": "не удалось запустить",
+  "agent.subagent.waiting_memory": "Ожидает свободной памяти",
   "agent.subagent.wakes_paused": "Skynet приостановил здесь автоматические ответы. Ожидающие результаты придут с вашим следующим сообщением.",
   "agent.tool.message_to": "Кому: {name}",
   "agent.choices.no_answer": "Нет ответа",

@@ -4054,3 +4054,32 @@ async def test_a_delete_that_fails_leaves_the_turn_and_the_chat_working(
     assert "re: slow" in (await _finished(turn)).text
     assert "re: next" in (await chat.send("next")).text
     assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow", "next", "re: next"])
+
+
+async def test_a_wait_for_memory_is_stored_and_sent_while_the_turn_runs(wrapper_engine: Engine) -> None:
+    """A reload in the middle of the turn shows the wait, and the start or the end of the subagent clears it."""
+    starts, ends = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Two subagents wait; one starts and one ends in the line."""
+        for call_id in (starts, ends):
+            yield _helper_start(call_id)
+            yield {"event": "subagent_waiting", "data": {"id": call_id, "waiting": True}}
+        yield {"event": "message_patch", "data": {"chunk": "1"}}
+        yield {"event": "subagent_waiting", "data": {"id": starts, "waiting": False}}
+        yield {"event": "tool_end", "data": {"id": ends, "tool": "subagent", "status": "stopped", "result": "x"}}
+        yield {"event": "message_patch", "data": {"chunk": "2"}}
+        yield {"event": "done", "data": {"assistant_message": "12", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    sent, during = [], []
+    async for event in wrapped:
+        if event["event"] == "subagent_waiting":
+            sent.append((event["data"]["id"], event["data"]["waiting"]))
+        if event["event"] == "message_patch":
+            during.append([call["payload"].get("waiting") for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert sent == [(starts, True), (ends, True), (starts, False)]
+    assert during[0] == [True, True]
+    assert during[1][0] is None
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert ["waiting" in call["payload"] for call in calls] == [False, False]

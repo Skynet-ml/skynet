@@ -74,7 +74,7 @@ import {
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
-import { withBackgroundEnd } from "../lib/background-end";
+import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
@@ -1224,6 +1224,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ev.updated_at,
               );
               if (ev.after_wake) callbacksRef.current.onAfterWake?.(id);
+            },
+            onSubagentWaiting: ({ id, waiting }) => {
+              if (ended()) return;
+              patchMessages(key, (prev) => withSubagentWaiting(prev, id, waiting));
             },
             onBackgroundEnd: (end) => {
               if (ended()) return;

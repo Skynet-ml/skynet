@@ -136,6 +136,8 @@ export interface GeneralistAgentHandlers {
   onToolEnd?: (ev: ToolEndPayload) => void;
   /** Work that a call of this or an earlier turn left in the background ended. */
   onBackgroundEnd?: (ev: BackgroundEndPayload) => void;
+  /** A subagent waits for free memory on the server, or its wait ended and it starts. */
+  onSubagentWaiting?: (ev: { id: string; waiting: boolean }) => void;
   /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;

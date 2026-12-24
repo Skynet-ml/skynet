@@ -22,9 +22,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from ...models import ModelConfig
-from ...service_gateway.agents import late_helpers
+from ...service_gateway.agents import generalist, late_helpers, start_line
 from ...service_gateway.agents.background_calls import running_background_count
 from ...service_gateway.agents.chat_stop import stop_deleted_chat
+from ...service_gateway.agents.start_line import START_BYTES, StartLine
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog
 from ...service_gateway.tests.test_late_helpers import PATHS, _Turn
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatShareGrantModel, UserModel
@@ -923,7 +924,9 @@ async def test_a_chat_that_an_editor_can_write_in_gets_no_turn_by_itself(chat: _
 
 
 @pytest.mark.parametrize("marked", [True, False])
-async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat, marked: bool) -> None:
+async def test_no_turn_starts_over_the_text_of_an_editor_who_left(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
     """The owner did not write after the editor, so nothing runs on the owner's account by itself."""
     chat.share("editor")
     chat.user = "bob"
@@ -933,8 +936,13 @@ async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat, m
     chat.share(None)
     chat.user = "alice"
     before = chat.rows()
+    check, permits = agent_mod.wake_permit, []
+    monkeypatch.setattr(agent_mod, "wake_permit", lambda *args: permits.append(check(*args)) or permits[-1])
     chat.gates["one"].set()
-    await _until(lambda: "report of one" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    # A message that overlaps the check would hold the chat's mark, and so the next wake, for 90 seconds.
+    await _until(lambda: bool(permits) and not agent_mod._WAKE_TASKS)
+    assert permits == ["refused"]
+    assert "report of one" in chat.stored_reports()
     assert chat.rows() == before
     await chat.send("Go on.")
     assert "report of one" in chat.prompts[-1]
@@ -1147,3 +1155,73 @@ async def test_working_subagents_hold_no_database_connection(chat: _Chat) -> Non
         await asyncio.sleep(0.05)
     # A beat takes a connection for a moment.
     assert held < 10
+
+
+@pytest.fixture
+async def full(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> tuple[_Chat, list[int], StartLine]:
+    """Give a chat whose second reply left one subagent that waits for free memory; the list holds the used bytes."""
+    if chat.cli:
+        pytest.skip("a host CLI's subagent never waits")
+    used = [8 * START_BYTES]
+    line = StartLine(lambda: (used[0], 8 * START_BYTES))
+    monkeypatch.setattr(start_line, "_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(generalist, "get_start_line", lambda: line)
+    chat.nested = True
+    assert "answer 2" in await chat.send("One more.")
+    chat.nested = False
+    await _until(lambda: _waiting(chat) == ["nested 2"])
+    return chat, used, line
+
+
+def _waiting(chat: _Chat) -> list[str]:
+    """List the subagents that show a wait for memory after a reload.
+
+    Args:
+        chat: The chat.
+
+    Returns:
+        Their tasks.
+    """
+    return [call["payload"]["arguments"]["task"] for call in chat.helpers() if call["payload"].get("waiting")]
+
+
+async def test_a_subagent_that_waits_for_memory_starts_after_the_reply(
+    full: tuple[_Chat, list[int], StartLine],
+) -> None:
+    """The stored row shows the wait until the model starts, and the report starts a turn as usual."""
+    chat, used, line = full
+    assert chat.working == 3
+    used[0] = 0
+    await _until(lambda: chat.working == 4 and not _waiting(chat))
+    chat.gates["nested 2"].set()
+    await _until(lambda: "answer 3" in chat.rows())
+    assert "report of nested 2" in chat.prompts[2]
+    assert not line._running
+
+
+@pytest.mark.parametrize("by", ["stop", "delete", "shutdown"])
+async def test_an_end_from_outside_removes_a_waiting_subagent(
+    full: tuple[_Chat, list[int], StartLine], by: str
+) -> None:
+    """A Stop, a deleted chat and a server that closes leave no start in the line.
+
+    After a server closed, the row reads as lost, like that of any other open subagent.
+    """
+    chat, used, line = full
+    if by == "stop":
+        waits = next(call for call in chat.helpers() if call["payload"].get("waiting"))
+        async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as client:
+            answer = await client.post("/optimizations/generalist-agent/subagent-stop", json={"call_id": waits["id"]})
+        assert answer.json() == {"outcome": "cancelled"}
+    elif by == "delete":
+        stop_deleted_chat(chat.conversation_id)
+    else:
+        # The event loop of a server that closes cancels every task that is left.
+        for task in asyncio.all_tasks() - {asyncio.current_task()}:
+            if task in late_subagents._TASKS or "in_turn" in repr(task.get_coro()):
+                task.cancel()
+    await _until(lambda: not line._waiting and (by == "shutdown" or not _waiting(chat)))
+    used[0] = 0
+    await asyncio.sleep(0.1)
+    assert not line._running
+    assert not any("'nested 2'" in prompt and "report of" in prompt for prompt in chat.prompts)

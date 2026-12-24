@@ -115,7 +115,13 @@ from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.secret_manage import checked_secret_hosts
 from core.service_gateway.agents.skills import Skill
-from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog, SubagentRouting, build_catalog
+from core.service_gateway.agents.subagents import (
+    SUBAGENT_TOOL,
+    SubagentCatalog,
+    SubagentRouting,
+    build_catalog,
+    subagent_tool,
+)
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -3583,6 +3589,39 @@ async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_sessi
     assert seen["fields"] == {"task": "look around"}
     assert not seen["tools"] & {SUBAGENT_TOOL, SUBMIT_TOOL}
     assert "list_models_for_agent" in seen["tools"]
+
+
+async def test_no_subagent_of_the_mac_app_waits_for_memory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The line for free memory is only for the hosted server, which many users share."""
+    lines: list[Any] = []
+
+    def tool(**kwargs: Any) -> Any:
+        """Keep the line that the subagent tool gets.
+
+        Args:
+            **kwargs: The options of ``subagent_tool``.
+
+        Returns:
+            The real tool.
+        """
+        lines.append(kwargs["line"])
+        return subagent_tool(**kwargs)
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Act as the child CLI turn.
+
+        Args:
+            react: Ignored.
+            **kwargs: Ignored.
+
+        Returns:
+            The report.
+        """
+        return "child report"
+
+    monkeypatch.setattr(generalist_module, "subagent_tool", tool)
+    await _run_cli_subagent(monkeypatch, tmp_path, child)
+    assert lines == [None]
 
 
 async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_command(

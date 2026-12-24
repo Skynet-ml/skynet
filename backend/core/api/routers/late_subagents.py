@@ -25,6 +25,7 @@ from ...config import settings
 from ...constants import WAKE_MARK
 from ...service_gateway.agents.background_calls import mark_changed
 from ...service_gateway.agents.late_helpers import LateTurn, late_turns, turns_of
+from ...service_gateway.agents.subagent_runs import SUBAGENT_WAITING_EVENT
 from ...service_gateway.agents.subagents import lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, UserModel
 from ..chat_access import list_grants, may_continue
@@ -553,6 +554,9 @@ class LateSubagents:
             call_id = str((event.get("data") or {}).get("id"))
             if event.get("event") == "tool_end" and call_id in self._open:
                 await self._end(call_id)
+            elif event.get("event") == SUBAGENT_WAITING_EVENT:
+                # The row shows the wait, so an open chat reads it now and not at the next beat.
+                await self._save(changed=True)
 
     async def _end(self, call_id: str) -> None:
         """Store and bill one ended subagent, and give its result to the main agent.

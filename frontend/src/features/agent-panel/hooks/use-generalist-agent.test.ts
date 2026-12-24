@@ -1888,6 +1888,23 @@ test("the end of background work of an earlier turn reaches its call", async () 
   }
 });
 
+test("a subagent that waits for memory shows it on its call until it starts", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("one"));
+    const waiting = () => agent().messages[1]?.toolCalls?.[0]?.payload?.waiting;
+    await act(() => {
+      calls[0]!.handlers.onToolStart!({ id: "s", tool: "subagent", arguments: {} });
+      calls[0]!.handlers.onSubagentWaiting!({ id: "s", waiting: true });
+    });
+    assert.equal(waiting(), true);
+    await act(() => calls[0]!.handlers.onSubagentWaiting!({ id: "s", waiting: false }));
+    assert.equal(waiting(), false);
+  } finally {
+    await unmount();
+  }
+});
+
 test("Stop ends work that an earlier turn left running, and never the turn that runs now", async () => {
   const g = globalThis as {
     backgroundStops?: string[][];
