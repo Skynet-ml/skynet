@@ -172,27 +172,34 @@ def _merged_settings(config_dir: Path, project_dirs: Iterable[Path]) -> dict[str
     return merged
 
 
-def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+def _split_frontmatter(text: str) -> tuple[dict[str, Any] | None, str]:
     """Split a skill file into its frontmatter and body.
 
     Args:
         text: The whole file.
 
     Returns:
-        The frontmatter fields (``{}`` when absent or broken) and the body.
+        The frontmatter fields and the body. The fields are ``{}`` when the file has none, and
+        ``None`` when it has some that cannot be read.
     """
+    text = text.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
         return {}, text
-    fields = None
-    if len(match.group(1)) <= MAX_FRONTMATTER_CHARS:
-        try:
-            fields = yaml.load(match.group(1), Loader=_FrontmatterLoader)
-        except (yaml.YAMLError, ValueError, OverflowError):
-            # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
-            # An impossible date or a very long number raises a plain ValueError.
-            fields = None
-    return (fields if isinstance(fields, dict) else {}), text[match.end() :]
+    body = text[match.end() :]
+    if len(match.group(1)) > MAX_FRONTMATTER_CHARS:
+        return None, body
+    try:
+        fields = yaml.load(match.group(1), Loader=_FrontmatterLoader)
+        # A very long number loads but has no text, at any depth.
+        str(fields)
+    except Exception:
+        # The YAML constructors raise almost any error for a wrong value: IndexError, KeyError,
+        # AttributeError and TypeError too. One bad file must not break the list or the turn.
+        return None, body
+    if fields is None:
+        return {}, body
+    return (fields if isinstance(fields, dict) else None), body
 
 
 def _fallback_description(body: str) -> str:
@@ -263,7 +270,8 @@ def parse_skill(name: str, path: Path, text: str, override: Any = None) -> Skill
     Returns:
         The skill.
     """
-    fields, body = _split_frontmatter(text)
+    read, body = _split_frontmatter(text)
+    fields = read or {}
     description = str(fields.get("description") or "").strip() or _fallback_description(body)
     if when := str(fields.get("when_to_use") or "").strip():
         description = f"{description} - {when}" if description else when
@@ -275,7 +283,10 @@ def parse_skill(name: str, path: Path, text: str, override: Any = None) -> Skill
         path=path,
         body=body,
         arguments=_argument_names(fields.get("arguments")),
-        model_invocable=fields.get("disable-model-invocation") is not True and override != _OVERRIDE_USER_ONLY,
+        # Unread frontmatter can hold the flag, so then only the user may start the skill.
+        model_invocable=read is not None
+        and fields.get("disable-model-invocation") is not True
+        and override != _OVERRIDE_USER_ONLY,
         name_only=override == _OVERRIDE_NAME_ONLY,
         conditional=bool(fields.get("paths")),
     )

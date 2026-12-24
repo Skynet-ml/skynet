@@ -141,7 +141,7 @@ def test_frontmatter_flags_and_overrides(tmp_path: Path) -> None:
 
     assert "gone" not in skills
     assert skills["broken"].description == "First line here"
-    assert listed == {"broken", "quiet"}
+    assert listed == {"quiet"}
     assert skills_prompt([skills["quiet"]]) == f"{LISTING_HEADER}\n- quiet"
 
 
@@ -311,13 +311,53 @@ def _alias_bomb(line: str) -> str:
         "description: " + "9" * 9000,
         "description: 2026-99-99",
         "description: hi\nx: [" + "a," * 40_000 + "a]",
+        "description: a: b",
+        "- a list",
+        "x: !!int ''",
+        "x: !!bool maybe",
+        "x: !!timestamp soon",
+        "x: !!timestamp {=: 1}",
+        "description: 0x" + "f" * 9000,
+        "arguments: [{name: 0x" + "f" * 9000 + "}]",
     ],
-    ids=["aliases", "merge-keys", "deep", "long-number", "bad-date", "too-long"],
+    ids=[
+        "aliases",
+        "merge-keys",
+        "deep",
+        "long-number",
+        "bad-date",
+        "too-long",
+        "slightly-invalid",
+        "not-a-mapping",
+        "index-error",
+        "key-error",
+        "attribute-error",
+        "type-error",
+        "number-with-no-text",
+        "argument-with-no-text",
+    ],
 )
-def test_hostile_frontmatter_loads_with_no_fields(tmp_path: Path, frontmatter: str) -> None:
-    """A skill whose frontmatter would take the memory or end the turn loads like a broken one."""
-    _skill(tmp_path / ".claude" / "skills", "bad", f"---\n{frontmatter}\n---\nFirst line")
-    assert _discover(tmp_path)["bad"].description == "First line"
+def test_refused_frontmatter_marks_only_that_skill(tmp_path: Path, frontmatter: str) -> None:
+    """A skill whose frontmatter is refused has no fields and runs only when the user names it."""
+    root = tmp_path / ".claude" / "skills"
+    _skill(root, "bad", f"---\ndisable-model-invocation: true\n{frontmatter}\n---\nFirst line")
+    _skill(root, "good", "---\ndescription: fine\n---\nBody")
+    found = _discover(tmp_path)
+    assert found["bad"].description == "First line"
+    assert [skill.name for skill in listed_skills(found.values())] == ["good"]
+    assert [skill.name for skill in mentioned_skills("use $bad", found.values())] == ["bad"]
+
+
+@pytest.mark.parametrize("text", ["Body", "---\n---\nBody", "---\n# note\n---\nBody"])
+def test_absent_or_empty_frontmatter_stays_invocable(text: str) -> None:
+    """A skill with no fields at all is not a refused one."""
+    assert parse_skill("plain", Path("SKILL.md"), text).model_invocable
+
+
+def test_a_byte_order_mark_does_not_hide_the_frontmatter() -> None:
+    """An editor's byte order mark does not turn the skill's flags off."""
+    text = "\ufeff---\ndisable-model-invocation: true\n---\nBody"
+    assert not parse_skill("marked", Path("SKILL.md"), text).model_invocable
 
 
 def test_blank_lines_take_no_quadratic_time() -> None:
