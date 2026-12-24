@@ -221,7 +221,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         Returns:
             The active :class:`ChatShareLinkModel`.
         """
-        link = get_active_link(session, conversation_id)
+        link = get_active_link(session, conversation_id, lock=True)
         if link is None:
             link = ChatShareLinkModel(
                 token=secrets.token_urlsafe(24),
@@ -333,7 +333,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 pause_shared_schedules(session, conversation_id, datetime.now(UTC))
             # A member opens the chat through its link, so an invite mints one.
             _ensure_link(session, conversation_id, current_user.username)
-            existing = get_grant(session, conversation_id, grantee)
+            existing = get_grant(session, conversation_id, grantee, lock=True)
             if existing is not None:
                 existing.role = req.role
                 existing.created_by = current_user.username
@@ -384,7 +384,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.cannot_modify_self", status=400)
             if req.role == ShareRole.editor:
                 pause_shared_schedules(session, conversation_id, datetime.now(UTC))
-            grant = get_grant(session, conversation_id, grantee)
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             grant.role = req.role
@@ -416,7 +416,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             owner = require_owner(session, conversation_id, current_user)
             if grantee == current_user.username.strip().lower():
                 raise DomainError("chat.share.cannot_modify_self", status=400)
-            grant = get_grant(session, conversation_id, grantee)
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             session.delete(grant)
@@ -464,7 +464,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             if owner is not None and new_owner == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
             pause_shared_schedules(session, conversation_id, datetime.now(UTC))
-            grant = get_grant(session, conversation_id, new_owner)
+            grant = get_grant(session, conversation_id, new_owner, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=new_owner)
             row = session.get(AgentConversationModel, conversation_id)
