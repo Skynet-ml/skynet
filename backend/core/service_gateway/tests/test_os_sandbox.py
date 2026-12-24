@@ -1246,7 +1246,11 @@ def test_each_rule_closes_its_places_and_no_others(chat: Chat, case: str) -> Non
 
 @pytest.mark.parametrize(
     ("prepare", "text"),
-    [("git init -q .; git config core.hooksPath .", "runs hooks from this folder"), ("mkdir -m 0 d", "chmod")],
+    [
+        ("git init -q .; git config core.hooksPath .", "runs hooks from this folder.*core.hookspath"),
+        ("git init -q .; git config init.templateDir .", "runs hooks from this folder.*init.templatedir"),
+        ("mkdir -m 0 d", "chmod"),
+    ],
 )
 def test_what_no_rule_can_protect_gives_an_error(chat: Chat, prepare: str, text: str) -> None:
     """Check hooks in the chat's folder itself, and a folder that this user closed."""
@@ -2520,8 +2524,138 @@ def test_each_form_of_a_path_in_a_git_value_is_closed(chat: Chat, value: str, pl
     """Check the signs of the shell around a path to a file, and to one that a command could make."""
     if exists:
         (chat.folder / place).touch()
-    places = os_sandbox._named_places("core.fsmonitor", value, str(chat.folder))
-    assert os.path.normpath(chat.folder / place) in map(os.path.normpath, places)
+    # A key that is not in the table closes only a name with a dot or a slash.
+    for key in ("core.fsmonitor", "core.newkey") if "." in place else ("core.fsmonitor",):
+        places = os_sandbox._named_places(key, value, str(chat.folder))
+        assert os.path.normpath(chat.folder / place) in map(os.path.normpath, places)
+
+
+# Keys of each kind, also with a name in the middle that has dots and slashes, and with capital letters.
+KEYS_OF_KIND = {
+    "program": (
+        "core.fsmonitor",
+        "Core.FSMonitor",
+        "diff.A.b.textConv",
+        "credential.https://h.c/x.y.helper",
+        "GPG.ssh.Program",
+    ),
+    "alias": ("alias.x", "Alias.x.Command"),
+    "data": (
+        "remote.o.url",
+        "Remote.O/a.b.PushURL",
+        "remote.o.push",
+        "maintenance.repo",
+        "gui.recentRepo",
+        "branch.a/b.c.merge",
+        "url.x/y.insteadOf",
+        "core.excludesFile",
+        "submodule.a/b.url",
+    ),
+    "unknown": ("lfs.customtransfer.x.path", "core.newKey"),
+}
+# Each form of a value, the place that it names, and what is there.
+VALUE_SHAPES = {
+    "plain": ("run", "run", ""),
+    "plain name of a file": ("run", "run", "file"),
+    "colon": ("d:e/x.sh", "d:e/x.sh", ""),
+    "colon and a file": ("d:e/x.sh", "d:e/x.sh", "file"),
+    "ref": ("refs/a:b.sh", "refs/a:b.sh", ""),
+    "refspec": ("+refs/heads/x:refs/x", "+refs/heads/x:refs/x", ""),
+    "relative": ("../project/t/x.sh", "t/x.sh", "file"),
+    "absolute": ("{folder}/t/x.sh", "t/x.sh", "file"),
+    "quoted": ("'./my t/x.sh' -a", "my t/x.sh", ""),
+    "arguments": ("./t/x.sh --a b", "t/x.sh", ""),
+    "interpreter": ("sh hook", "hook", ""),
+    "missing file": ("t/x.sh", "t/x.sh", ""),
+    "folder": ("../project/up", "up", "folder"),
+    "absolute folder": ("{folder}/up", "up", "folder"),
+    "slash at the end": ("feature/", "feature", ""),
+}
+# The forms that name no program of the folder, for each kind of key.
+OPEN_SHAPES = {
+    "program": {"plain"},
+    "alias": {"plain", "interpreter", "folder", "absolute folder"},
+    "data": set(VALUE_SHAPES),
+    "unknown": {"plain", "plain name of a file", "folder", "absolute folder", "slash at the end"},
+}
+
+
+@on_mac
+@pytest.mark.parametrize("shape", VALUE_SHAPES)
+@pytest.mark.parametrize(("kind", "key"), [(kind, key) for kind, keys in KEYS_OF_KIND.items() for key in keys])
+def test_the_key_decides_what_a_git_value_closes(chat: Chat, kind: str, key: str, shape: str) -> None:
+    """Check each kind of key with each form of a value, as git reads them from a file."""
+    value, name, there = VALUE_SHAPES[shape]
+    place = chat.folder / name
+    if there:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.mkdir() if there == "folder" else place.touch()
+    config = chat.root / "config"
+    _set_config(config, key, value.format(folder=chat.folder))
+    places = set(
+        map(os.path.normpath, os_sandbox._config_places([(str(config), str(chat.folder))], [str(chat.folder)]))
+    )
+    assert (str(place) in places) == (shape not in OPEN_SHAPES[kind])
+    if kind == "data":
+        assert not places
+
+
+# The keys of git that start a program or load one, from its man pages.
+PROGRAM_KEYS = """
+    browser.x.cmd browser.x.path core.alternateRefsCommand core.askPass core.editor core.fsmonitor core.gitProxy
+    core.pager core.sshCommand credential.helper diff.external diff.x.command diff.x.textconv difftool.x.cmd
+    difftool.x.path filter.x.clean filter.x.process filter.x.smudge gc.recentObjectsHook gpg.program
+    gpg.ssh.defaultKeyCommand guitool.x.cmd hook.x.command imap.tunnel instaweb.httpd instaweb.modulePath
+    interactive.diffFilter man.x.cmd man.x.path merge.x.driver mergetool.x.cmd mergetool.x.path pager.log
+    remote.x.receivepack remote.x.uploadpack remote.x.vcs sendemail.ccCmd sendemail.headerCmd sendemail.sendmailCmd
+    sendemail.smtpServer sendemail.x.toCmd sequence.editor submodule.x.update svn.authorsProg tar.x.command
+    trailer.x.cmd trailer.x.command uploadpack.packObjectsHook core.hooksPath init.templateDir
+""".split()  # noqa: SIM905
+
+
+@on_mac
+def test_each_program_key_of_git_closes_its_path(chat: Chat) -> None:
+    """Check each key with an existing folder, which only a program or a hooks folder closes."""
+    config = chat.root / "config"
+    config.write_text("")
+    for key in PROGRAM_KEYS:
+        _set_config(config, key, f"./{key}")
+        (chat.folder / key).mkdir()
+    places = set(
+        map(os.path.normpath, os_sandbox._config_places([(str(config), str(chat.folder))], [str(chat.folder)]))
+    )
+    assert [key for key in PROGRAM_KEYS if str(chat.folder / key) not in places] == []
+
+
+def test_a_url_that_starts_a_command_closes_it(chat: Chat) -> None:
+    """Check the one form of a URL that git runs."""
+    places = os_sandbox._named_places("remote.o.url", "ext::./x.sh %S", str(chat.folder))
+    assert f"{chat.folder}/x.sh" in map(os.path.normpath, places)
+
+
+@real
+def test_work_runs_in_the_folders_that_git_settings_name(chat: Chat) -> None:
+    """Check a folder that a clone beside it names, fetch, push, and the folders and refs in other settings."""
+    (chat.home / ".gitconfig").write_text("[user]\n\tname = a\n\temail = a@b.c\n")
+    prepared = chat.run(
+        f"set -e; {START}; mkdir src; (cd src; {START}); git clone -q src app; git clone -q --bare . up; "
+        "git remote add origin ./up; git config remote.origin.push feature/x:refs/heads/x; "
+        "git config maintenance.repo $PWD/src; git config --add gui.recentrepo $PWD/src; "
+        "git config gitflow.prefix.feature feature/; git config status.compareBranches 'build/x main'; "
+        "git worktree add -q wt; echo prepared",
+        unsandboxed=True,
+    )
+    assert "prepared" in prepared, prepared
+    steps = {
+        "write in the source of a clone": "echo b > src/new.txt; mkdir src/d; mv src/d src/e; rm src/old.txt",
+        "fetch": "git fetch -q; git rev-parse origin/main",
+        "folder with the name of a ref": "mkdir feature build; echo a > feature/a; echo a > build/x",
+        "push": "git switch -qc feature/x; git add feature; git commit -qm f; git push -q origin; git -C up rev-parse x",
+        "push with a refspec": "git push -q origin HEAD:refs/heads/y; git -C up rev-parse y",
+        "worktree": "echo b > wt/new.txt; git -C wt status --short",
+    }
+    results = {name: chat.run(f"set -e; {step}; echo OK") for name, step in steps.items()}
+    assert {name: result for name, result in results.items() if "OK\n" not in f"{result}\n"} == {}
 
 
 @pytest.mark.parametrize(
