@@ -24,12 +24,12 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
-from ...worker.chat_schedules import NewSchedule, create_schedule
+from ...worker.chat_schedules import NewSchedule, claim_run, create_schedule, start_run
 from .. import account_data_service
 from ..account_data_service import delete_account
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..routers.agent_history import create_agent_history_router, purge_stale_conversations
+from ..routers.agent_history import create_agent_history_router, purge_stale_conversations, turn_may_run
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _turn_owner
 
@@ -44,7 +44,7 @@ _MEMBER = "bob@example.com"
 _GUEST = "carol@example.com"
 _CHAT = "chat-a"
 _LOCKS = re.compile(
-    r"SELECT .* FROM (agent_conversations|chat_schedules)\b.* FOR (NO KEY )?UPDATE"
+    r"SELECT .*\sFROM (agent_conversations|chat_schedules)\b.*\sFOR ((NO KEY )?UPDATE|KEY SHARE)"
     r"|(DELETE FROM|UPDATE) (agent_conversations|chat_schedules)\b"
     r"|UPDATE chat_share_grants\b",
     re.DOTALL,
@@ -52,7 +52,8 @@ _LOCKS = re.compile(
 
 # The rows of a chat that its old owner still has after a transfer: a schedule and a grant.
 _GIVEN_LOCKS = re.compile(
-    r"SELECT .* FROM chat_schedules\b.* FOR UPDATE|(DELETE FROM|UPDATE) (chat_schedules|chat_share_grants)\b", re.DOTALL
+    r"SELECT .*\sFROM chat_schedules\b.*\sFOR UPDATE|(DELETE FROM|UPDATE) (chat_schedules|chat_share_grants)\b",
+    re.DOTALL,
 )
 
 _Act = Callable[[Engine], int]
@@ -388,6 +389,84 @@ def test_a_transfer_and_a_change_of_the_chat_do_not_deadlock(
     else:
         assert _together(database, other, _transfer) == (200, transfer)
     assert _owner(database) == (_OWNER if not transfer_first and transfer == 409 else _MEMBER)
+
+
+def _claim(engine: Engine) -> int:
+    """Claim the chat's due schedule, as the sweep does.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        1 with a run to start, else 0.
+    """
+    with Session(engine) as session:
+        run = claim_run(session, "due", datetime.now(UTC), turn_may_run)
+        session.commit()
+    return int(run is not None)
+
+
+def _start(engine: Engine) -> int:
+    """Start the claimed run of the chat's schedule, as the sweep does.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        1 when its turn may start, else 0.
+    """
+    with Session(engine) as session:
+        started = start_run(session, "due", "claimed", datetime.now(UTC))
+        session.commit()
+    return int(started)
+
+
+def _make_due(engine: Engine, step: _Act) -> None:
+    """Make the chat's schedule ready for one step of the sweep.
+
+    Args:
+        engine: The database.
+        step: :func:`_claim` or :func:`_start`; the second needs a claim.
+    """
+    now = datetime.now(UTC)
+    claim = {"lease_token": "claimed", "lease_until": now + timedelta(minutes=1)} if step is _start else {}
+    with Session(engine) as session:
+        session.execute(
+            update(ChatScheduleModel)
+            .where(ChatScheduleModel.conversation_id == _CHAT)
+            .values(id="due", next_at=now, **claim)
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("delete_first", [True, False])
+@pytest.mark.parametrize("step", [_claim, _start])
+@pytest.mark.parametrize(("delete", "done"), [(_delete, 204), (_bulk_delete, 200), (_delete_account, 204)])
+def test_a_delete_and_the_sweep_do_not_deadlock(
+    database: Engine, delete: _Act, done: int, step: _Act, delete_first: bool
+) -> None:
+    """The chat and its schedule go; a sweep that waited for the delete runs nothing (SCH-o-1)."""
+    _make_due(database, step)
+    if delete_first:
+        assert _together(database, delete, step) == (done, 0)
+    else:
+        assert _together(database, step, delete) == (1, done)
+    assert (_owner(database), _schedules(database)) == (None, 0)
+
+
+@pytest.mark.parametrize("step", [_claim, _start])
+def test_the_sweep_does_not_wait_for_a_change_of_the_chat(database: Engine, step: _Act) -> None:
+    """A turn or a sharing change locks the chat for less than a delete, so it does not hold the sweep up."""
+    _make_due(database, step)
+    with ThreadPoolExecutor(1) as pool, Session(database) as holder:
+        holder.execute(
+            select(AgentConversationModel.id).where(AgentConversationModel.id == _CHAT).with_for_update(key_share=True)
+        )
+        sweeping = pool.submit(step, database)
+        try:
+            assert sweeping.result(timeout=5) == 1
+        finally:
+            holder.rollback()
 
 
 def _purge(engine: Engine) -> int:
