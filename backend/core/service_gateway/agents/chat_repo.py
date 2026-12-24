@@ -1,9 +1,10 @@
 """Give a plain web chat a shell in the GitHub repository it selected (SKY-1403).
 
 The setup chat reads a checkout that follows its branch (SKY-945). A plain
-chat edits its copy, so the copy stays at its first commit while the box is
-open and the same branch stays selected. ``chat_repo_publish`` sends the
-edits to GitHub after the user approves them.
+chat edits its copy, so a copy with edits stays at its commit.
+``chat_workspace`` saves the edits after each command, and a new sandbox
+starts with them. ``chat_repo_publish`` sends them to GitHub after the user
+approves.
 """
 
 from __future__ import annotations
@@ -15,8 +16,9 @@ from ...api.errors import DomainError
 from ...connectors import repo_hosts
 from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.github_repo import RepoFetchError
-from .attachment_sandbox import ChatCheckout, CommandRunner, chat_runner, held_chat_runner
-from .repo_browser import RepoCheckoutError, checkout_fetcher
+from .attachment_sandbox import CommandRunner, SandboxCommandRunner, chat_runner, held_chat_runner
+from .chat_workspace import RepoChoice
+from .repo_browser import checkout_fetcher
 
 GithubToken = Callable[[], str | None]
 
@@ -27,16 +29,17 @@ Repository workspace: exec_command runs in a cloud sandbox that holds a copy \
 of the selected repository in the folder repo/. Read, search, edit and run the \
 code there. The copy has no .git history, and the sandbox has no network. The \
 repository read tools show the branch on GitHub, not your edits. Your edits \
-stay in repo/ between messages while the sandbox is open, and they are gone \
-when it closes. When a command's result says that edits are gone, tell the \
-user. Sandbox time uses the user's wallet credit, also with the user's own \
+stay in repo/ for the whole chat, also in a new sandbox. Files in \
+attachments/, /tmp, the home folder and .git folders do not stay, and a \
+background command ends with its sandbox. When a command's result says that \
+changes could not be saved, tell the user. Sandbox time uses the user's wallet credit, also with the user's own \
 model keys, so use the read tools when you only need to read a few files."""
 
 # Apart, because a subagent gets the workspace but not the tool.
 PULL_REQUEST_PROMPT = f"""\
 The edits in repo/ reach GitHub only through {PULL_REQUEST_TOOL}, which shows \
 the user the changed files and asks for approval. Call it when the user wants \
-to keep the edits. Never say that edits are saved before it returns a pull \
+to keep the edits. Never say that edits are on GitHub before it returns a pull \
 request link."""
 
 # GitHub's answers that mean "this user cannot read it", not "try again later".
@@ -56,30 +59,7 @@ def _refused(error: Exception) -> bool:
     return isinstance(error, RepoFetchError) and isinstance(cause, DomainError) and cause.code in _REFUSALS
 
 
-def _failing_fetch(message: str) -> Callable[[], bytes]:
-    """Build a checkout fetch that only reports why there is no checkout.
-
-    Args:
-        message: The reason, for the command's result.
-
-    Returns:
-        The fetch.
-    """
-
-    def fetch() -> bytes:
-        """Report the reason.
-
-        Raises:
-            RepoCheckoutError: Always.
-        """
-        raise RepoCheckoutError(message)
-
-    return fetch
-
-
-def _choice(
-    github_token: GithubToken | None, repository: str, ref: str
-) -> tuple[str, Callable[[], bytes], ChatCheckout | None]:
+def _choice(github_token: GithubToken | None, repository: str, ref: str) -> RepoChoice:
     """Check the user's access to the selected branch now, and pin its newest commit.
 
     Args:
@@ -88,25 +68,30 @@ def _choice(
         ref: The selected branch; empty for the default branch.
 
     Returns:
-        The checkout's key, its fetch and the copy to edit. A definite refusal gives no copy, so
-        the workspace drops the copy it holds. An outage gives a copy with no commit: the
-        workspace keeps the copy it holds, and a new one reports the outage.
+        The choice, with the user's access.
     """
-    outage = (
-        f"{repository}@?#{ref}",
-        _failing_fetch("GitHub did not answer. Send another message to try again."),
-        ChatCheckout(repository, ref, ""),
-    )
+    outage = RepoChoice(repository, ref, "outage", problem="GitHub did not answer. Send another message to try again.")
     try:
         token = (github_token() if github_token is not None else None) or None
     except Exception:  # the vault did not answer, which says nothing about the user's access
         return outage
+
+    def fetch(commit: str) -> bytes:
+        """Download the files at a commit.
+
+        Args:
+            commit: The commit.
+
+        Returns:
+            The checkout archive.
+        """
+        return checkout_fetcher(lambda: token, repository, commit)()
+
     try:
         commit = repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, ref or None)
     except Exception as error:
         if not _refused(error):
             return outage
-        reason = f"your GitHub connection cannot read {repository} now. Connect GitHub again or select another one."
         if ref:
             try:
                 repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, None)
@@ -114,18 +99,12 @@ def _choice(
                 if not _refused(repo_error):
                     return outage
             else:
-                # The branch is gone, not the access: a merged and deleted branch must not wipe the edits.
-                return (
-                    f"{repository}@gone#{ref}",
-                    _failing_fetch(f"{repository} has no branch {ref} now. Select another branch."),
-                    ChatCheckout(repository, ref, ""),
-                )
-        return f"{repository}!refused", _failing_fetch(reason), None
-    return (
-        f"{repository}@{commit}#{ref}",
-        checkout_fetcher(lambda: token, repository, commit),
-        ChatCheckout(repository, ref, commit),
-    )
+                # The branch is gone, not the access: a merged and deleted branch must not take the edits away.
+                problem = f"{repository} has no branch {ref} now. Select another branch."
+                return RepoChoice(repository, ref, "gone", fetch=fetch, problem=problem)
+        problem = f"Your GitHub connection cannot read {repository} now. Connect GitHub again or select another one."
+        return RepoChoice(repository, ref, "refused", problem=problem)
+    return RepoChoice(repository, ref, "ok", commit=commit, fetch=fetch)
 
 
 def choose_chat_repo(
@@ -148,12 +127,14 @@ def choose_chat_repo(
         The chat's runner, or None when the chat has no GitHub repository.
     """
     if checkout is None:
-        if (held := held_chat_runner(conversation_id)) is not None:
-            held.set_repo(None, None)
+        if isinstance(held := held_chat_runner(conversation_id), SandboxCommandRunner):
+            held.set_workspace(None)
         return None
     choice = _choice(github_token, *checkout)
     runner = chat_runner(engine, username, conversation_id)
-    runner.set_repo(*choice)
+    if not isinstance(runner, SandboxCommandRunner):
+        return None
+    runner.set_workspace(choice)
     return runner
 
 

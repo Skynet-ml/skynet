@@ -14,8 +14,9 @@ from core.config import settings
 from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, ChatCheckout
+from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner
 from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
+from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
 
@@ -69,18 +70,15 @@ class _Runner:
     def __init__(self) -> None:
         """Start with no checkout calls."""
         self.repos: list[tuple[str | None, Any]] = []
-        self.copies: list[ChatCheckout | None] = []
 
-    def set_repo(self, key: str | None, fetch: Any, checkout: ChatCheckout | None = None) -> None:
+    def set_repo(self, key: str | None, fetch: Any) -> None:
         """Record the chosen checkout.
 
         Args:
             key: The checkout's key, or None for no checkout.
             fetch: The archive download.
-            checkout: The copy that the agent edits.
         """
         self.repos.append((key, fetch))
-        self.copies.append(checkout)
 
     def exec_command(self, *_args: Any) -> str:
         """Answer every command.
@@ -97,6 +95,33 @@ class _Runner:
             A fixed output.
         """
         return "ok"
+
+
+class _PlainRunner(SandboxCommandRunner):
+    """A plain chat's runner that records the selected repository and opens no box."""
+
+    def __init__(self) -> None:
+        """Start with no choices."""
+        super().__init__("chat-1", lambda _skip: (set(), []))
+        self.repos: list[tuple[str | None, Any]] = []
+        self.choices: list[RepoChoice | None] = []
+
+    def set_repo(self, key: str | None, fetch: Any) -> None:
+        """Record a setup checkout.
+
+        Args:
+            key: The checkout's key.
+            fetch: The archive download.
+        """
+        self.repos.append((key, fetch))
+
+    def set_workspace(self, choice: RepoChoice | None) -> None:
+        """Record the selected repository.
+
+        Args:
+            choice: The selection.
+        """
+        self.choices.append(choice)
 
 
 async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stored: bool = True) -> _ScriptedLM:
@@ -274,7 +299,7 @@ _PLAIN = {"repo_provider": "github", "repository": "acme/shop", "repo_branch": "
 
 
 @pytest.fixture
-def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _Runner:
+def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
     """Give the plain chat a recording runner.
 
     Args:
@@ -283,7 +308,7 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _Runner:
     Returns:
         The runner.
     """
-    runner = _Runner()
+    runner = _PlainRunner()
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
     monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
@@ -291,10 +316,15 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _Runner:
 
 
 @pytest.mark.asyncio
-async def test_a_plain_web_chat_can_edit_its_repository(monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner) -> None:
+async def test_a_plain_web_chat_can_edit_its_repository(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
     """Check that the turn gets the shell, the copy at the branch's commit, the pull request tool and true notes."""
     lm = await _drive(monkeypatch, _PLAIN)
-    assert plain_runner.copies == [ChatCheckout("acme/shop", "dev", "a" * 40)]
+    [choice] = plain_runner.choices
+    assert choice is not None
+    assert (choice.repository, choice.ref, choice.state, choice.commit) == ("acme/shop", "dev", "ok", "a" * 40)
+    assert plain_runner.repos == []
     assert {"exec_command", "write_stdin", PULL_REQUEST_TOOL} <= set(_tools(lm))
     system = _system(lm)
     assert CHAT_REPO_PROMPT in system
@@ -316,24 +346,26 @@ async def test_a_plain_web_chat_can_edit_its_repository(monkeypatch: pytest.Monk
     ids=["no repository", "gitlab", "guest", "setup chat"],
 )
 async def test_other_web_chats_get_no_repository_copy_to_edit(
-    monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner, state: dict[str, Any], stored: bool
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, state: dict[str, Any], stored: bool
 ) -> None:
     """Check that a chat with no GitHub repository, a guest and the setup chat get no pull request tool."""
     setup_runner = _Runner()
     monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
     lm = await _drive(monkeypatch, state, stored=stored)
-    assert not any(plain_runner.copies + setup_runner.copies)
+    assert not any(plain_runner.choices)
     assert PULL_REQUEST_TOOL not in _tools(lm)
     assert CHAT_REPO_PROMPT not in _system(lm)
     assert ("exec_command" in _tools(lm)) is ("wizard_screen" in state)
 
 
 @pytest.mark.asyncio
-async def test_the_mac_app_makes_no_repository_sandbox(monkeypatch: pytest.MonkeyPatch, plain_runner: _Runner) -> None:
+async def test_the_mac_app_makes_no_repository_sandbox(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
     """Check that a Mac app chat on a GitHub repository keeps its behavior."""
     monkeypatch.setattr(settings, "local_mode", True)
     lm = await _drive(monkeypatch, _PLAIN)
-    assert plain_runner.repos == []
+    assert plain_runner.repos == plain_runner.choices == []
     assert PULL_REQUEST_TOOL not in _tools(lm)
 
 
@@ -371,38 +403,36 @@ def _host(monkeypatch: pytest.MonkeyPatch, answers: dict[str | None, str | None]
 
 
 @pytest.mark.parametrize(
-    ("answers", "copy", "reason"),
+    ("answers", "state", "reason"),
     [
-        ({"dev": None}, ChatCheckout("acme/shop", "dev", ""), "GitHub did not answer"),
-        (
-            {"dev": "connectors.not_found", None: "c" * 40},
-            ChatCheckout("acme/shop", "dev", ""),
-            "has no branch dev now",
-        ),
-        ({"dev": "connectors.not_found", None: "connectors.not_found"}, None, "cannot read acme/shop now"),
-        ({"dev": "connectors.rejected", None: "connectors.rejected"}, None, "cannot read acme/shop now"),
-        ({"dev": "connectors.not_found", None: None}, ChatCheckout("acme/shop", "dev", ""), "GitHub did not answer"),
+        ({"dev": None}, "outage", "GitHub did not answer"),
+        ({"dev": "connectors.not_found", None: "c" * 40}, "gone", "has no branch dev now"),
+        ({"dev": "connectors.not_found", None: "connectors.not_found"}, "refused", "cannot read acme/shop now"),
+        ({"dev": "connectors.rejected", None: "connectors.rejected"}, "refused", "cannot read acme/shop now"),
+        ({"dev": "connectors.not_found", None: None}, "outage", "GitHub did not answer"),
     ],
     ids=["outage", "branch gone", "no access", "revoked", "outage at the second look"],
 )
-def test_only_a_definite_refusal_drops_the_copy(
+def test_only_a_definite_refusal_takes_the_access_away(
     monkeypatch: pytest.MonkeyPatch,
-    plain_runner: _Runner,
+    plain_runner: _PlainRunner,
     answers: dict[str | None, str | None],
-    copy: ChatCheckout | None,
+    state: str,
     reason: str,
 ) -> None:
-    """Check that an outage or a deleted branch keeps the edits, and a lost access removes the copy."""
+    """Check that an outage or a deleted branch never counts as a lost access, and that only a lost one does."""
     _host(monkeypatch, answers)
     chat_repo.choose_chat_repo(lambda: "gh-token", None, "alice", "chat-1", ("acme/shop", "dev"))
-    assert plain_runner.copies == [copy]
-    [(_key, fetch)] = plain_runner.repos
-    with pytest.raises(repo_browser.RepoCheckoutError, match=reason):
-        fetch()
+    [choice] = plain_runner.choices
+    assert choice is not None
+    assert (choice.state, choice.commit) == (state, "")
+    assert reason in choice.problem
+    # Only a deleted branch leaves a way to download the commit of the saved edits.
+    assert (choice.fetch is not None) is (state == "gone")
 
 
-def test_a_vault_failure_keeps_the_copy(plain_runner: _Runner) -> None:
-    """Check that a failed token read counts as an outage, not as a lost access."""
+def test_a_vault_failure_is_an_outage(plain_runner: _PlainRunner) -> None:
+    """Check that a failed token read does not count as a lost access."""
 
     def token() -> str:
         """Fail like a closed vault.
@@ -413,4 +443,6 @@ def test_a_vault_failure_keeps_the_copy(plain_runner: _Runner) -> None:
         raise RuntimeError("vault")
 
     chat_repo.choose_chat_repo(token, None, "alice", "chat-1", ("acme/shop", "dev"))
-    assert plain_runner.copies == [ChatCheckout("acme/shop", "dev", "")]
+    [choice] = plain_runner.choices
+    assert choice is not None
+    assert choice.state == "outage"

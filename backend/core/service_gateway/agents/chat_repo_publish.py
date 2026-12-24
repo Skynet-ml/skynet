@@ -1,20 +1,18 @@
 """Send a plain web chat's repository edits to GitHub as a draft pull request (SKY-1403).
 
-The backend reads the edited files out of the chat's sandbox, compares them
-with a fresh copy of the same commit, and builds a patch. The user approves
+The backend takes the files that ``chat_workspace`` saved from the chat's
+sandbox, compares them with a fresh copy of the same commit, and builds a
+patch. So the edits can leave also when that sandbox is lost. The user approves
 exactly that patch in the chat. Then the backend pushes it to a new branch
 and opens the draft pull request. The sandbox never gets the GitHub token.
 
-Everything the sandbox returns is untrusted: the agent's code runs there, so
-it can answer any command as it likes. The checks here run on the received
-bytes, and the approval card shows the result of git's own comparison.
+The saved files are untrusted: the agent's code wrote them. The checks here
+run on the saved bytes, and the approval card shows the result of git's own comparison.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import hashlib
 import io
 import logging
@@ -29,7 +27,6 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -38,12 +35,19 @@ import dspy
 from ...connectors.github_publish import RepoPublishError, open_pull_request, push_version, target_branch
 from ...connectors.github_repo import RepoFetchError, github_token, resolve_commit
 from ...models.blackbox import REPO_COMMIT_PATTERN
-from ...sandbox import sync_bridge
-from ...sandbox.environment import SandboxEnvironment
+from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
-from .attachment_sandbox import REPO_FOLDER, ChatCheckout, NoLiveCheckoutError, SandboxCommandRunner, held_chat_runner
+from .attachment_sandbox import SandboxCommandRunner, held_chat_runner
 from .chat_repo import PULL_REQUEST_TOOL
+from .chat_workspace import (
+    REPO_FOLDER,
+    SavedFile,
+    SavedWorkspace,
+    SaveError,
+    WorkspaceStore,
+    workspace_store,
+)
 from .repo_browser import RepoCheckoutError, checkout_fetcher
 
 logger = logging.getLogger(__name__)
@@ -55,15 +59,7 @@ MAX_BODY_CHARS = 20_000
 # The approval card is one event of the chat stream, so it holds only the first part of a long diff.
 MAX_SHOWN_DIFF_BYTES = 60_000
 
-_LIST_BYTES = 32 * 1024 * 1024
-# Each file adds a header and padding to its content in the tar archive.
-_TAR_BYTES = MAX_CHANGE_BYTES + MAX_CHANGED_FILES * 4096 + 64 * 1024
-# The sandbox's file reads are capped at 16 MiB, and base64 adds a third.
-_PART_BYTES = 6 * 1024 * 1024
 _READ_SECONDS = 180
-_TOO_LARGE_EXIT = 73
-_OUT = ".skynet-upload/changes"
-_NO_GIT = r"\( -iname .git -prune \) -o"
 _ATTRIBUTE_FILES = (".gitignore", ".gitattributes")
 # Every control, format, separator, surrogate, private and unassigned character: they hide or reorder text on
 # the card, or show as nothing, as a box or as a common space. Only the common space itself is fine.
@@ -84,11 +80,8 @@ _CUT_NOTICE = (
     "all of it.\n\n"
 )
 _TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
-_GONE = (
-    f"The sandbox has no open copy of the repository and branch that this chat selects now, so there are no edits "
-    f"to send. Edits from an earlier sandbox are gone. Tell the user, and make the edits again in {REPO_FOLDER}/."
-)
-_MOVING = "Skynet could not read the edited files from the sandbox. Stop running commands and try again."
+_GONE = f"This chat holds no edits of the repository and branch that it selects now. Make the edits in {REPO_FOLDER}/ first."
+_MOVING = "Skynet could not read the saved files. Stop running commands and try again."
 
 
 class ChangeRefusedError(RuntimeError):
@@ -116,48 +109,6 @@ class PreparedChange:
 approved_change: ContextVar[PreparedChange | None] = ContextVar("approved_change", default=None)
 
 
-def _read_out(env: SandboxEnvironment, producer: str, limit: int, too_large: str) -> bytes:
-    """Run a command in the sandbox and read its standard output as bytes.
-
-    Args:
-        env: The chat's sandbox.
-        producer: The shell command that writes the bytes.
-        limit: The most bytes to accept.
-        too_large: The refusal when there are more.
-
-    Returns:
-        The bytes.
-
-    Raises:
-        ChangeRefusedError: When the output is too large or the command failed.
-    """
-    command = (
-        f"rm -rf {_OUT} && mkdir -p {_OUT} && ( {producer}\n) > {_OUT}/raw || exit 1;"
-        f' [ "$(wc -c < {_OUT}/raw)" -le {limit} ] || {{ rm -rf {_OUT}; exit {_TOO_LARGE_EXIT}; }};'
-        f" split -b {_PART_BYTES} -a 4 {_OUT}/raw {_OUT}/part. || exit 1;"
-        f' n=0; for p in {_OUT}/part.*; do [ -f "$p" ] || continue;'
-        f' base64 < "$p" > {_OUT}/$n.b64 || exit 1; n=$((n+1)); done; echo "$n"'
-    )
-    result = sync_bridge.run(partial(env.exec, command, timeout_sec=_READ_SECONDS))
-    if result.exit_code == _TOO_LARGE_EXIT:
-        raise ChangeRefusedError(too_large)
-    count = result.stdout.strip()
-    if not result.ok or not re.fullmatch(r"[0-9]{1,3}", count) or int(count) > limit // _PART_BYTES + 1:
-        raise ChangeRefusedError(_MOVING)
-    data = bytearray()
-    for index in range(int(count)):
-        text = sync_bridge.run(partial(env.download_file, f"{_OUT}/{index}.b64"))
-        if text is None:
-            raise ChangeRefusedError(_MOVING)
-        try:
-            data += base64.b64decode(text)
-        except (binascii.Error, ValueError) as error:
-            raise ChangeRefusedError(_MOVING) from error
-        if len(data) > limit:
-            raise ChangeRefusedError(too_large)
-    return bytes(data)
-
-
 def _names(data: bytes) -> set[str]:
     """Read the NUL-separated paths that ``find .`` printed.
 
@@ -170,51 +121,21 @@ def _names(data: bytes) -> set[str]:
     return {name.decode("utf-8", "surrogateescape").removeprefix("./") for name in data.split(b"\0") if name}
 
 
-def _box_files(env: SandboxEnvironment) -> tuple[dict[str, tuple[str, bool]], set[str]]:
-    """List the edited copy's files with their digests, and its links.
-
-    Args:
-        env: The chat's sandbox.
-
-    Returns:
-        Each file's SHA-256 and whether it is executable, and the paths that are neither file nor folder.
-    """
-    too_many = "The repository folder holds too many files to compare. Remove generated files and try again."
-    # A folder the find cannot read would look like deleted files, so its failure must stop the read.
-    enter = f"[ -d {REPO_FOLDER} ] && [ ! -L {REPO_FOLDER} ] && cd {REPO_FOLDER}"
-    listed = f'names="$PWD/{_OUT}/names"; {enter} && find . {_NO_GIT} -type f -print0 > "$names"'
-    digests = _read_out(env, f'{listed} && xargs -0 -r sha256sum -z < "$names"', _LIST_BYTES, too_many)
-    executable = _names(
-        _read_out(env, f"{enter} && find . {_NO_GIT} -type f -perm -100 -print0", _LIST_BYTES, too_many)
-    )
-    links = _names(_read_out(env, f"{enter} && find . {_NO_GIT} ! -type f ! -type d -print0", _LIST_BYTES, too_many))
-    files: dict[str, tuple[str, bool]] = {}
-    for line in digests.decode("utf-8", "surrogateescape").split("\0"):
-        if not line:
-            continue
-        match = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line, re.DOTALL)
-        if match is None:
-            raise ChangeRefusedError(_MOVING)
-        name = match[2].removeprefix("./")
-        files[name] = (match[1], name in executable)
-    return files, links
-
-
 def _base_files(archive: bytes) -> dict[str, tuple[str, bool]]:
-    """List the files of the commit's checkout archive with their digests.
+    """List the files of the commit's checkout archive with the ids that the saved files have.
 
     Args:
         archive: The gzip tar archive that the sandbox also got.
 
     Returns:
-        Each file's SHA-256 and whether it is executable.
+        Each file's object id and whether it is executable.
     """
     files: dict[str, tuple[str, bool]] = {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar:
             if (source := tar.extractfile(member) if member.isfile() else None) is not None:
-                digest = hashlib.file_digest(cast(Any, source), "sha256").hexdigest()
-                files[member.name] = (digest, bool(member.mode & 0o100))
+                digest = hashlib.file_digest(cast(Any, source), lambda: hashlib.sha256(encode_blob(b"")))
+                files[member.name] = (digest.hexdigest(), bool(member.mode & 0o100))
     return files
 
 
@@ -360,43 +281,29 @@ def _check_path(path: str) -> None:
         )
 
 
-def _box_contents(env: SandboxEnvironment, paths: set[str]) -> dict[str, bytes]:
-    """Read some files out of the edited copy.
+def _saved_contents(store: WorkspaceStore, workspace_id: str, files: dict[str, SavedFile]) -> dict[str, bytes]:
+    """Read some saved files.
 
     Args:
-        env: The chat's sandbox.
-        paths: The files, which :func:`_check_path` accepted.
+        store: The chat's store.
+        workspace_id: The saved workspace.
+        files: The files, which :func:`_check_path` accepted.
 
     Returns:
         Each file's bytes.
 
     Raises:
-        ChangeRefusedError: When the content is too large, or the sandbox sent anything but these regular files.
+        ChangeRefusedError: When the content is too large, or a newer save replaced it.
     """
-    if not paths:
-        return {}
-    listing = ".skynet-upload/changes.list"
-    sync_bridge.run(partial(env.upload_files, {listing: "".join(f"./{path}\n" for path in sorted(paths))}))
-    data = _read_out(env, f"tar -C {REPO_FOLDER} --no-recursion -cf - -T {listing}", _TAR_BYTES, _TOO_LARGE)
-    contents: dict[str, bytes] = {}
-    total = 0
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-            for member in tar:
-                name = member.name.removeprefix("./")
-                # A sparse file states any size it likes, so the size counts before the read.
-                total += member.size
-                if name not in paths or name in contents or not member.isreg():
-                    raise ChangeRefusedError(_MOVING)
-                if total > MAX_CHANGE_BYTES:
-                    raise ChangeRefusedError(_TOO_LARGE)
-                source = tar.extractfile(member)
-                contents[name] = source.read() if source is not None else b""
-    except (tarfile.TarError, OSError, ValueError, EOFError) as error:
-        raise ChangeRefusedError(_MOVING) from error
-    if set(contents) != paths:
+    wanted = {item.object_id for item in files.values()}
+    sizes = store.sizes(workspace_id, wanted)
+    if set(sizes) != wanted:
         raise ChangeRefusedError(_MOVING)
-    return contents
+    if sum(sizes[item.object_id] for item in files.values()) > MAX_CHANGE_BYTES:
+        raise ChangeRefusedError(_TOO_LARGE)
+    header = len(encode_blob(b""))
+    contents = {object_id: stored[header:] for object_id, stored in store.objects(workspace_id, wanted)}
+    return {path: contents[item.object_id] for path, item in files.items()}
 
 
 def _git(
@@ -507,7 +414,7 @@ def _build_patch(
 
     Args:
         base: The commit's version of the changed files and of every ``.gitattributes`` file.
-        edited: The sandbox's version of the files that still exist.
+        edited: The edited version of the files that still exist.
         changed: The changed paths, deleted ones included.
         executable: The executable paths of the commit, and of the edited copy.
 
@@ -570,12 +477,12 @@ def _build_patch(
     return patch, "\n".join(shown) + f"\n\n{body}", truncated
 
 
-def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes) -> tuple[str, str, bool]:
-    """Compare the edited copy with its commit.
+def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tuple[str, str, bool]:
+    """Compare the saved copy with its commit.
 
     Args:
-        env: The chat's sandbox.
-        checkout: The copy's repository, branch and commit.
+        store: The chat's store.
+        saved: The saved workspace.
         archive: The commit's checkout archive, downloaded again by the backend.
 
     Returns:
@@ -585,7 +492,33 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
         ChangeRefusedError: When the edits cannot be sent.
     """
     base = _base_files(archive)
-    files, links = _box_files(env)
+    prefix = f"{REPO_FOLDER}/"
+    tree, _ = store.tree(saved)
+    overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
+    links = {path for path, item in overlay.items() if item.mode == "symlink"}
+    removed = {path.removeprefix(prefix) for path in saved.deleted}
+    # The whole folder can be gone too.
+    everything = REPO_FOLDER in removed
+    files = {
+        path: item
+        for path, item in base.items()
+        if not everything
+        and path not in removed
+        and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
+    }
+    files |= {path: (item.object_id, item.mode == "exec") for path, item in overlay.items() if path not in links}
+
+    def read(paths: set[str]) -> dict[str, bytes]:
+        """Read changed files.
+
+        Args:
+            paths: The files.
+
+        Returns:
+            Their bytes.
+        """
+        return _saved_contents(store, saved.id, {path: overlay[path] for path in paths})
+
     edited = {path for path in files if path in base and files[path] != base[path]}
     new = set(files) - set(base)
 
@@ -606,10 +539,10 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
     if len(changed_rules) > MAX_CHANGED_FILES:
         raise ChangeRefusedError(f"The change has more than {MAX_CHANGED_FILES} files.")
     base_rules = _base_contents(archive, attribute_files(base))
-    kept_rules = {path: data for path, data in base_rules.items() if path in files} | _box_contents(env, changed_rules)
+    kept_rules = {path: data for path, data in base_rules.items() if path in files} | read(changed_rules)
     ignores = {path: data for path, data in kept_rules.items() if path.endswith(".gitignore")}
     unseen = new | (links - set(base))
-    ignored = _ignored(ignores, {path for path in unseen if "\0" not in path})
+    ignored = _ignored(ignores, unseen)
     new -= ignored
     if kept_links := sorted(links - ignored):
         raise ChangeRefusedError(
@@ -630,7 +563,7 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
     protected = _protected_paths(constraints, changed)
     patch, shown, truncated = _build_patch(
         attributes | _base_contents(archive, changed),
-        _box_contents(env, changed & set(files)),
+        read(changed & set(files)),
         changed,
         ({path for path, (_, runs) in base.items() if runs}, {path for path, (_, runs) in files.items() if runs}),
     )
@@ -640,10 +573,10 @@ def _compare(env: SandboxEnvironment, checkout: ChatCheckout, *, archive: bytes)
 
 
 def prepare_change(engine: Any, username: str, conversation_id: str, arguments: dict[str, Any]) -> PreparedChange:
-    """Build the change that the approval card shows, from the chat's open sandbox.
+    """Build the change that the approval card shows, from the chat's saved files.
 
     Args:
-        engine: The SQLAlchemy engine of the connector vault.
+        engine: The SQLAlchemy engine.
         username: The chat's owner; only this user's own GitHub connection is used.
         conversation_id: The stored chat.
         arguments: The tool call's title and body.
@@ -661,19 +594,25 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
             f"Give a title of at most {MAX_TITLE_CHARS} characters and a body of at most {MAX_BODY_CHARS}."
         )
     runner = held_chat_runner(conversation_id)
-    if not isinstance(runner, SandboxCommandRunner):
+    choice = runner.selected_repo() if isinstance(runner, SandboxCommandRunner) else None
+    store = workspace_store(engine, username, conversation_id)
+    if not isinstance(runner, SandboxCommandRunner) or choice is None or store is None:
         raise ChangeRefusedError(_GONE)
     try:
-        checkout = runner.read_checkout(lambda _env, held: held)
+        runner.save_workspace()
+    except SaveError as error:
+        raise ChangeRefusedError(f"The last edits could not be saved, so they cannot be sent: {error}") from error
+    checkout = store.load(choice.repository, choice.ref)
+    if checkout is None:
+        raise ChangeRefusedError(_GONE)
+    try:
         token = github_token(engine, username)
         branch = None if re.fullmatch(REPO_COMMIT_PATTERN, checkout.ref) else checkout.ref or None
         base = target_branch(token, checkout.repository, branch)
         # The branch can be gone since the copy, and GitHub refuses a pull request into it only after the push.
         resolve_commit(token, checkout.repository, base)
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit)()
-        patch, shown, truncated = runner.read_checkout(partial(_compare, archive=archive))
-    except NoLiveCheckoutError as error:
-        raise ChangeRefusedError(_GONE) from error
+        patch, shown, truncated = _compare(store, checkout, archive)
     except (RepoFetchError, RepoCheckoutError) as error:
         raise ChangeRefusedError(str(error)) from error
     digest = hashlib.sha256(f"{checkout.commit}\n{patch}".encode()).hexdigest()[:12]

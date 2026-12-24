@@ -1,0 +1,478 @@
+"""Tests for a web chat's sandbox that ends at any time while its files stay (SKY-1403)."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy.orm import Session
+
+from core.service_gateway.agents import attachment_sandbox
+from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
+from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, WorkspaceStore
+from core.service_gateway.tests.chat_repo_rig import RepoChat
+from core.storage.models import AgentConversationModel
+
+EDIT = (
+    "cd repo && echo \"print('new')\" > app.py && chmod +x run.sh && rm docs/a.md && mkdir -p src/a && echo x > src/a/b.py"
+    " && printf '\\0\\1' > logo.bin && mv win.txt moved.txt && echo skip > debug.log && ln -s app.py link"
+)
+
+
+@pytest.fixture
+def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RepoChat:
+    """Give one chat.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Replaces the GitHub calls.
+
+    Returns:
+        The chat.
+    """
+    return RepoChat(tmp_path, monkeypatch)
+
+
+def _files(chat: RepoChat, box: int = -1) -> dict[str, tuple[str, bytes]]:
+    """Read a box's repository copy.
+
+    Args:
+        chat: The chat.
+        box: Which box.
+
+    Returns:
+        Each path's kind and content.
+    """
+    root = chat.boxes[box].root / "repo"
+    found: dict[str, tuple[str, bytes]] = {}
+    for path in root.rglob("*"):
+        if path.is_symlink():
+            found[str(path.relative_to(root))] = ("link", str(path.readlink()).encode())
+        elif path.is_file():
+            kind = "exec" if path.stat().st_mode & 0o100 else "file"
+            found[str(path.relative_to(root))] = (kind, path.read_bytes())
+    return found
+
+
+def _wait(check: Callable[[], bool]) -> None:
+    """Wait for another thread.
+
+    Args:
+        check: Tells whether it is done.
+    """
+    end = time.monotonic() + 15
+    while not check():
+        assert time.monotonic() < end
+        time.sleep(0.02)
+
+
+def _second_runner(chat: RepoChat) -> SandboxCommandRunner:
+    """Make the runner of another backend process for the same chat.
+
+    Args:
+        chat: The chat.
+
+    Returns:
+        The runner, with the same repository selected.
+    """
+    first = chat.runner
+    runner = SandboxCommandRunner(
+        "chat-1",
+        lambda _skip: (set(), []),
+        environment_factory=first._factory,
+        clock=lambda: chat.now,
+        open_store=lambda: chat.store,
+        snapshots=chat.snapshots,
+        timer=first._timer_factory,
+    )
+    runner.set_workspace(first.selected_repo())
+    return runner
+
+
+def test_the_first_command_finds_the_checkout(chat: RepoChat) -> None:
+    """Check that the first command runs in the files of the selected branch's commit."""
+    assert "print('old')" in chat.run("cat repo/app.py")
+    assert chat.downloads == 1
+
+
+def test_a_sandbox_that_ends_between_two_turns_takes_nothing_away(chat: RepoChat) -> None:
+    """Check edits, new, deleted, renamed, binary and ignored files, modes and links, and that no message names it."""
+    chat.run(EDIT)
+    before = _files(chat)
+    chat.boxes[0].lost = True
+    chat.select("dev")
+
+    result = chat.run("cat repo/app.py")
+
+    assert len(chat.boxes) == 2
+    assert _files(chat) == before
+    assert before["run.sh"][0] == "exec"
+    assert before["link"] == ("link", b"app.py")
+    assert "docs/a.md" not in before
+    assert "print('new')" in result
+    assert not re.search(r"note|error|sandbox|gone|lost", result, re.IGNORECASE)
+
+
+def test_another_backend_process_gets_the_files_too(chat: RepoChat) -> None:
+    """Check that nothing that only this process holds is needed."""
+    chat.run(EDIT)
+    before = _files(chat)
+
+    assert "print('new')" in _second_runner(chat).exec_command("cat repo/app.py")
+
+    assert _files(chat) == before
+
+
+def test_a_sandbox_that_ends_during_a_command(chat: RepoChat) -> None:
+    """Check that earlier edits stay, that the agent reads the truth, and that the command does not run twice."""
+    chat.run(EDIT)
+    before = _files(chat)
+    chat.boxes[0].dies_after = "effect"
+
+    result = chat.run("echo once >> ../effect-log; echo effect > repo/late.txt")
+
+    assert "The sandbox stopped while this command ran, so its result is unknown." in result
+    assert "did not run it again" in result
+    chat.run("true")
+    assert len(chat.boxes) == 2
+    assert _files(chat) == before
+    assert (chat.boxes[0].root.parent / "effect-log").read_text() == "once\n"
+    assert not [text for text in chat.boxes[1].seen if "effect-log" in text]
+
+
+def test_a_failed_restore_runs_no_command(chat: RepoChat) -> None:
+    """Check that the user gets an error in place of a clean checkout, and that the next try has every edit."""
+    chat.run(EDIT)
+    before = _files(chat)
+    chat.boxes[0].lost = True
+    chat.objects.down = True
+
+    result = chat.run("touch ran")
+
+    assert "Error:" in result
+    assert "saved files" in result
+    assert not chat.open_boxes[1:]
+    assert not [box for box in chat.boxes if (box.root / "ran").exists()]
+    chat.objects.down = False
+    chat.run("true")
+    assert _files(chat) == before
+
+
+def test_a_failed_save_is_an_error_and_is_tried_again(chat: RepoChat) -> None:
+    """Check that a command whose changes are not saved never counts as done, and that the next save repairs it."""
+    chat.run("true")
+    chat.objects.down = True
+
+    result = chat.run("echo x > repo/new.txt")
+
+    assert "its file changes are not saved" in result
+    chat.objects.down = False
+    assert "not saved" not in chat.run("true")
+    chat.boxes[0].lost = True
+    assert "x" in chat.run("cat repo/new.txt")
+    assert len(chat.boxes) == 2
+
+
+def test_changes_that_no_save_took_are_named_when_the_sandbox_ends(chat: RepoChat) -> None:
+    """Check that a real loss, after a failed save, is not silent."""
+    chat.run("true")
+    chat.objects.down = True
+    chat.run("echo x > repo/new.txt")
+    chat.objects.down = False
+    chat.boxes[0].lost = True
+
+    result = chat.run("ls repo")
+
+    assert "could not be saved before the sandbox ended" in result
+    assert "could not be saved" not in chat.run("true")
+
+
+def test_two_backend_processes_never_mix_their_files(chat: RepoChat) -> None:
+    """Check that the older sandbox takes no more commands, and that each command sees the newest saved files."""
+    second = _second_runner(chat)
+    chat.run("echo one > repo/a.txt")
+    assert "one" in second.exec_command("cat repo/a.txt; echo two > repo/a.txt")
+
+    assert "two" in chat.run("cat repo/a.txt; echo three > repo/a.txt")
+
+    assert "three" in second.exec_command("cat repo/a.txt")
+    assert len(chat.boxes) == 4
+
+
+def test_a_background_command_is_named_after_its_sandbox(chat: RepoChat) -> None:
+    """Check that the agent gets the list of the commands that a new sandbox did not start again."""
+    chat.run("true")
+    chat.boxes[0].serves_after = "npm run dev"
+    chat.run("npm run dev &")
+    chat.run("true")
+    chat.boxes[0].lost = True
+
+    result = chat.run("true")
+
+    assert "- npm run dev &" in result
+    assert "did not start them again" in result
+    assert "npm run dev" not in chat.run("true")
+
+
+def test_a_lost_access_closes_the_sandbox_and_keeps_the_edits(chat: RepoChat) -> None:
+    """Check that a user without access runs nothing, and that the edits are there when the access is back."""
+    chat.run("echo x > repo/new.txt")
+    chat.select("dev", state="refused", problem="Your GitHub connection cannot read acme/shop now.")
+
+    result = chat.run("cat repo/new.txt")
+
+    assert "cannot read acme/shop now" in result
+    assert chat.open_boxes == []
+    chat.select("dev")
+    assert "x" in chat.run("cat repo/new.txt")
+
+
+def test_an_outage_keeps_the_open_sandbox_and_opens_no_new_one(chat: RepoChat) -> None:
+    """Check that work goes on when only GitHub is down, and that a new sandbox waits for it."""
+    chat.run("echo x > repo/new.txt")
+    chat.select("dev", state="outage", problem="GitHub did not answer.")
+    assert "x" in chat.run("cat repo/new.txt")
+    chat.boxes[0].lost = True
+
+    result = chat.run("cat repo/new.txt")
+
+    assert "GitHub did not answer." in result
+    assert "did not run" in result
+    assert len(chat.boxes) == 1
+
+
+def test_a_deleted_branch_keeps_its_edits(chat: RepoChat) -> None:
+    """Check that the saved commit opens again after its branch is gone."""
+    chat.run("echo x > repo/new.txt")
+    chat.boxes[0].lost = True
+    chat.select("dev", state="gone", problem="acme/shop has no branch dev now.")
+
+    assert "x" in chat.run("cat repo/new.txt")
+
+    chat.select("other", state="gone", problem="acme/shop has no branch other now.")
+    assert "has no branch other now" in chat.run("true")
+
+
+def test_each_repository_has_its_own_edits(chat: RepoChat) -> None:
+    """Check that a change of the selection shows no other repository's files, and that the edits come back."""
+    chat.run("echo x > repo/new.txt")
+    chat.select("dev", repository="acme/other")
+
+    result = chat.run("ls repo")
+
+    assert "new.txt" not in result
+    assert "The edits in acme/shop are saved" in result
+    assert len(chat.open_boxes) == 1
+    chat.select("dev")
+    assert "new.txt" in chat.run("ls repo")
+
+
+def test_a_chat_without_its_repository_gets_a_sandbox_without_it(chat: RepoChat) -> None:
+    """Check that no repository file stays when the user removes the selection."""
+    chat.run("echo x > repo/new.txt")
+    chat.runner.set_workspace(None)
+
+    assert "new.txt" not in chat.run("ls -R .")
+    assert len(chat.open_boxes) == 1
+
+
+def test_a_repository_above_the_size_cap_opens_no_sandbox(chat: RepoChat) -> None:
+    """Check the clear error, that there is no partial copy, and that the user pays for nothing."""
+    chat.too_large = True
+
+    results = [chat.run("ls repo") for _ in range(2)]
+
+    assert all("too large for the chat workspace" in result and "did not run" in result for result in results)
+    assert chat.boxes == []
+    assert chat.downloads == 1
+    assert chat.runner.take_charge_cents() == 0
+
+
+def test_an_idle_sandbox_closes_after_five_minutes_and_comes_back_from_its_image(chat: RepoChat) -> None:
+    """Check the limit, one charge for the time until then, and a return with every file and no download."""
+    assert IDLE_CLOSE_SECONDS == 300
+    chat.run(EDIT)
+    before = _files(chat)
+
+    chat.advance(IDLE_CLOSE_SECONDS - 1)
+    assert len(chat.open_boxes) == 1
+    chat.advance(1)
+
+    assert chat.open_boxes == []
+    [(key, cents)] = chat.charges
+    assert key.startswith("chat-sandbox:chat-1:idle:")
+    assert cents > 0
+    chat.advance(3600)
+    assert len(chat.charges) == 1
+    assert chat.runner.take_charge_cents() == 0
+    result = chat.run("cat repo/app.py")
+    assert "print('new')" in result
+    assert "ote:" not in result
+    assert chat.boxes[1].image is not None
+    assert _files(chat) == before
+    assert chat.downloads == 1
+
+
+def test_a_command_starts_the_idle_time_again(chat: RepoChat) -> None:
+    """Check that five minutes count from the last command, not from the start."""
+    chat.run("true")
+    chat.advance(200)
+    chat.run("true")
+    chat.advance(200)
+    assert len(chat.open_boxes) == 1
+    chat.advance(100)
+    assert chat.open_boxes == []
+
+
+def test_a_gone_image_restores_the_saved_files(chat: RepoChat) -> None:
+    """Check that an expired image only costs time."""
+    chat.run(EDIT)
+    before = _files(chat)
+    chat.advance(IDLE_CLOSE_SECONDS)
+    [image] = chat.snapshots.root.glob("snap-*")
+    chat.snapshots.drop({"id": image.name})
+
+    result = chat.run("cat repo/app.py")
+
+    assert "print('new')" in result
+    assert "rror" not in result
+    assert _files(chat) == before
+    assert len(chat.open_boxes) == 1
+    assert chat.downloads == 2
+
+
+def test_no_image_still_closes_the_sandbox(chat: RepoChat) -> None:
+    """Check that a provider that makes no image does not keep the user paying."""
+    chat.snapshots.fails = True
+    chat.run("echo x > repo/new.txt")
+
+    chat.advance(IDLE_CLOSE_SECONDS)
+
+    assert chat.open_boxes == []
+    assert "x" in chat.run("cat repo/new.txt")
+
+
+def test_the_files_are_saved_before_the_sandbox_closes(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the order, and that a file from a finished background process is in the saved state too."""
+    chat.run("true")
+    save = WorkspaceStore.save
+
+    def recorded(store: WorkspaceStore, *args: Any) -> Any:
+        """Record the save.
+
+        Args:
+            store: The store.
+            *args: The save's arguments.
+
+        Returns:
+            The saved state.
+        """
+        saved = save(store, *args)
+        chat.snapshots.events.append("save")
+        return saved
+
+    monkeypatch.setattr(WorkspaceStore, "save", recorded)
+    (chat.boxes[0].root / "repo/late.txt").write_text("late\n")
+    chat.snapshots.fails = True
+
+    chat.advance(IDLE_CLOSE_SECONDS)
+
+    assert chat.snapshots.events == ["save", "take"]
+    assert "late" in chat.run("cat repo/late.txt")
+
+
+def test_a_failed_save_keeps_the_idle_sandbox_and_tells_the_agent(chat: RepoChat) -> None:
+    """Check that no unsaved file is closed away, and that the close follows when the storage is back."""
+    chat.run("true")
+    (chat.boxes[0].root / "repo/late.txt").write_text("late\n")
+    chat.objects.down = True
+
+    chat.advance(IDLE_CLOSE_SECONDS + 120)
+
+    assert len(chat.open_boxes) == 1
+    assert chat.charges == []
+    assert "idle sandbox stays open and costs wallet credit" in chat.run("true")
+    chat.objects.down = False
+    chat.advance(IDLE_CLOSE_SECONDS + 120)
+    assert chat.open_boxes == []
+    assert "late" in chat.run("cat repo/late.txt")
+
+
+def test_a_running_command_keeps_the_sandbox_open(chat: RepoChat) -> None:
+    """Check that the close waits for the command and then for five idle minutes."""
+    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done; echo x > repo/new.txt", None, 250)
+
+    chat.advance(IDLE_CLOSE_SECONDS * 2)
+    assert len(chat.open_boxes) == 1
+
+    (chat.boxes[0].root / "go").touch()
+    _wait(lambda: not chat.runner._futures)
+    chat.advance(IDLE_CLOSE_SECONDS - 1)
+    assert len(chat.open_boxes) == 1
+    chat.advance(61)
+    assert chat.open_boxes == []
+    assert "x" in chat.run("cat repo/new.txt")
+
+
+def test_a_background_process_keeps_the_sandbox_open(chat: RepoChat) -> None:
+    """Check that a server which the agent started does not end after five minutes."""
+    chat.run("true")
+    chat.boxes[0].serves_after = "serve"
+    chat.run("serve &")
+
+    chat.advance(IDLE_CLOSE_SECONDS * 3)
+    assert len(chat.open_boxes) == 1
+
+    for process in chat.boxes[0].proc.iterdir():
+        (process / "environ").unlink()
+        process.rmdir()
+    chat.advance(IDLE_CLOSE_SECONDS + 60)
+    assert chat.open_boxes == []
+
+
+def test_a_sandbox_near_its_end_is_replaced_with_its_files(chat: RepoChat) -> None:
+    """Check that the provider's time limit is not visible to the agent."""
+    chat.run("echo x > repo/new.txt")
+    chat.now += chat.runner._reopen_after
+
+    result = chat.run("cat repo/new.txt")
+
+    assert "x" in result
+    assert "ote:" not in result
+    assert len(chat.boxes) == 2
+    assert len(chat.open_boxes) == 1
+
+
+def test_a_deleted_chat_opens_no_sandbox_again(chat: RepoChat) -> None:
+    """Check that a turn which still runs cannot save or start anything for a chat that is gone."""
+    chat.run("echo x > repo/new.txt")
+    with Session(chat.engine) as session:
+        session.delete(session.get(AgentConversationModel, "chat-1"))
+        session.commit()
+    chat.runner.close()
+
+    assert "this chat was deleted" in chat.run("true")
+    assert chat.open_boxes == []
+    chat.advance(IDLE_CLOSE_SECONDS)
+    assert chat.snapshots.events == []
+
+
+def test_the_idle_charge_goes_to_the_owner_of_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the runner of a real chat pays through the chat sandbox's wallet charge."""
+    charged: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(attachment_sandbox.settings, "local_mode", False)
+    monkeypatch.setattr(
+        attachment_sandbox,
+        "charge_chat_sandbox",
+        lambda engine, username, runner, settlement_key: charged.append((engine, username, runner, settlement_key)),
+    )
+    runner: Any = attachment_sandbox.chat_runner("engine", "alice", "chat-idle")
+    try:
+        runner._settle(runner, "key-1")
+    finally:
+        attachment_sandbox.stop_chat_runner("chat-idle", "alice")
+    assert charged == [("engine", "alice", runner, "key-1")]

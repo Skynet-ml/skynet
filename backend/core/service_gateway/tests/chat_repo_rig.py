@@ -1,0 +1,325 @@
+"""A plain web chat with a repository copy for tests: real shells, a local git remote and fake clocks (SKY-1403)."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from core.connectors import github_publish
+from core.connectors.github_publish import PublishedChange
+from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
+from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
+from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
+from core.service_gateway.agents.chat_workspace import RepoChoice, WorkspaceStore
+from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database
+from core.storage.object_store import LocalObjectStore
+
+TOKEN = "gho_secret-test-token"
+
+
+class SwitchedStore(LocalObjectStore):
+    """Keep packs in a folder, and fail when a test turns it off."""
+
+    down = False
+
+    def get(self, key: str, offset: Any = None, length: Any = None) -> bytes:
+        """Read a range.
+
+        Args:
+            key: The pack.
+            offset: The start.
+            length: The length.
+
+        Returns:
+            The bytes.
+
+        Raises:
+            ConnectionError: When the store is off.
+        """
+        if self.down:
+            raise ConnectionError("no storage")
+        return super().get(key, offset, length)
+
+    def put(self, key: str, data: bytes) -> None:
+        """Write a pack.
+
+        Args:
+            key: The pack.
+            data: The bytes.
+
+        Raises:
+            ConnectionError: When the store is off.
+        """
+        if self.down:
+            raise ConnectionError("no storage")
+        super().put(key, data)
+
+
+class FakeTimer:
+    """A timer that only :meth:`RepoChat.advance` fires."""
+
+    daemon = False
+
+    def __init__(self, at: float, callback: Callable[[], None]) -> None:
+        """Keep the time and the callback.
+
+        Args:
+            at: When it fires.
+            callback: What it calls.
+        """
+        self.at = at
+        self.callback = callback
+        self.started = False
+
+    def start(self) -> None:
+        """Arm the timer."""
+        self.started = True
+
+    def cancel(self) -> None:
+        """Disarm the timer."""
+        self.started = False
+
+
+def git(folder: Path, *arguments: str) -> str:
+    """Run git for the test's own repositories.
+
+    Args:
+        folder: Where to run.
+        *arguments: Arguments after ``git``.
+
+    Returns:
+        Its output.
+    """
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"]
+    return subprocess.run(["git", *identity, *arguments], cwd=folder, capture_output=True, check=True).stdout.decode()
+
+
+class RepoChat:
+    """One plain chat with a saved copy of ``acme/shop`` in real shells, and a local stand-in for GitHub."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make the repository, the box and the fake GitHub API.
+
+        Args:
+            tmp_path: The test's folder.
+            monkeypatch: Replaces the GitHub calls.
+        """
+        source = tmp_path / "source"
+        source.mkdir()
+        git(source, "init", "--quiet", "-b", "dev")
+        files = {
+            "app.py": b"print('old')\n",
+            "run.sh": b"echo hi\n",
+            "docs/a.md": b"a\n",
+            "logo.bin": bytes(range(256)),
+            ".gitignore": b"node_modules/\n*.log\n",
+            ".gitattributes": b"*.big filter=lfs\n",
+            "kept.log": b"tracked\n",
+            "win.txt": b"one\r\ntwo\r\n",
+            ".github/workflows/ci.yml": b"on: push\n",
+            "locked/key.txt": b"k\n",
+            "ascent.toml": b'[paths]\nprotected = ["./locked/"]\n',
+        }
+        for path, data in files.items():
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_bytes(data)
+        git(source, "add", "--force", "--all")
+        git(source, "commit", "--quiet", "-m", "first")
+        self.commit = git(source, "rev-parse", "HEAD").strip()
+        self.remote = tmp_path / "remote.git"
+        git(tmp_path, "clone", "--quiet", "--bare", str(source), str(self.remote))
+        git(self.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        tarball = subprocess.run(
+            ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{self.commit}/", self.commit],
+            cwd=source,
+            capture_output=True,
+            check=True,
+        ).stdout
+        self.pulls: list[dict[str, Any]] = []
+        self.tokens: list[str] = []
+        self.boxes: list[ShellBox] = []
+        self.objects = SwitchedStore(tmp_path / "objects")
+        self.engine = chat_database(tmp_path)
+        self.store = WorkspaceStore(self.engine, self.objects, "alice", "chat-1")
+        self.snapshots = FolderSnapshots(tmp_path)
+        self.charges: list[tuple[str, int]] = []
+        self.timers: list[FakeTimer] = []
+        self.now = 1000.0
+        self.downloads = 0
+        # GitHub's answer when the tarball is above the size cap.
+        self.too_large = False
+
+        def factory(_conversation_id: str, snapshot_id: str | None = None) -> Any:
+            """Open a new shell box.
+
+            Args:
+                snapshot_id: The image to start from.
+
+            Returns:
+                The box.
+            """
+            image = None if snapshot_id is None else tmp_path / snapshot_id
+            self.boxes.append(ShellBox(tmp_path / f"box-{len(self.boxes)}", image))
+            return self.boxes[-1]
+
+        def timer(seconds: float, callback: Callable[[], None]) -> Any:
+            """Record a timer in place of starting a thread.
+
+            Args:
+                seconds: The delay.
+                callback: What it calls.
+
+            Returns:
+                The timer.
+            """
+            self.timers.append(FakeTimer(self.now + seconds, callback))
+            return self.timers[-1]
+
+        def download(*_args: Any, **_kwargs: Any) -> tuple[bytes, bool]:
+            """Give the tarball.
+
+            Returns:
+                Its bytes, and whether it was cut at the size cap.
+            """
+            self.downloads += 1
+            return tarball, self.too_large
+
+        def token(_engine: Any, username: str) -> str:
+            """Give the owner's token.
+
+            Returns:
+                The token.
+            """
+            self.tokens.append(username)
+            return TOKEN
+
+        def pull(_token: str, repository: str, **fields: Any) -> PublishedChange:
+            """Record the pull request.
+
+            Returns:
+                The pull request.
+            """
+            self.pulls.append({"repository": repository, **fields})
+            return PublishedChange(branch=fields["head"], url="https://github.test/pull/7", number=7, draft=True)
+
+        self.runner = SandboxCommandRunner(
+            "chat-1",
+            lambda _skip: (set(), []),
+            environment_factory=factory,
+            clock=lambda: self.now,
+            open_store=lambda: self.store,
+            snapshots=self.snapshots,
+            settle=lambda runner, key: self.charges.append((key, runner.take_charge_cents())),
+            timer=timer,
+        )
+        monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
+        monkeypatch.setattr(repo_browser.transport, "download", download)
+        monkeypatch.setattr(
+            chat_repo_publish,
+            "workspace_store",
+            lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
+        )
+        monkeypatch.setattr(chat_repo_publish, "held_chat_runner", lambda cid: self.runner if cid == "chat-1" else None)
+        monkeypatch.setattr(chat_repo_publish, "github_token", token)
+        monkeypatch.setattr(chat_repo_publish, "resolve_commit", lambda *_args: self.commit)
+        monkeypatch.setattr(
+            chat_repo_publish, "push_version", partial(github_publish.push_version, remote=self.remote.as_uri())
+        )
+        monkeypatch.setattr(chat_repo_publish, "open_pull_request", pull)
+        self.select("dev")
+
+    def select(self, ref: str, repository: str = "acme/shop", state: Any = "ok", problem: str = "") -> None:
+        """Select a branch for the turn, as the agent does.
+
+        Args:
+            ref: The branch.
+            repository: The repository.
+            state: GitHub's answer about the user's access.
+            problem: What the agent reads when the copy cannot open.
+        """
+
+        def fetch(commit: str) -> bytes:
+            """Download the commit's files.
+
+            Args:
+                commit: The commit.
+
+            Returns:
+                The archive.
+            """
+            return repo_browser.checkout_fetcher(lambda: TOKEN, repository, commit)()
+
+        known = state == "ok"
+        self.runner.set_workspace(
+            RepoChoice(repository, ref, state, commit=self.commit if known else "", fetch=fetch, problem=problem)
+        )
+
+    def advance(self, seconds: float) -> None:
+        """Move the clock, and call each timer when its time comes.
+
+        Args:
+            seconds: How much time passes.
+        """
+        end = self.now + seconds
+        while due := [timer for timer in self.timers if timer.started and timer.at <= end]:
+            timer = min(due, key=lambda item: item.at)
+            timer.started = False
+            self.now = max(self.now, timer.at)
+            timer.callback()
+        self.now = end
+
+    @property
+    def open_boxes(self) -> list[ShellBox]:
+        """List the boxes that the user pays for now."""
+        return [box for box in self.boxes if not box.stopped]
+
+    def run(self, command: str) -> str:
+        """Run one command as the agent does.
+
+        Args:
+            command: The shell command.
+
+        Returns:
+            What the agent reads.
+        """
+        return str(self.runner.exec_command(command))
+
+    def prepare(self, **arguments: Any) -> chat_repo_publish.PreparedChange:
+        """Prepare the chat's change.
+
+        Args:
+            **arguments: Tool arguments that replace the defaults.
+
+        Returns:
+            The change.
+        """
+        return prepare_change(self.engine, "alice", "chat-1", {"title": "Fix the app", "body": "Why", **arguments})
+
+    def send(self, change: chat_repo_publish.PreparedChange | None) -> dict[str, Any]:
+        """Call the tool as the approval gate does.
+
+        Args:
+            change: The approved change, or None for a call that no gate approved.
+
+        Returns:
+            The tool's result.
+        """
+        token = approved_change.set(change)
+        try:
+            return asyncio.run(cast(Any, pull_request_tool(None, "alice").func)(title="Other", body="Other"))
+        finally:
+            approved_change.reset(token)
+
+    def branches(self) -> list[str]:
+        """List the remote's branches.
+
+        Returns:
+            Their names.
+        """
+        return git(self.remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
