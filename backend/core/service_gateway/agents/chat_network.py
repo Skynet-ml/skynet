@@ -102,6 +102,8 @@ _REGISTRY_HOSTS = (
     "test.pypi.org",
     "www.npmjs.com",
 )
+# SKY-1408 asks for the cloud SDK hosts. Anyone can own a bucket below the wildcards, so Limited with this list does
+# not stop code in the sandbox that wants to send data out; only None, or Limited without the list, does.
 _CLOUD_SDK_HOSTS = (
     "*.amazonaws.com",
     "*.api.aws",
@@ -114,13 +116,16 @@ _CLOUD_SDK_HOSTS = (
 )
 PACKAGE_MANAGER_HOSTS = (*_GITHUB_HOSTS, *_CONTAINER_HOSTS, *_REGISTRY_HOSTS, *_CLOUD_SDK_HOSTS)
 
-# The agent and a stranger's code run in the sandbox. A header that the user adds for one of these hosts
-# would act for the user at GitHub, publish a package or pay for a model call.
+# This stops a mistake of the user, who alone can save a network secret: at one of these hosts the header would let
+# the agent act for the user at GitHub, publish a package or pay for a model call. It is no security boundary, because
+# a user can name a proxy of any of them. The model hosts come from the code's own list of providers.
 _NO_SECRET_HOSTS = (
     *_GITHUB_HOSTS,
     *_CONTAINER_HOSTS,
     *_REGISTRY_HOSTS,
     *(host for upstream in UPSTREAMS.values() if (host := urlsplit(upstream.base_url).hostname)),
+    "api.together.xyz",
+    "upload.pypi.org",
     "*.openai.com",
     "*.anthropic.com",
     "*.openai.azure.com",
@@ -128,7 +133,7 @@ _NO_SECRET_HOSTS = (
     "*.aiplatform.googleapis.com",
     "aiplatform.googleapis.com",
 )
-_MODEL_HOST = re.compile(r"^(bedrock[a-z-]*\..*\.amazonaws\.com|[a-z0-9-]+-aiplatform\.googleapis\.com)$")
+_MODEL_HOST = re.compile(r"bedrock[a-z-]*\..*\.(amazonaws\.com|api\.aws)|[a-z0-9-]+-aiplatform\.googleapis\.com")
 
 # The firewall refuses a connection to these addresses also when an allowed name points to one.
 BLOCKED_SUBNETS = (
@@ -155,7 +160,7 @@ _LOCAL_NAME = re.compile(r"(^|\.)(localhost|localdomain|local|internal|intranet|
 # The last label of a public name is never a number, so this finds 10.0.0.1 and its short and hex forms.
 _ADDRESS = re.compile(r"(^|\.)(\d+|0x[0-9a-f]*)$")
 
-_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
+_HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
 # The connection sets these. A second value would send the request to another site or split it in two.
 _RESERVED_HEADERS = frozenset(
     {
@@ -177,7 +182,7 @@ _RESERVED_HEADERS = frozenset(
 _URL = re.compile(r"\b(https?|wss?)://(?:[^\s/@\"'<>]*@)?([a-z0-9.-]+\.[a-z0-9-]+)", re.IGNORECASE)
 _NAMED_HOST = re.compile(
     r"(?:resolve host:?|resolve address:?|connect to(?: host)?|connection to|ENOTFOUND|EAI_AGAIN|host=|hostname|"
-    r"dial tcp:? lookup|unable to access|servername:?|ECONNRESET|lookup)\s*[\"'(]?([a-z0-9-]+(?:\.[a-z0-9-]+)+)",
+    r"dial tcp:? lookup|unable to access|servername:?|ECONNRESET|lookup)\s*[\"'(]?([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,9})",
     re.IGNORECASE,
 )
 _NETWORK_ERROR = re.compile(
@@ -190,6 +195,8 @@ _NETWORK_ERROR = re.compile(
     re.IGNORECASE,
 )
 _MAX_NAMED = 5
+# The sandbox controls the output. A command prints its error last, so the note reads only the end.
+_NOTE_CHARS = 20_000
 
 
 @dataclass(frozen=True)
@@ -266,7 +273,7 @@ def secret_host_problem(host: str) -> str | None:
         return "invalid"
     if clean.startswith("*."):
         return "wildcard"
-    return "reserved" if host_is_listed(clean, _NO_SECRET_HOSTS) or _MODEL_HOST.match(clean) else None
+    return "reserved" if host_is_listed(clean, _NO_SECRET_HOSTS) or _MODEL_HOST.fullmatch(clean) else None
 
 
 def header_is_usable(name: str, value: str) -> bool:
@@ -280,7 +287,7 @@ def header_is_usable(name: str, value: str) -> bool:
         False for a name that the connection sets itself, and for a value that is not one line of ASCII.
     """
     return (
-        bool(_HEADER_NAME.match(name))
+        bool(_HEADER_NAME.fullmatch(name))
         and name.lower() not in _RESERVED_HEADERS
         and value.isascii()
         and value.isprintable()
@@ -340,6 +347,7 @@ def network_note(command: str, output: str, policy: NetworkPolicy) -> str | None
     Returns:
         A note for the agent, or None when no known host was blocked.
     """
+    command, output = command[-_NOTE_CHARS:], output[-_NOTE_CHARS:]
     if not _NETWORK_ERROR.search(output):
         return None
     schemes: dict[str, set[str]] = {}

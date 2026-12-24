@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import time
 
 import pytest
 
@@ -113,6 +114,7 @@ def test_the_package_list_holds_only_clean_public_hosts() -> None:
         "[::1]",
         "::1",
         "exa mple.com",
+        "example.com\n.",
     ],
 )
 def test_an_address_or_a_private_name_is_no_host(entry: str) -> None:
@@ -157,10 +159,15 @@ def test_private_and_metadata_addresses_are_in_the_blocked_ranges(address: str) 
         ("pypi.org", "reserved"),
         ("registry.npmjs.org", "reserved"),
         ("ghcr.io", "reserved"),
+        ("upload.pypi.org", "reserved"),
+        ("openrouter.ai", "reserved"),
+        ("api.together.ai", "reserved"),
+        ("api.together.xyz", "reserved"),
         ("api.openai.com", "reserved"),
         ("api.anthropic.com", "reserved"),
         ("my.openai.azure.com", "reserved"),
         ("bedrock-runtime.us-east-1.amazonaws.com", "reserved"),
+        ("bedrock-runtime.us-east-1.api.aws", "reserved"),
         ("us-central1-aiplatform.googleapis.com", "reserved"),
     ],
 )
@@ -183,6 +190,8 @@ def test_the_hosts_of_a_network_secret(host: str, problem: str | None) -> None:
         ("X-Key", "abc\n", False),
         ("X-Key", "סוד", False),
         ("X-Key", " abc", False),
+        ("X-Key\n", "abc", False),
+        ("Host\n", "evil.example.com", False),
     ],
 )
 def test_usable_headers(name: str, value: str, usable: bool) -> None:
@@ -248,3 +257,19 @@ def test_a_blocked_host_gets_a_clear_note(command: str, output: str, policy: Net
     """Check that the agent learns which host the network blocked, and only then."""
     said = network_note(command, output, policy)
     assert said is None if note is None else note in said
+
+
+@pytest.mark.parametrize("part", ["lookup", "ENOTFOUND", "lookup.", "a.a.a.", "x", "https://", "lookup x.example "])
+def test_the_note_reads_hostile_output_in_a_short_time(part: str) -> None:
+    """Check that output which the sandbox controls cannot keep the backend busy."""
+    output = "could not resolve " + part * (400_000 // len(part))
+    started = time.process_time()
+    network_note(output, output, LIMITED)
+    assert time.process_time() - started < 0.5
+
+
+def test_the_note_finds_the_error_at_the_end_of_a_long_output() -> None:
+    """Check that the limit on the output keeps its last part, where a command prints its error."""
+    said = network_note("make", "x\n" * 200_000 + "curl: (6) Could not resolve host: evil.example.org", LIMITED)
+    assert said is not None
+    assert "evil.example.org" in said
