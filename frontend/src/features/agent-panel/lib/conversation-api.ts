@@ -51,6 +51,8 @@ export interface ConversationSummary {
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
+  /** Changes with each step of the running turn's sandbox start; null when no sandbox starts in it. */
+  startMark?: string | null;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
@@ -71,6 +73,7 @@ interface RawSummary {
   environment_id?: string | null;
   activity?: unknown;
   last_seen_at?: string | null;
+  start_mark?: string | null;
 }
 
 interface RawMessage {
@@ -117,6 +120,7 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
       ? { activity: raw.activity }
       : {}),
     ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
+    startMark: raw.start_mark ?? null,
   };
 }
 

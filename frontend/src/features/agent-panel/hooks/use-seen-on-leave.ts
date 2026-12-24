@@ -2,8 +2,6 @@
 
 import * as React from "react";
 
-import type { StartStep } from "@/shared/ui/agent/types";
-
 /**
  * Mark the chat on view seen when its turn ends, when the user switches to
  * another chat, and when the chat stops showing. A hidden chat is never marked.
@@ -115,73 +113,91 @@ export function useReloadOnServerTurn(
   }, [shownId, busy, serverBusy, rows, reload]);
 }
 
-const START_STEPS_POLL_MS = 3_000;
-const START_STEPS_SLOW_POLL_MS = 12_000;
+/**
+ * Let only one read of a chat run at a time.
+ *
+ * A read that is asked for during another one waits for it, as the running one
+ * can miss the newest change. All that ask in that time share one later read.
+ *
+ * Args:
+ *   reload: Reads a chat again and shows it. Answers whether that worked.
+ */
+export function useOneReadAtATime(
+  reload: (id: string) => Promise<boolean>,
+): (id: string) => Promise<boolean> {
+  const running = React.useRef(
+    new Map<string, { now: Promise<boolean>; next: Promise<boolean> | null }>(),
+  );
+  return React.useCallback(
+    (id: string) => {
+      const start = (): Promise<boolean> => {
+        const entry = { now: reload(id).catch(() => false), next: null };
+        running.current.set(id, entry);
+        void entry.now.then(() => {
+          if (!entry.next) running.current.delete(id);
+        });
+        return entry.now;
+      };
+      const open = running.current.get(id);
+      if (!open) return start();
+      open.next ??= open.now.then(start);
+      return open.next;
+    },
+    [reload],
+  );
+}
 
 /**
  * Follow the sandbox start of a turn that this tab does not stream: after a
  * reload, or in a second tab. The saved chat holds the steps while they run.
  *
- * The steps begin at the agent's first command, and a failed start can begin
- * again, so the reads go on until every step is finished or the turn ends. They
- * slow down while nothing changes, as a setup can take many minutes.
+ * The chat's row in the list says when a step changed, so the chat is read at
+ * the start of a turn and at each new mark, and never on a timer. A hidden tab
+ * reads no list, so it reads no chat. A read that failed is tried again after
+ * the next list read.
  *
  * Args:
  *   shownId: The chat on view, or null for a new chat with no id yet.
  *   busy: Whether this tab runs or queues a turn on the chat on view.
- *   serverBusy: The chats with a turn running on the server.
- *   steps: The start steps of the last message on view.
+ *   rows: The listed chats, new after each list read.
  *   reload: Reads the chat again and shows it. Answers whether that worked.
  */
 export function useFollowStartSteps(
   shownId: string | null,
   busy: boolean,
-  serverBusy: ReadonlySet<string>,
-  steps: readonly StartStep[] | undefined,
+  rows: ReadonlyArray<{ id: string; activity?: string; startMark?: string | null }>,
   reload: (id: string) => Promise<boolean>,
 ): void {
-  const working = shownId !== null && serverBusy.has(shownId);
-  const following = working && !busy;
-  // A step that changes starts the quick reads again.
-  const progress = steps?.map((step) => step.state).join() ?? "";
-  const finished =
-    !!steps?.length && steps.every((step) => step.state === "done" || step.state === "skipped");
+  const row = rows.find((r) => r.id === shownId);
+  const working = row?.activity === "working";
+  const mark = row?.startMark ?? "";
   const was = React.useRef({ id: shownId, working });
-  // The chat whose new turn no read brought yet, so its steps on view are of an earlier turn.
-  const unread = React.useRef<string | null>(null);
-  const read = React.useCallback(
-    async (id: string) => {
-      if ((await reload(id)) && unread.current === id) unread.current = null;
-    },
-    [reload],
-  );
+  // For each chat with a running turn, the mark that its shown messages have (null before the
+  // turn's first read) and the mark that a read is under way for.
+  const turns = React.useRef(new Map<string, { read: string | null; asked: string | null }>());
   React.useEffect(() => {
     const before = was.current;
     was.current = { id: shownId, working };
-    if (before.id !== shownId || !working) unread.current = null;
-    // The turn began elsewhere, so this tab does not have its message or its steps.
-    if (shownId && following && before.id === shownId && !before.working) {
-      unread.current = shownId;
-      void read(shownId);
+    if (!shownId) return;
+    if (!working) {
+      turns.current.delete(shownId);
+      return;
     }
-  }, [shownId, following, working, read]);
-
-  React.useEffect(() => {
-    if (!shownId || !following) return;
-    let timer: number;
-    let stopped = false;
-    const readIn = (delay: number) => {
-      if (stopped || (finished && unread.current === null)) return;
-      timer = window.setTimeout(() => {
-        if (finished && unread.current === null) return;
-        // The next read waits for this one, so slow reads do not pile up.
-        void read(shownId).finally(() => readIn(Math.min(delay * 2, START_STEPS_SLOW_POLL_MS)));
-      }, delay);
-    };
-    readIn(START_STEPS_POLL_MS);
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-    };
-  }, [shownId, following, finished, progress, read]);
+    // The turn began elsewhere, so this tab does not have its message.
+    const began = before.id === shownId && !before.working;
+    let turn = turns.current.get(shownId);
+    if (!turn) {
+      turn = { read: began ? null : "", asked: null };
+      turns.current.set(shownId, turn);
+    }
+    // The stream of this tab brings the steps itself.
+    if (busy) turn.read = mark;
+    if (turn.read === mark || turn.asked === mark) return;
+    const asking = turn;
+    asking.asked = mark;
+    void reload(shownId).then((shown) => {
+      if (shown) asking.read = mark;
+      if (asking.asked === mark) asking.asked = null;
+    });
+  }, [shownId, busy, working, mark, rows, reload]);
 }

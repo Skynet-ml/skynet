@@ -61,6 +61,12 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
   );
 });
 
+test("toSummary reads the mark of a sandbox start, and an older server's row has none", () => {
+  assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
+  assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
+  assert.equal(toSummary(ROW).startMark, null);
+});
+
 test("toSummary reads a missing, null or malformed workspace as no workspace", () => {
   assert.equal(toSummary(ROW).workspace, null);
   assert.equal(toSummary({ ...ROW, workspace: null }).workspace, null);

@@ -17,6 +17,7 @@ Hidden from the public Scalar reference — wizard-internal flow.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -27,7 +28,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
 
@@ -156,6 +157,10 @@ class ConversationSummary(BaseModel):
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
     last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
+    start_mark: str | None = Field(
+        default=None,
+        description="Changes with each start step of the running turn's sandbox; null when no sandbox starts in it.",
+    )
 
 
 class PaneTab(BaseModel):
@@ -275,21 +280,25 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
 
     Returns:
         The same view for the owner, else one without the repository binding,
-        the environment and the pane tabs (which can hold a local path).
+        the environment, the mark of the sandbox start and the pane tabs
+        (which can hold a local path).
     """
     if _owns(row, reader):
         return view
-    hidden = {"workspace", "environment_id", "pane_tabs"} & type(view).model_fields.keys()
+    hidden = {"workspace", "environment_id", "start_mark", "pane_tabs"} & type(view).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
 
 
-def _row_to_summary(row: AgentConversationModel, preview: str | None, reader: str) -> ConversationSummary:
+def _row_to_summary(
+    row: AgentConversationModel, preview: str | None, reader: str, start_mark: str | None = None
+) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
         reader: Who gets the answer; only the owner gets the private fields.
+        start_mark: The chat's mark from :func:`_start_marks`.
 
     Returns:
         The serializable summary the route returns.
@@ -306,6 +315,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None, reader: st
         environment_id=row.environment_id,
         activity=row_activity(row),
         last_seen_at=row.last_seen_at,
+        start_mark=start_mark,
     )
     return _for_reader(summary, row, reader)
 
@@ -536,7 +546,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [_row_to_summary(r, previews.get(cast(str, r.id)), user.username) for r in ordered]
+                    marks = _start_marks(session, ordered, user.username)
+                    return [_row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id)) for r in ordered]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -567,7 +578,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            return [_row_to_summary(r, previews.get(cast(str, r.id)), user.username) for r in rows]
+            marks = _start_marks(session, rows, user.username)
+            return [_row_to_summary(r, previews.get(cast(str, r.id)), user.username, marks.get(r.id)) for r in rows]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -659,7 +671,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
-            return _row_to_summary(row, None, user.username)
+            mark = _start_marks(session, [row], user.username).get(row.id)
+            return _row_to_summary(row, None, user.username, mark)
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -1537,3 +1550,44 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
             continue
         out[cid] = content[:200]
     return out
+
+
+def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:
+    """Mark the sandbox start of each listed chat's running turn, so a tab knows when to read the chat again.
+
+    Only a chat that works now can have a mark, so a list with no such chat sends no query, and any
+    number of them share one. The mark holds the turn's message id, so two turns never share a mark,
+    and a digest in place of the steps, whose failure text can be long.
+
+    Args:
+        session: Active SQLAlchemy session.
+        rows: The listed chats.
+        reader: Who gets the answer; only the owner may see the steps.
+
+    Returns:
+        The mark of each chat whose running turn starts a sandbox, by chat id.
+    """
+    working = [row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)]
+    if not working:
+        return {}
+    meta = AgentMessageModel.router_metadata
+    # A steer is a later message of the same turn, and the turn keeps its steps on its first one.
+    turns = (
+        select(func.max(AgentMessageModel.id))
+        .where(
+            AgentMessageModel.conversation_id.in_(working),
+            AgentMessageModel.role == "user",
+            meta["steer"].as_boolean().is_not(True),
+        )
+        .group_by(AgentMessageModel.conversation_id)
+    )
+    found = session.execute(
+        select(AgentMessageModel.conversation_id, AgentMessageModel.id, meta["start_steps"]).where(
+            AgentMessageModel.id.in_(turns)
+        )
+    )
+    return {
+        chat: f"{message}:{hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]}"
+        for chat, message, steps in found
+        if steps
+    }

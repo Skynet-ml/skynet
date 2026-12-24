@@ -27,6 +27,7 @@ registerHooks({
 });
 
 const { useConversationStore } = await import("./use-conversation-store.ts");
+const { useFollowStartSteps, useOneReadAtATime, useReloadOnServerTurn } = await import("./use-seen-on-leave.ts");
 const { createRoot } = await import("react-dom/client");
 
 test("a chat list reply from the side the user left does not replace the current side's list", async () => {
@@ -667,3 +668,77 @@ for (const saved of [true, false]) {
     }
   });
 }
+
+test("a hidden tab reads no chat, and shows the sandbox start of the turn when it shows again (SKY-1406)", async (t) => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  for (const name of ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] as const)
+    dom.window[name] = globalThis[name] as never;
+  const server = { activity: "idle", startMark: null as string | null };
+  const count = { lists: 0, reads: 0 };
+  Object.assign(globalThis, {
+    storeTestWeb: true,
+    storeTestList: async () => (count.lists++, [{ ...listRow("a"), ...server }]),
+  });
+  let shown: string | null = null;
+  const reload = async () => {
+    count.reads++;
+    shown = server.startMark;
+    return true;
+  };
+  function Probe() {
+    const { conversations, serverActivity } = useConversationStore({ enabled: true, poll: true });
+    const readOnce = useOneReadAtATime(reload);
+    useReloadOnServerTurn("a", false, serverActivity.busy, conversations, readOnce);
+    useFollowStartSteps("a", false, conversations, readOnce);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  t.after(() => React.act(async () => root.unmount()));
+  const run = async (seconds: number) => {
+    count.lists = count.reads = 0;
+    for (let i = 0; i < seconds; i++) await React.act(async () => t.mock.timers.tick(1_000));
+    return { ...count };
+  };
+  const look = (visibilityState: "hidden" | "visible") =>
+    React.act(async () => {
+      Object.defineProperty(document, "visibilityState", { value: visibilityState, configurable: true });
+      document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    });
+  await React.act(async () => root.render(React.createElement(Probe)));
+  await run(1);
+
+  // A visible tab with a turn that starts no sandbox: only the read of its start.
+  server.activity = "working";
+  assert.equal((await run(15)).reads, 1);
+  assert.deepEqual(await run(600), { lists: 40, reads: 0 });
+  server.startMark = "7:active";
+  assert.equal((await run(15)).reads, 1);
+  assert.equal(shown, "7:active");
+
+  await look("hidden");
+  server.startMark = "7:done";
+  assert.deepEqual(await run(3_600), { lists: 0, reads: 0 });
+  await look("visible");
+  assert.equal(count.reads, 1);
+  assert.equal(shown, "7:done");
+
+  // The turn ends, and a new one starts another sandbox, while the tab is hidden.
+  await look("hidden");
+  server.startMark = "9:done";
+  assert.deepEqual(await run(3_600), { lists: 0, reads: 0 });
+  await look("visible");
+  assert.equal(shown, "9:done");
+
+  await look("hidden");
+  Object.assign(server, { activity: "idle", startMark: null });
+  assert.deepEqual(await run(3_600), { lists: 0, reads: 0 });
+  await look("visible");
+  assert.equal(count.reads, 1);
+  assert.deepEqual(await run(600), { lists: 40, reads: 0 });
+});

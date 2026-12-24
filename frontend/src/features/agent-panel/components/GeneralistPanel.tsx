@@ -161,6 +161,7 @@ import { useGeneralistPanelState } from "../hooks/use-panel-state";
 import { useChatDeepLinks } from "../hooks/use-chat-deep-links";
 import {
   useFollowStartSteps,
+  useOneReadAtATime,
   useReloadOnServerTurn,
   useResyncOnTurnEnd,
   useSeenOnLeave,
@@ -1220,26 +1221,21 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [reloadLiveChat, noteMissedReply],
   );
+  const readShownChat = useOneReadAtATime(reloadShownChat);
   useReloadOnServerTurn(
     shownChatId,
     activeBusy,
     store.serverActivity.busy,
     store.conversations,
-    reloadShownChat,
+    readShownChat,
   );
-  useFollowStartSteps(
-    shownChatId,
-    activeBusy,
-    store.serverActivity.busy,
-    agent.messages[agent.messages.length - 1]?.startSteps,
-    reloadShownChat,
-  );
+  useFollowStartSteps(shownChatId, activeBusy, store.conversations, readShownChat);
   // An error stays on view with its Retry, so the read waits for a turn that ends well.
   const turnFailed = Boolean(agent.error);
   React.useEffect(() => {
     if (!shownChatId || activeBusy || compacting || turnFailed) return;
-    if (missedRepliesRef.current.delete(shownChatId)) void reloadShownChat(shownChatId);
-  }, [shownChatId, activeBusy, compacting, turnFailed, reloadShownChat]);
+    if (missedRepliesRef.current.delete(shownChatId)) void readShownChat(shownChatId);
+  }, [shownChatId, activeBusy, compacting, turnFailed, readShownChat]);
 
   // The sidebar's Chats view deletes through its own store. It asks first, so the
   // stream stops before the delete request, as a running turn would save to the chat.
