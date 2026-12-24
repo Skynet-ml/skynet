@@ -1298,6 +1298,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ultrafast_mode: sentFastMode(pickedUltrafast, sentModel) || undefined,
             code_mode: readPref("agentCodeMode") || undefined,
             cli_account: pickedCliAccount(cliAccounts, sentModel),
+            command_sandbox: readPref("agentCommandSandbox") || undefined,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],

@@ -143,7 +143,11 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.chat.inline_code",
       "settings.chat.instructions",
     ],
-    macRowKeys: ["settings.chat.links", "settings.chat.browser_home"],
+    macRowKeys: [
+      "settings.chat.links",
+      "settings.chat.browser_home",
+      "settings.agent.command_sandbox.label",
+    ],
     group: "workflows",
   },
   code: {

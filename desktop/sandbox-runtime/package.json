@@ -1,0 +1,10 @@
+{
+  "name": "skynet-desktop-sandbox-runtime",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The OS sandbox that the Mac app puts around the chat's commands. scripts/bundle-resources.mjs installs it from package-lock.json.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.84"
+  }
+}

@@ -5569,5 +5569,9 @@
   "chat_schedule.tool.pause": "Zamanlamayı duraklat",
   "chat_schedule.tool.resume": "Zamanlamayı sürdür",
   "chat_schedule.tool.delete": "Zamanlamayı sil",
-  "chat_schedule.tool.next": "Sonraki çalıştırmayı ayarla"
+  "chat_schedule.tool.next": "Sonraki çalıştırmayı ayarla",
+  "settings.agent.command_sandbox.label": "Komut korumalı alanı",
+  "settings.agent.command_sandbox.description": "Skynet ajanının bu Mac’teki komutları yalnızca sohbetin klasöründeki ve bir geçici klasördeki dosyaları değiştirebilir ve yalnızca her komutun belirttiği sitelere bağlanabilir. Genellikle onayını istemeden çalışırlar. Bir siteye, yerel bir bağlantı noktasına ya da korumalı alanın dışında çalışmaya ihtiyaç duyan komut, ayarların gerektirdiğinde yine onayını ister. Yine de diğer dosyalarını, çalışan diğer programların başlatıldığı değerleri (oturum açma anahtarları içerebilir) ve bazı anahtar zinciri öğelerinin adlarını okuyabilirler. Bilinen araçların program başlatmak için kullandığı proje dosyalarını değiştiremezler, ancak böyle bir dosya listesi hiçbir zaman eksiksiz olamaz. Bir sonraki mesajından itibaren geçerlidir. Claude Code, Codex ve diğer CLI’lar kendi ayarlarını kullanır.",
+  "agent.tool.command.unsandboxed": "Komut korumalı alanının dışında çalışır",
+  "agent.tool.command.hosts": "Bağlanabileceği yerler: {hosts}"
 }

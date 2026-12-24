@@ -30,7 +30,7 @@ const stubs: Record<string, string> = {
     "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
-    "export const readPref = (key) => key === 'agentCodeMode' && globalThis.codeMode === true;" +
+    "export const readPref = (key) => (key === 'agentCodeMode' && globalThis.codeMode === true) || (key === 'agentCommandSandbox' && globalThis.commandSandbox === true);" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
@@ -309,12 +309,14 @@ test("a turn asks for code mode only while the setting is on", async () => {
   try {
     await act(() => agent().send("one"));
     assert.equal(calls[0]!.req.code_mode, undefined);
+    assert.equal(calls[0]!.req.command_sandbox, undefined);
     await act(() => calls[0]!.handlers.onDone!(done));
-    Object.assign(globalThis, { codeMode: true });
+    Object.assign(globalThis, { codeMode: true, commandSandbox: true });
     await act(() => agent().send("two"));
     assert.equal(calls[1]!.req.code_mode, true);
+    assert.equal(calls[1]!.req.command_sandbox, true);
   } finally {
-    Object.assign(globalThis, { codeMode: false });
+    Object.assign(globalThis, { codeMode: false, commandSandbox: false });
     await unmount();
   }
 });

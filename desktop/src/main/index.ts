@@ -13,6 +13,7 @@ import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } f
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, canBind, type PortPlan } from "./ports";
 import { installPiLauncher, piEnv } from "./pi";
+import { installSandboxLauncher } from "./sandbox-runtime";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -431,8 +432,11 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
   const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
+  const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
+  log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
   const uvEnv = buildChildEnv(process.env, {
     ...piEnv(piBin, loginPath),
+    APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
     UV_NO_PROGRESS: "1",
     PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),

@@ -5569,5 +5569,9 @@
   "chat_schedule.tool.pause": "Pause a schedule",
   "chat_schedule.tool.resume": "Resume a schedule",
   "chat_schedule.tool.delete": "Delete a schedule",
-  "chat_schedule.tool.next": "Set the next run"
+  "chat_schedule.tool.next": "Set the next run",
+  "settings.agent.command_sandbox.label": "Command sandbox",
+  "settings.agent.command_sandbox.description": "The Skynet agent's commands on this Mac can change files only in the chat's folder and in one temporary folder, and connect only to the sites that each command names. They usually run without asking for your approval. A command that needs a site, a local port, or to run outside the sandbox still asks when your settings need it. They can still read your other files, the values that other running programs started with, which can include sign-in keys, and the names of some keychain items. They cannot change the project files from which known tools start programs, but a list of such files can never be complete. Applies from your next message. Claude Code, Codex and other CLIs use their own settings.",
+  "agent.tool.command.unsandboxed": "Runs outside the command sandbox",
+  "agent.tool.command.hosts": "Can connect to: {hosts}"
 }

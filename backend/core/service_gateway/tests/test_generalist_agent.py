@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -4236,6 +4237,43 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         assert reviewer.reviewed == []
 
 
+async def test_a_command_that_the_sandbox_guards_asks_nothing() -> None:
+    """The sandbox takes the place of the card for its own commands only, and never for the auto-review."""
+    asked: list[dict[str, Any]] = []
+
+    def sandboxed(arguments: dict[str, Any]) -> bool:
+        """Accept every command but one.
+
+        Args:
+            arguments: The call's arguments.
+        """
+        asked.append(arguments)
+        return arguments["cmd"] == "ls"
+
+    flag = _TurnAuthoringFlag()
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    modes: tuple[TrustMode, ...] = ("supervised", "auto_accept_edits", "auto")
+    for mode in modes:
+        flag.runs_in_sandbox = None
+        assert isinstance(await _pending_or_result("exec_command", mode, flag, cmd="ls"), dict), mode
+        flag.runs_in_sandbox = sandboxed
+        assert await _pending_or_result("exec_command", mode, flag, cmd="ls") == "ran", mode
+        assert isinstance(await _pending_or_result("exec_command", mode, flag, cmd="other"), dict), mode
+        assert isinstance(await _pending_or_result("write_stdin", mode, flag, session_id=1, chars="y"), dict), mode
+    assert isinstance(await _pending_or_result("save_secret_from_command", "supervised", flag, command="ls"), dict)
+    assert [arguments["cmd"] for arguments in asked] == ["ls", "other"] * 3
+    # A turn that began by itself declines a call that asks, so a call that asks nothing runs.
+    flag.away = True
+    assert await _pending_or_result("exec_command", "supervised", flag, cmd="ls") == "ran"
+    assert await _pending_or_result("exec_command", "supervised", flag, cmd="other") == generalist_module.USER_AWAY
+    flag.away = False
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert isinstance(await _pending_or_result("exec_command", "auto", flag, cmd="ls"), dict)
+    assert reviewer.reviewed == ["exec_command"]
+
+
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
     flag = _TurnAuthoringFlag()
@@ -5241,10 +5279,36 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
     )
 
 
+@pytest.mark.parametrize(
+    ("sandbox", "runtime", "plan", "asks"),
+    [
+        (False, False, False, True),
+        (False, True, False, True),
+        (True, False, False, True),
+        pytest.param(True, True, False, False, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+        pytest.param(True, True, True, True, marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")),
+    ],
+)
 async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sandbox: bool, runtime: bool, plan: bool, asks: bool
 ) -> None:
-    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
+    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        sandbox: Whether the command sandbox is on.
+        runtime: Whether the app has a sandbox runtime, here a fake. Without one, a sandboxed command must not run.
+        plan: Whether the turn is in plan mode, which gets no new rights from the sandbox.
+        asks: Whether the command shows its card.
+    """
+    monkeypatch.delenv("APP_SANDBOX_RUNTIME", raising=False)
+    if runtime:
+        launcher = tmp_path / "fake-runtime"
+        launcher.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+        launcher.chmod(0o755)
+        monkeypatch.setenv("APP_SANDBOX_RUNTIME", str(launcher))
+        monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setenv("SHELL", "/bin/sh")
     (tmp_path / "marker.txt").write_text("here")
@@ -5282,19 +5346,27 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
             lm=lm,
             reply_language="English",
             feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            command_sandbox=sandbox,
+            cli_settings=cli_turn_module.CliTurnSettings(interaction_mode="plan") if plan else None,
         )
     )
+    pending = None
     for _ in range(500):
         await asyncio.sleep(0.01)
-        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+        if turn.done() or (pending := next((e for e in events if e["event"] == "pending_approval"), None)):
             break
-    assert pending is not None
-    assert pending["data"]["tool"] == "exec_command"
-    assert registry.resolve(pending["data"]["id"], True) is True
+    assert (pending is not None) is asks
+    if pending is not None:
+        assert pending["data"]["tool"] == "exec_command"
+        assert registry.resolve(pending["data"]["id"], True) is True
 
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
+    if sandbox and not runtime:
+        assert "the command sandbox cannot start" in end["result"]
+        assert "marker.txt" not in end["result"]
+        return
     assert end["status"] == "ok"
     assert "Process exited with code 0" in end["result"]
     assert "marker.txt" in end["result"]

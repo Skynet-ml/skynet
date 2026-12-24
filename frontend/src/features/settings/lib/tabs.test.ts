@@ -43,6 +43,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/ChatTab.tsx": ["chat"],
   "settings/components/CodeModeSetting.tsx": ["chat"],
   "settings/components/CodeTab.tsx": ["code"],
+  "settings/components/CommandSandboxSetting.tsx": ["chat"],
   "settings/components/ColorThemeControl.tsx": ["account"],
   "settings/components/ConnectedAccounts.tsx": ["security"],
   "settings/components/CustomThemeNote.tsx": ["account"],

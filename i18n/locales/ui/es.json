@@ -5569,5 +5569,9 @@
   "chat_schedule.tool.pause": "Pausar una programación",
   "chat_schedule.tool.resume": "Reanudar una programación",
   "chat_schedule.tool.delete": "Eliminar una programación",
-  "chat_schedule.tool.next": "Fijar la próxima ejecución"
+  "chat_schedule.tool.next": "Fijar la próxima ejecución",
+  "settings.agent.command_sandbox.label": "Sandbox de comandos",
+  "settings.agent.command_sandbox.description": "Los comandos del agente de Skynet en este Mac solo pueden cambiar archivos en la carpeta del chat y en una carpeta temporal, y conectarse solo a los sitios que indica cada comando. Normalmente se ejecutan sin pedir tu aprobación. Un comando que necesita un sitio, un puerto local o ejecutarse fuera del sandbox sigue pidiéndola cuando tu configuración lo exige. Aun así, pueden leer tus otros archivos, los valores con los que se iniciaron otros programas en ejecución, que pueden incluir claves de inicio de sesión, y los nombres de algunos elementos del llavero. No pueden cambiar los archivos del proyecto desde los que las herramientas conocidas inician programas, pero una lista de esos archivos nunca puede estar completa. Se aplica desde tu próximo mensaje. Claude Code, Codex y otras CLI usan su propia configuración.",
+  "agent.tool.command.unsandboxed": "Se ejecuta fuera del sandbox de comandos",
+  "agent.tool.command.hosts": "Puede conectarse a: {hosts}"
 }

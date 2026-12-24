@@ -45,6 +45,7 @@ import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shar
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { CodeModeSetting } from "./CodeModeSetting";
+import { CommandSandboxSetting } from "./CommandSandboxSetting";
 import { PrefSelect, PrefSwitch } from "./PrefRows";
 
 // The server refuses a longer text; AGENT_INSTRUCTIONS_MAX in agent_instructions.py.
@@ -310,6 +311,7 @@ export function ChatTab() {
 
       <section className="border-t border-border/40">
         <CodeModeSetting />
+        <CommandSandboxSetting />
       </section>
 
       <InstructionsSection key={owner} owner={owner} />

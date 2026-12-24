@@ -12,6 +12,7 @@ import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
+import { CommandAccess } from "./CommandAccess";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { PullRequestDetails } from "./PullRequestDetails";
 import { nextText, repeatText } from "./ScheduleItem";
@@ -188,6 +189,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
         </p>
       )}
       {pull && <PullRequestDetails pull={pull} />}
+      {payload.tool === "exec_command" && <CommandAccess args={payload.arguments} />}
       {payload.detail &&
         (payload.kind === "command" ? (
           // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.

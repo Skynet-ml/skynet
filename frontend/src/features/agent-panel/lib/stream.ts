@@ -63,6 +63,8 @@ export interface GeneralistAgentRequest {
   code_mode?: boolean;
   /** The CLI account the user picked for this chat; absent keeps the one the chat uses. */
   cli_account?: string;
+  /** Run the Skynet agent's commands on this Mac in the OS sandbox. */
+  command_sandbox?: boolean;
   /** Client-generated id of this turn; `/agent-steer` messages posted with
    *  it are delivered into the running turn. */
   steer_key?: string;

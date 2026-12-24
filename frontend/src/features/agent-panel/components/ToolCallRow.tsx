@@ -24,6 +24,7 @@ import {
 } from "@/shared/ui/agent/subagent-model";
 
 import { recipientName, subagentReport, waitedAgents } from "../lib/agent-results";
+import { commandAccess } from "../lib/command-access";
 import { isBlank, isPlainObject } from "../lib/entry-format";
 import { nativeToolView, parseJsonText, parseTagText, resultText } from "../lib/native-tool-view";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
@@ -41,6 +42,7 @@ import {
   WaitedAgentsBody,
 } from "./AgentToolBody";
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
+import { CommandAccess } from "./CommandAccess";
 import { CommandBox, parseExecResult } from "./CommandBox";
 import { FoldedRows } from "./EntryRow";
 import { McpHeader, nativeToolCard } from "./NativeToolBody";
@@ -144,8 +146,10 @@ export function ToolCallRow({
         ? { output: result, exitCode: cliExitCode }
         : parseExecResult(result)
       : null;
+  const { unsandboxed, hosts } = commandAccess(call.tool === EXEC_COMMAND_TOOL ? args : undefined);
   const commandProps = command && (!hasResult || exec) && {
     command,
+    access: unsandboxed || hosts ? <CommandAccess args={args} /> : null,
     // The call's own result tells only how a background command started.
     output: shell ? (shell.output ?? "") : exec?.output || liveOutput || (backgroundOf(call).output ?? ""),
     exitCode: shell ? shell.exitCode : (exec?.exitCode ?? cliExitCode),
@@ -221,7 +225,8 @@ export function ToolCallRow({
   const commandShown = inRow(command);
   let commandBody: React.ReactNode;
   if (customBody === undefined && commandProps) {
-    const nothingNew = commandShown && !commandProps.output && commandProps.exitCode === null;
+    const nothingNew =
+      commandShown && !commandProps.access && !commandProps.output && commandProps.exitCode === null;
     commandBody =
       liveOutput || nothingNew ? null : <CommandBox {...commandProps} commandShown={commandShown} />;
   }

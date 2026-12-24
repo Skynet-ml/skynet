@@ -1145,6 +1145,23 @@ void test("a command shows once; a described command still shows in the details"
   }
 });
 
+void test("a command that asks for more than the sandbox gives says so, also when its line shows the command", async () => {
+  const access = (over: Record<string, unknown>) =>
+    named("exec_command", "npm test", { arguments: { cmd: "npm test", ...over } }, "running");
+  for (const [over, text] of [
+    [{ unsandboxed: true }, msg("agent.tool.command.unsandboxed")],
+    [{ allowed_domains: ["github.com"] }, "github.com"],
+  ] as const) {
+    const view = await open(access(over));
+    assert.ok(view.container.querySelector("[data-testid=command-access]")?.textContent?.includes(text), text);
+    assert.equal(times(view, "npm test"), 1, view.container.textContent ?? "");
+    await view.unmount();
+  }
+  const plain = await mount(<ToolCallRow call={access({})} />);
+  assert.equal(plain.container.querySelector("[data-testid=command-access]"), null);
+  await plain.unmount();
+});
+
 void test("a running row that opens does not repeat its line", async () => {
   for (const [c, text] of [
     [named("web_search", "tokyo weather", { kind: "web_search", arguments: { query: "tokyo weather" } }, "running"), "tokyo weather"],

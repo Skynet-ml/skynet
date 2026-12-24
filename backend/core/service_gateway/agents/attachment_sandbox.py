@@ -2302,6 +2302,7 @@ class _LocalFilesRunner(LocalCommandRunner):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        wrap: Callable[[list[str]], list[str]] | None = None,
     ) -> str:
         """Write the chat's new files, then start the command and wait a short time for its output.
 
@@ -2310,6 +2311,7 @@ class _LocalFilesRunner(LocalCommandRunner):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            wrap: Changes the command line before it starts, for example to put it in a sandbox.
 
         Returns:
             The result text for the model.
@@ -2322,7 +2324,7 @@ class _LocalFilesRunner(LocalCommandRunner):
             self._write_files()
             self._sync_repo()
             note = self._repo.take_note()
-            session = self.start(cmd, workdir)
+            session = self.start(cmd, workdir, wrap)
         if isinstance(session, str):
             return note + session
         return note + self.collect(

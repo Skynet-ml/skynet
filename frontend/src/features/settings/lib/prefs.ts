@@ -13,6 +13,8 @@ export interface UserPrefs {
   agentCodeMode: boolean;
   /** Whether the user confirmed code mode once; later switches need no dialog. */
   agentCodeModeConfirmed: boolean;
+  /** Whether the Skynet agent's commands on this Mac run in the OS sandbox. */
+  agentCommandSandbox: boolean;
   // The Mac app's last composer pick that a message used (agent panel):
   // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
@@ -76,6 +78,7 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   agentTrustMode: "app.prefs.agent.trust-mode",
   agentCodeMode: "app.prefs.agent.code-mode",
   agentCodeModeConfirmed: "app.prefs.agent.code-mode-confirmed",
+  agentCommandSandbox: "app.prefs.agent.command-sandbox",
   composerModel: "app.prefs.composer.model",
   composerEffort: "app.prefs.composer.effort",
   optimizerEngine: "app.prefs.optimizer.engine",
@@ -89,6 +92,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   agentTrustMode: "supervised",
   agentCodeMode: false,
   agentCodeModeConfirmed: false,
+  agentCommandSandbox: false,
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,
@@ -118,7 +122,7 @@ export function readPref<K extends keyof UserPrefs>(key: K): UserPrefs[K] {
     if (key === "agentTrustMode" && typeof value === "string" && Object.hasOwn(LEGACY_CHAT_MODES, value))
       return LEGACY_CHAT_MODES[value as LegacyTrustMode] as UserPrefs[K];
     // The turn request takes only a boolean here, so a damaged value must not reach it.
-    if (key === "agentCodeMode") return (value === true) as UserPrefs[K];
+    if (key === "agentCodeMode" || key === "agentCommandSandbox") return (value === true) as UserPrefs[K];
     return value as UserPrefs[K];
   } catch {
     return DEFAULT_PREFS[key];
