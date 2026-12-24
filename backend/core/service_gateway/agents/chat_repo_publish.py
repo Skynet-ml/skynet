@@ -530,6 +530,35 @@ def _refuse_gaps(changed: set[str], gaps: Iterable[str]) -> None:
             )
 
 
+def _edited_files(
+    store: WorkspaceStore, saved: SavedWorkspace, base: dict[str, tuple[str, str]]
+) -> tuple[dict[str, SavedFile], dict[str, tuple[str, str]]]:
+    """List the files that the edited copy holds.
+
+    Args:
+        store: The chat's store.
+        saved: The saved workspace.
+        base: The files of its commit, from :func:`_base_files`.
+
+    Returns:
+        The saved files of the repository, and all files of the copy with the ids and modes that ``base`` has.
+    """
+    prefix = f"{REPO_FOLDER}/"
+    tree, _ = store.tree(saved)
+    overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
+    removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
+    # The whole folder can be gone too. The repository can have its own entry with this name.
+    everything = REPO_FOLDER in saved.deleted
+    files = {
+        path: item
+        for path, item in base.items()
+        if not everything
+        and path not in removed
+        and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
+    }
+    return overlay, files | {path: (item.object_id, item.mode) for path, item in overlay.items()}
+
+
 def _compare(
     store: WorkspaceStore, saved: SavedWorkspace, archive: bytes, gaps: Iterable[str]
 ) -> tuple[str, dict[str, Any]]:
@@ -548,20 +577,7 @@ def _compare(
         ChangeRefusedError: When the edits cannot be sent.
     """
     base = _base_files(archive)
-    prefix = f"{REPO_FOLDER}/"
-    tree, _ = store.tree(saved)
-    overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
-    removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
-    # The whole folder can be gone too. The repository can have its own entry with this name.
-    everything = REPO_FOLDER in saved.deleted
-    files = {
-        path: item
-        for path, item in base.items()
-        if not everything
-        and path not in removed
-        and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
-    }
-    files |= {path: (item.object_id, item.mode) for path, item in overlay.items()}
+    overlay, files = _edited_files(store, saved, base)
 
     def read(paths: set[str]) -> dict[str, bytes]:
         """Read changed files.

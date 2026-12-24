@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "הכנת הסנדבוקס",
   "agent.start_steps.agent": "הפעלת הסוכן",
   "agent.start_steps.skipped": "דולג",
-  "agent.start_steps.failed": "נכשל"
+  "agent.start_steps.failed": "נכשל",
+  "agent.changes.files": "קבצים שהשתנו: {count}",
+  "agent.changes.renamed": "שונה שם",
+  "agent.changes.old_name": "שם קודם:",
+  "agent.changes.link": "זהו קישור, ולכן אין שורות להצגה.",
+  "agent.changes.mode": "רק הרשאות הקובץ השתנו.",
+  "agent.changes.cut": "בקובץ הזה יש עוד שורות שהשתנו. הן לא מוצגות כאן.",
+  "agent.changes.compare": "השוואה מול",
+  "agent.changes.more_files": "מוצגים רק {shown} הקבצים הראשונים מתוך {count} שהשתנו.",
+  "agent.changes.uncounted": "קבצים שלא נכללים בסך השורות: {count}",
+  "agent.changes.load_failed": "השינויים לא נטענו.",
+  "agent.changes.retry": "ניסיון נוסף"
 }

@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "آماده‌سازی سندباکس",
   "agent.start_steps.agent": "شروع عامل",
   "agent.start_steps.skipped": "رد شد",
-  "agent.start_steps.failed": "ناموفق"
+  "agent.start_steps.failed": "ناموفق",
+  "agent.changes.files": "فایل‌های تغییریافته: {count}",
+  "agent.changes.renamed": "تغییر نام یافته",
+  "agent.changes.old_name": "نام قبلی:",
+  "agent.changes.link": "این یک پیوند است، پس خطی برای نمایش ندارد.",
+  "agent.changes.mode": "فقط مجوزهای فایل تغییر کرده است.",
+  "agent.changes.cut": "این فایل خط‌های تغییریافتهٔ دیگری هم دارد که اینجا نمایش داده نمی‌شوند.",
+  "agent.changes.compare": "مقایسه با",
+  "agent.changes.more_files": "فقط {shown} فایل اول از {count} فایل تغییریافته نمایش داده می‌شود.",
+  "agent.changes.uncounted": "فایل‌هایی که در مجموع خط‌ها نیستند: {count}",
+  "agent.changes.load_failed": "تغییرات بارگیری نشد.",
+  "agent.changes.retry": "تلاش دوباره"
 }

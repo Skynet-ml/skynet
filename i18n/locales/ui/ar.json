@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "تجهيز البيئة المعزولة",
   "agent.start_steps.agent": "بدء الوكيل",
   "agent.start_steps.skipped": "تم التخطي",
-  "agent.start_steps.failed": "فشل"
+  "agent.start_steps.failed": "فشل",
+  "agent.changes.files": "الملفات المتغيرة: {count}",
+  "agent.changes.renamed": "أُعيدت التسمية",
+  "agent.changes.old_name": "الاسم السابق:",
+  "agent.changes.link": "هذا رابط، لذلك لا توجد أسطر لعرضها.",
+  "agent.changes.mode": "تغيرت أذونات الملف فقط.",
+  "agent.changes.cut": "في هذا الملف أسطر متغيرة أخرى غير معروضة هنا.",
+  "agent.changes.compare": "مقارنة مع",
+  "agent.changes.more_files": "تُعرض أول {shown} فقط من أصل {count} من الملفات المتغيرة.",
+  "agent.changes.uncounted": "ملفات غير محسوبة في إجمالي الأسطر: {count}",
+  "agent.changes.load_failed": "لم يتم تحميل التغييرات.",
+  "agent.changes.retry": "حاول مرة أخرى"
 }

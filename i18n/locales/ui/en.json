@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Prepare the sandbox",
   "agent.start_steps.agent": "Start the agent",
   "agent.start_steps.skipped": "Skipped",
-  "agent.start_steps.failed": "Failed"
+  "agent.start_steps.failed": "Failed",
+  "agent.changes.files": "Changed files: {count}",
+  "agent.changes.renamed": "Renamed",
+  "agent.changes.old_name": "Old name:",
+  "agent.changes.link": "This is a link, so it has no lines to show.",
+  "agent.changes.mode": "Only the file's permissions changed.",
+  "agent.changes.cut": "This file has more changed lines. They are not shown here.",
+  "agent.changes.compare": "Compare with",
+  "agent.changes.more_files": "Only the first {shown} of {count} changed files are shown.",
+  "agent.changes.uncounted": "Files that are not in the line totals: {count}",
+  "agent.changes.load_failed": "The changes did not load.",
+  "agent.changes.retry": "Try again"
 }

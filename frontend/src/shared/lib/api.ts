@@ -2354,6 +2354,50 @@ export async function runChatEnvironmentSetup(id: string) {
   return request<ChatEnvironment>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/setup`, { method: "POST" });
 }
 
+/** One changed file of a web chat's repository copy (SKY-1409). */
+export interface ChatChangedFile {
+  path: string;
+  /** Its path before a rename. */
+  old_path: string | null;
+  change: "added" | "edited" | "removed" | "renamed";
+  /** Null when the file is too large to compare. */
+  added: number | null;
+  removed: number | null;
+  /** Why there are no lines to show. */
+  note: "too_large" | "binary" | "link" | "mode" | null;
+  /** Some changed lines are left out. */
+  cut: boolean;
+  /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
+  hunks: Array<{ old_start: number; new_start: number; lines: string[] }>;
+}
+
+/** What a web chat changed since its copy left its branch. */
+export interface ChatChanges {
+  repository: string | null;
+  /** The chat's branch; null is the default branch. */
+  branch: string | null;
+  commit: string | null;
+  /** All changed files; `files` holds only the first ones. */
+  file_count: number;
+  added: number;
+  removed: number;
+  /** Changed files that are in no total. */
+  uncounted: number;
+  max_files: number;
+  max_lines: number;
+  files: ChatChangedFile[];
+}
+
+/** Compare a web chat's repository copy with its own branch, or with the branch `against`. */
+export function getChatChanges(chatId: string, against: string, source: ApiSource, signal?: AbortSignal) {
+  const query = against ? `?${new URLSearchParams({ against })}` : "";
+  return request<ChatChanges>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/changes${query}`,
+    { signal },
+    source,
+  );
+}
+
 /** One recent commit of a repository branch, for the commit picker. */
 export interface RepoCommit {
   sha: string;

@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..brand import APP_NAME
@@ -161,6 +162,34 @@ def history_holds(token: str, repository: str, tip: str, commit: str) -> bool | 
     if status not in ("identical", "behind", "ahead", "diverged"):
         raise RepoPublishError("GitHub did not compare the commits.")
     return status in ("identical", "behind")
+
+
+def merge_base(token: str, repository: str, branch: str, commit: str) -> str:
+    """Ask GitHub for the newest commit that a branch and a commit share.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        branch: The branch.
+        commit: The commit.
+
+    Returns:
+        The shared commit.
+
+    Raises:
+        RepoPublishError: When there is none, or GitHub gives no answer.
+    """
+    pair = f"{quote(branch, safe='')}...{commit}"
+    try:
+        answer = get_json(f"{API_URL}/repos/{repository}/compare/{pair}", provider=PROVIDER, headers=_headers(token))
+    except DomainError as error:
+        refusal = f"GitHub could not compare {repository} with the branch '{branch}'."
+        raise RepoPublishError(failure_text(error, refusal, f"compare {repository}")) from error
+    shared = answer.get("merge_base_commit") if isinstance(answer, dict) else None
+    sha = shared.get("sha") if isinstance(shared, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RepoPublishError("GitHub did not compare the commits.")
+    return sha
 
 
 def push_version(

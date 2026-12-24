@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Préparer le bac à sable",
   "agent.start_steps.agent": "Démarrer l'agent",
   "agent.start_steps.skipped": "Ignoré",
-  "agent.start_steps.failed": "Échec"
+  "agent.start_steps.failed": "Échec",
+  "agent.changes.files": "Fichiers modifiés : {count}",
+  "agent.changes.renamed": "Renommé",
+  "agent.changes.old_name": "Ancien nom :",
+  "agent.changes.link": "C'est un lien, il n'y a donc aucune ligne à afficher.",
+  "agent.changes.mode": "Seules les autorisations du fichier ont changé.",
+  "agent.changes.cut": "Ce fichier contient d'autres lignes modifiées. Elles ne sont pas affichées ici.",
+  "agent.changes.compare": "Comparer avec",
+  "agent.changes.more_files": "Seuls les {shown} premiers fichiers modifiés sur {count} sont affichés.",
+  "agent.changes.uncounted": "Fichiers absents des totaux de lignes : {count}",
+  "agent.changes.load_failed": "Les modifications n'ont pas été chargées.",
+  "agent.changes.retry": "Réessayer"
 }

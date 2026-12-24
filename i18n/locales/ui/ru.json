@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Подготовить песочницу",
   "agent.start_steps.agent": "Запустить агента",
   "agent.start_steps.skipped": "Пропущено",
-  "agent.start_steps.failed": "Ошибка"
+  "agent.start_steps.failed": "Ошибка",
+  "agent.changes.files": "Изменённые файлы: {count}",
+  "agent.changes.renamed": "Переименован",
+  "agent.changes.old_name": "Прежнее имя:",
+  "agent.changes.link": "Это ссылка, поэтому строк для показа нет.",
+  "agent.changes.mode": "Изменились только права доступа к файлу.",
+  "agent.changes.cut": "В этом файле есть и другие изменённые строки. Здесь они не показаны.",
+  "agent.changes.compare": "Сравнить с",
+  "agent.changes.more_files": "Показаны только первые {shown} из {count} изменённых файлов.",
+  "agent.changes.uncounted": "Файлы, не учтённые в числе строк: {count}",
+  "agent.changes.load_failed": "Изменения не загрузились.",
+  "agent.changes.retry": "Повторить"
 }

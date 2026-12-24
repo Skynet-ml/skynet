@@ -337,18 +337,21 @@ export function WorkspaceChip({
  *   current: The branch the chat uses now; it shows checked.
  *   branches: The repository's branches and its default branch, or null while they load.
  *   onPick: Called with the picked branch name.
+ *   label: What the branch is for; without it, the chat's branch.
  *
  * Returns:
  *   The chip and its menu.
  */
-function BranchChip({
+export function BranchChip({
   current,
   branches,
   onPick,
+  label = msg("submit.blackbox.repo.branch_label"),
 }: {
   current: string;
   branches: { names: string[]; main: string | null } | null;
   onPick: (name: string) => void;
+  label?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -363,11 +366,11 @@ function BranchChip({
         if (!next) setQuery("");
       }}
     >
-      <TooltipButton side="top" tooltip={msg("submit.blackbox.repo.branch_label")}>
+      <TooltipButton side="top" tooltip={label}>
         <PopoverPrimitive.Trigger asChild>
           <button
             type="button"
-            aria-label={`${msg("submit.blackbox.repo.branch_label")}: ${current}`}
+            aria-label={`${label}: ${current}`}
             className={cn(CHIP_CLASS, open && "bg-accent/60 text-foreground")}
           >
             <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />

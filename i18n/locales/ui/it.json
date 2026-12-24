@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Prepara la sandbox",
   "agent.start_steps.agent": "Avvia l'agente",
   "agent.start_steps.skipped": "Saltato",
-  "agent.start_steps.failed": "Non riuscito"
+  "agent.start_steps.failed": "Non riuscito",
+  "agent.changes.files": "File modificati: {count}",
+  "agent.changes.renamed": "Rinominato",
+  "agent.changes.old_name": "Nome precedente:",
+  "agent.changes.link": "È un collegamento, quindi non ci sono righe da mostrare.",
+  "agent.changes.mode": "Sono cambiati solo i permessi del file.",
+  "agent.changes.cut": "Questo file ha altre righe modificate. Non sono mostrate qui.",
+  "agent.changes.compare": "Confronta con",
+  "agent.changes.more_files": "Sono mostrati solo i primi {shown} di {count} file modificati.",
+  "agent.changes.uncounted": "File non inclusi nei totali delle righe: {count}",
+  "agent.changes.load_failed": "Le modifiche non sono state caricate.",
+  "agent.changes.retry": "Riprova"
 }

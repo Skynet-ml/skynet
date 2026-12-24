@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "准备沙箱",
   "agent.start_steps.agent": "启动智能体",
   "agent.start_steps.skipped": "已跳过",
-  "agent.start_steps.failed": "失败"
+  "agent.start_steps.failed": "失败",
+  "agent.changes.files": "已更改的文件：{count}",
+  "agent.changes.renamed": "已重命名",
+  "agent.changes.old_name": "旧名称：",
+  "agent.changes.link": "这是一个链接，因此没有可显示的行。",
+  "agent.changes.mode": "只有文件权限发生了变化。",
+  "agent.changes.cut": "此文件还有其他更改的行，未在此处显示。",
+  "agent.changes.compare": "比较对象",
+  "agent.changes.more_files": "仅显示 {count} 个已更改文件中的前 {shown} 个。",
+  "agent.changes.uncounted": "未计入行数总计的文件：{count}",
+  "agent.changes.load_failed": "更改未能加载。",
+  "agent.changes.retry": "重试"
 }

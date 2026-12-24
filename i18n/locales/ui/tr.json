@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Sandbox'ı hazırla",
   "agent.start_steps.agent": "Ajanı başlat",
   "agent.start_steps.skipped": "Atlandı",
-  "agent.start_steps.failed": "Başarısız"
+  "agent.start_steps.failed": "Başarısız",
+  "agent.changes.files": "Değişen dosyalar: {count}",
+  "agent.changes.renamed": "Yeniden adlandırıldı",
+  "agent.changes.old_name": "Eski adı:",
+  "agent.changes.link": "Bu bir bağlantı, bu yüzden gösterilecek satır yok.",
+  "agent.changes.mode": "Yalnızca dosyanın izinleri değişti.",
+  "agent.changes.cut": "Bu dosyada değişen başka satırlar da var. Burada gösterilmiyor.",
+  "agent.changes.compare": "Şununla karşılaştır:",
+  "agent.changes.more_files": "Değişen {count} dosyadan yalnızca ilk {shown} tanesi gösteriliyor.",
+  "agent.changes.uncounted": "Satır toplamlarında olmayan dosyalar: {count}",
+  "agent.changes.load_failed": "Değişiklikler yüklenmedi.",
+  "agent.changes.retry": "Tekrar dene"
 }

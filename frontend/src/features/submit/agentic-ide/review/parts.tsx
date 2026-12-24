@@ -490,6 +490,7 @@ export type DiffOptions = {
 /** A file diff, Codex style: unified or split, and folded unchanged lines open 20 at a time. */
 export function DiffView({
   file,
+  lines: given,
   context = 3,
   mode = "unified",
   wrap = false,
@@ -503,13 +504,15 @@ export function DiffView({
   onEditComment,
 }: {
   file: RepoFile;
+  /** The lines of a diff that the server made; without them, the two texts of `file` are compared here. */
+  lines?: DiffLine[];
   context?: number;
   /** Off, a fold only counts the hidden lines and does not open. */
   foldable?: boolean;
 } & DiffOptions &
   CommentHandlers) {
   const lines = React.useMemo(() => {
-    const all = diffLines(file.before, file.after, ignoreSpace);
+    const all = given ?? diffLines(file.before, file.after, ignoreSpace);
     // "Hide imports" drops changed import lines; unchanged ones stay as context.
     // A changed import line with a comment stays, so its comment does not hide.
     const commented = (l: DiffLine) =>
@@ -517,7 +520,7 @@ export function DiffView({
     return hideImports
       ? all.filter((l) => l.kind === "same" || !IMPORT_LINE.test(l.text) || commented(l))
       : all;
-  }, [file, ignoreSpace, hideImports, comments]);
+  }, [file, given, ignoreSpace, hideImports, comments]);
   const blocks = React.useMemo(() => diffBlocks(lines, context), [lines, context]);
   const marks = React.useMemo(
     () => (wordDiffs ? wordMarks(lines) : new Map<DiffLine, [number, number]>()),

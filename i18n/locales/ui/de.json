@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "Sandbox vorbereiten",
   "agent.start_steps.agent": "Agent starten",
   "agent.start_steps.skipped": "Übersprungen",
-  "agent.start_steps.failed": "Fehlgeschlagen"
+  "agent.start_steps.failed": "Fehlgeschlagen",
+  "agent.changes.files": "Geänderte Dateien: {count}",
+  "agent.changes.renamed": "Umbenannt",
+  "agent.changes.old_name": "Alter Name:",
+  "agent.changes.link": "Dies ist ein Link, daher gibt es keine Zeilen zum Anzeigen.",
+  "agent.changes.mode": "Nur die Dateirechte wurden geändert.",
+  "agent.changes.cut": "Diese Datei hat weitere geänderte Zeilen. Sie werden hier nicht angezeigt.",
+  "agent.changes.compare": "Vergleichen mit",
+  "agent.changes.more_files": "Nur die ersten {shown} von {count} geänderten Dateien werden angezeigt.",
+  "agent.changes.uncounted": "Dateien, die in den Zeilensummen fehlen: {count}",
+  "agent.changes.load_failed": "Die Änderungen wurden nicht geladen.",
+  "agent.changes.retry": "Erneut versuchen"
 }

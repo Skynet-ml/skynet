@@ -37,6 +37,7 @@ from core.connectors.github_publish import (
     COMMIT_AUTHOR,
     RepoPublishError,
     find_open_pull_request,
+    merge_base,
     open_pull_request,
     push_edits,
 )
@@ -182,6 +183,12 @@ CALLS: dict[str, tuple[Callable[[pytest.MonkeyPatch], Any], str, str, str]] = {
         f"GitHub did not send {REPO} at dev.",
         f"GitHub did not send {REPO} at dev.",
         f"download {REPO} at dev",
+    ),
+    "compare with a branch": (
+        lambda _: merge_base("gho_t", REPO, "dev", "c" * 40),
+        f"GitHub could not compare {REPO} with the branch 'dev'.",
+        f"GitHub could not compare {REPO} with the branch 'dev'.",
+        f"compare {REPO}",
     ),
     "list the pull requests": (
         lambda _: find_open_pull_request("gho_t", REPO, head="skynet/x", base_branch="dev"),

@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "सैंडबॉक्स तैयार करें",
   "agent.start_steps.agent": "एजेंट शुरू करें",
   "agent.start_steps.skipped": "छोड़ा गया",
-  "agent.start_steps.failed": "विफल"
+  "agent.start_steps.failed": "विफल",
+  "agent.changes.files": "बदली गई फ़ाइलें: {count}",
+  "agent.changes.renamed": "नाम बदला गया",
+  "agent.changes.old_name": "पुराना नाम:",
+  "agent.changes.link": "यह एक लिंक है, इसलिए दिखाने के लिए कोई पंक्ति नहीं है।",
+  "agent.changes.mode": "केवल फ़ाइल की अनुमतियाँ बदलीं।",
+  "agent.changes.cut": "इस फ़ाइल में और बदली हुई पंक्तियाँ हैं। वे यहाँ नहीं दिखाई गई हैं।",
+  "agent.changes.compare": "इससे तुलना करें",
+  "agent.changes.more_files": "{count} बदली गई फ़ाइलों में से केवल पहली {shown} दिखाई गई हैं।",
+  "agent.changes.uncounted": "पंक्तियों के कुल योग में शामिल नहीं फ़ाइलें: {count}",
+  "agent.changes.load_failed": "बदलाव लोड नहीं हुए।",
+  "agent.changes.retry": "फिर से कोशिश करें"
 }

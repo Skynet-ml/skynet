@@ -5349,5 +5349,16 @@
   "agent.start_steps.sandbox": "準備沙箱",
   "agent.start_steps.agent": "啟動代理",
   "agent.start_steps.skipped": "已略過",
-  "agent.start_steps.failed": "失敗"
+  "agent.start_steps.failed": "失敗",
+  "agent.changes.files": "改咗嘅檔案：{count}",
+  "agent.changes.renamed": "改咗名",
+  "agent.changes.old_name": "舊名：",
+  "agent.changes.link": "呢個係連結，所以冇內容行可以顯示。",
+  "agent.changes.mode": "淨係檔案權限有改。",
+  "agent.changes.cut": "呢個檔案仲有其他改咗嘅行，呢度冇顯示。",
+  "agent.changes.compare": "比較對象",
+  "agent.changes.more_files": "{count} 個改咗嘅檔案入面，淨係顯示頭 {shown} 個。",
+  "agent.changes.uncounted": "冇計入行數總和嘅檔案：{count}",
+  "agent.changes.load_failed": "載入唔到改動。",
+  "agent.changes.retry": "再試一次"
 }

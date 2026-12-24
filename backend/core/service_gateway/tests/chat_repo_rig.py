@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -16,7 +18,7 @@ from sqlalchemy.orm import Session
 from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
 from core.connectors.github_repo import RepoFetchError
-from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
+from core.service_gateway.agents import chat_repo_changes, chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
@@ -217,14 +219,18 @@ class RepoChat:
             self.timers.append(FakeTimer(self.now + seconds, callback))
             return self.timers[-1]
 
-        def download(*_args: Any, **_kwargs: Any) -> tuple[bytes, bool]:
-            """Give the tarball.
+        def download(url: str, **_kwargs: Any) -> tuple[bytes, bool]:
+            """Give the tarball of the commit in the address.
+
+            Args:
+                url: GitHub's address of the archive.
 
             Returns:
                 Its bytes, and whether it was cut at the size cap.
             """
             self.downloads += 1
-            archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{self.commit}/", self.commit]
+            commit = url.rsplit("/", 1)[1] if re.search(r"/[0-9a-f]{40}$", url) else self.commit
+            archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{commit}/", commit]
             return subprocess.run(archive, cwd=self.remote, capture_output=True, check=True).stdout, self.too_large
 
         def token(_engine: Any, username: str) -> str:
@@ -275,7 +281,10 @@ class RepoChat:
                 DomainError: For a comparison during an outage, or of commits with no common history.
             """
             if "/compare/" in url:
-                return {"status": self._compare(url.removeprefix("https://api.github.com/repos/acme/shop/compare/"))}
+                pair = unquote(url.removeprefix("https://api.github.com/repos/acme/shop/compare/"))
+                status = self._compare(pair)
+                shared = git(self.remote, "merge-base", *pair.split("...")).strip()
+                return {"status": status, "merge_base_commit": {"sha": shared}}
             if params is None:
                 assert url == "https://api.github.com/repos/acme/shop"
                 return {"default_branch": self.default_branch}
@@ -314,22 +323,22 @@ class RepoChat:
         self.runner = open_runner()
         monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
         monkeypatch.setattr(repo_browser.transport, "download", download)
-        monkeypatch.setattr(
-            chat_repo_publish,
-            "workspace_store",
-            lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
-        )
+        for module in (chat_repo_publish, chat_repo_changes):
+            monkeypatch.setattr(
+                module,
+                "workspace_store",
+                lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
+            )
+            monkeypatch.setattr(module, "github_token", token)
         monkeypatch.setattr(
             chat_repo_publish, "held_chat_runner", lambda cid: self.runner if cid == self.chat_id else None
         )
-        monkeypatch.setattr(chat_repo_publish, "github_token", token)
         monkeypatch.setattr(chat_repo_publish, "resolve_commit", self._resolve)
         monkeypatch.setattr(
             chat_repo_publish, "push_edits", partial(github_publish.push_edits, remote=self.remote.as_uri())
         )
-        monkeypatch.setattr(
-            repo_browser, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri())
-        )
+        for module in (repo_browser, chat_repo_changes):
+            monkeypatch.setattr(module, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri()))
         monkeypatch.setattr(github_publish, "request", request)
         monkeypatch.setattr(github_publish, "get_json", get_json)
         self.select("dev")
