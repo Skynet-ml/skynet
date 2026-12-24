@@ -153,47 +153,50 @@ async function renderChat(search = "") {
   const root = createRoot(container, {
     onUncaughtError: (error) => pageErrors.push(error as Error),
   });
-  await React.act(async () =>
-    root.render(
-      <AppRouterContext.Provider value={router as never}>
-        <PathnameContext.Provider value="/chat">
-          <SearchParamsContext.Provider value={new URLSearchParams(search) as never}>
-            <SessionProvider
-              session={{
-                user: { name: "Test User", email: "t@example.test" },
-                expires: "2099-01-01",
-              }}
-              refetchOnWindowFocus={false}
-            >
-              <BalanceProvider>
-                <ByokKeysProvider>
-                  <UserPrefsProvider>
-                    <LocaleProvider initialLocale="en">
-                      <ThemeProvider>
-                        <TooltipProvider>
-                          <ExperienceProvider>
-                            <SettingsModalProvider>
-                              <WizardStateProvider>
-                                <GeneralistPanelProvider>
-                                  <ChatPage />
-                                  <GeneralistPanel />
-                                </GeneralistPanelProvider>
-                              </WizardStateProvider>
-                            </SettingsModalProvider>
-                          </ExperienceProvider>
-                        </TooltipProvider>
-                      </ThemeProvider>
-                    </LocaleProvider>
-                  </UserPrefsProvider>
-                </ByokKeysProvider>
-              </BalanceProvider>
-            </SessionProvider>
-          </SearchParamsContext.Provider>
-        </PathnameContext.Provider>
-      </AppRouterContext.Provider>,
-    ),
-  );
-  return { container, root };
+  /** Show /chat at another query string, as a link to a chat does. */
+  const goTo = (query: string) =>
+    React.act(async () =>
+      root.render(
+        <AppRouterContext.Provider value={router as never}>
+          <PathnameContext.Provider value="/chat">
+            <SearchParamsContext.Provider value={new URLSearchParams(query) as never}>
+              <SessionProvider
+                session={{
+                  user: { name: "Test User", email: "t@example.test" },
+                  expires: "2099-01-01",
+                }}
+                refetchOnWindowFocus={false}
+              >
+                <BalanceProvider>
+                  <ByokKeysProvider>
+                    <UserPrefsProvider>
+                      <LocaleProvider initialLocale="en">
+                        <ThemeProvider>
+                          <TooltipProvider>
+                            <ExperienceProvider>
+                              <SettingsModalProvider>
+                                <WizardStateProvider>
+                                  <GeneralistPanelProvider>
+                                    <ChatPage />
+                                    <GeneralistPanel />
+                                  </GeneralistPanelProvider>
+                                </WizardStateProvider>
+                              </SettingsModalProvider>
+                            </ExperienceProvider>
+                          </TooltipProvider>
+                        </ThemeProvider>
+                      </LocaleProvider>
+                    </UserPrefsProvider>
+                  </ByokKeysProvider>
+                </BalanceProvider>
+              </SessionProvider>
+            </SearchParamsContext.Provider>
+          </PathnameContext.Provider>
+        </AppRouterContext.Provider>,
+      ),
+    );
+  await goTo(search);
+  return { container, root, goTo };
 }
 
 // SKY-1158: the wizard's budget setters changed on every render, so the Changes
@@ -387,6 +390,24 @@ const shownMode = async (container: HTMLElement, ms = 300) => {
     ?.replace("Permissions: ", "");
 };
 
+/** One agent stream: its events, then its end. */
+const reply = (...events: Array<[string, unknown]>) =>
+  new Response(
+    events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+
+/** Write a message in the composer and send it. */
+const sendHello = async (container: HTMLElement) => {
+  const box = container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
+  await React.act(async () => box.pmView.dispatch(box.pmView.state.tr.insertText("hello")));
+  await React.act(async () =>
+    box.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    ),
+  );
+};
+
 // SKY-1405: on the Mac the source that pays for the review is the CLI's plan or the user's own key.
 void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the user's key", async () => {
   const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
@@ -441,19 +462,9 @@ void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the u
     cliRows = rows;
     dom.window.dispatchEvent(new dom.window.Event(PROVIDERS_CHANGED_EVENT));
   };
-  const reply = (event: string, data: unknown) =>
-    new Response(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, {
-      headers: { "Content-Type": "text/event-stream" },
-    });
   const send = async (next: Promise<Response>) => {
     turn = next;
-    const box = container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
-    await React.act(async () => box.pmView.dispatch(box.pmView.state.tr.insertText("hello")));
-    await React.act(async () =>
-      box.dispatchEvent(
-        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-      ),
-    );
+    await sendHello(container);
   };
   try {
     assert.equal(await shownMode(container, 800), "Supervised", "the stored report: plan used up");
@@ -464,12 +475,12 @@ void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the u
 
     setCliRows([]);
     assert.equal(await shownMode(container), auto, "the user's own key");
-    await send(Promise.resolve(reply("error", { error: "used up", code: "provider_quota" })));
+    await send(Promise.resolve(reply(["error", { error: "used up", code: "provider_quota" }])));
     assert.equal(await shownMode(container), "Supervised", "the key is used up");
     let finish!: (response: Response) => void;
     await send(new Promise((resolve) => (finish = resolve)));
     assert.equal(await shownMode(container), "Supervised", "a running turn proves nothing yet");
-    finish(reply("done", { assistant_message: "ok", model: "m" }));
+    finish(reply(["done", { assistant_message: "ok", model: "m" }]));
     assert.equal(await shownMode(container), auto, "a later turn ran on the key");
     assert.deepEqual(sentModes, ["auto", "supervised"]);
 
@@ -492,6 +503,111 @@ void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the u
     delete appWindow.__APP_ENV__;
     storage.removeItem("app.prefs.agent.trust-mode");
     storage.removeItem("skynet.localCliUsage");
+    answer = () => undefined;
+    pageErrors.splice(0);
+  }
+});
+
+// SKY-1405: the used-up mark belongs to the saved key, not to the chat on view.
+void test("a used-up key stays marked in every chat until that key works or changes", async () => {
+  const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
+  const auto = CHAT_MODE_LABEL.auto();
+  const storage = dom.window.localStorage;
+  storage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  appWindow.__APP_ENV__ = { localMode: true };
+  // The Mac lists a custom endpoint's key next to the OpenRouter key.
+  const other = { ...managedModel, value: "acme::c", label: "Model C", provider: "acme" };
+  let turn: Promise<Response> = Promise.resolve(reply());
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/local/host-cli/models")) return { models: [], signed_out: [] };
+    if (pathname.endsWith("/billing/byok/models"))
+      return {
+        providers: [
+          { slug: "openrouter", label: "OpenRouter" },
+          { slug: "acme", label: "Acme" },
+        ],
+        models: [
+          { ...managedModel, byok_provider: "openrouter" },
+          { ...other, is_default: false, byok_provider: "acme" },
+        ],
+      };
+    if (typeof init?.body === "string" && init.body.includes('"user_message"')) return turn;
+    return undefined;
+  };
+  const { invalidateByokModelCatalog } = await import("@/shared/lib/model-catalog");
+  const { container, root, goTo } = await renderChat();
+  const send = async (next: Promise<Response>) => {
+    turn = next;
+    await sendHello(container);
+  };
+  const open = async (query: string) => {
+    await goTo(query);
+    await goTo("");
+    return shownMode(container);
+  };
+  const pick = async (label: string) => {
+    const trigger = container.querySelector('button[aria-label^="Choose a model"]')!;
+    const toggle = () =>
+      React.act(async () =>
+        trigger.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        ),
+      );
+    await toggle();
+    // A model with an effort slider shows it first, with a button to the list.
+    const list = document.querySelector<HTMLElement>('button[aria-label^="Choose a model: "]');
+    if (list) await React.act(async () => list.click());
+    const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const row = rows.find((item) => item.textContent?.endsWith(label));
+    assert.ok(row, `no row ${label} in ${rows.map((item) => item.textContent).join(" | ")}`);
+    await React.act(async () => row.click());
+    // The menu goes back to the slider after a pick.
+    if (document.querySelector('[role="menu"]')) await toggle();
+    return shownMode(container);
+  };
+  const meta = (id: string): [string, unknown] => [
+    "conversation_meta",
+    { conversation_id: id, title: id },
+  ];
+  const usedUp: [string, unknown] = ["error", { error: "used up", code: "provider_quota" }];
+  const done: [string, unknown] = ["done", { assistant_message: "ok", model: "m" }];
+  try {
+    assert.equal(await shownMode(container, 800), auto);
+    // The user picks the other key's model while the turn runs: the mark goes to the turn's key.
+    let finish!: (response: Response) => void;
+    await send(new Promise((resolve) => (finish = resolve)));
+    assert.equal(await pick("b"), auto);
+    finish(reply(meta("chat-1"), usedUp));
+    assert.equal(await shownMode(container), auto, "the other key has its own budget");
+    assert.equal(await pick("Model C"), "Supervised", "the key is used up");
+    assert.equal(await open("new=1"), "Supervised", "a new chat runs on the same key");
+    assert.equal(await open("chat=chat-1"), "Supervised", "the first chat again");
+
+    // The key changes while its next turn runs: that turn says nothing about the new key.
+    await send(new Promise((resolve) => (finish = resolve)));
+    await React.act(async () => invalidateByokModelCatalog());
+    assert.equal(await shownMode(container), auto, "a replaced key has an unknown budget");
+    finish(reply(usedUp));
+    assert.equal(await shownMode(container), auto, "the old key's turn does not mark the new key");
+    assert.equal(await open("new=1"), auto);
+    assert.equal(await open("chat=chat-1"), auto, "a return to the failed turn marks no key");
+
+    // A turn that ends while another chat shows still marks its key, and a good one clears it.
+    for (const [end, mode] of [
+      [usedUp, "Supervised"],
+      [done, auto],
+    ] as const) {
+      await open("chat=chat-1");
+      await send(new Promise((resolve) => (finish = resolve)));
+      await open("new=1");
+      finish(reply(end));
+      assert.equal(await shownMode(container), mode, "the other chat's turn ended");
+    }
+  } finally {
+    await React.act(async () => root.unmount());
+    delete appWindow.__APP_ENV__;
+    storage.removeItem("app.prefs.agent.trust-mode");
     answer = () => undefined;
     pageErrors.splice(0);
   }

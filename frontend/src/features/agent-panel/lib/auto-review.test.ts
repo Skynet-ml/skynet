@@ -4,7 +4,7 @@ import type { CatalogModel } from "@/shared/types/api";
 import type { ReviewSource } from "./auto-review.ts";
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { autoReviewAvailable, nextKeyBudget } = await import("./auto-review.ts");
+const { autoReviewAvailable, savedKeyOf, spentKeysAfterTurn } = await import("./auto-review.ts");
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
 const LATER = "2026-12-24T15:00:00Z";
@@ -19,7 +19,7 @@ function source(over: Partial<ReviewSource>): ReviewSource {
     cliUsage: null,
     row: undefined,
     balance: { available: true, status: "healthy", linkNeeded: false },
-    spentKey: null,
+    keySpent: false,
     now: NOW,
     ...over,
   };
@@ -84,29 +84,34 @@ test("a managed model hides Auto with an empty wallet or no linked account", () 
 
 test("the user's own key ignores the wallet and hides Auto only while that key is used up", () => {
   const balance = { available: true, status: "empty", linkNeeded: true } as const;
-  const at = (spentKey: string | null) =>
-    autoReviewAvailable(source({ row: ownKey, balance, spentKey }));
-  assert.equal(at(null), true);
-  assert.equal(at("openrouter"), false);
-  assert.equal(at("openai"), true);
+  assert.equal(autoReviewAvailable(source({ row: ownKey, balance })), true);
+  assert.equal(autoReviewAvailable(source({ row: ownKey, balance, keySpent: true })), false);
 });
 
-test("a used-up key stays marked until a later turn ends without that error", () => {
-  let budget = nextKeyBudget(
-    { code: null, spentKey: null },
-    { code: "provider_quota", key: "openrouter", busy: false },
-  );
-  assert.equal(budget.spentKey, "openrouter");
-  for (const code of ["capacity", "billing.insufficient_funds"])
-    assert.equal(
-      nextKeyBudget({ code: null, spentKey: null }, { code, key: "openrouter", busy: false }).spentKey,
-      null,
-      code,
-    );
-  // Another model on another key does not take over the mark.
-  assert.equal(nextKeyBudget(budget, { code: "provider_quota", key: "openai", busy: false }), budget);
-  budget = nextKeyBudget(budget, { code: null, key: "openrouter", busy: true });
-  assert.equal(budget.spentKey, "openrouter", "the next turn did not end yet");
-  budget = nextKeyBudget(budget, { code: null, key: "openrouter", busy: false });
-  assert.equal(budget.spentKey, null);
+test("a turn's end marks or clears only the key that it ran on", () => {
+  const openai = new Set(["web:openai"]);
+  const both = new Set(["web:openai", "web:openrouter"]);
+  for (const [name, spent, key, code, after] of [
+    ["a used-up key", openai, "web:openrouter", "provider_quota", both],
+    ["a second failure", both, "web:openrouter", "provider_quota", both],
+    ["a good turn", both, "web:openrouter", null, openai],
+    ["a good turn on an unmarked key", openai, "web:openrouter", null, openai],
+    ["no provider capacity", both, "web:openrouter", "capacity", both],
+    ["an empty wallet", openai, "web:openrouter", "billing.insufficient_funds", openai],
+    ["an error with no code", both, "web:openrouter", "", both],
+    ["a turn that no saved key pays", both, null, "provider_quota", both],
+  ] as const) {
+    const next = spentKeysAfterTurn(spent, key, code);
+    assert.deepEqual([...next].sort(), [...after].sort(), name);
+    // The same set means no new render.
+    if (after === spent) assert.equal(next, spent, name);
+  }
+});
+
+test("a key's name tells the Web side's key from the Mac's key of the same provider", () => {
+  assert.equal(savedKeyOf(ownKey, undefined), "web:openrouter");
+  assert.equal(savedKeyOf(ownKey, "web"), "web:openrouter");
+  assert.equal(savedKeyOf(ownKey, "local"), "local:openrouter");
+  assert.equal(savedKeyOf(managed, "web"), null);
+  assert.equal(savedKeyOf(undefined, "web"), null);
 });

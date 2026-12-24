@@ -246,6 +246,11 @@ export interface UseGeneralistAgentArgs {
   onConversationTitle?: (id: string, title: string, cutTitle: string) => void;
   /** A new chat's stream closed before its model title came; the server may still save one. */
   onConversationTitleMissed?: (id: string, cutTitle: string) => void;
+  /**
+   * A turn of any chat starts. The returned function gets the turn's error
+   * code, or null when it ended well; a turn that the user stops never calls it.
+   */
+  onTurnStart?: () => (code: string | null) => void;
 }
 
 // MCP tool names that mutate the user's optimization set. When one of these
@@ -612,6 +617,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     onAfterWake: UseGeneralistAgentArgs["onAfterWake"];
     onConversationTitle: UseGeneralistAgentArgs["onConversationTitle"];
     onConversationTitleMissed: UseGeneralistAgentArgs["onConversationTitleMissed"];
+    onTurnStart: UseGeneralistAgentArgs["onTurnStart"];
   }>({
     onToolStart: args.onToolStart,
     onToolEnd: args.onToolEnd,
@@ -619,6 +625,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     onAfterWake: args.onAfterWake,
     onConversationTitle: args.onConversationTitle,
     onConversationTitleMissed: args.onConversationTitleMissed,
+    onTurnStart: args.onTurnStart,
   });
   React.useEffect(() => {
     callbacksRef.current = {
@@ -628,6 +635,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       onAfterWake: args.onAfterWake,
       onConversationTitle: args.onConversationTitle,
       onConversationTitleMissed: args.onConversationTitleMissed,
+      onTurnStart: args.onTurnStart,
     };
   }, [
     args.onToolStart,
@@ -636,6 +644,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     args.onAfterWake,
     args.onConversationTitle,
     args.onConversationTitleMissed,
+    args.onTurnStart,
   ]);
 
   // The ref is updated synchronously with every commit so stream callbacks and
@@ -940,6 +949,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // final stats, must not touch the turn that runs next.
       let settled = false;
       const ended = () => controller.signal.aborted || settled;
+      const onTurnEnd = callbacksRef.current.onTurnStart?.();
 
       patchSession(key, {
         status: "streaming",
@@ -1379,6 +1389,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onDone: (result) => {
               if (ended()) return;
               settled = true;
+              onTurnEnd?.(null);
               openTailsRef.current.add(controller);
               rt.unsavedEdit = null;
               dropPendingRows();
@@ -1453,6 +1464,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               // The server can still hold the stream open for the title.
               settled = true;
+              onTurnEnd?.(code ?? "");
               openTailsRef.current.add(controller);
               dropPendingRows();
               patchSession(key, {

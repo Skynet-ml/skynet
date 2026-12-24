@@ -22,8 +22,8 @@ export interface ReviewSource {
   /** The model's menu row; undefined while the catalog loads. */
   row: CatalogModel | undefined;
   balance: Pick<ShownBalance, "available" | "status" | "linkNeeded">;
-  /** The saved key whose last turn ended because its budget is used up, or null. */
-  spentKey: string | null;
+  /** Whether the saved key that pays for the model has a used-up budget. */
+  keySpent: boolean;
   /** The current time in epoch milliseconds. */
   now: number;
 }
@@ -40,7 +40,7 @@ export function autoReviewAvailable(source: ReviewSource): boolean {
     return !cliPlanUsedUp(source.cliUsage, cli, source.now);
   }
   if (!row) return true;
-  if (row.byok_provider) return row.byok_provider !== source.spentKey;
+  if (row.byok_provider) return !source.keySpent;
   return !balance.linkNeeded && !(balance.available && balance.status === "empty");
 }
 
@@ -54,23 +54,28 @@ function cliPlanUsedUp(report: CliUsageReport | null, cli: string, now: number):
   );
 }
 
-/** The error on view, and the saved key that it marks as used up. */
-export interface KeyBudget {
-  code: string | null;
-  spentKey: string | null;
+/**
+ * Name the saved key behind a model row, or null when no saved key pays. The
+ * Mac's Web side and Local side can each hold a key of the same provider.
+ */
+export function savedKeyOf(row: CatalogModel | undefined, side: string | undefined): string | null {
+  return row?.byok_provider ? `${side ?? "web"}:${row.byok_provider}` : null;
 }
 
 /**
- * Follow the chat's error code. A turn that fails on a used-up key marks the
- * key of that turn; the mark stays until a later turn ends without that error.
+ * The saved keys with a used-up budget after a turn on `key` ended with `code`,
+ * or null when it ended well. Only such an end proves that a key has budget
+ * again; any other error says nothing about it.
  */
-export function nextKeyBudget(
-  before: KeyBudget,
-  chat: { code: string | null; key: string | null; busy: boolean },
-): KeyBudget {
-  let spentKey = chat.busy ? before.spentKey : null;
-  // A model picked after the error can run on another key, so only a new error reads the key.
-  if (chat.code === PROVIDER_QUOTA_ERROR_CODE)
-    spentKey = before.code === chat.code ? before.spentKey : chat.key;
-  return before.code === chat.code && before.spentKey === spentKey ? before : { code: chat.code, spentKey };
+export function spentKeysAfterTurn(
+  spent: ReadonlySet<string>,
+  key: string | null,
+  code: string | null,
+): ReadonlySet<string> {
+  const usedUp = code === PROVIDER_QUOTA_ERROR_CODE;
+  if (key === null || (code !== null && !usedUp) || spent.has(key) === usedUp) return spent;
+  const next = new Set(spent);
+  if (usedUp) next.add(key);
+  else next.delete(key);
+  return next;
 }

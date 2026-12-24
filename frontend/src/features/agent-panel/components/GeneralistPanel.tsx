@@ -77,7 +77,11 @@ import { ChatHeader } from "./ChatHeader";
 import { CommandBox } from "./CommandBox";
 import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
-import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  onByokModelCatalogChange,
+} from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
   modelDisplayName,
@@ -136,7 +140,7 @@ import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { isCodeRun } from "../lib/code-run";
-import { autoReviewAvailable, nextKeyBudget, type KeyBudget } from "../lib/auto-review";
+import { autoReviewAvailable, savedKeyOf, spentKeysAfterTurn } from "../lib/auto-review";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
@@ -655,6 +659,28 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     missedRepliesRef.current.add(id);
   }, []);
 
+  // The saved keys whose budget is used up. They serve every chat, so a chat change keeps the marks.
+  const [spentKeys, setSpentKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+  const turnKeyRef = React.useRef<string | null>(null);
+  const keyChangesRef = React.useRef(0);
+  React.useEffect(
+    () =>
+      onByokModelCatalogChange(() => {
+        keyChangesRef.current += 1;
+        setSpentKeys(new Set());
+      }),
+    [],
+  );
+  const trackTurnKey = React.useCallback(() => {
+    const key = turnKeyRef.current;
+    const changes = keyChangesRef.current;
+    return (code: string | null) => {
+      // The turn ran on a key that the user replaced or removed since then.
+      if (changes !== keyChangesRef.current) return;
+      setSpentKeys((spent) => spentKeysAfterTurn(spent, key, code));
+    };
+  }, []);
+
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
@@ -664,6 +690,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     onAfterWake: noteMissedReply,
     onConversationTitle: store.applyTitle,
     onConversationTitleMissed: reloadTitleLater,
+    onTurnStart: trackTurnKey,
   });
   // Declared before the screen effect: a setup chat's server load reads it.
   const liveChatRef = React.useRef({
@@ -1857,20 +1884,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
     null;
   const turnRow = pickSource?.find((m) => m.value === turnModel);
-  const [keyBudget, setKeyBudget] = React.useState<KeyBudget>({ code: null, spentKey: null });
-  const newKeyBudget = nextKeyBudget(keyBudget, {
-    code: agent.errorCode,
-    key: turnRow?.byok_provider ?? null,
-    busy: activeBusy,
-  });
-  if (newKeyBudget !== keyBudget) setKeyBudget(newKeyBudget);
+  const turnKey = savedKeyOf(turnRow, localMenu.side);
+  // A layout effect runs before the agent hook's effects, which start the queued turns.
+  React.useLayoutEffect(() => {
+    turnKeyRef.current = turnKey;
+  }, [turnKey]);
   const canAutoReview = autoReviewAvailable({
     cli: hostCliProvider(turnModel),
     capabilities: localMenu.capabilities?.get(turnModel ?? ""),
     cliUsage,
     row: turnRow,
     balance: shownBalance,
-    spentKey: newKeyBudget.spentKey,
+    keySpent: turnKey !== null && spentKeys.has(turnKey),
     now: Date.now(),
   });
   if (canAutoReview !== autoReview) setAutoReview(canAutoReview);
