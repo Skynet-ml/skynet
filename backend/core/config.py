@@ -406,6 +406,66 @@ class Settings(BaseSettings):
         alias="MCP_GOOGLE_DRIVE_CLIENT_SECRET",
         description="Client secret of the Google Drive MCP OAuth app. Required with the client id. Never stored in the database.",
     )
+    mcp_asana_client_id: str | None = Field(
+        default=None,
+        alias="MCP_ASANA_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Asana MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_asana_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_ASANA_CLIENT_SECRET",
+        description="Client secret of the Asana MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_slack_client_id: str | None = Field(
+        default=None,
+        alias="MCP_SLACK_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Slack MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_slack_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_SLACK_CLIENT_SECRET",
+        description="Client secret of the Slack MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_hubspot_client_id: str | None = Field(
+        default=None,
+        alias="MCP_HUBSPOT_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the HubSpot MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_hubspot_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_HUBSPOT_CLIENT_SECRET",
+        description="Client secret of the HubSpot MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_box_client_id: str | None = Field(
+        default=None,
+        alias="MCP_BOX_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Box MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_box_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_BOX_CLIENT_SECRET",
+        description="Client secret of the Box MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_dropbox_client_id: str | None = Field(
+        default=None,
+        alias="MCP_DROPBOX_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Dropbox MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_dropbox_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_DROPBOX_CLIENT_SECRET",
+        description="Client secret of the Dropbox MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_canva_client_id: str | None = Field(
+        default=None,
+        alias="MCP_CANVA_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Canva MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_canva_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_CANVA_CLIENT_SECRET",
+        description="Client secret of the Canva MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
     app_environment: str = Field(
         default="",
         alias="APP_ENVIRONMENT",

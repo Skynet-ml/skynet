@@ -210,6 +210,23 @@ class McpTokenModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class McpCallApprovalModel(Base):
+    """One person's approval of one connector tool call from a chat on the Mac.
+
+    The hosted MCP proxy deletes the row when it accepts the call, so an
+    approval works once. ``token_hash`` is the SHA-256 of the secret that the
+    Mac sends with the call. ``call_hash`` is one digest of the chat, the
+    connection, the tool and the arguments.
+    """
+
+    __tablename__ = "mcp_call_approvals"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    call_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AgentApprovalModel(Base):
     """Cross-replica handoff for a generalist-agent tool approval decision.
 

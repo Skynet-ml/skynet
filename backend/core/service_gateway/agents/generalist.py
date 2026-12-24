@@ -38,6 +38,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import posixpath
 import re
@@ -178,7 +179,7 @@ from .host_shell import (
 )
 from .late_helpers import LateTurn, TurnEvents
 from .local_command_runner import chat_deleted
-from .mcp_connector_tools import ConnectorToolset, account_connector_tools
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools, approved_tool
 from .model_text import mark_model_text
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
@@ -1007,7 +1008,8 @@ async def _ask_native_approval(
     call_id = pending["id"]
     key = approval_key(call_id, owner)
     fut = registry.register(key)
-    emit({"event": "pending_approval", "data": {**pending, "chat_rule": True, "native": True}})
+    card = {**pending, **_exact_numbers(pending.get("arguments")), "chat_rule": True, "native": True}
+    emit({"event": "pending_approval", "data": card})
     try:
         approved = await registry.wait_for_decision(key, fut)
     except asyncio.CancelledError:
@@ -1381,6 +1383,63 @@ _ERROR_RESULT_TOOLS = frozenset(
 _WIZARD_PATCH_TOOLS = frozenset({_SAMPLE_STAGE_TOOL, "set_column_roles_datasets_column_roles_post"})
 
 
+# The largest integer that JavaScript holds exactly.
+_JS_MAX_SAFE_INTEGER = 2**53 - 1
+
+
+def _non_finite(arguments: Mapping[str, Any]) -> str | None:
+    """Refuse a call with a number that JSON cannot carry.
+
+    Args:
+        arguments: The tool arguments.
+
+    Returns:
+        A text that names the first such value, or ``None`` when there is none.
+    """
+    pending: list[tuple[str, Any]] = list(arguments.items())
+    while pending:
+        path, value = pending.pop(0)
+        if isinstance(value, float) and not math.isfinite(value):
+            return (
+                f"The argument {path} is {json.dumps(value)}, and a tool call cannot carry that value. "
+                "Nothing ran, and the user was not asked. Use a finite number, null or a text."
+            )
+        if isinstance(value, Mapping):
+            pending.extend((f"{path}.{key}", item) for key, item in value.items())
+        elif isinstance(value, list | tuple):
+            pending.extend((f"{path}[{index}]", item) for index, item in enumerate(value))
+    return None
+
+
+def _exact_numbers(arguments: Any) -> dict[str, dict[str, str]]:
+    """Give an approval card the text of each number that JavaScript changes.
+
+    JavaScript rounds an integer above 2^53 and writes ``1.0`` as ``1``, so the card would
+    show another value than the tool gets.
+
+    Args:
+        arguments: The tool arguments.
+
+    Returns:
+        The card's ``exact_numbers`` field, by JSON pointer; empty when no number needs it.
+    """
+    numbers: dict[str, str] = {}
+    pending: list[tuple[str, Any]] = [("", arguments)]
+    while pending:
+        path, value = pending.pop()
+        if isinstance(value, Mapping):
+            pending.extend(
+                (f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}", item) for key, item in value.items()
+            )
+        elif isinstance(value, list | tuple):
+            pending.extend((f"{path}/{index}", item) for index, item in enumerate(value))
+        elif (isinstance(value, float) and value.is_integer()) or (
+            isinstance(value, int) and not isinstance(value, bool) and abs(value) > _JS_MAX_SAFE_INTEGER
+        ):
+            numbers[path] = json.dumps(value)
+    return {"exact_numbers": numbers} if numbers else {}
+
+
 class _ApprovalGatedTool:
     """Callable replacement for a ``dspy.Tool.func`` that enforces approval.
 
@@ -1515,6 +1574,7 @@ class _ApprovalGatedTool:
                 "tool": self._tool_name,
                 "arguments": arguments,
                 "chat_rule": self._rule_allowed(),
+                **_exact_numbers(arguments),
             }
             if denied:
                 pending["auto_review"] = {"denied": True}
@@ -1752,6 +1812,15 @@ class _ApprovalGatedTool:
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
                 gated = verdict is None or not verdict.allowed
                 denied = verdict is not None and not verdict.allowed
+            # A server would get null in place of this value, which is not what the card shows.
+            if gated and (bad := _non_finite(kwargs)):
+                self._emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": self._tool_name, "status": "error", "result": bad},
+                    }
+                )
+                return bad
             # Supervised mode must not ask for a screen move or a folder that the tool then refuses.
             if gated and (refusal := self._screen_move_refusal(kwargs)):
                 self._emit(
@@ -1827,6 +1896,8 @@ class _ApprovalGatedTool:
             current_token = checked_secret_hosts.set(set_hosts_current) if set_hosts_current is not None else None
             # The tool sends the change that the card showed, not what the sandbox holds after the approval.
             change_token = approved_change.set(change) if change is not None else None
+            # Set for each call, so a call inside an approved one never counts as approved.
+            approved_token = approved_tool.set(self._tool_name if gated else None)
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1844,6 +1915,7 @@ class _ApprovalGatedTool:
                     checked_secret_hosts.reset(current_token)
                 if change_token is not None:
                     approved_change.reset(change_token)
+                approved_tool.reset(approved_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -6755,10 +6827,13 @@ async def _drive_generalist_agent(
             files_prompt = f"{files_prompt}\n\n{request_prompt}" if files_prompt else request_prompt
         # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
         account_connectors = (
-            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            await account_connector_tools(
+                feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+            )
             if feedback_target is not None
             else ConnectorToolset()
         )
+        stack.callback(account_connectors.close)
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
             secret_store = SavedSecretStore(feedback_target.engine)

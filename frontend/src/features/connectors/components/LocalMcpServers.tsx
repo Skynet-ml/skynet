@@ -18,7 +18,15 @@ import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, Desktop, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
+import {
+  ArrowsClockwise,
+  Desktop,
+  DownloadSimple,
+  Plus,
+  SignOut,
+  Trash,
+  Wrench,
+} from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -34,6 +42,10 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
+import { ENV_NAME_RE, NAME_RE, isValidLocalUrl } from "../lib/mcp-servers";
+import { shownCommand, shownUrl } from "../lib/shown-command";
+import { McpImportForm } from "./McpImportForm";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
@@ -43,8 +55,6 @@ export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000] as const;
 // A sign-in can end at any moment, so the list is read again at a short, fixed interval.
 export const SIGN_IN_POLL_MS = 2000;
 
-const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // The backend runs a tool with no saved mode as "prompt".
 const DEFAULT_MODE: McpToolApproval = "prompt";
 // The probe error of a server that did not start or answer. Only this failure
@@ -72,24 +82,6 @@ function statusKind(server: LocalMcpServer): StatusKind {
 /** True while the backend waits for the browser sign-in of this server. */
 function signingIn(server: LocalMcpServer): boolean {
   return server.status === "needs_auth" && !!server.authorization_url;
-}
-
-/** True for an HTTP or HTTPS URL with a host and no "@" before the host, like the backend rule. */
-function isValidLocalUrl(raw: string): boolean {
-  // URL also takes "http:host"; the backend needs "//" before the host.
-  if (!/^https?:\/\//i.test(raw)) return false;
-  try {
-    const url = new URL(raw);
-    // URL drops an empty user name ("http://@host"); the backend refuses any "@" in that part.
-    const authority = raw.replace(/^https?:\/\//i, "").split(/[/?#]/)[0] ?? "";
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      !!url.hostname &&
-      !authority.includes("@")
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** The non-empty lines of a text field. */
@@ -201,7 +193,9 @@ function LocalServerRow({
         msg("connectors.toast.failed"))
       : null;
   const target =
-    server.type === "stdio" ? [server.command, ...server.args].join(" ") : (server.url ?? "");
+    server.type === "stdio"
+      ? shownCommand(server.command ?? "", server.args)
+      : shownUrl(server.url ?? "");
 
   const run = async (action: () => Promise<void>) => {
     setWorking(true);
@@ -249,9 +243,9 @@ function LocalServerRow({
           </span>
           <span
             dir="ltr"
-            className="min-w-0 break-all text-start font-mono text-xs text-muted-foreground"
+            className="min-w-0 whitespace-pre-wrap break-all text-start font-mono text-xs text-muted-foreground"
           >
-            {target}
+            {target.text}
           </span>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
@@ -539,6 +533,7 @@ export function LocalMcpServers() {
   const [loading, setLoading] = React.useState(local);
   const [error, setError] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(new Set());
   const [submitting, setSubmitting] = React.useState(false);
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -636,7 +631,11 @@ export function LocalMcpServers() {
   }, [follow]);
 
   React.useEffect(() => {
-    if (local) void load();
+    if (!local) return;
+    void load();
+    const reload = () => void load();
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, reload);
   }, [local, load]);
 
   const markBusy = (name: string, on: boolean) =>
@@ -689,7 +688,7 @@ export function LocalMcpServers() {
           <RetryIconButton label={msg("connectors.retry")} onClick={() => void load()} />
         </div>
       ) : servers.length === 0 ? (
-        adding ? null : (
+        adding || importing ? null : (
           <EmptyState
             icon={Desktop}
             iconWrap="tile"
@@ -743,6 +742,24 @@ export function LocalMcpServers() {
             {msg("connectors.local_mcp.add")}
           </Button>
         ))}
+
+      {importing ? (
+        <McpImportForm onClose={() => setImporting(false)} />
+      ) : (
+        !adding &&
+        !loading && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setImporting(true)}
+            className="self-center"
+          >
+            <DownloadSimple className="size-4" aria-hidden="true" />
+            {msg("connectors.import.open")}
+          </Button>
+        )
+      )}
     </section>
   );
 }

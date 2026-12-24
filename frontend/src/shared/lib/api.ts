@@ -3777,6 +3777,8 @@ export interface McpConnection {
   /** An i18n error key, or null. */
   last_error: string | null;
   tool_approvals: Record<string, McpToolApproval>;
+  /** True when the connection uses an access key that the user gave, so it has no sign-in. */
+  uses_key?: boolean;
   /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
   legacy?: boolean;
 }
@@ -3796,6 +3798,8 @@ export interface McpDirectoryEntry {
   title: string;
   url: string;
   connected: boolean;
+  /** The directory group; an older backend sends none. */
+  category?: string;
 }
 
 /** One tool that an MCP server lists, with its approval mode. */
@@ -3821,11 +3825,14 @@ export function getMcpDirectory(source?: ApiSource) {
   return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory", undefined, source);
 }
 
-/** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
+/**
+ * Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in.
+ * An access key in ``credentials`` connects at once, with no sign-in.
+ */
 export function addMcpConnection(
   body:
     | { preset: string; client: McpClientApp }
-    | { name: string; url: string; client: McpClientApp },
+    | { name: string; url: string; client: McpClientApp; credentials?: { token: string } },
   source?: ApiSource,
 ) {
   return request<McpConnectionStart>(

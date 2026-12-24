@@ -109,6 +109,7 @@ from ..storage.models import (
     JobEmbeddingModel,
     JobModel,
     McpAuthCodeModel,
+    McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
     ModelPrivacyPreferenceModel,
@@ -999,6 +1000,7 @@ def delete_account(
     deleted += len(mcp_grant_ids)
     if mcp_grant_ids:
         _run_delete(delete(McpTokenModel).where(McpTokenModel.grant_id.in_(mcp_grant_ids)))
+    _run_delete(delete(McpCallApprovalModel).where(McpCallApprovalModel.username == username))
     _run_delete(delete(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username))
     _run_delete(delete(BillingOpenRouterKeyModel).where(BillingOpenRouterKeyModel.username == username))
     _run_delete(delete(UserQuotaOverrideModel).where(UserQuotaOverrideModel.username == username))

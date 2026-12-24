@@ -31,6 +31,7 @@ if (!process.env.JITI_ALIAS) {
   });
 } else {
   const { GET } = await import("@/app/oauth/client.json/route");
+  const { GET: getWeb } = await import("@/app/oauth/web/client.json/route");
 
   const deployments = [
     {
@@ -62,6 +63,13 @@ if (!process.env.JITI_ALIAS) {
           response_types: ["code"],
           token_endpoint_auth_method: "none",
         });
+      });
+      void it(`lists only the hosted callback in the ${name} web client`, async () => {
+        process.env.NEXT_PUBLIC_SITE_URL = site;
+        process.env.API_URL = `${api}/`;
+        const document = await getWeb().json();
+        assert.equal(document.client_id, `${site}/oauth/web/client.json`);
+        assert.deepEqual(document.redirect_uris, [`${api}/mcp/connections/callback`]);
       });
     }
   });

@@ -364,6 +364,9 @@ export function dispatchGeneralistEvent(
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
+        ...(data.exact_numbers && typeof data.exact_numbers === "object"
+          ? { exact_numbers: data.exact_numbers as Record<string, string> }
+          : {}),
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
         ...(data.comment === true ? { comment: true } : {}),
         ...(isDenial(data.auto_review)

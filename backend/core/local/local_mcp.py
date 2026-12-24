@@ -55,11 +55,25 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
+from mcp.shared.exceptions import McpError
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from ..billing.mcp_broker import McpToolsBroker, ToolCall
-from ..billing.mcp_oauth_client import NAME_PATTERN, McpOAuthError
+from ..billing.credential_safety import credential_fragments
+from ..billing.mcp_broker import (
+    McpNoAnswerError,
+    McpServerError,
+    McpToolsBroker,
+    ToolCall,
+    call_tool_once,
+    server_words,
+)
+from ..billing.mcp_oauth_client import (
+    NAME_PATTERN,
+    McpOAuthError,
+    callback_error_key,
+    serves_client_documents,
+)
 from ..config import settings
 from .keychain import SecretStore, secret_name, store_key
 
@@ -508,10 +522,7 @@ class _StdioSession:
         session = self._session
         if session is None:
             raise ValueError(_TOOL_FAILED)
-        if method == "tools/list":
-            work = session.list_tools()
-        else:
-            work = session.call_tool(str(params["name"]), arguments=dict(params.get("arguments") or {}))
+        work = session.list_tools() if method == "tools/list" else call_tool_once(session, params)
         future = asyncio.run_coroutine_threadsafe(work, self._loop)
         try:
             result = future.result(timeout=timeout)
@@ -637,10 +648,16 @@ class LocalStdioBroker(McpToolsBroker):
             call.sent = True
         try:
             result = session.request(method, params, self.config.tool_timeout_sec)
+        except McpError as error:
+            values = [*(self.parameters.env or {}).values(), *self.parameters.args]
+            # A short value, such as a flag, is no secret, and its removal would garble the words.
+            secrets = {part for value in values for part in credential_fragments(value) if len(part) >= 8}
+            words = server_words(error, tuple(sorted(secrets, key=len, reverse=True)))
+            raise (McpServerError(words) if words else McpNoAnswerError()) from error
         except Exception as error:
             if session.dropped:
                 self._drop(session)
-            raise ValueError(_TOOL_FAILED) from error
+            raise McpNoAnswerError from error
         self._failures = 0
         return _filter_roster(result, self.config) if method == "tools/list" else result
 
@@ -1405,10 +1422,12 @@ class LocalMcpManager:
         )
 
     def _redirect(self, config: ServerConfig, plan: _Plan) -> tuple[int, str]:
-        """Choose the listener port and the redirect URI, as Codex does.
+        """Choose the listener port and the redirect URI.
 
-        With RFC 9207 the shared ``/callback`` is safe; without it the path
-        names the server, so one server's redirect cannot finish another's.
+        The path names the server, so one server's redirect cannot finish
+        another's, and the client document lists no other redirect. The redirect
+        of a client that the user registered stays the plain one when RFC 9207
+        already tells servers apart.
 
         Args:
             config: The server.
@@ -1419,7 +1438,8 @@ class LocalMcpManager:
             in place of a port that is not known yet.
         """
         oauth = config.oauth or OAuthSettings()
-        suffix = "" if plan.iss_supported else f"/{callback_id(config.url or '')}"
+        own_client = oauth.callback_url or oauth.client_id
+        suffix = "" if plan.iss_supported and own_client else f"/{callback_id(config.url or '')}"
         if oauth.callback_url:
             parts = urlsplit(oauth.callback_url)
             path = parts.path.rstrip("/")
@@ -1453,7 +1473,7 @@ class LocalMcpManager:
             and not oauth.callback_url
             and plan.metadata.client_id_metadata_document_supported is True
             and "none" in methods
-            and bool(self.site_url)
+            and serves_client_documents(self.site_url)
         )
         port, template = self._redirect(config, plan)
         state = secrets_module.token_urlsafe(32)
@@ -1491,7 +1511,11 @@ class LocalMcpManager:
         return _Attempt(plan, client, redirect_uri, state, pkce.code_verifier, url, server, thread)
 
     def _pick_client(self, config: ServerConfig, plan: _Plan, redirect_uri: str, cimd: bool) -> _Client:
-        """Pick the OAuth client: pre-registered, then CIMD, then DCR.
+        """Pick the OAuth client: pre-registered, then DCR, then CIMD.
+
+        A server refuses a client document only on its own page in the
+        browser, with no callback, so nothing can follow it. A refused
+        registration is an answer to Skynet, so the document can still follow.
 
         Args:
             config: The server.
@@ -1503,15 +1527,31 @@ class LocalMcpManager:
             The client.
 
         Raises:
-            McpOAuthError: When no client is possible or registration fails.
+            McpOAuthError: When no client is possible.
         """
         oauth = config.oauth or OAuthSettings()
         if oauth.client_id:
             return _Client(oauth.client_id, self.secrets.load(self._client_account(config)))
-        if cimd:
-            if plan.iss_supported:
-                return _Client(f"{self.site_url}/oauth/client.json")
+        try:
+            return self._register(plan, redirect_uri)
+        except McpOAuthError:
+            if not cimd:
+                raise
             return _Client(f"{self.site_url}/oauth/{callback_id(config.url or '')}/client.json")
+
+    def _register(self, plan: _Plan, redirect_uri: str) -> _Client:
+        """Register Skynet dynamically.
+
+        Args:
+            plan: The discovery plan.
+            redirect_uri: The redirect URI.
+
+        Returns:
+            The registered client.
+
+        Raises:
+            McpOAuthError: When the server has no registration or refuses it.
+        """
         if plan.metadata.registration_endpoint is None:
             raise McpOAuthError("mcp_connection.registration_required", 400)
         body: dict[str, Any] = {
@@ -1566,7 +1606,7 @@ class LocalMcpManager:
                             attempt = self._start_attempt(config, attempt.plan, scope_override=True)
                             self._set_state(config.name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
                         continue
-                    raise McpOAuthError("mcp_connection.declined", 400)
+                    raise McpOAuthError(callback_error_key(result["error"]), 400)
                 break
             iss = result.get("iss")
             if attempt.plan.iss_supported and not iss:

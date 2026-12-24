@@ -9,7 +9,7 @@ import { Spinner } from "@/shared/ui/spinner";
 
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
-import { approvalTitle } from "../lib/tool-meta";
+import { getApprovalTitle } from "../lib/tool-meta";
 import type { PendingApprovalPayload } from "../lib/types";
 
 interface AutoReviewDeniedRowProps {
@@ -67,7 +67,7 @@ export function AutoReviewDeniedRow({ payload, onResolve, className }: AutoRevie
   return (
     <ApprovalShell
       icon={Shield}
-      title={`${msg("agent.approval.auto_review_denied")}: ${approvalTitle(payload.tool)}`}
+      title={`${msg("agent.approval.auto_review_denied")}: ${getApprovalTitle(payload.tool)}`}
       entries={withoutScript(payload)}
       styles={STYLES}
       className={className}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
@@ -13,6 +14,17 @@ REDACTED_CREDENTIAL = "[REDACTED]"
 # scrub them even when the caller does not know the exact token value.
 DESKTOP_LINK_TOKEN_RE = re.compile(r"skyl_(?:at|rt)_[A-Za-z0-9_-]+")
 _DESKTOP_LINK_TOKEN_BYTES_RE = re.compile(DESKTOP_LINK_TOKEN_RE.pattern.encode("ascii"))
+# A server can quote the header it got, in full or changed, so the exact fragments are not enough.
+_AUTH_HEADER_RE = re.compile(r"(?i)(\bauthorization[\"'\s:=]+(?:bearer|basic))[\s:]+[^\s\"',;]+")
+# Without the header's name, "Basic" can be a plan, so an ordinary word after the scheme stays: at most 20
+# letters, with no capital after the first one. Anything else that is long enough counts as a credential.
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)\b(bearer|basic)[\s:]+"
+    r"(?![(\[{<]*(?-i:[^\W\d_][^\W\d_A-Z]{0,19})[.:!?)\]}>]*(?=$|[\s\"',;]))"
+    r"[^\s\"',;]{6,}"
+)
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+MAX_SERVER_WORDS = 300
 _SECRET_KEYS = frozenset(
     {
         "access_token",
@@ -199,6 +211,30 @@ def redact_secret_text(text: str, fragments: Iterable[str]) -> str:
         if fragment:
             text = text.replace(fragment, REDACTED_CREDENTIAL)
     return scrub_desktop_link_tokens(text)
+
+
+def safe_server_words(text: str, fragments: Iterable[str]) -> str:
+    """Make a remote server's error message safe to quote to the agent.
+
+    Args:
+        text: The untrusted message.
+        fragments: Exact parent-owned values to remove.
+
+    Returns:
+        One short line with no credential, hidden character or double quote.
+    """
+    secrets = tuple(fragments)
+    # Hidden characters go first, because they can split a credential.
+    seen = "".join(
+        " " if char.isspace() else char
+        for char in text
+        if char.isspace() or unicodedata.category(char) not in _HIDDEN_CATEGORIES
+    )
+    line = redact_secret_text(" ".join(seen.split()), secrets)
+    for pattern in (_AUTH_HEADER_RE, _AUTH_SCHEME_RE):
+        line = pattern.sub(rf"\1 {REDACTED_CREDENTIAL}", line)
+    line = line.replace('"', "'")
+    return line if len(line) <= MAX_SERVER_WORDS else f"{line[:MAX_SERVER_WORDS].rstrip()}…"
 
 
 def redact_secret_bytes(content: bytes, fragments: Iterable[str]) -> bytes:

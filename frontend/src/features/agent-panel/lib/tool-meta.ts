@@ -990,11 +990,6 @@ export function nativeToolVerb(tool: string): NativeTool["verb"] {
   return nativeTool(tool)?.verb;
 }
 
-/** The title of a tool's approval card. A script did not run yet, so its row's "Ran code" is wrong here. */
-export function approvalTitle(tool: string): string {
-  return tool === "run_code" ? msg("agent.code_run.title") : getToolMeta(tool).title;
-}
-
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
@@ -1008,6 +1003,13 @@ export function getToolMeta(tool: string): ToolMeta {
   // A tool with a row title keeps it on its approval card instead of the generic "Tool action".
   const title = TOOL_TITLES[tool];
   return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
+}
+
+/** The title of a tool's approval card. A tool with no title of its own shows its exact name. */
+export function getApprovalTitle(tool: string): string {
+  // A script did not run yet, so its row's "Ran code" is wrong here.
+  if (tool === "run_code") return msg("agent.code_run.title");
+  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? tool;
 }
 
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
@@ -1061,7 +1063,7 @@ export function toolInText(
   if (marked ? CODE_WORDS.has(name) : !/[_-]|[a-z][A-Z]/.test(name)) return null;
   const title =
     tool === "run_code"
-      ? approvalTitle(tool)
+      ? getApprovalTitle(tool)
       : RECEIPT_TOOLS.has(tool)
         ? prettifyToolName(tool)
         : (TOOL_META[tool]?.title() ?? getToolTitle(tool));

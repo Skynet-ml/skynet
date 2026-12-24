@@ -76,6 +76,7 @@ from ...storage.models import (
     JobEmbeddingModel,
     JobModel,
     LogEntryModel,
+    McpCallApprovalModel,
     NotificationModel,
     NotificationPreferenceModel,
     ProgressEventModel,
@@ -142,6 +143,12 @@ def _seed_user_data(engine: Any, username: str, stripe_id: str) -> None:
                 ),
                 WalletLedgerModel(username=username, delta_cents=500, kind="grant", description="welcome"),
                 ApiTokenModel(username=username, token_hash=f"hash-{username}", last4="abcd"),
+                McpCallApprovalModel(
+                    token_hash=f"hash-{username}",
+                    username=username,
+                    call_hash="0" * 64,
+                    expires_at=now,
+                ),
                 TelemetryEventModel(event_name=f"view-{username}", username=username, received_at=now),
                 BillingCustomerModel(username=username, stripe_customer_id=stripe_id),
                 NotificationPreferenceModel(
@@ -855,6 +862,8 @@ def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespac
         assert session.get(JobModel, f"job-{_EMAIL}") is None
         assert session.get(DatasetModel, f"ds-{_EMAIL}") is None
         assert session.get(ApiTokenModel, _EMAIL) is None
+        assert session.get(McpCallApprovalModel, f"hash-{_EMAIL}") is None
+        assert session.get(McpCallApprovalModel, f"hash-{_OTHER}") is not None
         assert session.get(NotificationPreferenceModel, _EMAIL) is None
 
         tombstone = _wallet_tombstone(session)

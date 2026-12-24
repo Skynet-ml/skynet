@@ -11,6 +11,7 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type {
   ConnectorStatus,
   McpConnection,
+  McpDirectoryEntry,
   McpToolApproval,
   finishMcpConnection,
 } from "@/shared/lib/api";
@@ -28,6 +29,7 @@ Object.assign(globalThis, {
   Window: dom.window.Window,
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
   Text: dom.window.Text,
@@ -117,7 +119,7 @@ let calls: Call[] = [];
 let connections: McpConnection[] = [];
 // The Mac's own rows; the web and the hosted account answer with `connections`.
 let macConnections: McpConnection[] = [];
-let presets: Array<{ name: string; title: string; url: string; connected: boolean }> = [];
+let presets: McpDirectoryEntry[] = [];
 // The dataset links of `GET /connectors`; none is linked unless a test says so.
 let links: ConnectorStatus[] = [];
 let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
@@ -271,10 +273,9 @@ async function click(el: HTMLElement) {
 }
 
 async function type(el: HTMLElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    dom.window.HTMLInputElement.prototype,
-    "value",
-  )!.set!;
+  const { HTMLInputElement, HTMLTextAreaElement } = dom.window;
+  const field = el.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(field.prototype, "value")!.set!;
   await React.act(async () => {
     setter.call(el, value);
     el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -833,7 +834,7 @@ void test("web callback: a failure with no connection id shows only a toast", as
   connections = [connection({ status: "pending" })];
   await mount();
   assert.equal(dom.window.location.href, "https://example.test/?settings=connectors");
-  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.deepEqual(toastErrors, ["The sign-in did not complete. Connect again to retry."]);
   assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
   assert.equal(calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length, 1);
@@ -851,7 +852,7 @@ void test("web: a sign-in that ends in its tab after this tab got focus loads th
         }
       : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Connect Linear"));
   assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
   await React.act(async () => {
     dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
@@ -897,8 +898,8 @@ void test("web: two sign-ins open, the older one ends in its tab, and this tab r
     return { body: { connection: started, authorize_url: "https://example.test/auth" } };
   };
   await mount();
-  await click(byLabel("Reconnect Linear"));
-  await click(byLabel("Reconnect GitHub"));
+  await click(byLabel("Connect Linear"));
+  await click(byLabel("Connect GitHub"));
   assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), GITHUB_ID);
   // The Linear tab finishes: the pending key stays GitHub's, and the changed key is written.
   connections = [
@@ -1065,7 +1066,7 @@ void test("mac: a failed event refreshes the list and shows the error on the row
         }
       : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Connect Linear"));
   const before = calls.filter(
     (c) => c.method === "GET" && c.hosted && c.path === "/mcp/connections",
   ).length;
@@ -1128,8 +1129,8 @@ void test("mac: two sign-ins open, a decline of one shows on its row and the oth
     return { body: { connection: started, authorize_url: "https://example.test/auth" } };
   };
   await mount();
-  await click(byLabel("Reconnect Linear"));
-  await click(byLabel("Reconnect GitHub"));
+  await click(byLabel("Connect Linear"));
+  await click(byLabel("Connect GitHub"));
   await send({
     status: "failed",
     connection: LINEAR_ID,
@@ -1155,7 +1156,7 @@ void test("mac: a failure with no connection id shows only a toast", async () =>
         }
       : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Connect Linear"));
   const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections");
   const before = lists().length;
   await send({
@@ -1164,7 +1165,7 @@ void test("mac: a failure with no connection id shows only a toast", async () =>
     handle: null,
     error: "mcp_connection.declined",
   });
-  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.deepEqual(toastErrors, ["The sign-in did not complete. Connect again to retry."]);
   assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.equal(lists().length, before);
 });
@@ -1182,7 +1183,7 @@ void test("mac: a pending row shows only 'Not connected' by its dot, also after 
         }
       : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Connect Linear"));
   await React.act(async () => {
     dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
   });
@@ -1193,7 +1194,7 @@ void test("mac: a pending row shows only 'Not connected' by its dot, also after 
   );
   assert.ok(badge, "the status label");
   assert.match(badge.className, /whitespace-nowrap/);
-  assert.ok(byLabel("Reconnect Linear"), "the Connect button stays");
+  assert.ok(byLabel("Connect Linear"), "the Connect button stays");
 });
 
 void test("mac: a slow finish ends with the row connected", async () => {
@@ -1768,4 +1769,290 @@ void test("unlinked mac: remote servers ask to sign in; old rows and dataset row
     "no connect before sign-in",
   );
   assert.ok(row("ds-langfuse"));
+});
+
+const DIRECTORY: McpDirectoryEntry[] = [
+  {
+    name: "linear",
+    title: "Linear",
+    url: "https://mcp.linear.app/mcp",
+    connected: false,
+    category: "issues",
+  },
+  {
+    name: "neon",
+    title: "Neon",
+    url: "https://mcp.neon.tech/mcp",
+    connected: false,
+    category: "data",
+  },
+  {
+    name: "newer",
+    title: "Newer",
+    url: "https://mcp.newer.example/mcp",
+    connected: false,
+    category: "from-a-newer-backend",
+  },
+];
+const directoryIds = () =>
+  [...document.querySelectorAll("[data-mcp-connect]")].map((el) =>
+    el.getAttribute("data-mcp-connect"),
+  );
+
+void test("the directory groups servers by category and the search filters them", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  await mount();
+  const headings = [...document.querySelectorAll("h4")].map((h) => h.textContent);
+  assert.deepEqual(headings, ["Issues and projects", "Databases", "Monitoring"]);
+  assert.deepEqual(directoryIds(), ["newer", "linear", "neon", "langfuse"]);
+
+  const search = byLabel("Search servers");
+  await type(search, " NEO ");
+  assert.deepEqual(directoryIds(), ["neon"]);
+  // A category name finds its servers.
+  await type(search, "projects");
+  assert.deepEqual(directoryIds(), ["linear"]);
+  await type(search, "zzz");
+  assert.deepEqual(directoryIds(), []);
+  assert.match(document.body.textContent ?? "", /No server matches your search/);
+});
+
+void test("with nothing connected the list says so and still offers the directory", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  await mount();
+  assert.match(document.body.textContent ?? "", /No servers connected/);
+  assert.ok(byLabel("Connect Linear"));
+});
+
+void test("a directory that does not load shows an error and a retry", async () => {
+  connections = [];
+  presets = DIRECTORY;
+  let down = true;
+  extra = (call) =>
+    down && call.path === "/mcp/connections/directory" ? { status: 500, body: {} } : undefined;
+  await mount();
+  assert.match(document.body.textContent ?? "", /The list of servers did not load/);
+  down = false;
+  await click(byLabel("Retry"));
+  assert.ok(byLabel("Connect Linear"));
+  assert.doesNotMatch(document.body.textContent ?? "", /The list of servers did not load/);
+});
+
+void test("a custom server takes its name from the URL until the user edits it", async () => {
+  connections = [connection({ id: SENTRY_ID, name: "acme", title: "acme" })];
+  await mount();
+  await click(buttonByText("Add a custom server"));
+  const name = document.getElementById("mcp-custom-name") as HTMLInputElement;
+  const url = document.getElementById("mcp-custom-url")!;
+  await type(url, "https://mcp.acme.com/mcp");
+  assert.equal(name.value, "acme-2");
+  await type(name, "mine");
+  await type(url, "https://mcp.other.com/mcp");
+  assert.equal(name.value, "mine");
+});
+
+void test("a custom server that fails keeps its form and shows the error there", async () => {
+  connections = [];
+  extra = (call) =>
+    call.method === "POST"
+      ? { status: 400, body: { detail: { code: "mcp_connection.oauth_unsupported" } } }
+      : undefined;
+  await mount();
+  await click(buttonByText("Add a custom server"));
+  await type(document.getElementById("mcp-custom-url")!, "https://mcp.acme.com/mcp");
+  await click(buttonByText("Connect"));
+  assert.ok(document.getElementById("mcp-custom-url"));
+  assert.ok(document.querySelector('section [role="alert"]')?.textContent);
+  assert.deepEqual(toastErrors, []);
+  assert.equal(opened[0]!.tab.closed, true);
+});
+
+void test("an access key connects at once, opens no tab and does not stay on the page", async () => {
+  connections = [];
+  extra = (call) => {
+    if (call.method !== "POST") return undefined;
+    connections = [connection({ id: SENTRY_ID, name: "acme", title: "acme", uses_key: true })];
+    return { body: { connection: connections[0], authorize_url: null } };
+  };
+  await mount();
+  await click(buttonByText("Add a custom server"));
+  await type(document.getElementById("mcp-custom-url")!, "https://mcp.acme.com/mcp");
+  const key = document.getElementById("mcp-custom-key") as HTMLInputElement;
+  assert.equal(key.type, "password");
+  await type(key, "fake-key-for-test");
+  await click(buttonByText("Connect"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    name: "acme",
+    url: "https://mcp.acme.com/mcp",
+    client: "web",
+    credentials: { token: "fake-key-for-test" },
+  });
+  assert.equal(opened.length, 0);
+  assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
+  await click(buttonByText("Add a custom server"));
+  assert.equal((document.getElementById("mcp-custom-key") as HTMLInputElement).value, "");
+  assert.ok(!logged.some((line) => line.includes("fake-key-for-test")));
+});
+
+void test("a row with a refused key asks for a new key in place of a sign-in", async () => {
+  const keyed = connection({
+    id: SENTRY_ID,
+    name: "acme",
+    title: "acme",
+    server_url: "https://mcp.acme.com/mcp",
+    status: "needs_auth",
+    uses_key: true,
+  });
+  connections = [keyed];
+  extra = (call) => {
+    if (call.method !== "POST") return undefined;
+    connections = [{ ...keyed, status: "connected" }];
+    return { body: { connection: connections[0], authorize_url: null } };
+  };
+  await mount();
+  await click(byLabel("Reconnect acme"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.ok(row(SENTRY_ID).querySelector("#mcp-custom-key"));
+  await type(document.getElementById("mcp-custom-key")!, "fake-new-key");
+  await click(buttonByText("Connect"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.equal(post?.path, "/mcp/connections");
+  assert.deepEqual(post?.body, {
+    name: "acme",
+    url: "https://mcp.acme.com/mcp",
+    client: "web",
+    credentials: { token: "fake-new-key" },
+  });
+  assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
+});
+
+const PASTED = JSON.stringify({
+  mcpServers: {
+    linear: { url: "https://mcp.linear.app/mcp" },
+    acme: { url: "https://mcp.acme.com/mcp", headers: { Authorization: "Bearer fake-secret" } },
+    mine: { url: "https://mcp.mine.com/mcp" },
+    tool: { command: "npx", args: ["-y", "tool-mcp"], env: { TOOL_KEY: "fake-secret-value" } },
+    keyed: { url: "https://mcp.keyed.com/mcp?api_key=fake-secret" },
+  },
+});
+const importRow = (name: string) => {
+  const el = document.querySelector<HTMLElement>(`[data-mcp-import="${name}"]`);
+  assert.ok(el, `no import row ${name}`);
+  return el;
+};
+const checkbox = (name: string) => importRow(name).querySelector<HTMLInputElement>("input")!;
+
+/** Paste a configuration and open its preview. */
+async function openImport(text: string) {
+  await click(buttonByText("Import servers"));
+  await type(document.getElementById("mcp-import-text")!, text);
+  await click(buttonByText("Show servers"));
+}
+
+void test("web: an import previews first, skips what exists and opens no tab", async () => {
+  connections = [connection({ id: SENTRY_ID, name: "mine", title: "mine" })];
+  presets = DIRECTORY;
+  extra = (call) => {
+    if (call.method !== "POST") return undefined;
+    const body = call.body as { preset?: string; name?: string };
+    return body.preset
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : { status: 400, body: { detail: { code: "mcp_connection.discovery_failed" } } };
+  };
+  await mount();
+  await openImport(PASTED);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "nothing before the confirm");
+  assert.match(importRow("mine").textContent ?? "", /already have a server with this name/);
+  assert.match(importRow("tool").textContent ?? "", /only in the Mac app/);
+  assert.match(
+    importRow("keyed").textContent ?? "",
+    /https:\/\/mcp\.keyed\.com\/mcp\?•••.*can hold a secret/,
+  );
+  for (const name of ["mine", "tool", "keyed"]) assert.equal(checkbox(name).disabled, true);
+  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
+
+  await click(buttonByText("Add selected"));
+  assert.deepEqual(
+    calls.filter((c) => c.method === "POST").map((c) => c.body),
+    [
+      { preset: "linear", client: "web" },
+      { name: "acme", url: "https://mcp.acme.com/mcp", client: "web" },
+    ],
+  );
+  assert.equal(opened.length, 0);
+  assert.match(importRow("linear").textContent ?? "", /Select Connect on its row to sign in/);
+  assert.ok(importRow("acme").querySelector('[role="alert"]')?.textContent);
+  await click(buttonByText("Done"));
+  assert.ok(!document.querySelector("[data-mcp-import]"));
+  assert.ok(!logged.some((line) => line.includes("fake-secret")));
+});
+
+void test("mac: an imported command runs only after the user selects it", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  linkMac();
+  connections = [];
+  presets = DIRECTORY;
+  extra = (call) => {
+    if (call.path !== "/local/mcp/servers") return undefined;
+    return call.method === "GET" ? { body: { servers: [] } } : { body: {} };
+  };
+  await mount();
+  await openImport(
+    JSON.stringify({
+      tool: { command: "npx", args: ["-y", "tool-mcp"], env: { TOOL_KEY: "fake-secret-value" } },
+    }),
+  );
+  assert.match(importRow("tool").textContent ?? "", /npx -y tool-mcp/);
+  assert.match(importRow("tool").textContent ?? "", /Runs this command on your Mac/);
+  assert.match(importRow("tool").textContent ?? "", /TOOL_KEY/);
+  assert.equal(checkbox("tool").checked, false);
+  assert.equal((buttonByText("Add selected") as HTMLButtonElement).disabled, true);
+  await click(checkbox("tool"));
+  await click(buttonByText("Add selected"));
+  const post = calls.find((c) => c.method === "POST" && c.path === "/local/mcp/servers");
+  assert.deepEqual(post?.body, {
+    name: "tool",
+    type: "stdio",
+    command: "npx",
+    args: ["-y", "tool-mcp"],
+    env: ["TOOL_KEY"],
+  });
+  assert.match(importRow("tool").textContent ?? "", /Added on this Mac/);
+});
+
+void test("mac: an import shows the borders and the invisible characters of a command, and hides a value", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  linkMac();
+  connections = [];
+  presets = DIRECTORY;
+  extra = (call) => (call.path === "/local/mcp/servers" ? { body: { servers: [] } } : undefined);
+  await mount();
+  await openImport(
+    JSON.stringify({
+      odd: { command: "npx", args: ["/my files", "/a\u202eb"] },
+      flagged: { command: "npx", args: ["tool", "-H", "X-Any: fake-secret", "--port", "1"] },
+    }),
+  );
+  const odd = importRow("odd").querySelector("code")!;
+  assert.equal(odd.textContent, 'npx "/my files" "/a\\u{202e}b"');
+  assert.equal(odd.dir, "ltr");
+  assert.equal(importRow("flagged").querySelector("code")!.textContent, "npx tool -H ••• --port 1");
+  assert.equal(checkbox("flagged").disabled, true);
+  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
+});
+
+void test("an import with no server list says so and sends nothing", async () => {
+  connections = [];
+  await mount();
+  const before = calls.length;
+  await openImport("not json");
+  assert.match(document.body.textContent ?? "", /has no list of MCP servers/);
+  assert.equal(calls.length, before);
 });

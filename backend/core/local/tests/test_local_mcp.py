@@ -85,7 +85,7 @@ ERROR_SERVER = textwrap.dedent(
             schema = {"type": "object", "properties": {}}
             answer["result"] = {"tools": [{"name": name, "inputSchema": schema} for name in ("pid", "fail")]}
         elif method == "tools/call" and message["params"]["name"] == "fail":
-            answer["error"] = {"code": -32000, "message": "busy"}
+            answer["error"] = {"code": -32000, "message": "busy with " + str(os.environ.get("NOTES_KEY"))}
         else:
             answer["result"] = {"content": [{"type": "text", "text": str(os.getpid())}]}
         print(json.dumps(answer), flush=True)
@@ -583,18 +583,27 @@ def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
 def test_a_json_rpc_error_from_a_live_stdio_server_keeps_the_server(
     tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A JSON-RPC error with code -32000 fails only that call; the same server answers the next one."""
+    """A JSON-RPC error with code -32000 fails only that call, in the server's words without its secrets."""
     script = tmp_path / "error_server.py"
     script.write_text(ERROR_SERVER)
-    manager = _manager(tmp_path, security)
-    manager.add_server({"name": "error", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    manager = _manager(tmp_path, security, environ={"NOTES_KEY": "fake-value-of-the-key"})
+    manager.add_server(
+        {
+            "name": "error",
+            "type": "stdio",
+            "command": sys.executable,
+            "args": [str(script)],
+            "env": ["NOTES_KEY"],
+        }
+    )
     broker = manager.run_broker("error", check_admission=lambda: None, authorize_tool=None)
     assert isinstance(broker, local_mcp.LocalStdioBroker)
     starts = _counted_starts(monkeypatch)
     try:
         first = broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"]
-        with pytest.raises(ValueError, match="could not complete"):
+        with pytest.raises(mcp_broker.McpServerError) as raised:
             broker._run_request("tools/call", {"name": "fail"})
+        assert raised.value.words == "busy with [REDACTED]"
         assert broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"] == first
         assert len(starts) == 1
     finally:
@@ -786,29 +795,42 @@ def test_the_listener_binds_loopback_and_skips_a_wrong_state(
     assert bound[0][0] == "127.0.0.1"
 
 
-def test_cimd_is_used_when_advertised_with_the_shared_callback_when_iss_is_supported(
-    tmp_path: Path, security: FakeSecurity
-) -> None:
-    """CIMD comes before DCR; with RFC 9207 the callback is the shared ``/callback``."""
-    auth = FakeAuthServer(cimd=True, iss_supported=True)
+@pytest.mark.parametrize("site", [SITE, "http://localhost:3000"])
+def test_registration_comes_before_a_client_document(tmp_path: Path, security: FakeSecurity, site: str) -> None:
+    """Register dynamically where the server can, also when it would refuse the client document.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        site: The site that hosts the document.
+    """
+    auth = FakeAuthServer(cimd=True)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.site_url = site
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
     assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
-    params = auth.authorizations[0]
-    assert params["client_id"] == f"{SITE}/oauth/client.json"
-    assert urlsplit(params["redirect_uri"]).path == "/callback"
-    assert auth.registrations == []
+    assert auth.authorizations[0]["client_id"] == "dcr-client"
+    assert len(auth.registrations) == 1
 
 
-def test_cimd_without_iss_uses_the_per_callback_document(tmp_path: Path, security: FakeSecurity) -> None:
-    """Without RFC 9207 the CIMD client id and the callback path name the server."""
-    auth = FakeAuthServer(cimd=True)
+@pytest.mark.parametrize("iss_supported", [False, True])
+def test_a_server_without_registration_gets_the_document_of_that_server(
+    tmp_path: Path, security: FakeSecurity, iss_supported: bool
+) -> None:
+    """Send the document that lists only this server's callback, never the shared one.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        iss_supported: Whether the server sends the RFC 9207 ``iss``.
+    """
+    auth = FakeAuthServer(cimd=True, dcr=False, iss_supported=iss_supported)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
-    _sign_in(manager)
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
     callback = local_mcp.callback_id(MCP_URL)
     params = auth.authorizations[0]
@@ -893,7 +915,7 @@ def test_configured_scopes_do_not_retry(tmp_path: Path, security: FakeSecurity) 
     view = _sign_in(manager)
 
     assert view["status"] == local_mcp.STATUS_FAILED
-    assert view["error"] == "mcp_connection.declined"
+    assert view["error"] == "mcp_connection.request_refused"
     assert len(auth.authorizations) == 1
 
 

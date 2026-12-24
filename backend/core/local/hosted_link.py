@@ -695,7 +695,8 @@ def hosted_request(
     Raises:
         DomainError: 409 when not linked, 401 when the link is revoked (local
             link data is then deleted), 502 on another hosted error, 503 when
-            hosted is unreachable.
+            hosted is unreachable. The param ``hosted_code`` holds the code of
+            another hosted error.
     """
     token = access_token(engine, username)
     response = _send(method, path, token, body)
@@ -712,8 +713,8 @@ def hosted_request(
         raise _gone(engine, username)
     logger.warning("Hosted call %s %s failed (status %s, %s)", method, path, response.status_code, hosted_code)
     if keep_client_status and 400 <= response.status_code < 500 and response.status_code != 401:
-        raise DomainError("hosted_link.failed", status=response.status_code)
-    raise DomainError("hosted_link.failed", status=502)
+        raise DomainError("hosted_link.failed", status=response.status_code, hosted_code=hosted_code)
+    raise DomainError("hosted_link.failed", status=502, hosted_code=hosted_code)
 
 
 def hosted_get(engine: Engine, username: str, path: str, *, absent_code: str | None = None) -> dict[str, Any]:
