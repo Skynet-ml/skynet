@@ -215,8 +215,9 @@ def push_edits(
 
     Unlike :func:`push_version`, this writes no file of the repository to the disk:
     a small repository can hold any number of large files. Git reads only the folders
-    and the files that the patch changes. When the branch already holds the same
-    content, nothing is pushed.
+    and the files that the patch changes, and sends only the new contents, also when
+    the base branch moved on. When the branch already holds the same content, nothing
+    is pushed.
 
     Args:
         repository: ``owner/name``.
@@ -256,6 +257,10 @@ def push_edits(
             fetch_trees(root, remote or f"{GITHUB_HOST}/{repository}.git", commit, environment)
             base = git("rev-parse", "FETCH_HEAD^{commit}")
             git("read-tree", base)
+            # Without this, git makes one request for each changed file while it applies the patch.
+            if old := set(re.findall(r"^index ([0-9a-f]{40,64})\.\.", patch, re.MULTILINE)) - {"0" * len(base)}:
+                fetch = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=blob:none")
+                git(*fetch, "--stdin", "origin", stdin="\n".join(sorted(old)).encode())
             # Git exits with 1 when the patch does not apply, and then it changes nothing.
             git("apply", "--cached", "--binary", "--whitespace=nowarn", "-", stdin=patch.encode(), accept=(0, 1))
             # The contents of the other files are not here.
@@ -269,7 +274,9 @@ def push_edits(
                     raise BranchConflictError(f"The branch '{branch}' already holds other content.")
                 return existing
             head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", base, "-m", message)
-            git("push", "--quiet", "origin", f"{head}:{ref}")
+            # A push knows only the branch tips of GitHub. When the base moved on, it would download each file of
+            # the repository and send it again, so git first asks whether GitHub has the base commit.
+            git("-c", "push.negotiate=true", "push", "--quiet", "origin", f"{head}:{ref}")
             return head
         except RepoFetchError as error:
             raise RepoPublishError(f"Could not push the branch: {error}") from error

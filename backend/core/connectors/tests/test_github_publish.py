@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import os
 import subprocess
+import threading
 from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +23,7 @@ from ...storage.effect_store import EffectStore, StepEffects
 from ...storage.models import Base, JobModel
 from ...storage.object_store import LocalObjectStore
 from ...storage.step_log_store import StepLogStore
-from .. import github_publish
+from .. import github_publish, github_repo
 from ..github_publish import (
     BEST_BRANCH,
     BranchConflictError,
@@ -28,6 +32,7 @@ from ..github_publish import (
     RepoPublishError,
     open_pull_request,
     push_candidates,
+    push_edits,
     push_version,
 )
 from ..github_repo import RepoFetchError
@@ -877,3 +882,179 @@ def test_a_git_failure_in_a_push_keeps_the_git_error_as_its_cause(tmp_path: Path
 
     assert isinstance(version_error.value.__cause__, RepoFetchError)
     assert isinstance(candidates_error.value.__cause__, RepoFetchError)
+
+
+class _SmartHttp(ThreadingHTTPServer):
+    """Serve bare repositories with git's own smart HTTP backend, as GitHub does, and count what passes."""
+
+    daemon_threads = True
+
+    def __init__(self, root: Path) -> None:
+        """Listen on a free loopback port.
+
+        Args:
+            root: The folder of the repositories.
+        """
+        super().__init__(("127.0.0.1", 0), _SmartHttpCall)
+        self.root = root
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        self.moved = 0
+        self.authorizations: list[str | None] = []
+
+
+class _SmartHttpCall(BaseHTTPRequestHandler):
+    """Pass one request to ``git http-backend``."""
+
+    server: _SmartHttp
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output clean.
+
+        Args:
+            format: Unused.
+            *args: Unused.
+        """
+
+    def _body(self) -> bytes:
+        """Read the request body; git sends a large one in chunks.
+
+        Returns:
+            The body.
+        """
+        if self.headers.get("Transfer-Encoding") != "chunked":
+            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = b""
+        while size := int(self.rfile.readline(), 16):
+            body += self.rfile.read(size)
+            self.rfile.readline()
+        self.rfile.readline()
+        return body
+
+    def do_GET(self) -> None:
+        """Answer one request."""
+        path, _, query = self.path.partition("?")
+        body = self._body()
+        environment = {
+            **os.environ,
+            "GIT_PROJECT_ROOT": str(self.server.root),
+            "GIT_HTTP_EXPORT_ALL": "1",
+            "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+            "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+            "REQUEST_METHOD": self.command,
+            "PATH_INFO": path,
+            "QUERY_STRING": query,
+            "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+            "CONTENT_LENGTH": str(len(body)),
+        }
+        answer = subprocess.run(
+            ["git", "http-backend"], input=body, env=environment, capture_output=True, check=False
+        ).stdout
+        self.server.moved += len(body) + len(answer)
+        self.server.authorizations.append(self.headers.get("Authorization"))
+        head, _, data = answer.partition(b"\r\n\r\n")
+        fields = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+        self.send_response(int(fields.pop("Status", "200").split()[0]))
+        for name, value in fields.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_POST = do_GET  # noqa: N815
+
+
+@pytest.fixture
+def smart_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_SmartHttp]:
+    """Stand in for ``github.com`` with git's real protocol, and for its settings.
+
+    Yields:
+        The server.
+    """
+    server = _SmartHttp(tmp_path / "hosted")
+    (tmp_path / "hosted/acme").mkdir(parents=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(github_publish, "GITHUB_HOST", server.url)
+    monkeypatch.setattr(github_publish, "git_auth_env", lambda token: github_repo.git_auth_env(token, server.url))
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _hosted(server: _SmartHttp, files: dict[str, bytes]) -> tuple[Path, str]:
+    """Host ``acme/app`` with one commit.
+
+    Args:
+        server: The server.
+        files: The commit's files.
+
+    Returns:
+        A checkout, and the commit.
+    """
+    work = server.root.parent / "work"
+    work.mkdir()
+    _git(work, "init", "--quiet", "-b", "main")
+    for path, data in files.items():
+        (work / path).write_bytes(data)
+    _git(work, "add", "--all")
+    _git(work, "commit", "--quiet", "-m", "init")
+    hosted = server.root / "acme/app.git"
+    _git(work, "clone", "--quiet", "--bare", str(work), str(hosted))
+    for setting in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant", "http.receivepack"):
+        _git(hosted, "config", setting, "true")
+    return work, _git(work, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_push_moves_only_the_edit_also_when_the_base_moved_on(smart_http: _SmartHttp, moved: bool) -> None:
+    """Without the base commit as a branch tip, git would download and send each file of the repository again.
+
+    Args:
+        smart_http: The stand-in for GitHub.
+        moved: Whether the base branch got a commit after the chat's copy.
+    """
+    files = {f"large-{index}.bin": os.urandom(1024 * 1024) for index in range(6)}
+    work, commit = _hosted(smart_http, {**files, "app.py": b"x = 1\n"})
+    if moved:
+        (work / "other.txt").write_text("later\n")
+        _git(work, "add", "--all")
+        _git(work, "commit", "--quiet", "-m", "later")
+        _git(work, "push", "--quiet", str(smart_http.root / "acme/app.git"), "main")
+        _git(work, "checkout", "--quiet", commit)
+    (work / "app.py").write_text("x = 2\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    head = push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert smart_http.moved < 64 * 1024
+    hosted = smart_http.root / "acme/app.git"
+    assert _git(hosted, "rev-parse", "skynet/chat-1", "skynet/chat-1^").split() == [head, commit]
+    assert _git(hosted, "diff", "--name-only", commit, head) == "app.py"
+    _git(hosted, "fsck", "--connectivity-only")
+    basic = base64.b64encode(b"x-access-token:gho_test").decode()
+    assert set(smart_http.authorizations) == {f"basic {basic}"}
+
+
+def test_a_push_of_many_files_reads_them_in_a_few_requests(smart_http: _SmartHttp) -> None:
+    """One request for each file would use up the time limit on a real connection."""
+    work, commit = _hosted(smart_http, {f"{index}.txt": b"%d\n" % index for index in range(40)})
+    for index in range(40):
+        (work / f"{index}.txt").write_text("new\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert len(smart_http.authorizations) < 20
+
+
+def test_an_edit_onto_a_branch_with_other_content_raises(smart_http: _SmartHttp) -> None:
+    """The pull request would show content that the card did not show; the branch does not move."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n"})
+    patches = []
+    for value in (2, 3):
+        (work / "app.py").write_text(f"x = {value}\n")
+        patches.append(_git(work, "diff", "--binary", "--full-index") + "\n")
+    head = push_edits("acme/app", commit, patches[0], "skynet/chat-1", "Fix", "gho_test")
+
+    with pytest.raises(BranchConflictError, match="already holds other content"):
+        push_edits("acme/app", commit, patches[1], "skynet/chat-1", "Fix", "gho_test")
+    assert _git(smart_http.root / "acme/app.git", "rev-parse", "skynet/chat-1") == head
+    assert push_edits("acme/app", commit, patches[0], "skynet/chat-1", "Fix", "gho_test") == head

@@ -844,7 +844,7 @@ def test_a_push_above_gits_limits_changes_nothing_on_github(chat: RepoChat, monk
 def test_the_push_reads_only_the_files_that_the_patch_changes(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Check that a small repository with many large files cannot fill the disk, also when the base moved on."""
+    """A small repository with many large files cannot fill the disk, also when the base moved on."""
     git(chat.remote, "config", "uploadpack.allowFilter", "true")
     chat.run("cd repo && echo new > app.py && rm logo.bin && chmod +x run.sh")
     change = chat.prepare()
@@ -856,7 +856,7 @@ def test_the_push_reads_only_the_files_that_the_patch_changes(
     limited = github_repo.limited_git
 
     def watch(arguments: list[str], cwd: Path, *rest: Any, **options: Any) -> bytes:
-        """List the objects that the push has, just before it pushes.
+        """List the objects that the repository has after the push.
 
         Args:
             arguments: The git command.
@@ -867,10 +867,11 @@ def test_the_push_reads_only_the_files_that_the_patch_changes(
         Returns:
             Git's output.
         """
-        if arguments[0] == "push":
+        output = limited(arguments, cwd, *rest, **options)
+        if "push" in arguments:
             seen.extend(git(cwd, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
             seen.extend(path.name for path in cwd.iterdir())
-        return limited(arguments, cwd, *rest, **options)
+        return output
 
     monkeypatch.setattr(github_publish, "limited_git", watch)
     assert chat.send(change)["url"]
