@@ -94,13 +94,15 @@ _IGNORABLE = (
 _BLANK = frozenset("\u2800\U00013441\U00013442\U00016fe4\U0001d159")
 _TOO_LARGE = f"The changed files hold more than {MAX_CHANGE_BYTES // 1024**2} MB. Remove large files and try again."
 _GONE = f"This chat holds no edits of the repository and branch that it selects now. Make the edits in {REPO_FOLDER}/ first."
+# Somebody rewrote the branch, or another branch became the default one: GitHub does not tell which.
 # Selecting the branch again keeps the old commit while the chat has edits, so only a new chat gets the new one.
-_REWRITTEN = (
-    "The branch '{}' was rewritten on GitHub: it no longer holds the commit that these edits started from. A pull "
-    "request would bring the removed commits back, so nothing was sent. The edits stay saved in this chat. To send "
-    "them, start a new chat on this branch and ask for the same edits there."
+_NOT_HELD = (
+    "The branch '{}' on GitHub does not hold the commit that these edits started from. A pull request would bring "
+    "in commits that are not on this branch, so nothing was sent. The edits stay saved in this chat. To send them, "
+    "start a new chat on this branch and ask for the same edits there."
 )
 _MOVING = "Skynet could not read the saved files. Stop running commands and try again."
+_FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try again."
 
 
 class ChangeRefusedError(RuntimeError):
@@ -114,7 +116,7 @@ class PreparedChange:
     repository: str
     commit: str
     base: str
-    # A chat on one fixed commit has no branch that somebody can rewrite under it.
+    # A chat on one fixed commit has no branch that must hold it.
     on_branch: bool
     branch: str
     patch: str
@@ -741,15 +743,16 @@ async def prepare_for_approval(
     except Exception as error:
         # The text of an unknown failure could hold a detail of the request, so only its type is logged.
         logger.warning("Could not prepare a chat's pull request: %s", type(error).__name__)
-        return _MOVING
+        return _FAILED
 
 
 def _check_base(token: str, repository: str, base: str, tip: str, commit: str) -> None:
-    """Refuse a change whose commit the base branch lost.
+    """Refuse a change whose commit the base branch does not hold.
 
-    GitHub can refuse a push onto such a commit. When another ref still holds the
-    commit, GitHub takes the push, and the pull request brings back what the
-    rewrite removed, for example a secret.
+    The branch was rewritten, or it became the default branch later. GitHub can
+    refuse a push onto such a commit. When another ref holds the commit, GitHub
+    takes the push, and the pull request brings in commits that are not on the
+    branch, for example a secret that a rewrite removed.
 
     Args:
         token: GitHub token.
@@ -759,7 +762,7 @@ def _check_base(token: str, repository: str, base: str, tip: str, commit: str) -
         commit: The commit that the edits started from.
 
     Raises:
-        ChangeRefusedError: When the branch was rewritten, or GitHub does not tell.
+        ChangeRefusedError: When the branch does not hold the commit, or GitHub does not tell.
         RepoFetchError: When GitHub cannot find ``commit``.
     """
     if tip == commit:
@@ -768,13 +771,13 @@ def _check_base(token: str, repository: str, base: str, tip: str, commit: str) -
         held = history_holds(token, repository, tip, commit)
     except RepoPublishError as error:
         raise ChangeRefusedError(
-            f"GitHub did not say whether the branch '{base}' still holds the commit of these edits. Try again later."
+            f"GitHub did not say whether the branch '{base}' holds the commit of these edits. Try again later."
         ) from error
     if held is None:
         # When GitHub finds both commits, its 404 can only mean that they have no common history.
         resolve_commit(token, repository, commit)
     if not held:
-        raise ChangeRefusedError(_REWRITTEN.format(base))
+        raise ChangeRefusedError(_NOT_HELD.format(base))
 
 
 def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, Any]:
@@ -808,7 +811,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             body=change.body,
         )
     except BaseGoneError as error:
-        return {"error": _REWRITTEN.format(change.base) if change.on_branch else str(error)}
+        return {"error": _NOT_HELD.format(change.base) if change.on_branch else str(error)}
     except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}

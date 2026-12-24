@@ -678,10 +678,10 @@ def hosted(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> Iterator[RepoChat
     server.server_close()
 
 
-_REWRITTEN = (
-    "The branch 'dev' was rewritten on GitHub: it no longer holds the commit that these edits started from. A pull "
-    "request would bring the removed commits back, so nothing was sent. The edits stay saved in this chat. To send "
-    "them, start a new chat on this branch and ask for the same edits there."
+_NOT_HELD = (
+    "The branch 'dev' on GitHub does not hold the commit that these edits started from. A pull request would bring "
+    "in commits that are not on this branch, so nothing was sent. The edits stay saved in this chat. To send them, "
+    "start a new chat on this branch and ask for the same edits there."
 )
 
 
@@ -696,7 +696,7 @@ def test_a_rewritten_branch_gets_no_card(hosted: RepoChat, how: str, kept: bool)
     with pytest.raises(ChangeRefusedError) as refused:
         hosted.prepare()
 
-    assert str(refused.value) == _REWRITTEN
+    assert str(refused.value) == _NOT_HELD
     assert hosted.branches() == ["dev"]
 
 
@@ -709,8 +709,25 @@ def test_a_branch_rewritten_after_the_approval_gets_no_push(hosted: RepoChat, ho
     change = hosted.prepare()
     hosted.move_branch(how)
 
-    assert hosted.send(change) == {"error": _REWRITTEN}
+    assert hosted.send(change) == {"error": _NOT_HELD}
     assert (hosted.branches(), hosted.pulls) == (["dev"], [])
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["without the commit", "with the commit"])
+def test_another_default_branch_is_not_called_a_rewrite(hosted: RepoChat, held: bool) -> None:
+    """The owner makes another branch the default, and nobody removed a commit (WC-g-1)."""
+    hosted.select("")
+    hosted.run("echo mine > repo/new.txt")
+    git(hosted.remote, "update-ref", "refs/heads/develop", hosted.commit if held else f"{hosted.commit}~1")
+    hosted.default_branch = "develop"
+
+    if held:
+        assert hosted.prepare().base == "develop"
+        return
+    with pytest.raises(ChangeRefusedError) as refused:
+        hosted.prepare()
+
+    assert str(refused.value) == _NOT_HELD.replace("'dev'", "'develop'")
 
 
 def test_a_branch_rewritten_during_the_push_gives_the_same_error(
@@ -734,7 +751,7 @@ def test_a_branch_rewritten_during_the_push_gives_the_same_error(
 
     monkeypatch.setattr(chat_repo_publish, "push_edits", late)
 
-    assert hosted.send(change) == {"error": _REWRITTEN}
+    assert hosted.send(change) == {"error": _NOT_HELD}
     assert (hosted.branches(), hosted.pulls) == (["dev"], [])
 
 
@@ -793,7 +810,7 @@ def test_an_unknown_answer_is_not_called_a_rewrite(hosted: RepoChat, code: str) 
     change = hosted.prepare()
     hosted.move_branch("forward")
     hosted.compare_error = DomainError(f"connectors.{code}", status=502, provider="GitHub", status_code=500)
-    unknown = "GitHub did not say whether the branch 'dev' still holds the commit of these edits. Try again later."
+    unknown = "GitHub did not say whether the branch 'dev' holds the commit of these edits. Try again later."
 
     with pytest.raises(ChangeRefusedError) as refused:
         hosted.prepare()
@@ -858,8 +875,7 @@ def test_an_unknown_failure_is_a_clear_refusal() -> None:
 
     text = asyncio.run(prepare_for_approval(broken, {}))
 
-    assert isinstance(text, str)
-    assert TOKEN not in text
+    assert text == "Skynet could not prepare the pull request, so nothing was sent. Try again."
     assert "holds no edits" in str(asyncio.run(prepare_for_approval(None, {})))
 
 

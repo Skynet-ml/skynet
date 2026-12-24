@@ -73,7 +73,8 @@ def _choice(github_token: GithubToken | None, username: str, repository: str, re
     Returns:
         The choice, with the user's access.
     """
-    outage = RepoChoice(repository, ref, "outage", problem="GitHub did not answer. Send another message to try again.")
+    problem = f"Skynet could not read {repository} on GitHub now. Send another message to try again."
+    outage = RepoChoice(repository, ref, "outage", problem=problem)
     try:
         token = (github_token() if github_token is not None else None) or None
     except Exception:  # the vault did not answer, which says nothing about the user's access

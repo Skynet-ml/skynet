@@ -419,11 +419,11 @@ def _host(monkeypatch: pytest.MonkeyPatch, answers: dict[str | None, str | None]
 @pytest.mark.parametrize(
     ("answers", "state", "reason"),
     [
-        ({"dev": None}, "outage", "GitHub did not answer"),
+        ({"dev": None}, "outage", "Skynet could not read acme/shop on GitHub now"),
         ({"dev": "connectors.not_found", None: "c" * 40}, "gone", "has no branch dev now"),
         ({"dev": "connectors.not_found", None: "connectors.not_found"}, "refused", "cannot read acme/shop now"),
         ({"dev": "connectors.rejected", None: "connectors.rejected"}, "refused", "cannot read acme/shop now"),
-        ({"dev": "connectors.not_found", None: None}, "outage", "GitHub did not answer"),
+        ({"dev": "connectors.not_found", None: None}, "outage", "Skynet could not read acme/shop on GitHub now"),
     ],
     ids=["outage", "branch gone", "no access", "revoked", "outage at the second look"],
 )

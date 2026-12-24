@@ -152,6 +152,7 @@ class RepoChat:
         self.chat_id = "chat-1"
         # GitHub's error for the comparison of two commits.
         self.compare_error: DomainError | None = None
+        self.default_branch = "dev"
         # The pull requests as GitHub returns them; a test closes one with its ``state``.
         self.pulls: list[dict[str, Any]] = []
         # GitHub's answer while its pull request endpoint fails.
@@ -256,7 +257,7 @@ class RepoChat:
                 return {"status": self._compare(url.removeprefix("https://api.github.com/repos/acme/shop/compare/"))}
             if params is None:
                 assert url == "https://api.github.com/repos/acme/shop"
-                return {"default_branch": "dev"}
+                return {"default_branch": self.default_branch}
             assert url == "https://api.github.com/repos/acme/shop/pulls"
             return [
                 pull
