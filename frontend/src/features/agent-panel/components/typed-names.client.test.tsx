@@ -145,6 +145,7 @@ interface Mode {
   streaming?: boolean;
   late?: boolean;
   dataset?: boolean;
+  strict?: boolean;
 }
 
 /** The chat's composer, or the edit of `edited`, with each message that goes to the agent in `sent`. */
@@ -152,6 +153,7 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const Wrap = mode.strict ? React.StrictMode : React.Fragment;
   const sent: string[] = [];
   const outside: Message[] = [];
   const ran: string[] = [];
@@ -255,11 +257,13 @@ async function mount(first: string, mode: Mode, messages: AgentMessage[], edited
   const open = (id: string) =>
     React.act(async () =>
       root.render(
-        <LocaleProvider initialLocale="en">
-          <UserPrefsProvider>
-            <Panel view={chat(id)} />
-          </UserPrefsProvider>
-        </LocaleProvider>,
+        <Wrap>
+          <LocaleProvider initialLocale="en">
+            <UserPrefsProvider>
+              <Panel view={chat(id)} />
+            </UserPrefsProvider>
+          </LocaleProvider>
+        </Wrap>,
       ),
     );
   await open(first);
@@ -384,6 +388,8 @@ const PATHS: Record<
   { mode: Mode; keys: string; prefs?: "steer"; sent: string; edit?: boolean }
 > = {
   send: { mode: {}, keys: "Enter", sent: "send: " },
+  // `next dev` uses Strict Mode, which closes and opens the editor of each mount one more time.
+  "send in Strict Mode": { mode: { strict: true }, keys: "Enter", sent: "send: " },
   "late pick": { mode: { late: true }, keys: "Enter", sent: `send: ${PICKS}` },
   queue: { mode: { streaming: true }, keys: "Enter", sent: "queue: " },
   "queue with a late pick": {
