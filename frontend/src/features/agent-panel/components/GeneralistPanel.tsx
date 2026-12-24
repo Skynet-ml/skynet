@@ -1879,6 +1879,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
+    setupChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   // A mode that this CLI lacks shows, and runs, as its strictest one; the saved pick stays for the other CLIs.

@@ -1,18 +1,32 @@
 "use client";
 
 import * as React from "react";
-import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { ACCOUNT_SKILLS_KEY } from "@/shared/lib/account-skills";
+import { fetchWithAuthRetry, listAccountSkills, type AccountSkill } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { SkillMention } from "@/shared/ui/agent/file-mentions";
 
+const noAccountSkills = () => Promise.resolve({ skills: [] as AccountSkill[] });
+
 /**
- * The installed skills for the composer's "@" menu, as Codex lists them.
- * `folder` is the chat's local folder, whose project skills join the list. `account` is the
- * Claude Code account of the next message (`skillsAccount`); null gives no skills.
- * Hosted builds never call the route (it 404s there) and get undefined.
+ * The skills for the composer's "@" menu, as Codex lists them. The Mac app
+ * lists the installed ones; `folder` is the chat's local folder, whose project
+ * skills join the list. `account` is the Claude Code account of the next message
+ * (`skillsAccount`); null gives no skills. The web lists the account's skills
+ * that are on, except in a setup chat, whose agent loads no skills.
  */
-export function useLocalSkills(folder: string | null, account: string | null): SkillMention[] | undefined {
+export function useLocalSkills(
+  folder: string | null,
+  account: string | null,
+  setupChat: boolean,
+): SkillMention[] | undefined {
   const local = isLocalMode();
+  const { data } = useCachedResource(
+    ACCOUNT_SKILLS_KEY,
+    local ? noAccountSkills : listAccountSkills,
+  );
+  const accountSkills = React.useMemo(() => data?.skills.filter((skill) => skill.enabled), [data]);
   const [loaded, setLoaded] = React.useState<{ account: string; skills: SkillMention[] } | null>(null);
   React.useEffect(() => {
     if (!local || account === null) return;
@@ -31,5 +45,6 @@ export function useLocalSkills(folder: string | null, account: string | null): S
     };
   }, [local, folder, account]);
   // Another account's skills would name some that the message does not load.
-  return local && loaded?.account === account ? loaded.skills : undefined;
+  if (local) return loaded?.account === account ? loaded.skills : undefined;
+  return setupChat ? undefined : accountSkills;
 }

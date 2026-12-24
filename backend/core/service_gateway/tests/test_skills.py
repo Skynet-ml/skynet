@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
+
+import pytest
 
 from core.service_gateway.agents.skills import (
     LISTING_HEADER,
@@ -13,6 +16,7 @@ from core.service_gateway.agents.skills import (
     listed_skills,
     mentioned_skills,
     mentions_prompt,
+    parse_skill,
     skill_text,
     skill_tool,
     skills_prompt,
@@ -137,7 +141,7 @@ def test_frontmatter_flags_and_overrides(tmp_path: Path) -> None:
 
     assert "gone" not in skills
     assert skills["broken"].description == "First line here"
-    assert listed == {"broken", "quiet"}
+    assert listed == {"quiet"}
     assert skills_prompt([skills["quiet"]]) == f"{LISTING_HEADER}\n- quiet"
 
 
@@ -283,3 +287,95 @@ def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:
     assert "Check chat-1." in text
     assert f"Base directory for this skill: {tmp_path / 'review'}" in text
     assert mentions_prompt([], "chat-1") is None
+
+
+def _alias_bomb(line: str) -> str:
+    """Write YAML whose nested references grow ten times with each line.
+
+    Args:
+        line: One line, with ``{i}`` for its number and ``{refs}`` for its references.
+
+    Returns:
+        The YAML text.
+    """
+    lines = [line.format(i=i, refs=",".join([f"*a{i - 1}"] * 10)) for i in range(1, 6)]
+    return "a0: &a0 {k: 1}\n" + "\n".join(lines) + "\ndescription: *a5"
+
+
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        _alias_bomb("a{i}: &a{i} [{refs}]"),
+        _alias_bomb("a{i}: &a{i} {{<<: [{refs}]}}"),
+        "description: " + "[" * 2000 + "]" * 2000,
+        "description: " + "9" * 9000,
+        "description: 2026-99-99",
+        "description: hi\nx: [" + "a," * 40_000 + "a]",
+        "description: a: b",
+        "- a list",
+        "x: !!int ''",
+        "x: !!bool maybe",
+        "x: !!timestamp soon",
+        "x: !!timestamp {=: 1}",
+        "description: 0x" + "f" * 9000,
+        "arguments: [{name: 0x" + "f" * 9000 + "}]",
+    ],
+    ids=[
+        "aliases",
+        "merge-keys",
+        "deep",
+        "long-number",
+        "bad-date",
+        "too-long",
+        "slightly-invalid",
+        "not-a-mapping",
+        "index-error",
+        "key-error",
+        "attribute-error",
+        "type-error",
+        "number-with-no-text",
+        "argument-with-no-text",
+    ],
+)
+def test_refused_frontmatter_marks_only_that_skill(tmp_path: Path, frontmatter: str) -> None:
+    """A skill whose frontmatter is refused has no fields and runs only when the user names it."""
+    root = tmp_path / ".claude" / "skills"
+    _skill(root, "bad", f"---\ndisable-model-invocation: true\n{frontmatter}\n---\nFirst line")
+    _skill(root, "good", "---\ndescription: fine\n---\nBody")
+    found = _discover(tmp_path)
+    assert found["bad"].description == "First line"
+    assert [skill.name for skill in listed_skills(found.values())] == ["good"]
+    assert [skill.name for skill in mentioned_skills("use $bad", found.values())] == ["bad"]
+
+
+@pytest.mark.parametrize("text", ["Body", "---\n---\nBody", "---\n# note\n---\nBody"])
+def test_absent_or_empty_frontmatter_stays_invocable(text: str) -> None:
+    """A skill with no fields at all is not a refused one."""
+    assert parse_skill("plain", Path("SKILL.md"), text).model_invocable
+
+
+def test_a_byte_order_mark_does_not_hide_the_frontmatter() -> None:
+    """An editor's byte order mark does not turn the skill's flags off."""
+    text = "\ufeff---\ndisable-model-invocation: true\n---\nBody"
+    assert not parse_skill("marked", Path("SKILL.md"), text).model_invocable
+
+
+def test_blank_lines_take_no_quadratic_time() -> None:
+    """A file of blank lines after the first mark parses in linear time."""
+    start = time.monotonic()
+    parse_skill("blank", Path("SKILL.md"), "---" + "\n" * 200_000 + "x")
+    assert time.monotonic() - start < 5
+
+
+def test_a_description_drops_characters_that_no_table_holds() -> None:
+    """A NUL or half a character from a YAML escape does not reach the prompt or the database."""
+    skill = parse_skill("odd", Path("SKILL.md"), '---\ndescription: "a\\0b\\ud800c שלום"\n---\n')
+    assert skill.description == "abc שלום"
+
+
+def test_arguments_fill_in_one_bounded_pass() -> None:
+    """An argument is plain text, and many placeholders cannot multiply a long argument."""
+    skill = parse_skill("fill", Path("SKILL.md"), "---\narguments: one two\n---\n$one|$two|$1|$ARGUMENTS[0]|$9")
+    assert skill_text(skill, r"$two \1", "c").endswith(r"$two|\1|\1|$two|")
+    large = parse_skill("large", Path("SKILL.md"), "$0" * 100_000)
+    assert len(skill_text(large, "x" * 1000, "c")) < 300_000

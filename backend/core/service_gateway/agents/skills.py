@@ -10,18 +10,20 @@ frontmatter. The first source wins a name clash.
 
 The system prompt lists each skill as ``- name: description``. The ``Skill``
 tool returns the skill body with its arguments filled in, as Claude Code
-sends it. Skills load only in local mode: a hosted server must never read its
-own home folder as if it were the user's.
+sends it. :func:`discover_skills` is for local mode only: a hosted server must
+never read its own home folder as if it were the user's. ``web_skills`` finds
+the skills of a hosted chat.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import dspy
@@ -37,14 +39,19 @@ MAX_DESCRIPTION_CHARS = 1536
 # Claude Code keeps the whole listing near this many characters.
 LISTING_BUDGET_CHARS = 8000
 FALLBACK_DESCRIPTION_CHARS = 100
+# Skill text can come from a repository or an upload, so reading it needs bounds.
+MAX_FRONTMATTER_CHARS = 64_000
+MAX_FRONTMATTER_DEPTH = 32
+MAX_ARGUMENT_NAMES = 100
+MAX_FILLED_CHARS = 4_000_000
 LISTING_HEADER = "The following skills are available for use with the Skill tool:"
 _PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
-_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+# The first line takes no newline in its spaces: with one, a file of blank lines takes quadratic time.
+_FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+_UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
-# A skill the user picks from the composer's @ menu arrives as `$name`, as in Codex.
-_MENTION_RE = re.compile(r"(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)")
 
 
 @dataclass(frozen=True)
@@ -64,7 +71,7 @@ class Skill:
 
     name: str
     description: str
-    path: Path
+    path: PurePath
     body: str
     arguments: tuple[str, ...] = ()
     model_invocable: bool = True
@@ -72,9 +79,49 @@ class Skill:
     conditional: bool = False
 
     @property
-    def base_dir(self) -> Path:
+    def base_dir(self) -> PurePath:
         """Return the folder that holds the skill."""
         return self.path.parent
+
+
+class _FrontmatterLoader(yaml.SafeLoader):
+    """Load frontmatter with no aliases and little nesting.
+
+    A few hundred bytes of nested aliases or merge keys grow to gigabytes, and
+    deep nesting ends in a ``RecursionError``.
+    """
+
+    def __init__(self, stream: str) -> None:
+        """Start at the top level.
+
+        Args:
+            stream: The YAML text.
+        """
+        super().__init__(stream)
+        self._depth = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        """Compose one node, unless it is an alias or too deep.
+
+        Args:
+            parent: The node that holds it.
+            index: Its place in the parent.
+
+        Returns:
+            The node.
+
+        Raises:
+            yaml.YAMLError: The node is an alias or is nested too deep.
+        """
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("Frontmatter aliases are not supported.")
+        if self._depth >= MAX_FRONTMATTER_DEPTH:
+            raise yaml.YAMLError("The frontmatter is nested too deep.")
+        self._depth += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
 
 
 @dataclass
@@ -125,24 +172,34 @@ def _merged_settings(config_dir: Path, project_dirs: Iterable[Path]) -> dict[str
     return merged
 
 
-def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+def _split_frontmatter(text: str) -> tuple[dict[str, Any] | None, str]:
     """Split a skill file into its frontmatter and body.
 
     Args:
         text: The whole file.
 
     Returns:
-        The frontmatter fields (``{}`` when absent or broken) and the body.
+        The frontmatter fields and the body. The fields are ``{}`` when the file has none, and
+        ``None`` when it has some that cannot be read.
     """
+    text = text.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
         return {}, text
+    body = text[match.end() :]
+    if len(match.group(1)) > MAX_FRONTMATTER_CHARS:
+        return None, body
     try:
-        fields = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
-        # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
-        fields = None
-    return (fields if isinstance(fields, dict) else {}), text[match.end() :]
+        fields = yaml.load(match.group(1), Loader=_FrontmatterLoader)
+        # A very long number loads but has no text, at any depth.
+        str(fields)
+    except Exception:
+        # The YAML constructors raise almost any error for a wrong value: IndexError, KeyError,
+        # AttributeError and TypeError too. One bad file must not break the list or the turn.
+        return None, body
+    if fields is None:
+        return {}, body
+    return (fields if isinstance(fields, dict) else None), body
 
 
 def _fallback_description(body: str) -> str:
@@ -161,6 +218,19 @@ def _fallback_description(body: str) -> str:
     return ""
 
 
+def frontmatter_name(text: str) -> str:
+    """Read the ``name`` field of a skill file.
+
+    Args:
+        text: The file text.
+
+    Returns:
+        The name, or an empty string without one.
+    """
+    fields = _split_frontmatter(text)[0] or {}
+    return str(fields.get("name") or "").strip()
+
+
 def _argument_names(value: Any) -> tuple[str, ...]:
     """Read the ``arguments`` frontmatter field.
 
@@ -168,13 +238,13 @@ def _argument_names(value: Any) -> tuple[str, ...]:
         value: A list of names, a list of ``{name}`` dicts, or a space-separated string.
 
     Returns:
-        The argument names in order.
+        The argument names in order, at most ``MAX_ARGUMENT_NAMES``.
     """
     if isinstance(value, str):
-        return tuple(value.split())
+        return tuple(value.split()[:MAX_ARGUMENT_NAMES])
     if isinstance(value, list):
         names = [item.get("name") if isinstance(item, dict) else item for item in value]
-        return tuple(str(name) for name in names if name)
+        return tuple(str(name) for name in names if name)[:MAX_ARGUMENT_NAMES]
     return ()
 
 
@@ -198,17 +268,38 @@ def _load_skill(name: str, path: Path, overrides: Mapping[str, Any]) -> Skill | 
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    fields, body = _split_frontmatter(text)
+    return parse_skill(name, path, text, override)
+
+
+def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> Skill:
+    """Read the text of one skill file.
+
+    Args:
+        name: The invoke name.
+        path: Where the file is, on this machine or in the chat's sandbox.
+        text: The file text.
+        override: Its ``skillOverrides`` value.
+
+    Returns:
+        The skill.
+    """
+    read, body = _split_frontmatter(text)
+    fields = read or {}
     description = str(fields.get("description") or "").strip() or _fallback_description(body)
     if when := str(fields.get("when_to_use") or "").strip():
         description = f"{description} - {when}" if description else when
+    # A YAML escape can write a NUL or half a character, which no request or table can hold.
+    description = _UNSTORABLE_RE.sub("", description)
     return Skill(
         name=name,
         description=description,
         path=path,
         body=body,
         arguments=_argument_names(fields.get("arguments")),
-        model_invocable=fields.get("disable-model-invocation") is not True and override != _OVERRIDE_USER_ONLY,
+        # Unread frontmatter can hold the flag, so then only the user may start the skill.
+        model_invocable=read is not None
+        and fields.get("disable-model-invocation") is not True
+        and override != _OVERRIDE_USER_ONLY,
         name_only=override == _OVERRIDE_NAME_ONLY,
         conditional=bool(fields.get("paths")),
     )
@@ -627,18 +718,29 @@ def _fill_arguments(body: str, args: str, names: tuple[str, ...]) -> str:
         The body with ``$ARGUMENTS``, ``$ARGUMENTS[n]``, ``$n`` and ``$<name>`` filled in, or
         with ``ARGUMENTS: <args>`` appended when it has no placeholder.
     """
+    if body.count("$") * len(args) > MAX_FILLED_CHARS:
+        return f"{body}\nARGUMENTS: {args}"
     parts = args.split()
-    filled = re.sub(
-        r"\$ARGUMENTS\[(\d+)\]",
-        lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "",
-        body,
-    )
-    filled = filled.replace("$ARGUMENTS", args)
-    filled = re.sub(
-        r"\$(\d+)\b", lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "", filled
-    )
-    for index, name in enumerate(names):
-        filled = re.sub(rf"\${re.escape(name)}\b", parts[index] if index < len(parts) else "", filled)
+    named = {name: str(index) for index, name in reversed(list(enumerate(names)))}
+
+    def fill(match: re.Match[str]) -> str:
+        """Give the text for one placeholder.
+
+        Args:
+            match: The placeholder.
+
+        Returns:
+            Its argument, or an empty string when the call has none.
+        """
+        if match.group() == "$ARGUMENTS":
+            return args
+        index = match.group("index") or match.group("number") or named[match.group("name")]
+        return parts[int(index)] if len(index) < 9 and int(index) < len(parts) else ""
+
+    # One pass: text from an argument is never read as a placeholder again.
+    choices = "|".join(re.escape(name) for name in sorted(named, key=len, reverse=True)) or r"(?!)"
+    pattern = rf"\$ARGUMENTS\[(?P<index>\d+)\]|\$ARGUMENTS|\$(?P<number>\d+)\b|\$(?P<name>{choices})\b"
+    filled = re.sub(pattern, fill, body)
     if filled == body and args:
         filled = f"{body}\nARGUMENTS: {args}"
     return filled
@@ -670,13 +772,13 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         Each named skill once, in message order.
     """
     by_name = {skill.name: skill for skill in skills}
-    picked: dict[str, Skill] = {}
-    for match in _MENTION_RE.finditer(message):
-        # A name can end a sentence, so a trailing period is not part of it.
-        name = match.group(1).rstrip(".:")
-        if name in by_name:
-            picked.setdefault(name, by_name[name])
-    return list(picked.values())
+    if not by_name:
+        return []
+    # A skill picked from the composer's @ menu arrives as `$name`, as in Codex. A name can hold any letter and
+    # a space, and it can end a sentence.
+    names = "|".join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
+    found = re.findall(rf"(?<![\w$])\$({names})(?![\w-]|[.:]+\w)", message)
+    return [by_name[name] for name in dict.fromkeys(found)]
 
 
 def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
@@ -696,12 +798,15 @@ def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
     return "\n\n".join([header, *parts])
 
 
-def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
+def skill_tool(
+    skills: Iterable[Skill], session_id: str, load: Callable[[Skill], Skill | None] | None = None
+) -> dspy.Tool:
     """Build the ``Skill`` tool over the listed skills.
 
     Args:
         skills: The skills the model may call.
         session_id: The chat id.
+        load: Reads a skill again when it is called; ``None`` from it means that the skill is gone or off now.
 
     Returns:
         The unwrapped tool.
@@ -720,6 +825,8 @@ def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
         """
         name = skill.strip().lstrip("/")
         found = by_name.get(name)
+        if found is not None and load is not None:
+            found = await asyncio.to_thread(load, found)
         if found is None:
             return {"error": f"Unknown skill: {name}. Use a name from the skill list."}
         return {"result": f"Launching skill: {name}", "instructions": skill_text(found, args or "", session_id)}
