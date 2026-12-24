@@ -102,7 +102,7 @@ export const CLI_COMMAND_TABLES: Readonly<Record<string, CliCommandTable>> = {
   // Codex 0.180.0
   "codex-cli": {
     mapped:
-      "clear/new resume fork model permissions rename status usage mcp copy export mention skills logout",
+      "clear/new resume fork model config permissions rename status usage mcp copy export mention skills logout",
     terminal:
       "agents app approve apps archive daemon debug-config delete diff exit/quit experimental feedback hooks ide " +
       "import keymap memories pets/pet plan plugins ps pwd/cwd raw rc/remote setup-default-sandbox statusline " +
