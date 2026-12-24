@@ -20,7 +20,7 @@ export interface CliAccounts {
   chat_unreadable?: string[];
 }
 
-/** Fires after a change, so that every open list loads the accounts again. */
+/** Fires after a change, so that every open list loads the accounts again. `detail` is the CLI, if known. */
 export const ACCOUNTS_CHANGED_EVENT = "skynet:cli-accounts-changed";
 
 const SIGN_INS_KEY = "skynet.cliSignIns";
@@ -50,10 +50,17 @@ function keepSignIn(login: string, usable: boolean | undefined): void {
   memory = known;
 }
 
-/** Tell every open list about a change that the app made, and keep the state it left `login` in. */
-export function tellAccountsChanged(login?: string, usable?: boolean): void {
+// The Usage tab names the CLIs in its own way.
+const LOGIN_PROVIDERS: Readonly<Record<string, string>> = { claude: "claude-code", codex: "codex-cli" };
+
+/**
+ * Tell every open list about a change that the app made, and keep the state it left `login` in.
+ * The event's detail is the CLI that changed, so that the model list asks only that one.
+ */
+export function tellAccountsChanged(login?: string, usable?: boolean, provider = login?.split("@")[0]): void {
   if (login) keepSignIn(login, usable);
-  window.dispatchEvent(new Event(ACCOUNTS_CHANGED_EVENT));
+  const detail = provider && Object.hasOwn(LOGIN_PROVIDERS, provider) ? LOGIN_PROVIDERS[provider] : provider;
+  window.dispatchEvent(new CustomEvent(ACCOUNTS_CHANGED_EVENT, { detail }));
 }
 
 /**
@@ -136,13 +143,13 @@ export function skillsAccount(
 
 /**
  * The accounts whose models and sign-in the model list shows, as the list's query. A CLI that
- * is not named uses its default account. Claude Code has the same models for each account, so
- * it is named only when there is a choice, and most chats then share one list.
+ * is not named uses its default account. A CLI is named only when there is a choice, so most
+ * chats share one list.
  */
 export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<string, string>>): string {
   const query = new URLSearchParams();
   const codex = picks["codex-cli"] || data?.chat["codex-cli"];
-  if (codex) query.set("codex_account", codex);
+  if (codex && (!data || (data.accounts["codex-cli"]?.length ?? 0) > 1)) query.set("codex_account", codex);
   const claude = picks["claude-code"] || data?.chat["claude-code"];
   if (claude && (data?.accounts["claude-code"]?.length ?? 0) > 1) query.set("claude_account", claude);
   return query.toString();

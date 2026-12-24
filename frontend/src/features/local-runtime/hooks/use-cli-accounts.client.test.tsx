@@ -57,7 +57,8 @@ dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode
 
 const { createRoot } = await import("react-dom/client");
 const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
-const { useLocalAgentMenuModels } = await import("./use-local-models");
+const { listPickedCli, localAgentModel, useLocalAgentMenuModels } = await import("./use-local-models");
+const { tellAccountsChanged } = await import("../lib/cli-accounts");
 const { useLocalSkills } = await import("./use-local-skills");
 const { act } = React;
 
@@ -69,15 +70,17 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 /** The answer for `/accounts?chat=<id>`, or with "" for the plain list. */
 let answer: (chat: string) => Response | Promise<Response> = () => json({});
+/** The query of each model list, with the provider first. */
 let modelCalls: string[] = [];
-let models: (account: string) => Promise<Response> = async () => json({ models: [] });
+let models: (account: string, only: string) => Promise<Response> = async () => json({ models: [] });
 globalThis.fetch = async (input) => {
   const url = new URL(String(input), "http://api.test");
   if (url.pathname === "/local/host-cli/accounts") return answer(url.searchParams.get("chat") ?? "");
   if (url.pathname === "/local/host-cli/models") {
     const account = url.searchParams.get("codex_account") ?? "";
-    modelCalls.push(account);
-    return models(account);
+    const only = url.searchParams.get("provider") ?? "";
+    modelCalls.push([only && `provider=${only}`, account && `codex_account=${account}`].filter(Boolean).join("&"));
+    return models(account, only);
   }
   if (url.pathname === "/local/skills") {
     const account = url.searchParams.get("claude_account");
@@ -167,55 +170,175 @@ void test("an account that is not known needs no question when the CLI has only 
   await m.unmount();
 });
 
-void test("the model list follows the Codex account and drops a late answer for the old one", async () => {
-  const model = (value: string) => ({ value, label: value, provider: "openai", reasoning_efforts: [] });
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  models = async (account) => {
-    if (!account) await held;
-    return json({ models: [model(account ? "codex-cli/work-model" : "codex-cli/default-model")] });
-  };
-  modelCalls = [];
-  let shown = "";
-  let setAccount: (id: string) => void = () => {};
+const cliModel = (value: string) => ({ value, label: value, provider: value.split("/")[0]!, reasoning_efforts: [] });
+const codexModel = (account: string) => cliModel(`codex-cli/${account || "default"}-model`);
+/** The backend's answer: each CLI, or the one asked for. Antigravity has only its default until it is asked for. */
+let antigravityListed = false;
+const cliModels = (account: string, only = "") => {
+  if (only === "antigravity") antigravityListed = true;
+  return [
+    cliModel("claude-code/opus"),
+    codexModel(account),
+    cliModel("antigravity/default"),
+    ...(antigravityListed ? [cliModel("antigravity/pro")] : []),
+    cliModel("kiro/auto"),
+  ].filter((row) => !only || row.provider === only);
+};
+
+async function menu(start = "", pick: string | null = null) {
+  let seen = {} as ReturnType<typeof useLocalAgentMenuModels>;
+  let setAccount: (accounts: string) => void = () => {};
+  let setWeb: (web: boolean) => void = () => {};
   function Probe() {
-    const [account, set] = React.useState("");
-    const menu = useLocalAgentMenuModels(null, false, false, account);
+    const [accounts, set] = React.useState(start);
+    const [web, setSide] = React.useState(false);
+    const now = useLocalAgentMenuModels(pick, web, false, accounts);
     React.useEffect(() => {
+      seen = now;
       setAccount = set;
-      shown = JSON.stringify(menu);
+      setWeb = setSide;
     });
     return null;
   }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
-  await act(async () => setAccount("codex_account=work"));
+  return {
+    shown: () => seen.models?.map((row) => row.value) ?? [],
+    capabilities: () => seen.capabilities,
+    account: (accounts: string) => act(async () => setAccount(accounts)),
+    web: (web: boolean) => act(async () => setWeb(web)),
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+void test("another account lists only its own CLI, and a late full answer keeps the new account's models", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  models = async (account, only) => {
+    if (!only) await held;
+    return json({ models: cliModels(account, only) });
+  };
+  modelCalls = [];
+  const m = await menu();
+  await m.account("codex_account=work");
   await flush();
-  assert.deepEqual(modelCalls, ["", "work"]);
-  assert.match(shown, /work-model/);
+  assert.deepEqual(modelCalls, ["", "provider=codex-cli&codex_account=work"]);
+  // One CLI alone is not a menu: a turn on another CLI would lose its pick.
+  assert.deepEqual(m.shown(), []);
+  const sent = localAgentModel("kiro/auto");
   release();
   await flush();
-  assert.match(shown, /work-model/);
-  assert.doesNotMatch(shown, /default-model/);
-  await act(async () => root.unmount());
+  assert.equal(await sent, "kiro/auto");
+  const rows = ["claude-code/opus", "codex-cli/work-model", "antigravity/default", "kiro/auto"];
+  assert.deepEqual(m.shown(), rows);
+  assert.equal(modelCalls.length, 2);
+  await m.unmount();
 });
 
-void test("a change to the accounts loads the Codex models again", async () => {
+void test("a turn never resolves its pick against the old account's models", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  models = async (account, only) => {
+    if (only) await held;
+    return json({ models: cliModels(account, only) });
+  };
+  const m = await menu();
+  await flush();
   modelCalls = [];
-  models = async () => json({ models: [] });
+  await m.account("codex_account=work");
+  const sent = localAgentModel("codex-cli/work-model");
+  await flush();
+  release();
+  await flush();
+  assert.equal(await sent, "codex-cli/work-model");
+  assert.deepEqual(modelCalls, ["provider=codex-cli&codex_account=work"]);
+  // A failed list leaves the account's models unknown, so the turn asks for them again.
+  models = async (account, only) => (only ? json({}, 500) : json({ models: cliModels(account, only) }));
+  await m.account("");
+  await flush();
+  assert.equal(await localAgentModel("codex-cli/default-model"), "codex-cli/default-model");
+  await m.unmount();
+});
+
+void test("a change to an account lists only its CLI, and Antigravity's only for a pick", async () => {
+  models = async (account, only) => json({ models: cliModels(account, only) });
+  const m = await menu();
+  await flush();
+  modelCalls = [];
+  const tell = async (login?: string, usable?: boolean, provider?: string) => {
+    await act(async () => tellAccountsChanged(login, usable, provider));
+    await flush();
+    return modelCalls.splice(0);
+  };
+  assert.deepEqual(await tell("codex-cli@work", true), ["provider=codex-cli"]);
+  assert.deepEqual(await tell("codex", false), ["provider=codex-cli"]);
+  assert.deepEqual(await tell(undefined, undefined, "claude-code"), ["provider=claude-code"]);
+  assert.deepEqual(await tell("antigravity", false), []);
+  assert.deepEqual(await tell(), [""]);
+  await m.web(true);
+  await m.web(false);
+  await act(async () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed")));
+  await flush();
+  // Each list of all CLIs names no provider, so the backend does not start Antigravity.
+  assert.deepEqual(modelCalls.splice(0), ["", ""]);
+  assert.ok(!m.shown().includes("antigravity/pro"));
+
+  await act(async () => listPickedCli("codex-cli/default-model"));
+  await act(async () => listPickedCli(null));
+  assert.deepEqual(modelCalls, []);
+  await act(async () => listPickedCli("antigravity/default"));
+  await flush();
+  assert.deepEqual(modelCalls, ["provider=antigravity"]);
+  assert.deepEqual(m.shown(), [
+    "claude-code/opus",
+    "codex-cli/default-model",
+    "antigravity/default",
+    "antigravity/pro",
+    "kiro/auto",
+  ]);
+  await m.unmount();
+});
+
+void test("a saved Antigravity model stays the chat's model while Antigravity did not list its models", async () => {
+  antigravityListed = false;
+  models = async (account, only) =>
+    json({ models: cliModels(account, only).map((row) => ({ ...row, capabilities: [row.provider] })) });
+  const m = await menu("", "antigravity/flash");
+  await flush();
+  assert.ok(m.shown().includes("antigravity/flash"));
+  assert.deepEqual([...(m.capabilities()?.get("antigravity/flash") ?? [])], ["antigravity"]);
+  assert.equal(await localAgentModel("antigravity/flash"), "antigravity/flash");
+  await act(async () => listPickedCli("antigravity/flash"));
+  await flush();
+  assert.ok(!m.shown().includes("antigravity/flash"));
+  await m.unmount();
+});
+
+void test("a chat switch keeps the list's accounts until the new chat's accounts load", async () => {
+  answer = () => json({ accounts: two, chat: { "codex-cli": "work" } });
+  const seen: string[] = [];
+  let open: (id: string) => void = () => {};
+  const onPick = () => {};
+  const picks = {};
   function Probe() {
-    useLocalAgentMenuModels(null, false, false, "");
+    const [id, setId] = React.useState("a");
+    const { listAccounts } = useChatCliAccounts({ chat: id, picks, turn: 0, onPick });
+    React.useEffect(() => {
+      open = setId;
+      if (seen.at(-1) !== listAccounts) seen.push(listAccounts);
+    });
     return null;
   }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
   await flush();
-  const before = modelCalls.length;
-  await act(async () => window.dispatchEvent(new Event("skynet:cli-accounts-changed")));
+  await act(async () => open("b"));
   await flush();
-  assert.equal(modelCalls.length, before + 1);
+  assert.deepEqual(seen, ["", "codex_account=work"]);
   await act(async () => root.unmount());
 });
 

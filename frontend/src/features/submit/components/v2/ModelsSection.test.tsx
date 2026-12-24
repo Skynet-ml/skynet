@@ -318,12 +318,14 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       document: globalThis.document,
       fetch: globalThis.fetch,
       Event: globalThis.Event,
+      CustomEvent: globalThis.CustomEvent,
     };
     const folders: Record<string, string> = { claude: "signed_out", codex: "signed_in", antigravity: "signed_out" };
     Object.assign(globalThis, {
       window: dom.window,
       document: dom.window.document,
       Event: dom.window.Event,
+      CustomEvent: dom.window.CustomEvent,
       IS_REACT_ACT_ENVIRONMENT: true,
       fetch: async (url: string) => {
         const status = folders[/cli-usage\/([a-z]+)\/login-folder$/.exec(url)?.[1] ?? ""];

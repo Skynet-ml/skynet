@@ -13,9 +13,13 @@ import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
+  ANTIGRAVITY,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliModelCapabilities,
+  hostCliProvider,
+  inCliOrder,
   isLocalModelRefusal,
   keyRetryDelayMs,
   localMenuModels,
@@ -28,13 +32,15 @@ import {
   type SignedOutCli,
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
-import { ACCOUNTS_CHANGED_EVENT } from "../lib/cli-accounts";
+import { ACCOUNT_CLIS, ACCOUNTS_CHANGED_EVENT } from "../lib/cli-accounts";
 
-// The last host CLI list the local backend gave; the request path reads it
-// so that it resolves a pick against the rows the menu shows.
+// The host CLI list as the local backend gave it, with one CLI's part listed again in its place.
+let hostCliList: HostCliModel[] = [];
+// The menu rows of that list; the request path reads them so that it resolves a pick against the rows
+// the menu shows. Null while a CLI's models of the chat's account are not known.
 let hostCliRows: CatalogModel[] | null = null;
-let hostCliCaps = new Map<string, ReadonlySet<string>>();
-// The accounts of that list (`listAccountsOf`); empty for the default accounts.
+let hostCliCaps: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+// The accounts the list must be of (`listAccountsOf`); empty for the default accounts.
 let hostCliAccounts = "";
 let hostCliSignedOut: SignedOutCli[] = [];
 // The last rows of the keys saved on this Mac (custom endpoints, then the
@@ -48,18 +54,39 @@ onByokModelCatalogChange(() => {
 });
 // Host CLI loads can overlap: an older answer must not replace a newer one.
 let hostCliLoads = 0;
-let hostCliRowsLoad = 0;
+// The newest load that listed every CLI and answered, or 0.
+let hostCliFullLoad = 0;
+// For each CLI: the newest load that listed it alone or with the others, and the account it listed.
+const hostCliAnswers = new Map<string, { load: number; account: string | null }>();
+const hostCliPending = new Set<Promise<void>>();
+const hostCliListeners = new Set<() => void>();
 
-/** Load the signed-in host CLI's models; empty when it is missing or signed out. */
-async function loadHostCliModels(accounts = hostCliAccounts): Promise<CatalogModel[]> {
-  if (accounts !== hostCliAccounts) {
-    hostCliAccounts = accounts;
-    // Another account can have other models, so no turn resolves its pick against the old list.
-    hostCliRows = null;
-  }
+const ACCOUNT_PARAMS = { "claude-code": "claude_account", "codex-cli": "codex_account" } as const;
+
+const listedAccount = (accounts: string, cli: string) =>
+  Object.hasOwn(ACCOUNT_PARAMS, cli)
+    ? new URLSearchParams(accounts).get(ACCOUNT_PARAMS[cli as keyof typeof ACCOUNT_PARAMS])
+    : null;
+
+/** Build the rows again after an answer or another account; no rows while an account's models are not known. */
+function publishHostCliRows(): void {
+  const known =
+    hostCliFullLoad > 0 &&
+    ACCOUNT_CLIS.every((cli) => hostCliAnswers.get(cli)?.account === listedAccount(hostCliAccounts, cli));
+  hostCliRows = known ? hostCliCatalog(hostCliList) : null;
+  if (!known) return;
+  hostCliCaps = hostCliCapabilityMap(hostCliList);
+  for (const tell of hostCliListeners) tell();
+}
+
+/** Ask the local backend for the models of every host CLI, or of `only`, for the list's accounts. */
+async function fetchHostCliModels(only?: string): Promise<void> {
+  const accounts = hostCliAccounts;
   const load = ++hostCliLoads;
-  const query = accounts ? `?${accounts}` : "";
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${query}`, {
+  const query = new URLSearchParams(accounts);
+  if (only) query.set("provider", only);
+  const search = query.size ? `?${query}` : "";
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models${search}`, {
     method: "GET",
   });
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
@@ -67,13 +94,57 @@ async function loadHostCliModels(accounts = hostCliAccounts): Promise<CatalogMod
     models: HostCliModel[];
     signed_out?: SignedOutCli[];
   };
-  if (accounts !== hostCliAccounts) return hostCliRows ?? loadHostCliModels();
-  if (hostCliRows && load < hostCliRowsLoad) return hostCliRows;
-  hostCliRowsLoad = load;
-  hostCliRows = hostCliCatalog(body.models);
-  hostCliCaps = hostCliCapabilityMap(body.models);
-  hostCliSignedOut = body.signed_out ?? [];
-  return hostCliRows;
+  const newer = (cli: string | null) => (hostCliAnswers.get(cli ?? "")?.load ?? 0) > load;
+  if (only ? newer(only) : hostCliFullLoad > load) return;
+  // The CLIs whose part of the list stays as it is.
+  const stays = (cli: string | null) => (only ? cli !== only : newer(cli));
+  hostCliList = inCliOrder([
+    ...body.models.filter((row) => !stays(hostCliProvider(row.value))),
+    ...hostCliList.filter((row) => stays(hostCliProvider(row.value))),
+  ]);
+  hostCliSignedOut = [
+    ...(body.signed_out ?? []).filter((cli) => !stays(cli.provider)),
+    ...hostCliSignedOut.filter((cli) => stays(cli.provider)),
+  ];
+  for (const cli of only ? [only] : ACCOUNT_CLIS)
+    if (!newer(cli)) hostCliAnswers.set(cli, { load, account: listedAccount(accounts, cli) });
+  if (!only) hostCliFullLoad = load;
+  publishHostCliRows();
+}
+
+/** Load host CLI models and keep the request until it ends; a failed one leaves the rows as they are. */
+function loadHostCliModels(only?: string): Promise<void> {
+  const request: Promise<void> = fetchHostCliModels(only)
+    .catch(() => undefined)
+    .finally(() => hostCliPending.delete(request));
+  hostCliPending.add(request);
+  return request;
+}
+
+/** Set the accounts of the list, and return the CLIs that now use another one. */
+function setHostCliAccounts(accounts: string): string[] {
+  const changed = ACCOUNT_CLIS.filter(
+    (cli) => listedAccount(accounts, cli) !== listedAccount(hostCliAccounts, cli),
+  );
+  hostCliAccounts = accounts;
+  // Another account can have other models, so no turn resolves its pick against the old list.
+  if (changed.length) publishHostCliRows();
+  return changed;
+}
+
+/** The rows a turn resolves its pick against, after the loads that run now; empty when they fail. */
+async function currentHostCliRows(): Promise<CatalogModel[]> {
+  while (!hostCliRows && hostCliPending.size) await Promise.all(hostCliPending);
+  if (!hostCliRows) await loadHostCliModels();
+  return hostCliRows ?? [];
+}
+
+/**
+ * List a CLI again because the user picked `model`. Only Antigravity needs it: its list opens a
+ * browser sign-in when nobody is signed in, so no other list starts it.
+ */
+export function listPickedCli(model: string | null): void {
+  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY) void loadHostCliModels(ANTIGRAVITY);
 }
 
 /** Load the models of the keys saved on this Mac; empty when there are none. */
@@ -93,7 +164,7 @@ async function loadCustomEndpointModels(): Promise<CatalogModel[]> {
  * the local backend gave; null for any other model or one with no list.
  */
 export function hostCliCapabilities(model: string | null | undefined): ReadonlySet<string> | null {
-  return (model && hostCliCaps.get(model)) || null;
+  return hostCliModelCapabilities(hostCliCaps, model) ?? null;
 }
 
 /**
@@ -101,7 +172,7 @@ export function hostCliCapabilities(model: string | null | undefined): ReadonlyS
  * the pick when the CLI list has it, else the list's first row.
  */
 export function hostCliTurnModel(pick: string | null): string | null {
-  return hostCliRows?.length ? webAgentModel(pick, hostCliRows) : pick;
+  return hostCliRows?.length ? localRequestModel(pick, localMenuModels(hostCliRows, null, null, pick)) : pick;
 }
 
 /**
@@ -120,7 +191,7 @@ export async function localAgentModel(
   const catalog = await getHostedModelCatalog().catch(() => null);
   if (web) return webAgentModel(model, catalog?.models, openRouterOnly);
   const keys = customRows ?? (await loadCustomEndpointModels().catch(() => []));
-  const cli = hostCliRows ?? (await loadHostCliModels().catch(() => []));
+  const cli = await currentHostCliRows();
   return localRequestModel(model, localMenuModels(cli, keys, catalog?.models, model));
 }
 
@@ -182,28 +253,48 @@ export function useLocalAgentMenuModels(
   const [cliCaps, setCliCaps] = React.useState(() => hostCliCaps);
   const [signedOut, setSignedOut] = React.useState(() => hostCliSignedOut);
   const [providerChanges, setProviderChanges] = React.useState(0);
+  const webRef = React.useRef(web);
+  const accountsRef = React.useRef(listAccounts);
   React.useEffect(() => {
     if (!local) return;
-    const bump = () => setProviderChanges((n) => n + 1);
-    const events = [PROVIDERS_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT];
-    for (const name of events) window.addEventListener(name, bump);
+    const show = () => {
+      setCliModels(hostCliRows);
+      setCliCaps(hostCliCaps);
+      setSignedOut(hostCliSignedOut);
+    };
+    const reload = () => setProviderChanges((n) => n + 1);
+    const onAccounts = (event: Event) => {
+      const cli = (event as CustomEvent<string | undefined>).detail;
+      if (!cli) reload();
+      // Only a pick lists Antigravity (`listPickedCli`).
+      else if (!webRef.current && cli !== ANTIGRAVITY) void loadHostCliModels(cli);
+    };
+    hostCliListeners.add(show);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, onAccounts);
     return () => {
-      for (const name of events) window.removeEventListener(name, bump);
+      hostCliListeners.delete(show);
+      window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+      window.removeEventListener(ACCOUNTS_CHANGED_EVENT, onAccounts);
     };
   }, [local]);
   const [customModels, setCustomModels] = React.useState<CatalogModel[] | null>(() => customRows);
   React.useEffect(() => {
+    webRef.current = web;
+    if (!local || web) return;
+    // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
+    setHostCliAccounts(accountsRef.current);
+    void loadHostCliModels();
+  }, [local, web, providerChanges]);
+  React.useEffect(() => {
+    accountsRef.current = listAccounts;
+    if (!local || web) return;
+    // Another chat or account changes only the CLIs whose account differs.
+    for (const cli of setHostCliAccounts(listAccounts)) void loadHostCliModels(cli);
+  }, [local, web, listAccounts]);
+  React.useEffect(() => {
     if (!local || web) return;
     let active = true;
-    // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
-    loadHostCliModels(listAccounts)
-      .then((rows) => {
-        if (!active) return;
-        setCliModels(rows);
-        setCliCaps(hostCliCaps);
-        setSignedOut(hostCliSignedOut);
-      })
-      .catch(() => undefined);
     // After a key change a failed load leaves no rows, so a deleted key's models go.
     const loadCustom = () =>
       void loadCustomEndpointModels()
@@ -217,7 +308,7 @@ export function useLocalAgentMenuModels(
       active = false;
       unsubscribe();
     };
-  }, [local, web, providerChanges, listAccounts]);
+  }, [local, web, providerChanges]);
   React.useEffect(() => {
     if (!local) return;
     let active = true;
@@ -239,7 +330,9 @@ export function useLocalAgentMenuModels(
     if (!local) return { models: undefined, allModels: undefined, side: undefined };
     if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web" };
     const rows = localMenuModels(cliModels, customModels, hostedModels, pick);
-    return { models: rows, allModels: rows, side: "local", capabilities: cliCaps, signedOut };
+    const own = hostCliModelCapabilities(cliCaps, pick);
+    const capabilities = pick && own ? new Map(cliCaps).set(pick, own) : cliCaps;
+    return { models: rows, allModels: rows, side: "local", capabilities, signedOut };
   }, [local, web, hostedModels, cliModels, cliCaps, signedOut, customModels, pick, openRouterOnly]);
 }
 

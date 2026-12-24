@@ -114,6 +114,10 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   fx: "fx",
 };
 
+export const ANTIGRAVITY = "antigravity";
+// The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
+const ANTIGRAVITY_DEFAULT = "antigravity/default";
+
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {
   const slash = model?.indexOf("/") ?? -1;
@@ -127,8 +131,21 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
   return hostCliProvider(model) !== null;
 }
 
+/** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
+export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {
+  const ids = Object.keys(HOST_CLI_PROVIDERS);
+  const place = (row: T) => {
+    const index = ids.indexOf(hostCliProvider(row.value) ?? "");
+    return index < 0 ? ids.length : index;
+  };
+  return [...rows].sort((a, b) => place(a) - place(b));
+}
+
 // The rows customEndpointCatalog made.
 const customEndpointRows = new WeakSet<CatalogModel>();
+
+// The rows of a saved Antigravity pick whose model Antigravity did not list yet.
+const unlistedPickRows = new WeakSet<CatalogModel>();
 
 // The name of the saved key behind each row the two key catalogs made.
 const keyNames = new WeakMap<CatalogModel, string>();
@@ -235,6 +252,9 @@ export function openRouterKeyCatalog(
  * A plain OpenRouter `pick` saved before SKY-1361 that Managed does not list
  * names the key's row under that plain id, so the pick stays. The request
  * sends its keyed id (localRequestModel), so it runs on the key.
+ *
+ * A saved Antigravity `pick` keeps a row until Antigravity lists its models,
+ * so the chat does not move to another CLI.
  */
 export function localMenuModels(
   cli: CatalogModel[] | null | undefined,
@@ -258,7 +278,16 @@ export function localMenuModels(
     keyNames.set(plain, ownKeyName(row));
     return plain;
   });
-  const rows = [...(cli ?? []), ...keyRows, ...managed.models, ...managed.allModels];
+  const cliRows = (cli ?? []).flatMap((row) => {
+    if (row.value !== ANTIGRAVITY_DEFAULT || !pick || hostCliProvider(pick) !== ANTIGRAVITY) return [row];
+    if (antigravityListed(cli ?? [])) return [row];
+    const label = pick.slice(ANTIGRAVITY.length + 1);
+    const saved = { ...row, value: pick, label, display_name: label, is_default: false };
+    unlistedPickRows.add(saved);
+    cliNames.set(saved, cliNames.get(row) ?? HOST_CLI_PROVIDERS[ANTIGRAVITY]!);
+    return [row, saved];
+  });
+  const rows = [...cliRows, ...keyRows, ...managed.models, ...managed.allModels];
   return rows.filter(
     (row, index) =>
       row.available && rows.findIndex((r) => r.value === row.value) === index,
@@ -297,6 +326,26 @@ export interface HostCliModel {
 export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, ReadonlySet<string>> {
   return new Map(
     rows.flatMap((row) => (Array.isArray(row.capabilities) ? [[row.value, new Set(row.capabilities)]] : [])),
+  );
+}
+
+/** What the CLI of `model` can do. A saved Antigravity model that is not listed yet has those of the default. */
+export function hostCliModelCapabilities(
+  caps: ReadonlyMap<string, ReadonlySet<string>>,
+  model: string | null | undefined,
+): ReadonlySet<string> | undefined {
+  if (!model) return undefined;
+  const own = caps.get(model);
+  return own ?? (hostCliProvider(model) === ANTIGRAVITY ? caps.get(ANTIGRAVITY_DEFAULT) : undefined);
+}
+
+/** Whether `rows` have models that Antigravity itself listed. */
+function antigravityListed(rows: readonly CatalogModel[]): boolean {
+  return rows.some(
+    (row) =>
+      hostCliProvider(row.value) === ANTIGRAVITY &&
+      row.value !== ANTIGRAVITY_DEFAULT &&
+      !unlistedPickRows.has(row),
   );
 }
 
@@ -556,6 +605,7 @@ export interface SignedOutCli {
  *
  * Returns:
  *   One entry per row that can run, in the picker's order, then one per signed-out CLI.
+ *   Antigravity has none until it listed its models: a subagent must not open its sign-in.
  */
 export function modelMentions(
   rows: CatalogModel[],
@@ -567,8 +617,10 @@ export function modelMentions(
   const parent = rows.find((row) => row.value === pick);
   if (server && parent?.byok_provider) return [];
   const closed = server ? [] : signedOut;
+  const antigravity = antigravityListed(rows);
   const models = rows
     .filter((row) => row.available !== false && !(server && row.byok_provider))
+    .filter((row) => antigravity || hostCliProvider(row.value) !== ANTIGRAVITY)
     .filter((row) => !(cliNames.has(row) && closed.some((cli) => row.value.startsWith(`${cli.provider}/`))))
     .map((row) => {
       const cli = cliNames.get(row);

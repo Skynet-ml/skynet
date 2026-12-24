@@ -87,14 +87,17 @@ test("an account that is not known is asked for, also with one account, until a 
 
 test("the model list follows the pick, then the chat, then the default", () => {
   assert.equal(listAccountsOf(null, {}), "");
-  assert.equal(listAccountsOf(data({ "codex-cli": "work" }), {}), "codex_account=work");
-  assert.equal(listAccountsOf(data({ "codex-cli": "work" }), { "codex-cli": "first" }), "codex_account=first");
+  assert.equal(listAccountsOf(null, { "codex-cli": "work" }), "codex_account=work");
   const both = data({ "claude-code": "work", "codex-cli": "work" });
+  both.accounts["codex-cli"] = both.accounts["claude-code"]!;
+  assert.equal(listAccountsOf(both, { "codex-cli": "first" }), "codex_account=first&claude_account=work");
   assert.equal(listAccountsOf(both, {}), "codex_account=work&claude_account=work");
   assert.equal(listAccountsOf(both, { "claude-code": "first" }), "codex_account=work&claude_account=first");
   // With one account there is nothing to tell apart, so the chats share one list.
   both.accounts["claude-code"] = both.accounts["claude-code"]!.slice(0, 1);
   assert.equal(listAccountsOf(both, {}), "codex_account=work");
+  both.accounts["codex-cli"] = both.accounts["claude-code"];
+  assert.equal(listAccountsOf(both, {}), "");
 });
 
 test("the skills menu asks for the account of the next message", () => {

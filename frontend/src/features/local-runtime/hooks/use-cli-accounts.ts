@@ -52,14 +52,14 @@ export const accountLogin = (provider: string, id: string) => `${provider}@${id}
  * Run a change, then tell every open list to load again, also after a change that failed halfway.
  * `signsOut` is the sign-in that the change ends; after a failure its state is not known.
  */
-async function change<T>(path: string, init: RequestInit, signsOut?: string): Promise<T> {
+async function change<T>(provider: string, path: string, init: RequestInit, signsOut?: string): Promise<T> {
   let usable: false | undefined;
   try {
     const body = await call<T>(path, init);
     usable = false;
     return body;
   } finally {
-    tellAccountsChanged(signsOut, usable);
+    tellAccountsChanged(signsOut, usable, provider);
   }
 }
 
@@ -68,7 +68,7 @@ const accountPath = (provider: string, id: string) =>
 
 /** Add an account; it is not signed in yet. */
 export async function addCliAccount(provider: string, name: string): Promise<CliAccount> {
-  const body = await change<{ account: CliAccount }>(BASE, {
+  const body = await change<{ account: CliAccount }>(provider, BASE, {
     method: "POST",
     body: JSON.stringify({ provider, name }),
   });
@@ -81,17 +81,17 @@ export async function updateCliAccount(
   id: string,
   patch: { name?: string; default?: true; paused?: boolean },
 ): Promise<void> {
-  await change(accountPath(provider, id), { method: "PATCH", body: JSON.stringify(patch) });
+  await change(provider, accountPath(provider, id), { method: "PATCH", body: JSON.stringify(patch) });
 }
 
 /** Sign an account out through its CLI. */
 export async function signOutCliAccount(provider: string, id: string): Promise<void> {
-  await change(`${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id));
+  await change(provider, `${accountPath(provider, id)}/logout`, { method: "POST" }, accountLogin(provider, id));
 }
 
 /** Sign an account out and move its folder to the Trash. */
 export async function removeCliAccount(provider: string, id: string): Promise<void> {
-  await change(accountPath(provider, id), { method: "DELETE" }, accountLogin(provider, id));
+  await change(provider, accountPath(provider, id), { method: "DELETE" }, accountLogin(provider, id));
 }
 
 /** Whether an account is signed in; null when its CLI does not say. */
@@ -199,7 +199,12 @@ export function useChatCliAccounts({
       if (picks[cli] === ASK_ACCOUNT && rows?.length === 1) onPick(cli, rows[0]!.id);
     }
   }, [data, picks, onPick]);
-  return { data, error, reload, listAccounts: listAccountsOf(data, picks), carried };
+  // Another chat's accounts load in a moment, and most chats use the same ones.
+  const loading = !data && !error;
+  const listed = listAccountsOf(data, picks);
+  const [lastListed, setLastListed] = React.useState(listed);
+  if (!loading && lastListed !== listed) setLastListed(listed);
+  return { data, error, reload, listAccounts: loading ? lastListed : listed, carried };
 }
 
 /** The CLI that runs `model`, and the account a chat's next message uses; no account when there is no choice. */

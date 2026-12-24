@@ -731,6 +731,18 @@ test("the @ menu lists every local row with its source, under the id a request s
   ]);
 });
 
+test("the @ menu has no Antigravity model until Antigravity listed its own", () => {
+  const row = (value: string) => ({ value, label: value, provider: "antigravity", reasoning_efforts: [] });
+  const offered = (values: string[], pick: string | null = null) =>
+    modelMentions(localMenuModels(hostCliCatalog(values.map(row)), [], [], pick), pick, false, "Credits").map(
+      (m) => m.value,
+    );
+  assert.deepEqual(offered(["antigravity/default"]), []);
+  // The saved pick's row is not an answer of Antigravity.
+  assert.deepEqual(offered(["antigravity/default"], "antigravity/pro"), []);
+  assert.deepEqual(offered(["antigravity/default", "antigravity/pro"]), ["antigravity/default", "antigravity/pro"]);
+});
+
 test("the @ menu gives a signed-out CLI one row of its own in place of its models", () => {
   const rows = hostCliCatalog([
     { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },

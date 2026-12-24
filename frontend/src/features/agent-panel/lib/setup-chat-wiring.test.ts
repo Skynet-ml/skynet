@@ -1745,6 +1745,19 @@ test("a message takes eight tagged models, each one time, and says why it takes 
   assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
 });
 
+test("a pick in the model menu is the user action that lists the picked CLI", () => {
+  const calls: string[] = [];
+  const pick = expression(panel, "pickModel", {
+    setAgentModel: (model: string) => calls.push(`set ${model}`),
+    listPickedCli: (model: string) => calls.push(`list ${model}`),
+  });
+  pick("antigravity/default");
+  assert.deepEqual(calls, ["set antigravity/default", "list antigravity/default"]);
+  const text = source(panel);
+  assert.match(text, /onChange=\{pickModel\}/);
+  assert.match(text, /agent\.setModel\(value\);\s+listPickedCli\(value\);/);
+});
+
 test("the @ list has models in a normal chat and none in the setup chat", () => {
   const models = (setupChat: boolean) =>
     expression(panel, "mentionModels", {

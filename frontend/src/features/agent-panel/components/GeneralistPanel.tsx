@@ -101,6 +101,7 @@ import {
   cliAccountName,
   HOST_CLI_PROVIDERS,
   isHostCliModelId,
+  listPickedCli,
   MENU_GROUP_LABELS,
   menuPickState,
   modelMentions,
@@ -2101,6 +2102,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
+  const setAgentModel = agent.setModel;
+  const pickModel = React.useCallback(
+    (model: string | null) => {
+      setAgentModel(model);
+      listPickedCli(model);
+    },
+    [setAgentModel],
+  );
   const [sharing, setSharing] = React.useState(false);
   const [addingProvider, setAddingProvider] = React.useState(false);
   const modelMenuNode = (
@@ -2108,7 +2117,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       <ComposerModelMenu
         openRef={modelMenuRef}
         value={agent.model}
-        onChange={agent.setModel}
+        onChange={pickModel}
         effort={agent.reasoningEffort}
         onEffortChange={agent.setReasoningEffort}
         fast={agent.fastMode}
@@ -2174,6 +2183,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           // The same rule as a pick in the model menu: a level or fast mode
           // the new model does not take goes back to its default.
           agent.setModel(value);
+          listPickedCli(value);
           const picked = slashModels.find((m) => m.value === value);
           const effort = liveEffort(agent.reasoningEffort);
           if (
