@@ -69,11 +69,11 @@ def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any =
         self: The metadata to create.
         bind: The engine or connection to create the tables on.
         tables: A subset of tables, or ``None`` for all.
-        checkfirst: Passed to the real function.
+        checkfirst: Passed to the real function. Both values give the same tables in an empty database.
         **kwargs: Passed to the real function.
     """
     if (
-        checkfirst is True
+        isinstance(checkfirst, bool)
         and not kwargs
         and isinstance(bind, Engine)
         and bind.dialect.name == "sqlite"
