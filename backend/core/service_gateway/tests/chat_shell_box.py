@@ -234,14 +234,18 @@ class FolderSnapshots:
         env.stopped = True
         return {"id": name, "builder": "box", "size": self.size}
 
-    def drop(self, snapshot: Mapping[str, Any]) -> None:
+    def drop(self, snapshot: Mapping[str, Any]) -> bool:
         """Delete a copy.
 
         Args:
             snapshot: The snapshot.
+
+        Returns:
+            True, because nobody pays here.
         """
         self.events.append(f"drop {snapshot['id']}")
         shutil.rmtree(self.root / snapshot["id"], ignore_errors=True)
+        return True
 
     def take_cents(self) -> int:
         """Return 0, because this keeper charges nobody."""

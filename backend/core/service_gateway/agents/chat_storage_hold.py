@@ -2,10 +2,11 @@
 
 An image costs a fraction of a cent, so every image of one account and month
 is one operation of one shared budget (:class:`BudgetService`). The wallet
-moves only when the budget's sum passes a whole cent. The hold covers the
-image's whole life, and the charge at its end covers the time that it existed.
-An operation settles once, so no order of ends, retries and workers charges an
-image twice.
+rounds the month's sum up to a whole cent. The first image takes one cent at
+once, and a later one takes a cent only when the sum passes the next whole
+cent. The hold covers the image's whole life. The charge covers the time that
+a return could use the image. An operation settles once, so no order of ends,
+retries and workers charges an image twice.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from ...billing.budgets import (
     CHAT_STORAGE_KEY_PREFIX,
     BudgetConflictError,
     BudgetFundingLostError,
+    BudgetInFlightError,
+    BudgetInsufficientError,
     BudgetService,
 )
 from ...billing.operation_pricing import ChargePolicy
@@ -36,8 +39,8 @@ from ...storage.models import (
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
 )
-from .chat_box_hold import CHAT_BOX_PROVIDER, LIVE_STATES, BoxHoldError, write_off
-from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots
+from .chat_box_hold import CHAT_BOX_PROVIDER, LIVE_STATES, BoxHoldError, BoxUnpaidError, write_off
+from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots, forget_image
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +80,8 @@ class PaidSnapshots:
             What the keeper returned.
 
         Raises:
-            BoxHoldError: When the wallet did not hold the price; the image is deleted.
+            BoxUnpaidError: When the balance cannot pay for it; the image is deleted.
+            BoxHoldError: When the wallet did not answer; the image is deleted.
         """
         image = self._keeper.take(env)
         # The provider tells the size only after it made the image, so the hold cannot come first.
@@ -86,28 +90,34 @@ class PaidSnapshots:
             logger.warning("A chat sandbox image has no known size, so its storage is not charged")
             return image
         try:
-            self._hold(str(image["id"]), size)
+            self._hold(image, size)
         except Exception as error:
             self._keeper.drop(image)
-            logger.info("No wallet hold for a chat sandbox image: %s", type(error).__name__)
-            raise BoxHoldError("The wallet did not pay for the storage of the sandbox's image.") from error
+            if isinstance(error, (BudgetInsufficientError, BudgetInFlightError)):
+                raise BoxUnpaidError("The wallet cannot pay for the storage of the sandbox's image.") from error
+            logger.warning("No wallet hold for a chat sandbox image: %s", type(error).__name__)
+            raise BoxHoldError("The wallet did not answer, so the sandbox's image was not kept.") from error
         return image
 
-    def drop(self, snapshot: Mapping[str, Any]) -> None:
-        """Delete an image and charge the time that it existed.
+    def drop(self, snapshot: Mapping[str, Any]) -> bool:
+        """Delete an image and charge the time that a return could use it.
 
         Args:
-            snapshot: What :meth:`take` returned.
+            snapshot: What :meth:`take` returned; ``ended`` is the time when it became useless, if it did before now.
+
+        Returns:
+            Whether the charge ended.
         """
         self._keeper.drop(snapshot)
         try:
-            billed = settle_storage(self._engine, str(snapshot["id"]))
+            billed = settle_storage(self._engine, str(snapshot["id"]), _ended_at(snapshot))
         except Exception as error:
             # settle_ended_storage ends the hold later.
             logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
-            return
+            return False
         with self._lock:
             self._billed += billed
+        return True
 
     def take_cents(self) -> int:
         """Take the whole cents that left the wallet for deleted images since the last call.
@@ -119,16 +129,17 @@ class PaidSnapshots:
             billed, self._billed = self._billed, 0
         return billed
 
-    def _hold(self, snapshot_id: str, size: int) -> None:
+    def _hold(self, image: Mapping[str, Any], size: int) -> None:
         """Hold the price of an image's whole life.
 
         Args:
-            snapshot_id: The image.
+            image: The image.
             size: Its bytes.
 
         Raises:
             BudgetError: When the balance cannot pay, or the account is deleted.
         """
+        snapshot_id = str(image["id"])
         service = BudgetService(engine=self._engine)
         month = f"{CHAT_STORAGE_KEY_PREFIX}{datetime.now(UTC):%Y-%m}"
         for number in range(1, _BUDGETS_PER_MONTH + 1):
@@ -146,6 +157,8 @@ class PaidSnapshots:
             price_snapshot={
                 "version": "chat-storage-v1",
                 "provider": CHAT_BOX_PROVIDER,
+                # settle_ended_storage needs it to delete the image.
+                "builder": image["builder"],
                 "size_bytes": size,
                 "days": SNAPSHOT_DAYS,
                 "policy": ChargePolicy("sandbox").snapshot(),
@@ -160,15 +173,27 @@ class PaidSnapshots:
             raise
 
 
+def _ended_at(image: Mapping[str, Any] | None) -> datetime | None:
+    """Read when an image became useless.
+
+    Args:
+        image: What a workspace names.
+
+    Returns:
+        The time, or None when a return can use the image or no workspace names it.
+    """
+    return datetime.fromisoformat(image["ended"]) if image and "ended" in image else None
+
+
 def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -> int:
-    """Charge an image for the time that it existed, and release the rest of its hold.
+    """Charge an image for its time until now, and release the rest of its hold.
 
     A second call changes nothing. An account delete released the hold before, and then nothing is charged.
 
     Args:
         engine: The SQLAlchemy engine of the wallet.
-        snapshot_id: The image, which is deleted or expired.
-        now: The time now.
+        snapshot_id: The image, which is deleted, expired or useless.
+        now: The end of the charge; the time now by default.
 
     Returns:
         The whole cents that this image took from the wallet, also in an earlier call.
@@ -222,39 +247,54 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
         )
 
 
-def settle_ended_storage(engine: Any, now: datetime | None = None) -> int:
-    """Settle the images that expired, and the ones that no workspace names because a process stopped too early.
+def settle_ended_storage(engine: Any, now: datetime | None = None, keeper: SnapshotKeeper | None = None) -> int:
+    """End the images that expired, and the ones that no return can use because a process stopped too early.
 
     Args:
         engine: The SQLAlchemy engine of the wallet.
         now: The time now.
+        keeper: Deletes the images; Vercel by default.
 
     Returns:
         How many images were settled.
     """
     at = now or datetime.now(UTC)
-    named = select(ChatWorkspaceModel.id).where(
-        ChatWorkspaceModel.snapshot["id"].as_string() == ExecutionOperationModel.operation_key
-    )
+    created = ExecutionOperationModel.created_at
     with Session(engine) as session:
-        ended = session.scalars(
-            select(ExecutionOperationModel.operation_key)
+        found = session.execute(
+            select(
+                ExecutionOperationModel.operation_key,
+                ExecutionOperationModel.price_snapshot,
+                ChatWorkspaceModel.id,
+                ChatWorkspaceModel.snapshot,
+            )
             .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
+            .outerjoin(
+                ChatWorkspaceModel,
+                ChatWorkspaceModel.snapshot["id"].as_string() == ExecutionOperationModel.operation_key,
+            )
             .where(
                 ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
                 ExecutionOperationModel.state.in_(("reserved", *LIVE_STATES)),
                 or_(
-                    ExecutionOperationModel.created_at < at - STORAGE_LIFE,
-                    and_(ExecutionOperationModel.created_at < at - _UNNAMED_AFTER, ~named.exists()),
+                    created < at - STORAGE_LIFE,
+                    and_(created < at - _UNNAMED_AFTER, ChatWorkspaceModel.id.is_(None)),
+                    ChatWorkspaceModel.snapshot["ended"].as_string().is_not(None),
                 ),
             )
-            .order_by(ExecutionOperationModel.created_at)
+            .order_by(created)
             .limit(100)
         ).all()
+    keeper = keeper or VercelSnapshots()
     settled = 0
-    for snapshot_id in ended:
+    for snapshot_id, price, workspace_id, image in found:
+        ended = _ended_at(image)
         try:
-            settle_storage(engine, snapshot_id, at)
+            if ended is not None or workspace_id is None:
+                keeper.drop({"id": snapshot_id, "builder": price["builder"]})
+            settle_storage(engine, snapshot_id, ended or at)
+            if ended is not None:
+                forget_image(engine, workspace_id, snapshot_id)
             settled += 1
         except Exception as error:
             logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)

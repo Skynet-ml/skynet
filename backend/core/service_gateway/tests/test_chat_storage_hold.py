@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -22,7 +23,7 @@ from core.config import app_env, settings
 from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.snapshots import BuiltSnapshot
 from core.service_gateway.agents import attachment_sandbox, chat_storage_hold
-from core.service_gateway.agents.chat_box_hold import BoxHoldError
+from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS, BoxHoldError, BoxUnpaidError
 from core.service_gateway.agents.chat_storage_hold import (
     PaidSnapshots,
     settle_ended_storage,
@@ -71,13 +72,17 @@ class Images:
         self.kept.add(name)
         return {"id": name, "builder": "box", "size": self.size}
 
-    def drop(self, snapshot: Any) -> None:
+    def drop(self, snapshot: Any) -> bool:
         """Delete an image.
 
         Args:
             snapshot: The image.
+
+        Returns:
+            True, because nobody pays here.
         """
         self.kept.discard(snapshot["id"])
+        return True
 
     def take_cents(self) -> int:
         """Return 0, because this keeper charges nobody."""
@@ -86,6 +91,21 @@ class Images:
 
 class ProcessEnd(BaseException):
     """The end of the backend process, which no error handler sees."""
+
+
+@pytest.fixture(autouse=True)
+def provider(monkeypatch: pytest.MonkeyPatch) -> Images:
+    """Replace the default provider, so no test calls the real one.
+
+    Args:
+        monkeypatch: Replaces it.
+
+    Returns:
+        The provider that a job without a keeper uses.
+    """
+    images = Images()
+    monkeypatch.setattr(chat_storage_hold, "VercelSnapshots", lambda: images)
+    return images
 
 
 @pytest.fixture
@@ -160,6 +180,21 @@ def _age(engine: Engine, days: float) -> None:
         session.execute(update(ExecutionOperationModel).values(created_at=at))
         started = ExecutionOperationModel.dispatched_at.is_not(None)
         session.execute(update(ExecutionOperationModel).where(started).values(dispatched_at=at))
+        session.commit()
+
+
+def _end_images(engine: Engine, days: float) -> None:
+    """Move the time when each useless image became useless back.
+
+    Args:
+        engine: The database.
+        days: How long ago that was.
+    """
+    ended = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    with Session(engine) as session:
+        for row in session.scalars(select(ChatWorkspaceModel)):
+            if row.snapshot and "ended" in row.snapshot:
+                row.snapshot = {**row.snapshot, "ended": ended}
         session.commit()
 
 
@@ -264,7 +299,12 @@ def test_small_images_add_up_to_whole_cents(engine: Engine) -> None:
     paid = PaidSnapshots(engine, "alice", Images(size))
     images = [paid.take(cast(Any, None)) for _ in range(10)]
     _age(engine, 7)
-    for image in images:
+    paid.drop(images[0])
+    # The wallet rounds the month's sum up, so the first image takes a cent at once.
+    assert _storage_charges(engine) == 1
+    paid.drop(images[1])
+    assert _storage_charges(engine) == math.ceil(each * 2) == 1
+    for image in images[2:]:
         paid.drop(image)
 
     total = math.ceil(each * 10)
@@ -358,21 +398,14 @@ def test_an_image_that_nobody_pays_is_deleted(engine: Engine, monkeypatch: pytes
         with Session(engine) as session:
             session.delete(session.get(BillingCustomerModel, "alice"))
             session.commit()
-    if answer in ("no database", "no start"):
-
-        def fail(*_args: Any, **_kwargs: Any) -> None:
-            """Fail like a database that is gone.
-
-            Raises:
-                ConnectionError: Always.
-            """
-            raise ConnectionError("no database")
-
-        monkeypatch.setattr(BudgetService, "reserve" if answer == "no database" else "mark_dispatched", fail)
+    outage = answer in ("no database", "no start")
+    if outage:
+        monkeypatch.setattr(BudgetService, "reserve" if answer == "no database" else "mark_dispatched", _fail)
     images = Images()
 
-    with pytest.raises(BoxHoldError, match="did not pay"):
+    with pytest.raises(BoxHoldError, match="did not answer" if outage else "cannot pay") as refused:
         PaidSnapshots(engine, "alice", images).take(cast(Any, None))
+    assert isinstance(refused.value, BoxUnpaidError) != outage
 
     assert images.kept == set()
     assert open_holds(engine) == 0
@@ -381,6 +414,24 @@ def test_an_image_that_nobody_pays_is_deleted(engine: Engine, monkeypatch: pytes
         assert session.scalar(select(func.count()).select_from(BillingCustomerModel)) == (answer != "no wallet")
         if answer == "no wallet":
             assert session.scalars(select(ExecutionBudgetModel)).all() == []
+
+
+@pytest.mark.parametrize("answer", ["no credit", "no database"])
+def test_the_agent_hears_why_there_is_no_image(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """Check that a database failure is not told as an empty wallet, and that the files are here in both cases."""
+    chat.run("echo x > repo/new.txt")
+    if answer == "no credit":
+        fund(chat.engine, int(WEEK_CENTS) - 1)
+    with monkeypatch.context() as patch:
+        if answer == "no database":
+            patch.setattr(PaidSnapshots, "_hold", _fail)
+        chat.advance(IDLE_CLOSE_SECONDS)
+
+    result = chat.run("cat repo/new.txt")
+
+    assert "x\n" in result
+    assert ("wallet" in result) == (answer == "no credit")
+    assert "installed outside the workspace folder are not" in result
 
 
 @pytest.mark.parametrize("size", [0, None])
@@ -420,16 +471,8 @@ def test_a_wallet_outage_at_the_end_is_settled_by_the_job(engine: Engine, monkey
     image = paid.take(cast(Any, None))
     _age(engine, 1)
 
-    def fail(*_args: Any, **_kwargs: Any) -> None:
-        """Fail like a database that is gone.
-
-        Raises:
-            ConnectionError: Always.
-        """
-        raise ConnectionError("no database")
-
     with monkeypatch.context() as patch:
-        patch.setattr(BudgetService, "settle", fail)
+        patch.setattr(BudgetService, "settle", _fail)
         paid.drop(image)
         assert settle_ended_storage(engine) == 0
     assert images.kept == set()
@@ -502,21 +545,210 @@ def test_a_chat_pays_one_image_at_a_time_and_shows_its_cost(chat: RepoChat) -> N
     assert chat.runner.take_charge_cents() == _cents(1) + box_cents(IDLE_CLOSE_SECONDS)
 
 
-@pytest.mark.parametrize("end", ["no image", "lost box"])
-def test_an_image_with_older_files_is_deleted(chat: RepoChat, end: str) -> None:
-    """Check that the user does not pay for an image that no return can use."""
+def _kept(chat: RepoChat) -> int:
+    """Count the images that the provider stores.
+
+    Args:
+        chat: The chat.
+
+    Returns:
+        The number.
+    """
+    return len(list(chat.snapshots.root.glob("snap-*")))
+
+
+def _fail(*_args: Any, **_kwargs: Any) -> None:
+    """Fail like a database that is gone.
+
+    Raises:
+        ConnectionError: Always.
+    """
+    raise ConnectionError("no database")
+
+
+def _dead_drop(*_args: Any, **_kwargs: Any) -> bool:
+    """Do nothing, as a process that ended just before the delete.
+
+    Returns:
+        False, because the charge goes on.
+    """
+    return False
+
+
+STALE_ENDS = (
+    "the box is lost before the idle close",
+    "a command finds the lost box",
+    "the backend stops",
+    "the backend dies before the delete",
+    "the wallet is gone at the delete",
+    "another process returns first",
+    "the wallet runs out during a command",
+    "no new image",
+    "the workspace changes",
+    "the older files come back",
+    "the older files come back in another process",
+)
+
+
+@pytest.mark.parametrize("end", STALE_ENDS)
+def test_an_image_costs_nothing_after_newer_files_are_saved(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """Check every way on from newer saved files: the old image goes, and its charge ends at their save.
+
+    No row runs a command before the checks except where the row says so, because a return deletes the image too.
+    """
     chat.run("echo x > repo/new.txt")
     chat.advance(IDLE_CLOSE_SECONDS)
-    chat.run("echo y > repo/new.txt")
-    if end == "no image":
+    assert (_storage_holds(chat.engine), _kept(chat)) == (1, 1)
+    _age(chat.engine, 1)
+
+    if end == "the wallet runs out during a command":
+        # The image's week stays held, and the rest pays one interval of the box.
+        fund(chat.engine, math.ceil(WEEK_CENTS) + 7)
+        chat.runner.exec_command("echo y > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+        chat.advance(HOLD_SECONDS)
+        assert chat.open_boxes == []
+        (chat.boxes[-1].root / "go").touch()
+    else:
+        with monkeypatch.context() as patch:
+            if end == "the backend dies before the delete" or "another process" in end:
+                patch.setattr(PaidSnapshots, "drop", _dead_drop)
+            if end == "the wallet is gone at the delete":
+                patch.setattr(BudgetService, "settle", _fail)
+            chat.run("echo y > repo/new.txt")
+            if "older files" in end:
+                chat.run("echo x > repo/new.txt")
+    if end == "the box is lost before the idle close":
+        chat.boxes[-1].lost = True
+        chat.advance(IDLE_CLOSE_SECONDS)
+    elif end == "a command finds the lost box":
+        chat.boxes[-1].lost = True
+        chat.run("true")
+    elif end == "the backend stops":
+        chat.runner.shutdown()
+    elif "another process" in end:
+        _age(chat.engine, 3)
+        _end_images(chat.engine, 2)
+        chat.runner = chat.open_runner()
+        chat.select("dev")
+        chat.run("true")
+        # The charge of the old image ended, so nobody may use it for free.
+        assert chat.boxes[-1].image is None
+    elif end == "no new image":
         chat.snapshots.fails = True
         chat.advance(IDLE_CLOSE_SECONDS)
-    else:
-        chat.boxes[-1].lost = True
-    assert "y\n" in chat.run("cat repo/new.txt")
+    elif end == "the workspace changes":
+        chat.runner.set_workspace(None)
+        chat.run("true")
+    elif end in ("the backend dies before the delete", "the wallet is gone at the delete"):
+        # Days later the charge still ends at the save.
+        assert settle_ended_storage(chat.engine, datetime.now(UTC) + timedelta(days=3), chat.snapshots) == 1
 
     assert _storage_holds(chat.engine) == 0
+    assert _kept(chat) == 0
+    assert _storage_charges(chat.engine) == _cents(1)
+    assert settle_ended_storage(chat.engine, datetime.now(UTC) + timedelta(days=3), chat.snapshots) == 0
+    assert _storage_charges(chat.engine) == _cents(1)
+
+    chat.snapshots.fails = False
+    fund(chat.engine, 10_000)
+    chat.runner.shutdown()
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert ("x\n" if "older files" in end else "y\n") in chat.run("cat repo/new.txt")
     assert chat.boxes[-1].image is None
+
+
+@pytest.mark.parametrize("opens", [True, False])
+def test_an_image_of_an_older_commit_costs_nothing(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, opens: bool
+) -> None:
+    """Check a chat with no edit, whose return takes the branch's newest commit and not the image.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Pytest monkeypatch fixture.
+        opens: Whether the new sandbox opens; the usage job ends the charge when it does not.
+    """
+    chat.run("true")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    assert (_storage_holds(chat.engine), _kept(chat)) == (1, 1)
+    _age(chat.engine, 1)
+    chat.commit = chat.move_branch("forward")
+    chat.select("dev")
+
+    if opens:
+        chat.run("true")
+        assert chat.boxes[-1].image is None
+    else:
+        monkeypatch.setattr(attachment_sandbox.SandboxCommandRunner, "_fill_box", _fail)
+        with suppress(ConnectionError):
+            chat.run("true")
+        assert settle_ended_storage(chat.engine, datetime.now(UTC) + timedelta(days=3), chat.snapshots) == 1
+
+    assert (_storage_holds(chat.engine), _kept(chat)) == (0, 0)
+    assert _storage_charges(chat.engine) == _cents(1)
+
+
+@pytest.mark.parametrize("end", ["lost box", "backend stops", "no new image"])
+def test_an_image_that_a_return_can_use_stays_paid(chat: RepoChat, end: str) -> None:
+    """Check that a sandbox that changed no file ends without the end of its image."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    chat.run("cat repo/new.txt")
+    if end == "backend stops":
+        chat.runner.shutdown()
+    else:
+        chat.boxes[-1].lost = end == "lost box"
+        chat.snapshots.fails = end == "no new image"
+        chat.advance(IDLE_CLOSE_SECONDS)
+    _age(chat.engine, 1)
+
+    assert settle_ended_storage(chat.engine, keeper=chat.snapshots) == 0
+    assert (_storage_holds(chat.engine), _kept(chat)) == (1, 1)
+    chat.runner = chat.open_runner()
+    chat.select("dev")
+    assert "x\n" in chat.run("cat repo/new.txt")
+    assert chat.boxes[-1].image is not None
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+def test_the_job_deletes_a_useless_image_and_charges_to_its_last_use(
+    database: str, request: pytest.FixtureRequest
+) -> None:
+    """Check two workers at once, on an image whose process ended between the save and the delete."""
+    engine: Engine = request.getfixturevalue(database)
+    images = Images()
+    useless = PaidSnapshots(engine, "alice", images).take(cast(Any, None))
+    good = PaidSnapshots(engine, "alice", images).take(cast(Any, None))
+    _name_all(engine)
+    _age(engine, 3)
+    ended = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    with Session(engine) as session:
+        for row in session.scalars(select(ChatWorkspaceModel)):
+            if row.snapshot and row.snapshot["id"] == useless["id"]:
+                row.snapshot = {**row.snapshot, "ended": ended}
+        session.commit()
+    ready = threading.Barrier(2)
+
+    def work() -> None:
+        """Run the job at the same time as the other worker."""
+        ready.wait()
+        settle_ended_storage(engine, keeper=images)
+
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert images.kept == {good["id"]}
+    assert _storage_charges(engine) == _cents(1)
+    assert open_holds(engine) == 1
+    with Session(engine) as session:
+        named = [row.snapshot["id"] for row in session.scalars(select(ChatWorkspaceModel)) if row.snapshot]
+    assert named == [good["id"]]
 
 
 KINDS = ("repository", "no repository", "no storage", "setup")
