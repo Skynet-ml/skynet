@@ -50,8 +50,9 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
   ``src/hooks``.
 - In a chat of the home folder, links and repositories more than two folders deep: a full search takes too long. The
   names themselves are closed at each depth.
-- A command that still runs changes a folder during or after the read for the next command. The rules of each command
-  close the protected names themselves, also in a new folder.
+- A command that still runs changes a folder after the last read for the next command, or gives an entry new names so
+  often that each of the ``_MAX_READS`` reads misses it. The rules of each command close the protected names themselves,
+  also in a new folder.
 
 One limit is on normal work: git takes a folder with a file ``HEAD`` for a repository, and macOS compares names without
 case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
@@ -274,6 +275,8 @@ _INTERPRETER = re.compile(
 )
 # No file has such a path. Any other error can hide one.
 _MISSING = (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG)
+# How often one command reads a folder that changes all the time.
+_MAX_READS = 5
 # The signs that the search for paths in one git value may read, all its nested commands together.
 _MAX_VALUE_WORK = 2_000_000
 # macOS follows at most 32 links in one path. All links are closed, so a longer chain cannot become shorter.
@@ -709,8 +712,8 @@ class _Listing(NamedTuple):
     bare: bool
 
 
-# The entries of each folder, by its numbers on the disk and the times of its last change before the read. No program can
-# set the second time back.
+# The entries of each folder that did not change during the read, by its numbers on the disk and the times of its last
+# change. No program can set the second time back.
 _LISTINGS: dict[tuple[int, int, int, int], _Listing] = {}
 
 
@@ -723,28 +726,40 @@ def _version(info: os.stat_result) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _read_entries(handle: int) -> _Listing:
-    """Read the entries of an open folder.
+def _read_entries(handle: int) -> set[tuple[str, bool, bool]]:
+    """Read the entries of an open folder once.
 
     Args:
         handle: The folder.
+
+    Returns:
+        The name of each entry, and whether it is a link or a folder.
+    """
+    with os.scandir(handle) as entries:
+        return {(entry.name, entry.is_symlink(), entry.is_dir(follow_symlinks=False)) for entry in entries}
+
+
+def _listing(entries: Iterable[tuple[str, bool, bool]]) -> _Listing:
+    """Return what the rules need of the entries of a folder.
+
+    Args:
+        entries: As from :func:`_read_entries`.
     """
     folders, links, tools = [], [], []
     names = set()
-    with os.scandir(handle) as entries:
-        for entry in entries:
-            name = entry.name.casefold()
-            # git reads HEAD from a file or a link.
-            if name != "head" or not entry.is_dir(follow_symlinks=False):
-                names.add(name)
-            if entry.is_symlink():
-                links.append(entry.name)
-            elif name != ".git" and entry.is_dir(follow_symlinks=False):
-                folders.append(entry.name)
-            else:
-                continue
-            if _TOOL_NAME.match(name):
-                tools.append(entry.name)
+    for entry, is_link, is_folder in entries:
+        name = entry.casefold()
+        # git reads HEAD from a file or a link.
+        if name != "head" or not is_folder:
+            names.add(name)
+        if is_link:
+            links.append(entry)
+        elif name != ".git" and is_folder:
+            folders.append(entry)
+        else:
+            continue
+        if _TOOL_NAME.match(name):
+            tools.append(entry)
     bare = "head" in names and "objects" in names
     return _Listing(tuple(folders), tuple(links), tuple(tools), ".git" in names, bare)
 
@@ -753,8 +768,8 @@ def _list(folder: str) -> _Listing | None:
     """Return the entries of a folder.
 
     One handle gives the version and the entries, so the entries always belong to the folder that they are kept for.
-    A folder that changes during the read gives what was there. It then has a new version, so the next command reads
-    it again.
+    One read can miss an entry that gets a new name during it. So a folder that changes is read again, and when it
+    never becomes quiet, each entry that one of the reads saw counts. Only a quiet read is kept.
 
     Args:
         folder: The path, with no links.
@@ -777,11 +792,17 @@ def _list(folder: str) -> _Listing | None:
             return None
         raise
     try:
-        version = _version(os.fstat(handle))
-        if len(_LISTINGS) >= _MAX_FOLDERS:
-            _LISTINGS.clear()
-        listing = _LISTINGS[version] = _read_entries(handle)
-        return listing
+        seen = set()
+        for _ in range(_MAX_READS):
+            version = _version(os.fstat(handle))
+            entries = _read_entries(handle)
+            if _version(os.fstat(handle)) == version:
+                if len(_LISTINGS) >= _MAX_FOLDERS:
+                    _LISTINGS.clear()
+                listing = _LISTINGS[version] = _listing(entries)
+                return listing
+            seen |= entries
+        return _listing(seen)
     finally:
         os.close(handle)
 

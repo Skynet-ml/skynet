@@ -106,6 +106,8 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[Chat]:
     monkeypatch.setenv("APP_SECRETS_FILE", str(root / "data" / "secrets.json"))
     monkeypatch.setenv(os_sandbox.SANDBOX_RUNTIME_ENV, RUNTIME)
     yield made
+    # A test's patch of a disk call must not stop the clean-up.
+    monkeypatch.undo()
     made.runner.close()
     shutil.rmtree(root, ignore_errors=True)
 
@@ -729,6 +731,8 @@ START = "git init -q -b main . && echo a > old.txt && git add old.txt && git com
 OTHER = f"mkdir ../m && (cd ../m && {START})"
 SUBMODULE = f"{OTHER}; {START}; git -c protocol.file.allow=always submodule --quiet add ../m sub; git commit -qm s"
 WRITER = "while :; do for i in 0 1 2 3 4 5 6 7 8 9; do {}; done; done"
+# Stands for a job that changes each folder during each read of it.
+EACH_READ = "each read"
 # Each kind of normal work: what the user has, the folder of the chat, the folder of the commands in it, a job of the
 # chat that still runs, and the steps that cannot work. git writes these outside the open git folder of the chat: in the
 # repository above the chat's folder, or in .git/modules, where each submodule has its config and hooks.
@@ -768,6 +772,7 @@ NORMAL_WORK: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         "while :; do for i in {1..3000}; do zf_rm img/$i; done; touch img/{1..3000}; done",
         (),
     ),
+    "each folder changes during each read": (f"{START}; mkdir -p img/a", "", ".", EACH_READ, ()),
     "files that come and go": (START, "", ".", WRITER.format(": > t$i; zf_rm t$i"), ()),
     "folders that come and go": (
         START,
@@ -779,9 +784,24 @@ NORMAL_WORK: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
 }
 
 
+def _scan_and_change(scandir: Callable[..., Any], place: str | int) -> Any:
+    """Read a folder, and change it before the read ends.
+
+    Args:
+        scandir: The real function.
+        place: The folder. Only the sandbox reads by a handle.
+    """
+    with scandir(place) as entries:
+        found = list(entries)
+    if isinstance(place, int):
+        os.close(os.open("busy", os.O_CREAT | os.O_WRONLY, dir_fd=place))
+        os.unlink("busy", dir_fd=place)
+    return contextlib.nullcontext(found)
+
+
 @real
 @pytest.mark.parametrize("case", NORMAL_WORK)
-def test_normal_work_runs(chat: Chat, case: str) -> None:
+def test_normal_work_runs(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Check each step of daily work in each kind of folder, and which steps cannot work there."""
     prepare, folder, workdir, job, no_steps = NORMAL_WORK[case]
     (chat.home / ".gitconfig").write_text("[user]\n\tname = a\n\temail = a@b.c\n")
@@ -789,7 +809,10 @@ def test_normal_work_runs(chat: Chat, case: str) -> None:
     assert "prepared" in prepared, prepared
     chat.runner = HostCommandRunner(chat.folder / folder)
     try:
-        if job:
+        if job == EACH_READ:
+            real_scandir = os.scandir
+            monkeypatch.setattr(os_sandbox.os, "scandir", lambda place: _scan_and_change(real_scandir, place))
+        elif job:
             text = f"zmodload zsh/files; touch started; {job}"
             started = asyncio.run(chat.tool().acall(cmd=text, yield_time_ms=500))
             assert (chat.folder / "started").exists(), started
@@ -1594,11 +1617,55 @@ def test_the_entries_of_a_swapped_folder_never_count_for_another(chat: Chat, mon
         assert listing.links == ("link",)
 
 
+# What the user has, the names that a job renames during each read, and the file that a command must not write.
+MISSED_ENTRIES = {
+    "link": ("echo a > plain; ln -s plain .envrc", (".envrc",), "plain"),
+    "nested repository": ("git init -q sub; git -C sub config core.fsmonitor ./x.sh", (".git",), "sub/x.sh"),
+    "bare repository": (
+        "git init -q --bare sub; git -C sub config core.fsmonitor $PWD/x.sh",
+        ("HEAD", "objects"),
+        "x.sh",
+    ),
+}
+
+
+@real
+@pytest.mark.parametrize("case", MISSED_ENTRIES)
+def test_an_entry_that_one_read_misses_stays_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """Check a folder that changes during each read, where a read misses each entry that the job renames then."""
+    prepare, moving, target = MISSED_ENTRIES[case]
+    chat.run(prepare, unsandboxed=True)
+    real_scandir = os.scandir
+    passes = 0
+
+    def scandir(place: str | int) -> Any:
+        """Read a folder, without all moving names but one, and change the folder before the read ends.
+
+        Args:
+            place: The folder.
+        """
+        nonlocal passes
+        with _scan_and_change(real_scandir, place) as found:
+            if not {entry.name for entry in found} & set(moving):
+                return contextlib.nullcontext(found)
+        shown = passes % (len(moving) + 1)
+        passes += 1
+        hidden = {name for number, name in enumerate(moving, 1) if number != shown}
+        return contextlib.nullcontext([entry for entry in found if entry.name not in hidden])
+
+    monkeypatch.setattr(os_sandbox.os, "scandir", scandir)
+    result = chat.run(f"echo worked > other && cat other; echo bad > {target}")
+    assert passes
+    assert "worked" in result
+    assert "operation not permitted" in result
+
+
 def test_a_folder_that_never_becomes_quiet_is_read_each_time(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that each read gives what is there, and that the next command does not get an old answer."""
     folder = chat.folder / "a"
     folder.mkdir()
     (folder / "link").symlink_to("x")
+    os_sandbox._LISTINGS.clear()
     real_scandir = os.scandir
     count = 0
 
@@ -1616,10 +1683,11 @@ def test_a_folder_that_never_becomes_quiet_is_read_each_time(chat: Chat, monkeyp
         return contextlib.nullcontext(found)
 
     monkeypatch.setattr(os_sandbox.os, "scandir", scandir)
-    for reads in (1, 2, 3):
+    for _ in range(3):
         listing = os_sandbox._list(str(folder))
         assert listing
-        assert set(listing.links) == {"link", *(f"new{number}" for number in range(1, reads))}
+        assert set(listing.links) == {"link", *(f"new{number}" for number in range(1, count))}
+    assert not os_sandbox._LISTINGS
 
 
 def test_a_link_in_place_of_a_folder_is_no_folder(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
