@@ -821,7 +821,7 @@ def _answer(status: int) -> SandboxApiError:
     Returns:
         The SDK's error.
     """
-    return SandboxApiError(httpx.Response(status), "refused")
+    return SandboxApiError(httpx.Response(status), "refused")  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize(

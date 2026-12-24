@@ -239,4 +239,4 @@ def is_snapshot_unusable(error: BaseException) -> bool:
         refused token and an outage say nothing about the snapshot.
     """
     api = sandbox_api_error(error)
-    return api is not None and api.status_code in {400, 404, 410, 422}  # type: ignore[attr-defined]
+    return api is not None and getattr(api, "status_code", None) in {400, 404, 410, 422}

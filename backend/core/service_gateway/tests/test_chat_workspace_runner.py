@@ -483,7 +483,8 @@ def test_an_outage_of_the_provider_keeps_the_image(chat: RepoChat, monkeypatch: 
     chat.advance(IDLE_CLOSE_SECONDS)
     [image] = chat.snapshots.root.glob("snap-*")
     with monkeypatch.context() as outage:
-        outage.setattr(ShellBox, "start", Mock(side_effect=SandboxApiError(httpx.Response(503), "busy")))
+        busy = SandboxApiError(httpx.Response(503), "busy")  # ty: ignore[invalid-argument-type]
+        outage.setattr(ShellBox, "start", Mock(side_effect=busy))
         failed = chat.run("cat ../tool.txt")
 
     assert "rror" in failed
