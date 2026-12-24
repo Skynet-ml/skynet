@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "بایگانی",
   "agent.workspace.environment.archive_title": "این محیط بایگانی شود؟",
   "agent.workspace.environment.archive_description": "از فهرست حذف می‌شود. گفتگوهایی که از آن استفاده می‌کنند همچنان از آن استفاده خواهند کرد.",
+  "agent.workspace.environment.archived": "محیط بایگانی‌شده",
   "agent.workspace.environment.default_name": "پیش‌فرض",
   "agent.start_steps.title": "شروع سندباکس",
   "agent.start_steps.repository": "دریافت مخزن",

@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "归档",
   "agent.workspace.environment.archive_title": "要归档此环境吗？",
   "agent.workspace.environment.archive_description": "它会从列表中移除。正在使用它的聊天会继续使用它。",
+  "agent.workspace.environment.archived": "已归档的环境",
   "agent.workspace.environment.default_name": "默认",
   "agent.start_steps.title": "沙箱启动",
   "agent.start_steps.repository": "获取仓库",

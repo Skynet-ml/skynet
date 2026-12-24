@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "アーカイブ",
   "agent.workspace.environment.archive_title": "この環境をアーカイブしますか?",
   "agent.workspace.environment.archive_description": "一覧から消えます。この環境を使っているチャットは引き続き使えます。",
+  "agent.workspace.environment.archived": "アーカイブ済みの環境",
   "agent.workspace.environment.default_name": "デフォルト",
   "agent.start_steps.title": "サンドボックスの起動",
   "agent.start_steps.repository": "リポジトリを取得",

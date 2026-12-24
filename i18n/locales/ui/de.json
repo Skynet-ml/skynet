@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "Archivieren",
   "agent.workspace.environment.archive_title": "Diese Umgebung archivieren?",
   "agent.workspace.environment.archive_description": "Sie verschwindet aus der Liste. Chats, die sie nutzen, nutzen sie weiter.",
+  "agent.workspace.environment.archived": "Archivierte Umgebung",
   "agent.workspace.environment.default_name": "Standard",
   "agent.start_steps.title": "Sandbox-Start",
   "agent.start_steps.repository": "Repository holen",

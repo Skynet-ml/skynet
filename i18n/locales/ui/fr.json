@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "Archiver",
   "agent.workspace.environment.archive_title": "Archiver cet environnement ?",
   "agent.workspace.environment.archive_description": "Il quitte la liste. Les chats qui l'utilisent continuent de l'utiliser.",
+  "agent.workspace.environment.archived": "Environnement archivé",
   "agent.workspace.environment.default_name": "Par défaut",
   "agent.start_steps.title": "Démarrage du bac à sable",
   "agent.start_steps.repository": "Récupérer le dépôt",

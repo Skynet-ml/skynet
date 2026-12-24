@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "העברה לארכיון",
   "agent.workspace.environment.archive_title": "להעביר את הסביבה לארכיון?",
   "agent.workspace.environment.archive_description": "היא תוסר מהרשימה. צ'אטים שמשתמשים בה ימשיכו להשתמש בה.",
+  "agent.workspace.environment.archived": "סביבה בארכיון",
   "agent.workspace.environment.default_name": "ברירת מחדל",
   "agent.start_steps.title": "הפעלת הסנדבוקס",
   "agent.start_steps.repository": "קבלת המאגר",

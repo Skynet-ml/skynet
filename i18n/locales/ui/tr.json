@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "Arşivle",
   "agent.workspace.environment.archive_title": "Bu ortam arşivlensin mi?",
   "agent.workspace.environment.archive_description": "Listeden çıkar. Onu kullanan sohbetler kullanmaya devam eder.",
+  "agent.workspace.environment.archived": "Arşivlenmiş ortam",
   "agent.workspace.environment.default_name": "Varsayılan",
   "agent.start_steps.title": "Sandbox başlatma",
   "agent.start_steps.repository": "Depoyu al",

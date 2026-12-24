@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "आर्काइव करें",
   "agent.workspace.environment.archive_title": "इस एनवायरनमेंट को आर्काइव करें?",
   "agent.workspace.environment.archive_description": "यह सूची से हट जाता है। इसका उपयोग करने वाली चैट इसका उपयोग जारी रखती हैं।",
+  "agent.workspace.environment.archived": "आर्काइव किया गया एनवायरनमेंट",
   "agent.workspace.environment.default_name": "डिफ़ॉल्ट",
   "agent.start_steps.title": "सैंडबॉक्स की शुरुआत",
   "agent.start_steps.repository": "रिपॉज़िटरी लाएँ",

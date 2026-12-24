@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "أرشفة",
   "agent.workspace.environment.archive_title": "هل تريد أرشفة هذه البيئة؟",
   "agent.workspace.environment.archive_description": "ستُزال من القائمة. المحادثات التي تستخدمها ستستمر في استخدامها.",
+  "agent.workspace.environment.archived": "بيئة مؤرشفة",
   "agent.workspace.environment.default_name": "الافتراضية",
   "agent.start_steps.title": "بدء البيئة المعزولة",
   "agent.start_steps.repository": "جلب المستودع",

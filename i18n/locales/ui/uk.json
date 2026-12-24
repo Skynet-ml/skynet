@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "Архівувати",
   "agent.workspace.environment.archive_title": "Архівувати це середовище?",
   "agent.workspace.environment.archive_description": "Воно зникне зі списку. Чати, які його використовують, і далі його використовуватимуть.",
+  "agent.workspace.environment.archived": "Архівоване середовище",
   "agent.workspace.environment.default_name": "Типове",
   "agent.start_steps.title": "Запуск пісочниці",
   "agent.start_steps.repository": "Отримати репозиторій",

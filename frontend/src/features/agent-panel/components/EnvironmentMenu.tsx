@@ -76,6 +76,19 @@ export function EnvironmentMenu({
           {item === current && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden />}
         </button>
       ))}
+      {value !== null && !current && (
+        // The list leaves out archived ones, and a chat can still hold one.
+        <div
+          aria-current
+          className="flex items-center gap-2 px-3 py-1.5 text-[0.8125rem] text-muted-foreground"
+        >
+          <Cube className={COMPACT_POPOVER_ICON_CLASS} aria-hidden />
+          <span className="min-w-0 flex-1 truncate text-start">
+            {msg("agent.workspace.environment.archived")}
+          </span>
+          <Check className="size-3.5 shrink-0" aria-hidden />
+        </div>
+      )}
       {current && (
         <button
           type="button"

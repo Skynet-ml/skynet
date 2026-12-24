@@ -222,6 +222,21 @@ for (const [value, name, choose, sent] of [
   });
 }
 
+void test("a chat whose environment is archived says so and can pick another one", async () => {
+  serve([DEFAULT, PYTHON]);
+  const view = await openMenu("env-old");
+  try {
+    const marked = [...document.querySelectorAll('[aria-current="true"]')].at(-1);
+    assert.equal(marked?.textContent, "Archived environment");
+    assert.equal(marked?.closest("button"), null, "it cannot be picked");
+    assert.equal(button("Environment settings…"), undefined);
+    await click("Python");
+    assert.deepEqual(view.picked, ["env-python"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 void test("a chat with no environments asks the server for none", async () => {
   const calls = serve([DEFAULT]);
   const view = await openMenu(null, false);

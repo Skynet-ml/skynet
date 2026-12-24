@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "封存",
   "agent.workspace.environment.archive_title": "封存呢個環境？",
   "agent.workspace.environment.archive_description": "佢會喺清單消失。用緊佢嘅對話會繼續用。",
+  "agent.workspace.environment.archived": "已封存嘅環境",
   "agent.workspace.environment.default_name": "預設",
   "agent.start_steps.title": "沙箱啟動",
   "agent.start_steps.repository": "取得儲存庫",

@@ -5339,6 +5339,7 @@
   "agent.workspace.environment.archive": "В архив",
   "agent.workspace.environment.archive_title": "Переместить эту среду в архив?",
   "agent.workspace.environment.archive_description": "Она исчезнет из списка. Чаты, которые её используют, продолжат её использовать.",
+  "agent.workspace.environment.archived": "Среда в архиве",
   "agent.workspace.environment.default_name": "По умолчанию",
   "agent.start_steps.title": "Запуск песочницы",
   "agent.start_steps.repository": "Получить репозиторий",
