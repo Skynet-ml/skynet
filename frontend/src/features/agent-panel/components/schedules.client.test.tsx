@@ -416,7 +416,7 @@ void test("only repeating times that still run can change", async () => {
     server = [schedule];
     await refreshSchedules("local");
     const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
-    assert.equal(button(container, "Edit"), undefined, JSON.stringify(state));
+    assert.ok(!button(container, "Edit"), JSON.stringify(state));
     await unmount();
   }
 });
