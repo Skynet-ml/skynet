@@ -2162,6 +2162,19 @@ for (const automatic of [false, true]) {
     }));
 }
 
+test("a new reply to a plan message that worked goes as a normal turn to a model with no plan mode", () =>
+  withPlanMode(async ({ agent, act, turn }) => {
+    const errors: string[] = [];
+    Object.assign(globalThis, { toastErrors: errors });
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await (await turn(1)).end();
+    loseThePlanMode();
+    await act(() => agent().retry());
+    assert.equal((await turn(2)).mode, undefined);
+    assert.deepEqual(errors, []);
+  }));
+
 for (const next of ["retry", "send"] as const) {
   test(`a refused plan message waits in the queue on a ${next} when the model has no plan mode`, () =>
     withPlanMode(async ({ agent, act, turn, calls }) => {
@@ -2181,6 +2194,35 @@ for (const next of ["retry", "send"] as const) {
       assert.equal(agent().error, null);
       await act(() => agent().midTurn.promote(queued.at(-1)!.id, true));
       assert.equal((await turn(2)).mode, undefined);
+    }));
+}
+
+// The tray does not show a hidden message, so the user could not free a queue that waits for one.
+for (const place of ["refused", "queued"] as const) {
+  test(`a hidden plan message that was ${place} fails in the open when the model has no plan mode`, () =>
+    withPlanMode(async ({ agent, act, turn, calls }) => {
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send(place === "refused" ? "back" : "plan it", undefined, { hidden: place === "refused" }));
+      await (await turn(1)).fail("agent.schedule.running");
+      if (place === "refused") {
+        loseThePlanMode();
+        await act(() => agent().send("change it"));
+      } else {
+        await act(() => agent().send("back", undefined, { hidden: true }));
+        const plan = await turn(2);
+        await act(() => agent().midTurn.queue("change it"));
+        loseThePlanMode();
+        await plan.end();
+      }
+      await settle();
+      const sent = calls.length;
+      assert.equal(agent().error, "agent.cli.no_plan_mode");
+      // Each message that still waits is in the tray, and one click sends it.
+      assert.deepEqual(agent().midTurn.queued.map((item) => item.text), ["change it"]);
+      await act(() => agent().midTurn.promote(agent().midTurn.queued[0]!.id, true));
+      await turn(sent + 1);
+      assert.equal(calls[sent]!.req.user_message, "change it");
+      assert.deepEqual(agent().midTurn.queued, []);
     }));
 }
 

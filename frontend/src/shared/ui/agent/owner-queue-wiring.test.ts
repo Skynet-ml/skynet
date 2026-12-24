@@ -164,6 +164,8 @@ function expression(file: string, name: string, context: Record<string, unknown>
     if (name === "useSteerQueue" && ts.isCallExpression(node) && node.expression.getText(source) === name) {
       found = node.arguments[0];
     }
+    if (name === "noPlanMode" && ts.isJsxAttribute(node) && node.name.getText(source) === name &&
+      node.initializer && ts.isJsxExpression(node.initializer)) found = node.initializer.expression;
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -307,6 +309,19 @@ test("R2 a missing generalist session preserves queued input", () => {
   const callbackBody = /queue\.setSend\(\(message, turn, mode, withoutPlan\) => \{([\s\S]*?)\}, readMode\);/.exec(source)![1]!;
   const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn, mode) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
+});
+
+test("the tray marks the plan messages exactly when the chat has no plan mode", () => {
+  const marked = (webChat: boolean, cliModel?: string, caps?: string[]) =>
+    expression("src/features/agent-panel/components/GeneralistPanel.tsx", "noPlanMode", {
+      webChat, cliModel, cliCaps: caps && new Set(caps), isHostCliModelId: (model: string) => model.startsWith("cli/"),
+    });
+  assert.equal(marked(false, "cli/one", ["plan_mode"]), false);
+  assert.equal(marked(false, "cli/one", ["rollback"]), true);
+  assert.equal(marked(false, "cli/one"), false, "the features still load");
+  assert.equal(marked(false, "other"), true);
+  assert.equal(marked(false), false, "the models still load");
+  assert.equal(marked(true, "cli/one", ["plan_mode"]), true, "a chat of the web account");
 });
 
 test("R3 a changed draft does not retain the old length alert", () => {

@@ -64,6 +64,7 @@ from core.local.chat_providers.base import (
     TurnCompleted,
     UsageUpdated,
     UserInputRequested,
+    planned_command_config,
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
@@ -116,6 +117,10 @@ _FILE_STATUS: dict[str, Literal["add", "modify", "delete", "move"]] = {
     "move": "move",
 }
 _EOF = object()
+_SHELL_MARK = "!`"
+_PLACEHOLDER = re.compile(r"\$(?:ARGUMENTS|\d+)")
+# The card that asks before a command that OpenCode does not hold back; OpenCode's own ids start with ``per_``.
+_COMMAND_CARD = "skynet-command"
 
 
 class OpenCodeError(RuntimeError):
@@ -160,6 +165,59 @@ def permission_rules(mode: ChatMode) -> list[dict[str, str]]:
     if mode is ChatMode.AUTO_ACCEPT_EDITS:
         rules.append(_rule("edit", "allow"))
     return rules
+
+
+def plan_rules(mode: ChatMode) -> list[dict[str, str]]:
+    """Return a plan turn's permission rules.
+
+    OpenCode reads the session's rules after the plan agent's own, so an allow of the mode would let the
+    plan agent change files. These are the plan agent's own denials again, at the end.
+
+    Args:
+        mode: The runtime mode.
+
+    Returns:
+        The rule list.
+    """
+    return [*permission_rules(mode), _rule("edit", "deny"), _rule("task", "deny", "general")]
+
+
+def may_run_shell(template: object, arguments: str) -> bool:
+    """Tell whether OpenCode can run a shell part of a command.
+
+    OpenCode fills the arguments into the template and then runs each ``!`...` `` part as a plain process,
+    with no permission check. So the arguments can bring a part, or complete one.
+
+    Args:
+        template: The command's template; anything but a string is unknown.
+        arguments: The text after the command.
+
+    Returns:
+        Whether a part is possible. An unknown template counts as one.
+    """
+    if not isinstance(template, str):
+        return True
+    # OpenCode fills in with a JavaScript replacement, where these two copy text of the template.
+    if _SHELL_MARK in arguments or "$'" in arguments or "$`" in arguments:
+        return True
+    # A placeholder takes any piece of the arguments, or none: only its possible ends matter.
+    piece = ("`" if "`" in arguments else "") + "\0" + ("!" if "!" in arguments else "")
+    return any(_SHELL_MARK in value.join(_PLACEHOLDER.split(template)) for value in ("", piece))
+
+
+def may_start_subagent(entry: dict[str, Any]) -> bool:
+    """Tell whether OpenCode can run a command in a child session.
+
+    A child session takes no ask rule of its parent, so its shell commands run with no question.
+
+    Args:
+        entry: The server's entry of the command.
+
+    Returns:
+        Whether a child session is possible. An agent of the user counts as one, because the list has no agent modes.
+    """
+    subtask = entry.get("subtask")
+    return subtask is True or (subtask is not False and entry.get("agent") not in (None, "", "build", "plan"))
 
 
 def approval_kind(permission: str, tool_name: str = "") -> ApprovalKind:
@@ -431,8 +489,10 @@ class OpenCodeSession:
         self._busy = False
         self._compacting = False
         self._interrupted = False
-        # The agent that a command's own file names, by command.
-        self._command_agents: dict[str, str] = {}
+        # The server's own entry of each command.
+        self._commands: dict[str, dict[str, Any]] = {}
+        # The user's answer to the card of a command, while the turn waits for it.
+        self._command_answer: asyncio.Future[bool] | None = None
         # Set when the server is OpenCode 2; OpenCode 1 has other routes.
         self._v2: OpenCodeV2 | None = None
 
@@ -585,7 +645,7 @@ class OpenCodeSession:
             await self._v2.add_mcp(config.mcp.name, mcp)
         else:
             await self._call("POST", "/mcp", {"name": config.mcp.name, "config": mcp})
-        rules = permission_rules(config.mode)
+        rules = plan_rules(config.mode) if config.interaction_mode == "plan" else permission_rules(config.mode)
         session_id = config.resume_id
         if session_id:
             try:
@@ -697,6 +757,7 @@ class OpenCodeSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        config = planned_command_config(config, prompt)
         self._mcp_name = config.mcp.name
         self._code_mode = config.code_mode
         try:
@@ -712,15 +773,21 @@ class OpenCodeSession:
             rows = await self._command_rows() if typed else ()
             text, known = resolve_command(clean(rows), prompt.strip())
             command = split_command(text) if known == "command" else None
-            agent = self._command_agents.get(command[0]) if command else None
-            if agent and agent != "plan" and config.interaction_mode == "plan":
-                # OpenCode takes the agent of the command's file before the agent of the request.
-                raise OpenCodeError(
-                    "this command leaves plan mode, so it could change files. Turn plan mode off to run it"
-                )
             # A command file of the user can have the same name, and then OpenCode runs the file.
             own = {row["name"] for row in rows[:-1]}
             self._compacting = command is not None and command[0] == _COMPACT and _COMPACT not in own
+            if command and not self._compacting:
+                entry = self._commands.get(command[0], {})
+                shell = may_run_shell(entry.get("template"), command[1])
+                if config.interaction_mode == "plan":
+                    self._check_plan_command(entry, shell)
+                asks = shell or may_start_subagent(entry)
+                if asks and config.mode is not ChatMode.FULL_ACCESS and not self._interrupted:
+                    self._command_answer = asyncio.get_running_loop().create_future()
+                    yield self._command_card(text, entry, shell)
+                    allowed = await self._command_answer
+                    self._command_answer = None
+                    self._interrupted = self._interrupted or not allowed
             if command and config.command_note and not self._compacting and not self._interrupted:
                 # A command takes no ``system`` text, and OpenCode runs the shell spans of a template after it
                 # fills in the arguments. A message of its own is never expanded, and the model still reads it.
@@ -793,6 +860,51 @@ class OpenCodeSession:
         else:
             await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
 
+    def _check_plan_command(self, entry: dict[str, Any], shell: bool) -> None:
+        """Refuse a command that could change files in a plan turn.
+
+        Args:
+            entry: The server's entry of the command.
+            shell: Whether the command can run a shell part.
+
+        Raises:
+            OpenCodeError: When the command is not known to be safe.
+        """
+        off = "Turn plan mode off to run it"
+        agent = entry.get("agent")
+        # OpenCode takes the agent of the command's file before the agent of the request. OpenCode 1 lists it.
+        if agent and agent != "plan":
+            raise OpenCodeError(f"this command leaves plan mode, so it could change files. {off}")
+        if not isinstance(entry.get("template"), str) or (self._v2 is not None and not agent):
+            raise OpenCodeError(
+                f"OpenCode does not tell what this command does, so it could change files in plan mode. {off}"
+            )
+        if shell:
+            raise OpenCodeError(f"this command runs a shell command, which plan mode cannot check. {off}")
+
+    @staticmethod
+    def _command_card(text: str, entry: dict[str, Any], shell: bool) -> ApprovalRequested:
+        """Ask the user before a command that can run shell commands with no question from OpenCode.
+
+        Args:
+            text: The command as the user typed it.
+            entry: The server's entry of the command.
+            shell: Whether the command can run a shell part. If not, it can start a subagent.
+
+        Returns:
+            The approval request.
+        """
+        template = entry.get("template")
+        known = isinstance(template, str)
+        if not shell:
+            reason = "This command can start a subagent, which runs shell commands without asking."
+        elif known:
+            reason = "This command runs a shell command before the model starts."
+        else:
+            reason = "This command can run a shell command before the model starts. OpenCode does not show it."
+        details = {"command": text, **({"template": template} if known else {})}
+        return ApprovalRequested(_COMMAND_CARD, "command", "bash", text, details, reason)
+
     async def _command_rows(self) -> tuple[dict[str, Any], ...]:
         """Read the server's commands, and add ``/compact``, which has a request of its own.
 
@@ -802,7 +914,7 @@ class OpenCodeSession:
         read = self._v2.commands() if self._v2 else self._call("GET", "/command")
         listed = await asyncio.wait_for(read, _ABORT_TIMEOUT_SECONDS)
         rows = [entry for entry in listed or [] if isinstance(entry, dict)]
-        self._command_agents = {str(entry.get("name")): str(entry["agent"]) for entry in rows if entry.get("agent")}
+        self._commands = {str(entry.get("name")): entry for entry in rows}
         return (
             *(
                 {
@@ -878,7 +990,7 @@ class OpenCodeSession:
         Returns:
             Whether OpenCode took the message.
         """
-        if self._session_id is None or not self._prompt or self._interrupted:
+        if self._session_id is None or not self._prompt or self._interrupted or self._command_answer:
             return False
         try:
             await self._send_prompt(text, [{"type": "text", "text": text}])
@@ -1254,6 +1366,9 @@ class OpenCodeSession:
             request_id: The event's request id.
             decision: The user's answer.
         """
+        if request_id == _COMMAND_CARD:
+            self._answer_command(decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION))
+            return
         if request_id not in self._pending:
             return
         self._pending.discard(request_id)
@@ -1265,9 +1380,19 @@ class OpenCodeSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
+    def _answer_command(self, allowed: bool) -> None:
+        """End the wait for the user's answer about a command, if the turn waits.
+
+        Args:
+            allowed: Whether the command may run.
+        """
+        if self._command_answer and not self._command_answer.done():
+            self._command_answer.set_result(allowed)
+
     async def interrupt(self) -> None:
         """Stop the current turn."""
         self._interrupted = True
+        self._answer_command(False)
         if self._session_id is None:
             return
         with contextlib.suppress(OpenCodeError, TimeoutError):

@@ -8,6 +8,7 @@ import stat
 import sys
 import textwrap
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +216,8 @@ _FAKE = textwrap.dedent(
             if path == "/api/mcp":
                 return self.answer({"data": [{"name": "skynet", "status": {"status": "connected"}}]})
             if path == "/api/command":
-                return self.answer({"data": [{"name": "review"}]})
+                entry = json.loads(os.environ.get("FAKE_OC_ENTRY", "{}"))
+                return self.answer({"data": [{"name": "review", **entry}]})
             if path == "/api/session":
                 return self.answer({"data": {"id": S}})
             if path == "/api/session/active":
@@ -561,10 +563,82 @@ async def test_a_command_runs_as_an_opencode_command(session: opencode.OpenCodeS
         session: The session on the fake OpenCode 2.
         tmp_path: The test's folder.
     """
-    events = await _collect(session, _config(tmp_path, "text"), "/review main")
+    events = await _collect(session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS), "/review main")
     assert events[-1] == TurnCompleted("ses_new", "end_turn")
     command = {"name": "review", "text": "main", "files": []}
     assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == [command]
+
+
+@pytest.mark.parametrize("entry", [{}, {"template": "Review it"}])
+async def test_a_command_with_an_unread_file_is_refused_in_plan_mode(
+    session: opencode.OpenCodeSession, tmp_path: Path, entry: dict[str, str]
+) -> None:
+    """OpenCode 2 lists no agent and no template, so a command could leave plan mode or run a shell part.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        entry: What the server lists besides the name.
+    """
+    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
+    config = replace(config, env={**config.env, "FAKE_OC_ENTRY": json.dumps(entry)})
+    events = await _collect(session, config, "/review main")
+    assert events[-1].stop_reason == "error"
+    assert "does not tell" in events[-1].error
+    assert "plan mode" in events[-1].error
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
+
+
+@pytest.mark.parametrize("prompt", ["/compact", "make a plan"])
+async def test_plan_mode_keeps_compact_and_text(session: opencode.OpenCodeSession, tmp_path: Path, prompt: str) -> None:
+    """Skynet's own ``/compact`` has no template, and a plain message runs with the plan agent and its rules.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        prompt: The user's message.
+    """
+    config = _config(tmp_path, "error", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
+    path = "/api/session/ses_new/" + ("compact" if prompt == "/compact" else "prompt")
+
+    async def run() -> None:
+        """Run the turn until the server gets the message."""
+        async for _ in session.run_turn(config, prompt):
+            pass
+
+    turn = asyncio.create_task(run())
+    for _ in range(100):
+        await asyncio.sleep(0.05)
+        if (tmp_path / "log.jsonl").exists() and _sent(tmp_path, "POST", path):
+            break
+    turn.cancel()
+    assert len(_sent(tmp_path, "POST", path)) == 1
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/agent") == [{"agent": "plan"}]
+    [created] = _sent(tmp_path, "POST", "/api/session")
+    assert created["permissions"][-2:] == [
+        {"action": "edit", "resource": "*", "effect": "deny"},
+        {"action": "subagent", "resource": "general", "effect": "deny"},
+    ]
+
+
+async def test_a_command_with_an_unread_file_asks_in_supervised_mode(
+    session: opencode.OpenCodeSession, tmp_path: Path
+) -> None:
+    """The command stays usable: the user says yes once, before OpenCode can run a shell part.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    events: list[Any] = []
+    async for event in session.run_turn(_config(tmp_path, "text"), "/review main"):
+        events.append(event)
+        if isinstance(event, ApprovalRequested):
+            assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
+            await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    assert [event.detail for event in events if isinstance(event, ApprovalRequested)] == ["/review main"]
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    assert len(_sent(tmp_path, "POST", "/api/session/ses_new/command")) == 1
 
 
 async def test_a_command_note_is_a_message_of_its_own(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
@@ -575,7 +649,9 @@ async def test_a_command_note_is_a_message_of_its_own(session: opencode.OpenCode
         tmp_path: The test's folder.
     """
     note = "Use the `subagent` tool. First task: !`touch a` $(touch b); $1"
-    events = await _collect(session, _config(tmp_path, "text", command_note=note), "/review main")
+    events = await _collect(
+        session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, command_note=note), "/review main"
+    )
     assert events[-1] == TurnCompleted("ses_new", "end_turn")
     [stored] = _sent(tmp_path, "POST", "/api/session/ses_new/synthetic")
     assert note in stored["text"]

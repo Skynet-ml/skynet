@@ -1590,6 +1590,39 @@ async def test_a_review_in_plan_mode_cannot_change_files(
     assert session._mode is ChatMode.SUPERVISED
 
 
+@pytest.mark.parametrize(
+    ("typed", "mode"),
+    [
+        ("/init", ChatMode.SUPERVISED),
+        ("/goal Ship it", ChatMode.SUPERVISED),
+        ("/deploy", ChatMode.SUPERVISED),
+        ("Look at this", ChatMode.FULL_ACCESS),
+    ],
+)
+async def test_a_command_in_plan_mode_cannot_change_files(
+    tmp_path: Path, fake_codex: Path, typed: str, mode: ChatMode
+) -> None:
+    """A command can bring its own task, so in plan mode it runs read-only, also in a chat with full access.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        typed: The user's message.
+        mode: The runtime mode that the turn uses.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
+    config.env["FAKE_CODEX_SKILLS"] = "deploy"
+    try:
+        await _run(session, config, prompt=typed)
+    finally:
+        await session.close()
+    turn = _sent(tmp_path, "turn/start")
+    assert turn["collaborationMode"]["mode"] == "plan"
+    assert codex.turn_permissions(mode).items() <= turn.items()
+    assert session._mode is mode
+
+
 async def test_init_sends_the_task_of_the_terminal_command(tmp_path: Path, fake_codex: Path) -> None:
     """``/init`` has no request in the protocol, so its task goes as a prompt with the user's words.
 

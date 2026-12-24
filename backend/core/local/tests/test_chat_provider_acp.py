@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Literal
@@ -196,7 +197,7 @@ for line in sys.stdin:
                     {"optionId": "once", "name": "Allow", "kind": "allow_once"},
                     {"optionId": "no", "name": "Reject", "kind": "reject_once"},
                 ])}})
-        elif text.startswith("approve"):
+        elif text.startswith(("approve", "/approve")):
             _, kind, *paths = text.split()
             permission(kind, "Run ls" if kind == "execute" else "Edit", {"command": "ls"}, paths)
         elif text == "open-work":
@@ -1593,6 +1594,32 @@ async def test_a_command_goes_to_a_planning_agent_only_in_an_enforced_plan_mode(
         assert "no plan mode" in str(end.error)
 
 
+@pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_command_in_plan_mode_asks_before_it_runs_a_tool(
+    factory: AcpProviderFactory, mode: ChatMode, agent: Path, tmp_path: Path
+) -> None:
+    """A command carries no plan instructions, so the chat's own mode must not answer its questions.
+
+    Args:
+        factory: The provider.
+        mode: The runtime mode.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}]}
+    env = _fake_env(modes=modes, commands=[{"name": "approve"}], options=[_AUTOPILOT_OPTION])
+    provider = factory._session_class(str(agent))
+    config = _config(tmp_path, mode, env=env, interaction_mode="plan")
+    try:
+        events = await asyncio.wait_for(_turn(provider, config, "/approve execute", ApprovalDecision.DECLINE), 20)
+    finally:
+        await provider.close()
+    assert any(isinstance(event, ApprovalRequested) for event in events)
+    autopilot = [r["value"] for r in _requests(tmp_path, "session/set_config_option") if r["configId"] == "autopilot"]
+    assert autopilot == (["off"] if factory is kiro.PROVIDER else [])
+
+
 async def test_a_planning_agent_with_no_command_list_gets_no_command(
     agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1958,6 +1985,9 @@ async def test_an_agent_never_gets_an_unknown_command(
     events = await asyncio.wait_for(_turn(provider, config, "/gone x"), 20)
     assert events[-1] == TurnCompleted("s1", "error", unknown_command="gone")
     assert _requests(tmp_path, "session/prompt") == []
+    # A wrong name stays a wrong name in plan mode, where this fake has no plan mode of its own.
+    events = await asyncio.wait_for(_turn(provider, replace(config, interaction_mode="plan"), "/gone x"), 20)
+    assert events[-1] == TurnCompleted("s1", "error", unknown_command="gone")
     await _turn(provider, config, "/usr/bin is a path")
     assert "/usr/bin is a path" in _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"]
     await provider.close()

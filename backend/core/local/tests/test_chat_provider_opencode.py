@@ -10,6 +10,7 @@ import stat
 import sys
 import textwrap
 from collections.abc import AsyncGenerator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -215,6 +216,10 @@ _FAKE = textwrap.dedent(
                      "parts": [{"type": "text", "text": "Continue", "synthetic": True}]},
                     {"info": {"id": "msg_a3", "role": "assistant"}, "parts": []}])
             if url.path == "/command":
+                if (entry := os.environ.get("FAKE_OC_ENTRY")):
+                    return self.answer([{"name": "check", "template": "Check", **json.loads(entry)}])
+                if (template := os.environ.get("FAKE_OC_TEMPLATE")):
+                    return self.answer([{"name": "review", "template": json.loads(template)}])
                 return self.answer([{"name": "review", "template": "Review $ARGUMENTS"},
                                     {"name": "ship", "template": "Ship", "agent": "build"},
                                     {"name": "think", "template": "Think", "agent": "plan"}])
@@ -520,6 +525,175 @@ async def test_a_command_with_its_own_agent_does_not_leave_plan_mode(
     assert runs or "plan mode" in str(end.error)
 
 
+_SHELL = "Fix !`npm run format` $ARGUMENTS"
+
+
+@pytest.mark.parametrize(
+    ("template", "typed", "safe"),
+    [
+        ("Review $ARGUMENTS", "/review main", True),
+        ("Review the diff", "/review", True),
+        ("Look at `a.py`, now!", "/review `b.py` too!", True),
+        ("Compare $1 with $2", "/review `a` b!", True),
+        (_SHELL, "/review", False),
+        # An MCP prompt has an unread template, which OpenCode sends as an empty object.
+        ({}, "/review", False),
+        # The arguments go into the template first, so they can bring or complete a shell part.
+        ("Review $ARGUMENTS", "/review !`touch a`", False),
+        ("Review the diff", "/review !`touch a`", False),
+        ("Review !$1", "/review `touch a`", False),
+        ("Review $1`touch a`", "/review now!", False),
+        ("Review !$1`touch a`", "/review", False),
+        ("Review $1$2", "/review ! `touch`", False),
+        # OpenCode fills in with a text replacement that also reads ``$'``.
+        ("Review $ARGUMENTS`touch a`", "/review !$'", False),
+    ],
+)
+@pytest.mark.parametrize("plan", [True, False])
+async def test_a_shell_part_of_a_command_never_runs_without_approval(
+    fake_opencode: Path, tmp_path: Path, template: Any, typed: str, safe: bool, plan: bool
+) -> None:
+    """OpenCode runs a template's shell parts with no permission check: plan mode refuses them, Supervised asks.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        template: The template that the server lists.
+        typed: The user's message.
+        safe: Whether the command can hold no shell part.
+        plan: Whether the turn runs in plan mode.
+    """
+    config = _config(tmp_path, "text", interaction_mode="plan" if plan else "default")
+    config = replace(config, env={**config.env, "FAKE_OC_TEMPLATE": json.dumps(template)})
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+
+    def sent() -> int:
+        """Count the commands that the server got.
+
+        Returns:
+            The count.
+        """
+        return sum(e.get("method") == "POST" and str(e.get("path")).endswith("/command") for e in _log(tmp_path))
+
+    try:
+        async for event in session.run_turn(config, typed):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                assert sent() == 0
+                await session.respond(event.request_id, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    asked = [event for event in events if isinstance(event, ApprovalRequested)]
+    assert len(asked) == int(not safe and not plan)
+    assert all((card.kind, card.detail) == ("command", typed) for card in asked)
+    refused = plan and not safe
+    assert sent() == int(not refused)
+    assert (events[-1].stop_reason == "error") is refused
+    assert not refused or "plan mode" in events[-1].error
+    assert not refused or ("does not tell" in events[-1].error) is not isinstance(template, str)
+
+
+@pytest.mark.parametrize(
+    ("entry", "plan", "mode", "asks"),
+    [
+        ({"subtask": True}, True, ChatMode.SUPERVISED, True),
+        ({"subtask": True}, True, ChatMode.FULL_ACCESS, True),
+        ({"subtask": True, "agent": "plan"}, True, ChatMode.SUPERVISED, True),
+        ({"subtask": True}, False, ChatMode.SUPERVISED, True),
+        ({"subtask": True}, False, ChatMode.AUTO, True),
+        ({"subtask": True}, False, ChatMode.FULL_ACCESS, False),
+        # An agent of the user can be a subagent, which OpenCode starts in a child session by default.
+        ({"agent": "helper"}, False, ChatMode.SUPERVISED, True),
+        ({"agent": "helper", "subtask": False}, False, ChatMode.SUPERVISED, False),
+        ({"agent": "build"}, False, ChatMode.SUPERVISED, False),
+        ({}, True, ChatMode.SUPERVISED, False),
+    ],
+)
+@pytest.mark.parametrize("answer", [ApprovalDecision.ACCEPT, ApprovalDecision.DECLINE])
+async def test_a_command_that_starts_a_subagent_asks_first(
+    fake_opencode: Path,
+    tmp_path: Path,
+    entry: dict[str, Any],
+    plan: bool,
+    mode: ChatMode,
+    asks: bool,
+    answer: ApprovalDecision,
+) -> None:
+    """A child session takes no ask rule of its parent, so its shell commands never ask: the command itself does.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        entry: What the server lists for the command.
+        plan: Whether the turn runs in plan mode.
+        mode: The runtime mode.
+        asks: Whether the user must approve the command.
+        answer: The user's answer.
+    """
+    config = _config(tmp_path, "text", mode, interaction_mode="plan" if plan else "default")
+    config = replace(config, env={**config.env, "FAKE_OC_ENTRY": json.dumps(entry)})
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    cards = []
+    try:
+        async for event in session.run_turn(config, "/check"):
+            if isinstance(event, ApprovalRequested):
+                cards.append(event)
+                await session.respond(event.request_id, answer)
+    finally:
+        await session.close()
+    assert len(cards) == int(asks)
+    assert all("subagent" in str(card.reason) for card in cards)
+    sent = any(str(e.get("path")).endswith("/command") and e.get("method") == "POST" for e in _log(tmp_path))
+    assert sent is (not asks or answer is ApprovalDecision.ACCEPT)
+
+
+@pytest.mark.parametrize(
+    ("mode", "asks"),
+    [
+        (ChatMode.SUPERVISED, True),
+        (ChatMode.AUTO_ACCEPT_EDITS, True),
+        (ChatMode.AUTO, True),
+        (ChatMode.FULL_ACCESS, False),
+    ],
+)
+@pytest.mark.parametrize("answer", [ApprovalDecision.DECLINE, ApprovalDecision.CANCEL, None])
+async def test_a_refused_shell_part_sends_no_command(
+    fake_opencode: Path, tmp_path: Path, mode: ChatMode, asks: bool, answer: ApprovalDecision | None
+) -> None:
+    """Each mode that asks for approval waits, and a No or a Stop leaves neither the command nor its note.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        mode: The runtime mode.
+        asks: Whether the mode asks for approval.
+        answer: The user's answer; ``None`` is a Stop.
+    """
+    config = _config(tmp_path, "text", mode, command_note="Note")
+    config = replace(config, env={**config.env, "FAKE_OC_TEMPLATE": json.dumps(_SHELL)})
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+
+    async def run() -> None:
+        """Run the turn and answer its card."""
+        async for event in session.run_turn(config, "/review"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                # A steer now would start a run before the user's answer.
+                assert await session.steer("steer") is False
+                await (session.respond(event.request_id, answer) if answer else session.interrupt())
+
+    try:
+        await asyncio.wait_for(run(), 10)
+    finally:
+        await session.close()
+    assert any(isinstance(event, ApprovalRequested) for event in events) is asks
+    assert events[-1] == TurnCompleted("ses_new", "interrupted" if asks else "end_turn")
+    posts = [str(e["path"]) for e in _log(tmp_path) if e.get("method") == "POST"]
+    assert any(path.endswith(("/command", "/message", "/prompt_async")) for path in posts) is not asks
+
+
 async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
     """Send a known ``/name args`` through ``/command``; an unknown one never becomes a prompt.
 
@@ -567,6 +741,38 @@ def test_permission_rules_follow_the_t3_runtime_policy() -> None:
     assert opencode.permission_rules(ChatMode.FULL_ACCESS) == [
         {"permission": "*", "pattern": "*", "action": "allow"},
         {"permission": "external_directory", "pattern": "*", "action": "allow"},
+    ]
+
+
+@pytest.mark.parametrize("mode", list(ChatMode))
+@pytest.mark.parametrize("resume_id", [None, "ses_old"])
+@pytest.mark.parametrize("typed", ["hi", "/think"])
+async def test_plan_mode_denies_edits_in_each_mode(
+    fake_opencode: Path, tmp_path: Path, mode: ChatMode, resume_id: str | None, typed: str
+) -> None:
+    """The session's rules win over the plan agent's own, so an allow of the mode would let it edit files.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        mode: The runtime mode.
+        resume_id: The session to continue.
+        typed: The user's message. A command can bring its own task, so it also asks for each shell command.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    config = _config(tmp_path, "text", mode, interaction_mode="plan", resume_id=resume_id)
+    try:
+        async for _ in session.run_turn(config, typed):
+            pass
+    finally:
+        await session.close()
+    method, path = ("PATCH", "/session/ses_old") if resume_id else ("POST", "/session")
+    rules = _request(tmp_path, method, path)["body"]["permission"]
+    asks = ChatMode.SUPERVISED if typed.startswith("/") else mode
+    assert rules[:-2] == opencode.permission_rules(asks)
+    assert rules[-2:] == [
+        {"permission": "edit", "pattern": "*", "action": "deny"},
+        {"permission": "task", "pattern": "general", "action": "deny"},
     ]
 
 

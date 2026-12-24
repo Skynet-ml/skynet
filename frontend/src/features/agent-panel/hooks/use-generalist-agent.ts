@@ -2018,6 +2018,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
    * Send one new or refused message as its own turn. A refused message at the chat's end goes
    * first, and this one waits in the chat's queue: at its end, or before the rest with `first`.
    * A plan message for a model with no plan mode waits in the queue, first, until the user sends it.
+   * A hidden one is not in the tray, so it goes on and fails with the error that the user sees.
    */
   const sendTurn = React.useCallback(
     (key: string, message: Message, turn?: QueuedTurn, first = false, mode?: InteractionMode) => {
@@ -2026,7 +2027,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const refused = messages.at(-1);
       const queue = steerQueueFor(key);
       queue.release(refused?.unsent || session?.status !== "error");
-      if ((refused?.unsent ? refused.interactionMode : mode) === "plan" && !canPlan(key)) {
+      const waits = refused?.unsent ? refused.interactionMode === "plan" : mode === "plan" && !turn?.hidden;
+      if (waits && !canPlan(key)) {
         queue.enqueue(message, turn, first || !refused?.unsent, mode);
         if (refused?.unsent) {
           patchMessages(key, (prev) => prev.slice(0, -1));
@@ -2480,8 +2482,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!sessionsRef.current.has(key)) return false;
         const blocked = mode === "plan" && !canPlan(key);
         // The message keeps its place and holds the ones behind it, until the user sends one from the tray.
-        if (blocked && !withoutPlan) return false;
-        sendTurn(key, message, turn, true, blocked ? "default" : mode);
+        if (blocked && !withoutPlan && !turn?.hidden) return false;
+        sendTurn(key, message, turn, true, blocked && withoutPlan ? "default" : mode);
         return true;
       }, readMode);
       // Read from the ref: a /compact that the effect above just started holds the queue.

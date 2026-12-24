@@ -666,7 +666,8 @@ export class SteerQueue {
     if (this.paused) return;
     const head = this.queued.find((item) => !item.uncertain);
     if (!head) return;
-    if (head.text.length > this.maxLength) {
+    // The tray does not show a hidden message, so it goes on and the server refuses it.
+    if (head.text.length > this.maxLength && !head.extra?.hidden) {
       this.paused = "stop";
       this.emit();
       return;

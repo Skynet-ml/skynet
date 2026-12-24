@@ -878,6 +878,36 @@ test("a message written in plan mode does not join a turn that can change files"
   assert.deepEqual(sent, [["plan it", "plan"]]);
 });
 
+test("a plan message that cannot join the running turn keeps its place", async () => {
+  const { chat, queue } = modeSetup();
+  const channel = fakeChannel();
+  queue.setBusy(true);
+  queue.openTurn(channel);
+  chat.mode = "plan";
+  queue.enqueue("plan it");
+  chat.mode = "default";
+  queue.enqueue("change it");
+  queue.promote(queue.getSnapshot().queued[0]!.id);
+  await flush();
+  assert.deepEqual(queue.getSnapshot().queued.map((item) => item.text), ["plan it", "change it"]);
+  assert.equal(channel.posted.length, 0);
+});
+
+// The tray does not show a hidden message, so only the server can refuse it where the user sees it.
+test("a long hidden message does not hold the queue, and a long visible one does", async () => {
+  for (const hidden of [true, false]) {
+    const sent: string[] = [];
+    const queue = new SteerQueue((text) => void sent.push(text as string), 5);
+    queue.setBusy(true);
+    queue.enqueue("too long", hidden ? { hidden: true } : undefined);
+    queue.enqueue("next");
+    queue.setBusy(false);
+    await flush();
+    assert.deepEqual(sent, hidden ? ["too long"] : []);
+    assert.equal(queue.getSnapshot().paused, !hidden);
+  }
+});
+
 test("only the item that the user sent from the marked tray goes without plan mode", async () => {
   for (const act of ["promote", "interrupt"] as const) {
     const calls: [string, boolean | undefined][] = [];

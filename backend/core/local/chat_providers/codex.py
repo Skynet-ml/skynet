@@ -67,6 +67,7 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    planned_command_config,
 )
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
@@ -1903,9 +1904,7 @@ class CodexChatSession:
         """
         typed = split_command(prompt.strip())
         command = typed[0].lower() if typed else ""
-        if command == "review" and config.interaction_mode == "plan":
-            # `review/start` takes no plan mode, so the review of a planning chat runs read-only and asks for more.
-            config = replace(config, mode=ChatMode.SUPERVISED)
+        config = planned_command_config(config, prompt)
         try:
             await self._ensure_thread(config, command == "review")
             if self._interrupting:

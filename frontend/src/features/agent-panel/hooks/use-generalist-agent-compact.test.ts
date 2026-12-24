@@ -24,7 +24,7 @@ const stubs: Record<string, string> = {
     "export const readPref = () => false;" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' }; export const tI18n = (k) => k;",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds', AGENT_CLI_NO_PLAN_MODE: 'agent.cli.no_plan_mode' }; export const tI18n = (k) => k;",
   "@/shared/lib/user-error":
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
@@ -608,6 +608,59 @@ test("a hidden send during /compact keeps the plan mode that it was sent in", as
     await act(settle);
     assert.equal(calls[2]!.req.user_message, "back");
     assert.equal(calls[2]!.req.interaction_mode, "plan");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+for (const edited of [false, true]) {
+  test(`a hidden plan send held by /compact${edited ? " and an edit" : ""} fails in the open with no plan mode`, async () => {
+    Object.assign(globalThis, { cliCaps: new Set(["plan_mode", "rollback"]), cliModel: "cli" });
+    const chat = await mountChat();
+    const { agent, calls, compacts, act, unmount } = chat;
+    try {
+      await act(() => agent().compact(""));
+      await act(settle);
+      await act(() => agent().setInteractionMode("plan"));
+      await act(() => agent().send("back", undefined, { hidden: true }));
+      await act(() => agent().setInteractionMode("default"));
+      if (edited) await act(() => agent().editAndResend(0, "one, edited"));
+      await act(settle);
+      Object.assign(globalThis, { cliCaps: new Set(["rollback"]) });
+      await act(() => compacts[0]!.close());
+      if (edited) await finishCall(chat, 2);
+      await act(settle);
+      assert.equal(calls.length, edited ? 3 : 2);
+      assert.equal(agent().error, "agent.cli.no_plan_mode");
+      assert.equal(agent().midTurn.paused, false);
+      await act(() => agent().send("next"));
+      await act(settle);
+      assert.equal(calls.at(-1)!.req.user_message, "next");
+    } finally {
+      Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+      await unmount();
+    }
+  });
+}
+
+test("a hidden send that an edit carries past /compact keeps the plan mode that it was sent in", async () => {
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode", "rollback"]), cliModel: "cli" });
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("back", undefined, { hidden: true }));
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => agent().editAndResend(0, "one, edited"));
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    await finishCall(chat, 2);
+    await act(settle);
+    assert.equal(calls[3]!.req.user_message, "back");
+    assert.equal(calls[3]!.req.interaction_mode, "plan");
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();

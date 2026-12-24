@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -195,6 +195,24 @@ class SessionConfig:
     subagent: bool = False
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
+
+
+def planned_command_config(config: SessionConfig, prompt: str) -> SessionConfig:
+    """Return the config of a turn, with Supervised permissions for a command in plan mode.
+
+    A command can bring a task, an agent or tools of its own, so the plan instructions alone do not hold it back.
+    The chat's own mode could then let it change files with no question.
+
+    Args:
+        config: The turn's config.
+        prompt: The user's message.
+
+    Returns:
+        The config to run the turn with.
+    """
+    if config.interaction_mode == "plan" and prompt.lstrip().startswith(("/", "$")):
+        return replace(config, mode=ChatMode.SUPERVISED)
+    return config
 
 
 @dataclass(frozen=True)
