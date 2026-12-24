@@ -945,7 +945,7 @@ class LocalCommandRunner(SessionTable):
             if wrap is not None:
                 argv = wrap(argv)
             process = self.spawn(session, argv, cwd, subprocess.PIPE, subprocess.PIPE, subprocess.STDOUT)
-        except OSError as exc:
+        except Exception as exc:  # Also a bug in wrap must end the session, which nothing else can end.
             session.finish(127)
             session.append(f"Could not start the command: {exc}")
         else:

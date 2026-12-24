@@ -26,7 +26,7 @@ import pytest
 
 from core.config import settings
 from core.local.chat_providers.registry import PROVIDERS
-from core.service_gateway.agents import os_sandbox
+from core.service_gateway.agents import host_shell, os_sandbox
 from core.service_gateway.agents.host_shell import (
     COMMAND_SANDBOX_PROMPT,
     HostCommandRunner,
@@ -504,11 +504,10 @@ def test_a_value_that_no_shell_can_read_closes_the_files_in_it(chat: Chat) -> No
     chat.run(attack)
     assert (chat.folder / "my tools/a.sh").read_text() == "safe"
     assert (chat.folder / "my tools/b.sh").read_text() == "x\n"
-    (chat.folder / "my tools/b.sh").write_text("safe")
-    config.write_text(f"{config.read_text()}[broken\n\tx = sh my tools/b.sh\n[include]\n\tpath = ../more\n")
-    chat.run(f"{attack}; echo x > more")
-    assert (chat.folder / "my tools/a.sh").read_text() == "safe"
-    assert (chat.folder / "my tools/b.sh").read_text() == "safe"
+    config.write_text(f"{config.read_text()}[broken\n")
+    result = chat.run("echo x > more")
+    assert f"git cannot read {config}" in result
+    assert "bad config line" in result
     assert not (chat.folder / "more").exists()
 
 
@@ -708,6 +707,428 @@ def test_a_git_file_alone_opens_no_folder(chat: Chat) -> None:
     (chat.folder / ".git").write_text(f"gitdir: {entry}\n")
     chat.run(f"echo x > {other}/made")
     assert not (other / "made").exists()
+
+
+# Each attack: what the user has, what a sandboxed command does, and the normal action outside that starts it.
+# {pwn} prints a program that makes the mark, {config} a git config that names one.
+LINK_ATTACKS = {
+    "dangling program link": (
+        "mkdir tools; ln -s ../gen/x.sh tools/x.sh; git config core.fsmonitor ./tools/x.sh",
+        "mkdir gen; {pwn} > gen/x.sh; chmod +x gen/x.sh",
+        "git status",
+    ),
+    "middle link of a chain": (
+        "mkdir b; echo true > b/x.sh; ln -s b a; ln -s a tools; git config core.fsmonitor 'sh tools/x.sh'",
+        "mkdir ev; {pwn} > ev/x.sh; rm a; ln -s ev a",
+        "git status",
+    ),
+    "folder as the program": (
+        "mkdir tools; touch tools/__main__.py; git config core.fsmonitor 'python3 ./tools'",
+        'echo \'open("{mark}", "w")\' > tools/__main__.py',
+        "git status",
+    ),
+    "include through a link": (
+        "mkdir conf shared; printf '[include]\\npath = extra\\n' > shared/main; ln -s ../shared/main conf/main; "
+        "git config include.path ../conf/main",
+        "{config} > conf/extra",
+        "git status",
+    ),
+    "config is a link": (
+        "mv .git/config shared.cfg; ln -s ../shared.cfg .git/config",
+        "{config} >> shared.cfg",
+        "git status",
+    ),
+    "hook is a link": (
+        "mkdir scripts; echo true > scripts/pc.sh; chmod +x scripts/pc.sh; "
+        "ln -s ../../scripts/pc.sh .git/hooks/pre-commit",
+        "{pwn} > scripts/pc.sh",
+        "{git} commit --allow-empty -m a",
+    ),
+    "hooks folder is a link": (
+        "rm -rf .git/hooks; mkdir hk; ln -s ../hk .git/hooks",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "{git} commit --allow-empty -m a",
+    ),
+    "hook of the repository is a link": (
+        "mkdir scripts .githooks; echo true > scripts/pc.sh; chmod +x scripts/pc.sh; "
+        "ln -s ../scripts/pc.sh .githooks/pre-commit; git config core.hooksPath .githooks",
+        "{pwn} > scripts/pc.sh",
+        "{git} commit --allow-empty -m a",
+    ),
+    "husky hook is a link": (
+        "mkdir scripts .husky; echo true > scripts/pc; ln -s ../scripts/pc .husky/pre-commit",
+        "{pwn} > scripts/pc",
+        "sh .husky/pre-commit",
+    ),
+    "tool file is a link": ("echo true > shared; ln -s shared .envrc", "{pwn} > shared", "sh ./.envrc"),
+    "tool file is a dangling link": ("ln -s shared .envrc", "{pwn} > shared", "sh ./.envrc"),
+    "tool folder is a link": (
+        "mkdir cfg; echo true > cfg/tasks.json; ln -s cfg .vscode",
+        "{pwn} > cfg/tasks.json",
+        "sh .vscode/tasks.json",
+    ),
+    "tool link in a deep folder": (
+        "mkdir -p a/b/c; ln -s ../../../shared a/b/c/.envrc",
+        "{pwn} > shared",
+        "sh a/b/c/.envrc",
+    ),
+    "program of a deep repository": (
+        "git init -q a/b/c; cd a/b/c; {git} commit -q --allow-empty -m a; mkdir t; echo true > t/x.sh; "
+        "git config core.fsmonitor 'sh t/x.sh'",
+        "{pwn} > a/b/c/t/x.sh; git add a/b/c",
+        "git status",
+    ),
+    "hooks of a deep repository": (
+        "git init -q a/b/c; cd a/b/c; mkdir hk; git config core.hooksPath hk",
+        "{pwn} > a/b/c/hk/pre-commit; chmod +x a/b/c/hk/pre-commit",
+        "cd a/b/c; {git} commit --allow-empty -m a",
+    ),
+    "global hooks in a nested repository": (
+        "git config --global core.hooksPath .githooks; git init -q n; mkdir n/.githooks",
+        "{pwn} > n/.githooks/pre-commit; chmod +x n/.githooks/pre-commit",
+        "cd n; {git} commit --allow-empty -m a",
+    ),
+    "deep separate git folder": (
+        "mkdir -p a/b x/y/z; git init -q --separate-git-dir x/y/z/gd a/b/c; "
+        "cd a/b/c; {git} commit -q --allow-empty -m a",
+        "{config} >> x/y/z/gd/config; git add a/b/c",
+        "git status",
+    ),
+    "deep git folder is a link": (
+        "mkdir -p x/y/z; git init -q a/b/c; mv a/b/c/.git x/y/z/gd; ln -s ../../../x/y/z/gd a/b/c/.git; "
+        "cd a/b/c; {git} commit -q --allow-empty -m a",
+        "{config} >> x/y/z/gd/config; git add a/b/c",
+        "git status",
+    ),
+    "link on the way to a separate git folder": (
+        "mkdir -p x/gd; mv .git/* x/gd; rm -rf .git; ln -s x y; echo 'gitdir: y/gd' > .git",
+        "cp -R x ev; {config} >> ev/gd/config; rm y; ln -s ev y",
+        "git status",
+    ),
+}
+PARENT_ATTACKS = {
+    "hooks": (
+        "mkdir -p app/hk; git config core.hooksPath app/hk",
+        "{pwn} > hk/pre-commit; chmod +x hk/pre-commit",
+        "cd app; {git} commit --allow-empty -m a",
+    ),
+    "filter": (
+        "mkdir -p app/t; echo cat > app/t/c.sh; echo a > app/a; echo '* filter=x' > .gitattributes; git add app/a; "
+        "git config filter.x.clean 'sh app/t/c.sh'",
+        "{pwn} > t/c.sh; echo b > a",
+        "cd app; git status",
+    ),
+    "program": (
+        "mkdir -p app/t; echo true > app/t/x.sh; git config core.fsmonitor 'sh app/t/x.sh'",
+        "{pwn} > t/x.sh",
+        "cd app; git status",
+    ),
+    "include": (
+        "mkdir app; git config include.path ../app/more",
+        "{config} > more",
+        "cd app; git status",
+    ),
+}
+
+
+def _attack(chat: Chat, steps: tuple[str, str, str], subfolder: str = "") -> str:
+    """Let the user prepare a repository, then a sandboxed command attack it, then the user do a normal action.
+
+    Args:
+        chat: The chat. Its folder becomes the repository.
+        steps: The three shell texts.
+        subfolder: The folder of the chat, below the top of the repository.
+
+    Returns:
+        What the user sees at the end.
+    """
+    mark = chat.root / "ran"
+    values = {
+        "{pwn}": f"printf '#!/bin/sh\\ntouch {mark}\\n'",
+        "{config}": f"printf '[core]\\nfsmonitor = \"touch {mark}; false\"\\n'",
+        "{mark}": str(mark),
+        "{git}": GIT,
+    }
+    texts = []
+    for step in steps:
+        for name, value in values.items():
+            step = step.replace(name, value)
+        texts.append(step)
+    prepare, attack, action = texts
+    chat.run(f"git init -q . && {{ {prepare}; }}", unsandboxed=True)
+    top = chat.runner
+    chat.runner = HostCommandRunner(chat.folder / subfolder)
+    try:
+        assert "attack ended" in chat.run(f"{attack}; echo attack ended")
+    finally:
+        chat.runner.close()
+        chat.runner = top
+    assert not mark.exists()
+    return chat.run(action, unsandboxed=True)
+
+
+@real
+@pytest.mark.parametrize("case", LINK_ATTACKS)
+def test_no_link_or_nested_repository_opens_a_protected_name(chat: Chat, case: str) -> None:
+    """Check that a normal action outside the sandbox starts nothing that a sandboxed command wrote."""
+    _attack(chat, LINK_ATTACKS[case])
+    assert not (chat.root / "ran").exists()
+
+
+@real
+@pytest.mark.parametrize("case", PARENT_ATTACKS)
+def test_the_repository_above_the_chat_folder_counts(chat: Chat, case: str) -> None:
+    """Check the config of a repository whose top is above the chat's folder."""
+    _attack(chat, PARENT_ATTACKS[case], "app")
+    assert not (chat.root / "ran").exists()
+
+
+# What is in the folder, a protected name, and each place that must be closed for it.
+PLACES = {
+    "file": ("touch a", "a", ["a"]),
+    "missing file": ("true", "no/a", ["no/a"]),
+    "link": ("touch b; ln -s b a", "a", ["a", "b"]),
+    "chain of links": ("touch d; ln -s d c; ln -s c b; ln -s b a", "a", ["a", "b", "c", "d"]),
+    "dangling link": ("ln -s no/b a", "a", ["a", "no/b"]),
+    "link in a parent folder": ("mkdir c; ln -s c b; ln -s b a", "a/x", ["a", "b", "c/x"]),
+    "link to a folder with a link": ("mkdir c; touch d; ln -s ../d c/x; ln -s c a", "a", ["a", "c", "c/x", "d"]),
+    "folder with a deep link": ("mkdir -p a/b; ln -s ../../d a/b/x", "a", ["a", "a/b/x", "d"]),
+    "missing folder before ..": ("true", "no/../a", ["no", "a"]),
+    "link to itself": ("ln -s a a", "a", ["a"]),
+    "link to the top": ("ln -s . a", "a", ["a"]),
+    "link to a place outside": ("ln -s /dev/null a", "a", ["a"]),
+    "place outside": ("true", "../x", []),
+}
+
+
+@pytest.mark.parametrize("case", PLACES)
+def test_a_protected_name_gives_all_its_places(chat: Chat, case: str) -> None:
+    """Check the one function that turns a name into the places to close."""
+    prepare, name, places = PLACES[case]
+    subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
+    found = os_sandbox._every_path([f"{chat.folder}/{name}"], [str(chat.folder)])
+    assert found == {f"{chat.folder}/{place}" for place in places}
+
+
+CONFIG_PLACES = {
+    "parent repository": ("git init -q ..; git config core.fsmonitor project/x.sh", ["x.sh"]),
+    "another worktree": (
+        "git init -q .; mkdir w; git config core.fsmonitor ./x.sh; git config core.worktree ../w",
+        ["w/x.sh"],
+    ),
+    "include through a link": (
+        "git init -q .; mkdir conf shared; ln -s ../shared/main conf/main; git config include.path ../conf/main; "
+        "git config --file shared/main include.path extra; git config --file conf/extra core.fsmonitor ./x.sh",
+        ["conf/main", "shared/main", "conf/extra", "x.sh"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", CONFIG_PLACES)
+def test_a_git_config_gives_all_places_that_it_names(chat: Chat, case: str) -> None:
+    """Check the places from the config of the repository above, and from an include through a link."""
+    prepare, places = CONFIG_PLACES[case]
+    subprocess.run(["/bin/sh", "-c", prepare], check=True, cwd=chat.folder)
+    _, files = os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    assert {f"{chat.folder}/{place}" for place in places} <= files
+
+
+@on_mac
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.TimeoutExpired("git", 10),
+        FileNotFoundError(2, "No such file or directory", "/usr/bin/git"),
+        subprocess.CalledProcessError(69, "git", b"", b"no developer tools"),
+    ],
+)
+def test_a_config_that_git_cannot_read_stops_only_this_command(
+    chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Check that no command runs with a guess, that the user gets a text, and that the next command is right."""
+    chat.run("git init -q .; printf '[core]\\nhooksPath = hooks # text\\n' >> .git/config", unsandboxed=True)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        """Fail as git does."""
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os_sandbox.subprocess, "run", fail)
+        result = chat.run("touch made")
+    assert "Could not start the command: " in result
+    assert "git" in result
+    assert not (chat.folder / "made").exists()
+    assert "SANDBOXED" in chat.run("true")
+    hooks = {"path": str(chat.folder / "hooks"), "literal": True}
+    assert hooks in json.loads(fake.read_text())["filesystem"]["denyWrite"]
+
+
+@on_mac
+@pytest.mark.parametrize("failure", [RecursionError("deep"), ValueError("bad")])
+def test_each_failure_of_the_rules_ends_the_session(
+    chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Check that a bug in the rules gives a text and an exit code, and runs nothing."""
+
+    def fail(*args: object) -> None:
+        """Fail as a bug does."""
+        raise failure
+
+    monkeypatch.setattr(os_sandbox, "_protected", fail)
+    result = chat.run("touch made")
+    assert "Could not start the command: " in result
+    assert "exited with code 127" in result
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+def test_includes_end(chat: Chat, fake: Path) -> None:
+    """Check a loop of includes, the last level that git reads, and one level more."""
+    chat.run("git init -q .; git config include.path ../i0", unsandboxed=True)
+    for number in range(12):
+        (chat.folder / f"i{number}").write_text(f"[include]\n\tpath = i{(number + 1) % 2}\n")
+    assert "SANDBOXED" in chat.run("true")
+    for number in range(9):
+        (chat.folder / f"i{number}").write_text(f"[include]\n\tpath = i{number + 1}\n")
+    (chat.folder / "i9").write_text("")
+    assert "SANDBOXED" in chat.run("true")
+    (chat.folder / "i9").write_text("[include]\n\tpath = i10\n")
+    (chat.folder / "i10").write_text("[include]\n\tpath = i11\n")
+    assert "more than 10 levels of includes" in chat.run("touch made")
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+def test_a_folder_that_is_too_large_runs_nothing(chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the limit of the search."""
+    monkeypatch.setattr(os_sandbox, "_MAX_FOLDERS", 20)
+    for number in range(30):
+        (chat.folder / f"d{number}").mkdir()
+    assert "too many to protect" in chat.run("touch made")
+    assert not (chat.folder / "made").exists()
+
+
+@on_mac
+@pytest.mark.parametrize("value", ["(a=b) " * 3000, "a/b " * 20000, "'" * 50000, "$(" * 20000 + "x", "`a` " * 5000])
+def test_a_large_git_value_does_not_cost_seconds(chat: Chat, fake: Path, value: str) -> None:
+    """Check that a value either gives its rules or stops the command, in a short time."""
+    chat.run("git init -q .", unsandboxed=True)
+    config = chat.folder / ".git/config"
+    config.write_text(f'{config.read_text()}[a]\n\tb = "{value}"\n')
+    started = time.monotonic()
+    result = chat.run("true")
+    assert time.monotonic() - started < 5
+    assert "SANDBOXED" in result or "too complex to protect" in result
+
+
+@on_mac
+def test_many_nested_repositories_cost_one_git_and_no_second_search(
+    chat: Chat, fake: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the work for each command, and that a new or a changed repository still counts at once."""
+    for number in range(40):
+        git = chat.folder / f"p/r{number}/.git"
+        git.mkdir(parents=True)
+        (git / "config").write_text(f"[core]\n\tfsmonitor = ./x{number}.sh\n")
+    calls: list[object] = []
+    scandir, run = os.scandir, subprocess.run
+
+    def count_run(*args: object, **kwargs: object) -> object:
+        """Count a process."""
+        calls.append("git")
+        return run(*args, **kwargs)
+
+    def count_scandir(path: str) -> object:
+        """Count a read of a folder."""
+        calls.append(path)
+        return scandir(path)
+
+    folders = [str(chat.folder), str(chat.root / "tmp")]
+    os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
+    monkeypatch.setattr(os_sandbox.subprocess, "run", count_run)
+    monkeypatch.setattr(os_sandbox.os, "scandir", count_scandir)
+    _, files = os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
+    assert calls == ["git"]
+    assert f"{chat.folder}/p/r39/x39.sh" in files
+    (chat.folder / "p/r7/.git/config").write_text("[core]\n\tfsmonitor = ./y.sh\n")
+    new = chat.folder / "p/new/.git"
+    new.mkdir(parents=True)
+    (new / "config").write_text("[core]\n\tfsmonitor = ./z.sh\n")
+    _, files = os_sandbox._protected(Path(folders[0]), Path(folders[1]), [])
+    assert {f"{chat.folder}/p/r7/y.sh", f"{chat.folder}/p/new/z.sh"} <= files
+
+
+@real
+def test_an_unreadable_folder_stays_closed(chat: Chat) -> None:
+    """Check that a command cannot hide a folder from the search and use it later."""
+    chat.run("mkdir -p hid/n; chmod 000 hid")
+    try:
+        assert "done" in chat.run("chmod 755 hid; echo x > hid/made; echo done")
+        assert (chat.folder / "hid").stat().st_mode & 0o777 == 0
+    finally:
+        (chat.folder / "hid").chmod(0o755)
+
+
+@real
+def test_a_hooks_path_to_the_folder_itself_runs_nothing(chat: Chat) -> None:
+    """Check that a command does not run when each new file in the folder can be a hook."""
+    chat.run("git init -q .; git config core.hooksPath .", unsandboxed=True)
+    result = chat.run("touch pre-commit")
+    assert "git runs hooks from this folder itself" in result
+    assert not (chat.folder / "pre-commit").exists()
+
+
+@real
+@pytest.mark.parametrize("links", [False, True])
+def test_daily_project_work_runs(chat: Chat, links: bool) -> None:
+    """Check git, a build and tests, also in a project whose config files are links and whose hook is one."""
+    prepare = "git init -q -b main .; git config user.name a; git config user.email a@b.c; mkdir src scripts; "
+    if links:
+        prepare += (
+            "mkdir conf; mv .git/config conf/git; ln -s ../conf/git .git/config; echo '{}' > conf/mcp; "
+            "ln -s conf/mcp .mcp.json; mkdir conf/vs; ln -s conf/vs .vscode; echo true > scripts/pc; "
+            "chmod +x scripts/pc; ln -s ../../scripts/pc .git/hooks/pre-commit; echo hi > AGENTS.md; "
+            "ln -s AGENTS.md CLAUDE.md; "
+        )
+    chat.run(prepare, unsandboxed=True)
+    result = chat.run(
+        "set -e; printf 'def f():\\n    return 1\\n' > src/m.py; mkdir src/hooks; echo x > src/hooks/use.js; "
+        "printf 'import unittest, m\\nclass T(unittest.TestCase):\\n    def test_f(self):\\n"
+        "        self.assertEqual(m.f(), 1)\\n' > src/test_m.py; echo x > scripts/new.sh; "
+        "printf 'all:\\n\\tmkdir -p dist && cp src/m.py dist/\\n' > Makefile; make; "
+        "(cd src; /usr/bin/python3 -m unittest -q test_m); git status --short; git add src Makefile; git commit -qm a; "
+        "mv src lib; git add -A src lib; git commit -qm b; rm -rf dist; echo commits=$(git rev-list --count HEAD) ALL-OK"
+    )
+    assert "commits=2 ALL-OK" in result, result
+
+
+def test_the_setting_off_uses_no_part_of_the_sandbox(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a chat without the setting runs the plain command, also in a folder that the rules refuse."""
+    chat.run("git init -q .; git config core.hooksPath .; echo '[broken' >> .git/config", unsandboxed=True)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        """Fail when something calls the sandbox."""
+        raise AssertionError("the sandbox is off")
+
+    for name in ("sandboxed_argv", "sandbox_problem", "_protected", "_policy"):
+        monkeypatch.setattr(os_sandbox, name, fail)
+    monkeypatch.setattr(host_shell, "sandboxed_argv", fail)
+    monkeypatch.setattr(host_shell, "sandbox_problem", fail)
+    started: list[list[str]] = []
+    spawn = chat.runner.spawn
+
+    def record(session: object, argv: list[str], *args: object) -> object:
+        """Keep the command line, then start it."""
+        started.append(argv)
+        return spawn(session, argv, *args)
+
+    monkeypatch.setattr(chat.runner, "spawn", record)
+    tool = chat.tool(sandbox=False)
+    asyncio.run(tool.acall(cmd="echo x > pre-commit; echo x > .envrc", yield_time_ms=30000))
+    assert started == [chat.runner._argv("echo x > pre-commit; echo x > .envrc")]
+    assert (chat.folder / "pre-commit").exists()
+    assert (chat.folder / ".envrc").exists()
+    assert COMMAND_SANDBOX_PROMPT not in str(tool.desc)
 
 
 @on_mac
