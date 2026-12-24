@@ -19,11 +19,13 @@ from .chat_environment_setup import EnvironmentSetup
 logger = logging.getLogger(__name__)
 
 _DOCKER_WAIT_SECONDS = 60
+# Runs as the agent, because an image with no Docker can have no ``sudo`` either. It prints nothing for such an
+# image. The agent's own PATH can lack the folders where root finds the daemon.
+_DOCKER_GROUP = "(PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin; command -v dockerd) >/dev/null 2>&1 || exit 0\nid -g"
 # Root starts the daemon, because an agent command has no way to root. The agent's group gets the socket. That
 # gives the agent root in this box through a container, so no rule of a chat may depend on anything in the box.
 # A daemon of the last box left its pid file in the image, and a new daemon refuses to start with it.
 _START_DOCKER = """\
-command -v dockerd >/dev/null 2>&1 || exit 0
 rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid
 setsid nohup dockerd >/var/log/dockerd.log 2>&1 </dev/null &
 for _ in $(seq {tries}); do
@@ -51,7 +53,10 @@ def start_docker(env: SandboxEnvironment) -> str:
         whose image has no Docker.
     """
     try:
-        group = sync_bridge.run(partial(env.exec, "id -g", timeout_sec=_DOCKER_WAIT_SECONDS)).stdout.strip()
+        found = sync_bridge.run(partial(env.exec, _DOCKER_GROUP, timeout_sec=_DOCKER_WAIT_SECONDS))
+        group = found.stdout.strip()
+        if found.ok and not group:
+            return ""
         if not group.isdigit():
             raise ValueError("the sandbox named no group")
         script = _START_DOCKER.format(group=group, tries=_DOCKER_WAIT_SECONDS)
