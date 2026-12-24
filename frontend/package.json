@@ -11,8 +11,8 @@
     "studio": "motion-studio serve",
     "build": "next build --turbopack",
     "start": "next start -p 3001",
-    "lint": "eslint . && node scripts/check-module-scope-i18n.mjs",
-    "test:unit": "node --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
+    "lint": "eslint . --concurrency 2 && node scripts/check-module-scope-i18n.mjs",
+    "test:unit": "node --require ./scripts/test-preload.cjs --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
