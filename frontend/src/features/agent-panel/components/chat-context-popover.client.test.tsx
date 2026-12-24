@@ -360,6 +360,11 @@ void test("the input bar holds only the used rows; the output bar shows the outp
   assert.deepEqual(segs("context-input"), ["messages", "builtin_tools", "system_prompt"]);
   assert.deepEqual(segs("context-output"), ["output"]);
   assert.equal(q("context-output")?.textContent, "Output4.8K");
+  for (const id of ["context-input", "context-output"]) {
+    const line = q(id)!.parentElement!;
+    assert.equal(line.children.length, 2, "each line owns its label row and its bar");
+    assert.ok(line.classList.contains("flex-col"), "the bar is below the label, at full width");
+  }
   const popover = q("context-popover")!;
   assert.equal(popover.querySelector("button[data-state]"), null, "no segment tooltip triggers");
   assert.ok(!popover.textContent?.includes("tokens"), "no token-count text lines");
