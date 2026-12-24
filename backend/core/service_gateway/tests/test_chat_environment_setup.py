@@ -843,7 +843,13 @@ def test_no_step_of_the_user_waits_for_the_delete_of_a_copy(
     setup = rig.setup()
     if step == "edited":
         edits = iter(["echo new > tool.txt"])
-        setup.prepare(on_run=lambda: [rig.edit(setup_script=script) for script in edits] and None)
+
+        def edit() -> None:
+            """Change the script at the first run."""
+            for script in edits:
+                rig.edit(setup_script=script)
+
+        setup.prepare(on_run=edit)
     elif step == "not stored":
         with monkeypatch.context() as broken:
             broken.setattr(setup, "_store", Mock(side_effect=ConnectionError))
