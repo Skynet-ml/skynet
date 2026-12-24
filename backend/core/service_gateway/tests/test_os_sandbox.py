@@ -20,6 +20,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import dspy
 import pytest
@@ -1033,7 +1034,7 @@ def test_many_nested_repositories_cost_one_git_and_no_second_search(
     calls: list[object] = []
     scandir, run = os.scandir, subprocess.run
 
-    def count_run(*args: object, **kwargs: object) -> object:
+    def count_run(*args: Any, **kwargs: Any) -> object:
         """Count a process."""
         calls.append("git")
         return run(*args, **kwargs)
@@ -1117,7 +1118,7 @@ def test_the_setting_off_uses_no_part_of_the_sandbox(chat: Chat, monkeypatch: py
     started: list[list[str]] = []
     spawn = chat.runner.spawn
 
-    def record(session: object, argv: list[str], *args: object) -> object:
+    def record(session: Any, argv: list[str], *args: Any) -> object:
         """Keep the command line, then start it."""
         started.append(argv)
         return spawn(session, argv, *args)
