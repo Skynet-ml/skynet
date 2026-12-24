@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from core.config import settings
 from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo, pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner
+from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner, command_tools
 from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -462,14 +463,18 @@ def test_a_vault_failure_is_an_outage(plain_runner: _PlainRunner) -> None:
 
 
 async def _switch(
-    monkeypatch: pytest.MonkeyPatch, chat: RepoChat, calls: list[tuple[str, dict[str, Any]]]
+    monkeypatch: pytest.MonkeyPatch,
+    chat: RepoChat,
+    calls: list[tuple[str, dict[str, Any]]],
+    state: dict[str, Any] = _PLAIN,
 ) -> list[dict[str, Any]]:
-    """Run one plain web chat turn on acme/shop at dev that makes the given calls.
+    """Run one plain web chat turn that makes the given calls.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         chat: The chat's runner, boxes and remote.
         calls: The model's tool calls before its reply.
+        state: The repository that the turn starts with; acme/shop at dev by default.
 
     Returns:
         The turn's events.
@@ -491,7 +496,7 @@ async def _switch(
     events: list[dict[str, Any]] = []
     await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(**_PLAIN),
+        wizard_state=WizardState(**state),
         chat_history=[],
         user_message="Go to the other repository and fix the app.",
         trust_mode="auto",
@@ -502,6 +507,8 @@ async def _switch(
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
         github_token=lambda: "gh-token",
         change_environment=lambda raw: {"workspace": raw},
+        # A chat with attached files has the shell also with no repository.
+        file_tools=command_tools(chat.runner),
     )
     return events
 
@@ -553,6 +560,68 @@ async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
     assert "next message" in ended["result"]["error"]
     assert chat.boxes == []
     assert not any(event["event"] == "pending_approval" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_the_chats_files_keep_working_after_the_first_choice_of_a_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """The turn began with no repository, so no command can work in a wrong one (WC-d-3)."""
+    chat = RepoChat(tmp_path, monkeypatch)
+    choice = {"kind": "repository", "target": "acme/shop", "branch": "dev"}
+    count = ("exec_command", {"cmd": "echo a > data.csv; wc -l data.csv; ls repo"})
+    events = await _switch(monkeypatch, chat, [("set_environment", choice), count], state={})
+    assert "next message" in _ended(events, "set_environment")["result"]["note"]
+    ended = _ended(events, "exec_command")
+    assert ended["status"] == "ok"
+    assert "1 data.csv" in ended["result"]
+    assert "app.py" not in ended["result"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moves", [True, False])
+async def test_a_command_whose_card_waited_does_not_run_in_the_old_repository(moves: bool) -> None:
+    """The user can approve a command after another call of the turn changed the repository (WC-d-4)."""
+    ran: list[str] = []
+
+    async def exec_command(cmd: str) -> str:
+        """Record the command.
+
+        Args:
+            cmd: The command.
+
+        Returns:
+            A fixed output.
+        """
+        ran.append(cmd)
+        return "ok"
+
+    events: list[dict[str, Any]] = []
+    registry = ApprovalRegistry()
+    flag = generalist_module._TurnAuthoringFlag()
+    flag.fixed_checkout = True
+    flag.checkout = ("acme/shop", "dev")
+    tool = generalist_module._wrap_tool_with_approval(
+        dspy.Tool(exec_command, name="exec_command"),
+        trust_mode="supervised",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(**_PLAIN),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(cast(Any, tool.func)._async_body(cmd="make"))
+    while not any(event["event"] == "pending_approval" for event in events):
+        assert not call.done()
+        await asyncio.sleep(0.01)
+    if moves:
+        flag.wizard_patch.update({"repository": "acme/other", "repo_branch": "main"})
+    [card] = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert registry.resolve(card["id"], True)
+    result = await call
+    assert ran == ([] if moves else ["make"])
+    assert ("next message" in str(result)) == moves
+    assert _ended(events, "exec_command")["status"] == ("error" if moves else "ok")
 
 
 @pytest.mark.asyncio

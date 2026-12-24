@@ -832,6 +832,10 @@ _OTHER_CHECKOUT = (
     "The chat's repository or branch changed in this turn, and the sandbox still holds the first one, so this did "
     "not run. Commands and pull requests work in the new repository from the user's next message. Tell the user."
 )
+_CHECKOUT_NEXT = (
+    "Commands get this repository's files, in repo/, from the user's next message. In this turn they work only with "
+    "the chat's own files."
+)
 
 
 class _TurnAuthoringFlag:
@@ -1746,13 +1750,14 @@ class _ApprovalGatedTool:
     def _other_checkout(self) -> dict[str, str] | None:
         """Refuse a command or pull request after this turn changed the chat's repository.
 
-        The turn's sandbox still holds the first repository, so the call would work in the wrong one.
+        The turn's sandbox still holds the first repository, so the call would work in the wrong one. A turn that
+        began with no repository has only the chat's own files there, so its commands go on.
 
         Returns:
             The refusal, or None when the call may go on.
         """
         flag = self._authoring_flag
-        if not flag.fixed_checkout or self._tool_name not in _CHECKOUT_TOOLS:
+        if not flag.fixed_checkout or flag.checkout is None or self._tool_name not in _CHECKOUT_TOOLS:
             return None
         if _repo_checkout({**self._wizard_state, **flag.wizard_patch}) == flag.checkout:
             return None
@@ -3359,6 +3364,8 @@ async def _store_environment(
             "repo_branch": stored.get("repo_branch"),
         }
     )
+    if turn.fixed_checkout and turn.checkout is None and _repo_checkout(turn.wizard_patch) is not None:
+        return {**result, "note": _CHECKOUT_NEXT}
     return result
 
 
