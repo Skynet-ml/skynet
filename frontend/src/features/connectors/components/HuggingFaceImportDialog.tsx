@@ -5,7 +5,7 @@ import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
-import { HuggingFace } from "@lobehub/icons";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,

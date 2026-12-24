@@ -333,10 +333,11 @@ A manual hold on a change or on a promotion still stops it.
   `scope`, pr kind label, terraform), not the staging deploy. Never dispatch
   a workflow, and never ask to turn Actions back on.
 - CI runs locally with Dagger (the `skynet-ci` module), on each batch head
-  and on the `staging` → `main` promotion head. Run every check that
-  `dagger check -l` lists under `skynet-ci/`, at most 3 at a time.
-- Three `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
-  `skynet-ci`) adds them. Until it lands, run two of them by hand on the
+  and on the `staging` → `main` promotion head. Run `just ci`.
+  It runs every `skynet-ci/*` check in one Dagger session and exits non-zero
+  if one fails.
+- Two `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
+  `skynet-ci`) adds them. Until it lands, run them by hand on the
   batch head, with the steps of their `ci.yml` job:
   - `backend-sandbox-providers`: for each matrix variant, `uv sync --frozen
     --extra dev <extras>`, then `uv run --no-sync pytest core/sandbox/tests/
@@ -345,8 +346,8 @@ A manual hold on a change or on a promotion still stops it.
   - `docker-pip-path`: `docker build --build-arg PKG_MANAGER=pip` of the
     backend image, then its `pip check`, import smoke test and node version
     check.
-  - The shard-coverage step (each collected test runs in exactly one core
-    shard) has no local command. Record it as not run in the batch PR body.
+  `backend-run-once`, which is part of `just ci`, covers the shard-coverage
+  step.
 - The `desktop` gate (`desktop.yml`) is not a Dagger check, because it
   builds the macOS app. Run it by hand on a Mac when the batch head changes
   `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or

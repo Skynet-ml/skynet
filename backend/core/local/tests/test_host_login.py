@@ -452,6 +452,10 @@ async def test_install_runs_vendor_command_then_checks_binary(tmp_path: Path, mo
 
         found_binary[0] = None
         await host_login.start("muse", "install")
+        # The shell's own end shows ``done`` first; the binary check that follows sets the final status (SKY-1429).
+        task = host_login._SESSIONS["muse"].task
+        assert task is not None
+        await asyncio.wait_for(task, 10.0)
         found = await _wait("muse", lambda s: s["status"] != "running")
         assert (found["status"], found["error"]) == ("failed", "install_failed")
     finally:

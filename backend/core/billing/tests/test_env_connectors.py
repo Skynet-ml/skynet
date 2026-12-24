@@ -1217,13 +1217,14 @@ _DEEP = "%" + "25" * 200_000
     ids=["body", "url"],
 )
 def test_relay_refuses_a_deeply_encoded_url_or_body_fast(calls: PostgresRunCallStore, url: str, body: bytes) -> None:
-    """Refuse text still encoded after three decode passes in under one second, not in quadratic time (SKY-1000)."""
+    """Refuse text still encoded after three decode passes in under one CPU second, not in quadratic time (SKY-1000)."""
 
     def send(*_args: object) -> bytes:
         """Fail the test when the refused call goes out."""
         raise AssertionError("refused call was sent")
 
-    started = time.monotonic()
+    # The CPU time of this thread, because the wall time also grows when other processes hold the CPU.
+    started = time.thread_time()
     with pytest.raises(ValueError, match=r"^a secret can go only in a request header") as refusal:
         relay_request(
             url=url,
@@ -1236,7 +1237,7 @@ def test_relay_refuses_a_deeply_encoded_url_or_body_fast(calls: PostgresRunCallS
             send=send,
             recorder=_recorder(calls),
         )
-    assert time.monotonic() - started < 1
+    assert time.thread_time() - started < 1
     assert "encoded too many times to check" in str(refusal.value)
     assert "user-judge-key-000" not in str(refusal.value)
     [record] = _stored(calls)

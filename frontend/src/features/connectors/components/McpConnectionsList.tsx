@@ -3,7 +3,13 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { toast } from "react-toastify";
-import { Exa, Github, HuggingFace, LangSmith, Notion, Tavily, Vercel } from "@lobehub/icons";
+import Exa from "@lobehub/icons/es/Exa";
+import Github from "@lobehub/icons/es/Github";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
+import LangSmith from "@lobehub/icons/es/LangSmith";
+import Notion from "@lobehub/icons/es/Notion";
+import Tavily from "@lobehub/icons/es/Tavily";
+import Vercel from "@lobehub/icons/es/Vercel";
 import {
   ApiError,
   addMcpConnection,

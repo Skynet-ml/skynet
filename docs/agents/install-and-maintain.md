@@ -66,7 +66,7 @@ checks on your machine. You need Docker and the Dagger CLI v1.0.0-beta.25
 dagger generate -y                     # only after a module change
 dagger check -l                        # list the checks
 dagger check skynet-ci/frontend-lint   # run one check
-dagger check 'skynet-ci/*'             # run every check
+just ci                                # run every check, one line per check
 ```
 
 - The module is `.dagger/modules/skynet-ci/`. `dagger.toml` and `dagger.lock`
@@ -74,6 +74,18 @@ dagger check 'skynet-ci/*'             # run every check
 - The generated `sdk/`, `clients/` and `uv.lock` in the module are committed.
   CI does not generate them. After a module change, run `dagger generate -y`
   and commit the result.
-- The checks use cache volumes for uv, npm and pip. The second run is fast.
+- `just ci` calls `dagger call skynet-ci run-all`. All checks share one session,
+  so each dependency download runs once. The core shards, the gates and one
+  frontend check run at the same time. The frontend lint and the frontend unit
+  tests run last, one after the other.
+- The checks use cache volumes for uv, npm and pip. The engine deletes them
+  after each session when the Docker disk has less than 20% free space. Then
+  the next session downloads all dependencies again.
+  `just ci` needs about 8 GB of free Docker disk. To check the free space:
+  `docker exec dagger-engine-v1.0.0-beta.25 df -h /var/lib/dagger`.
+- `backend-run-once` proves that each collected core test ran in exactly one
+  shard. Alone, it runs all six shards.
+- The checks load the whole repository, not a part of it. Backend tests read
+  frontend and desktop files, and frontend tests read backend files.
 - A check fails with exit code 1 and prints the failed command's output.
 - Do not log in to Dagger Cloud. The checks need no secrets.

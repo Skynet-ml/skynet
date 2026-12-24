@@ -1273,7 +1273,6 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
     monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
     # The subagent looks for a stop this often, so it must be well under the wait.
     monkeypatch.setattr(subagents, "_STOP_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
     other_task = SubagentStops()
     other_task.bind_engine(engine)
     turn = _Turn()
@@ -1283,7 +1282,10 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
     await asyncio.wait_for(streamed.wait(), 5)
     call_id = turn.events[0]["data"]["id"]
 
-    assert await other_task.stop_elsewhere(call_id, "someone-else") is False
+    # Only a stop that no subagent takes waits the full time. The one that is taken keeps the product's wait.
+    with monkeypatch.context() as short:
+        short.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+        assert await other_task.stop_elsewhere(call_id, "someone-else") is False
     assert await other_task.stop_elsewhere(call_id, "u") is True
     assert _report(await asyncio.wait_for(running, 5)) == STOPPED_REPORT
     assert turn.events[-1]["data"]["status"] == "stopped"
@@ -2437,8 +2439,8 @@ async def test_subagents_of_one_reply_run_at_the_same_time_and_answer_in_call_or
     finally:
         await fanout.close()
     assert [_report(reply["text"]) for reply in replies] == ["done 1.5", "done 1.0", "done 0.5"]
-    # The sum is 3 s; the margin is for a loaded CI box.
-    assert 1.5 <= took < 2.5, took
+    # One after the other takes at least the sum, 3 s, on any machine.
+    assert 1.5 <= took < 3.0, took
     assert len(fanout.turn.usage_sink) == 3
 
 

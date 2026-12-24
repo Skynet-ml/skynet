@@ -1042,11 +1042,13 @@ def test_a_link_that_comes_back_after_the_unlink_stops_the_answer_write(
         finally:
             Path(path).symlink_to(target)
 
-    monkeypatch.setattr(os, "unlink", unlink_then_plant)
     monkeypatch.setattr(sys, "argv", ["-c", str(answer)])
     monkeypatch.setenv("APP_ANSWER", '{"output": 1}')
-    with pytest.raises(FileExistsError):
-        exec(compile(repo_workspace._WRITE_ANSWER, "<write>", "exec"), {"__builtins__": builtins})
+    # pytest deletes ``tmp_path`` with ``os.unlink``, so the patch must end first.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", unlink_then_plant)
+        with pytest.raises(FileExistsError):
+            exec(compile(repo_workspace._WRITE_ANSWER, "<write>", "exec"), {"__builtins__": builtins})
     assert target.read_text() == "secret\n"
     assert not answer.exists()
 

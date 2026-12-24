@@ -6,10 +6,13 @@ from collections.abc import Iterator
 
 import pytest
 
+import fast_test_setup
 from core.local import app_terminal, git_access
 from core.local.tests import real_cli_guard
 from core.service_gateway.agents import local_command_runner
 from core.service_gateway.agents.local_command_runner import allow_commands
+
+fast_test_setup.install()
 
 
 def pytest_configure() -> None:

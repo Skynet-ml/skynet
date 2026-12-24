@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from core.exceptions import ServiceError
+from core.service_gateway.safe_exec import validate_scorer_code
 
 from .. import scorer as scorer_mod
 from ..scorer import RemoteScorer, load_scorer_from_code, normalize_score
@@ -307,3 +308,21 @@ def test_trusted_relay_keeps_skynet_keys_of_the_repository_scorer() -> None:
         None,
         {"feedback": "Run failed: boom", "status": "run_failed"},
     )
+
+
+@pytest.mark.parametrize("value", ["first", "second"])
+def test_validation_child_has_the_environment_of_its_own_test(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The warm validation server starts once, but each child sees the variables of the current test.
+
+    Args:
+        value: A value that differs between the two cases.
+        monkeypatch: Pytest fixture that sets the variable.
+    """
+    monkeypatch.setenv("SKYNET_TEST_VALIDATION", value)
+    code = (
+        f"import os\nassert os.environ['SKYNET_TEST_VALIDATION'] == {value!r}\ndef score(candidate):\n    return 1.0\n"
+    )
+
+    validate_scorer_code(code)
+    with pytest.raises(ServiceError, match="AssertionError"):
+        validate_scorer_code(code.replace(value, "other"))
