@@ -88,6 +88,7 @@ const { refreshSchedules } = await import("../lib/chat-schedules-api");
 const { UserBubble } = await import("@/shared/ui/agent/user-bubble");
 const { ChatSourceContext } = await import("./JobSummaryCard");
 const { repeatText } = await import("./ScheduleItem");
+const { msg } = await import("@/shared/lib/messages");
 const { browserTimeZone } = await import("@/shared/lib/schedule-rule");
 const { toast } = await import("react-toastify");
 
@@ -132,7 +133,7 @@ const loop: ChatSchedule = {
 let server: ChatSchedule[] = [];
 let sent: Array<{ method: string; path: string; body: unknown }> = [];
 let reads = 0;
-/** A read takes the rows of now and answers after this. */
+/** A read takes the rows of now and answers after this; a delete waits for it too. */
 let gate: Promise<void> | null = null;
 let refuse = 0;
 let unreadable = false;
@@ -147,6 +148,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return answer;
   }
   sent.push({ method, path: pathname, body: init?.body ? JSON.parse(String(init.body)) : null });
+  if (method === "DELETE") await gate;
   if (refuse) return Response.json({ detail: "Not there" }, { status: refuse });
   if (method === "DELETE") {
     server = [];
@@ -278,6 +280,18 @@ void test("the switch pauses on the server, says why, and then resumes", async (
   assert.ok(container.textContent?.includes("You paused it."));
   await click(toggle(container));
   assert.equal(sent[1]?.path, "/chat-schedules/s1/resume");
+  await unmount();
+});
+
+void test("a second click on Delete now does nothing while the delete goes on", async () => {
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  await click(button(container, "Delete schedule"));
+  const open = closeGate();
+  await click(button(container, "Delete now"));
+  assert.equal(button(container, "Delete now")?.disabled, true);
+  await click(button(container, "Delete now"));
+  assert.equal(sent.length, 1);
+  await React.act(async () => open());
   await unmount();
 });
 
@@ -653,6 +667,13 @@ const STORED: Record<string, Partial<ChatSchedule>> = {
     extra: ["2099-01-02T10:00", "2099-01-02T10:20"],
   }),
   "one time that comes": { ...oneTime, next_at: "2099-01-02T10:00:00Z" },
+  "one time that waits for Resume": {
+    ...oneTime,
+    status: "paused",
+    reason: "user",
+    next_at: null,
+    run_at: "2099-01-02T10:00:00Z",
+  },
   "one time that ran": {
     ...oneTime,
     status: "ended",
@@ -711,6 +732,18 @@ void test("Save is off while the picked times are not valid", async () => {
   await click(day);
   assert.equal(button(container, "Save schedule")?.disabled, false);
   await unmount();
+});
+
+void test("a halted one-time run shows its own time, never when it was made", async () => {
+  const halted = { ...loop, ...STORED["one time that waits for Resume"] } as ChatSchedule;
+  // An earlier run at another time does not count: the user set a new time after it.
+  const again = { ...halted, last_run_at: "2026-12-23T10:00:00Z" };
+  const set = repeatText({ ...halted, next_at: halted.run_at });
+  assert.match(set, /2099/);
+  assert.equal(repeatText(halted), set);
+  assert.equal(repeatText(again), set);
+  // An older server does not send the time.
+  assert.equal(repeatText({ ...halted, run_at: undefined }), msg("chat_schedule.once"));
 });
 
 void test("a finished one-time run says Completed and when it was", async () => {

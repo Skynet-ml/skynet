@@ -94,6 +94,7 @@ function PresetChooser({
 }) {
   const probe = useRef<HTMLSpanElement>(null);
   const [fits, setFits] = useState(false);
+  const focused = useRef(false);
   const names = presets.map((preset) => msg(PRESET_KEYS[preset]));
   const text = names.join("|");
   // The names differ by a factor of two between languages, so no fixed screen width tells
@@ -102,13 +103,25 @@ function PresetChooser({
     const needed = probe.current;
     const room = needed?.parentElement;
     if (compact || !needed || !room) return;
-    const measure = () => setFits(needed.offsetWidth <= room.clientWidth);
+    const measure = () => {
+      // An open dropdown has its focus in a list outside this room.
+      focused.current =
+        room.contains(document.activeElement) || !!room.querySelector("[aria-expanded=true]");
+      setFits(needed.offsetWidth <= room.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(room);
     observer.observe(needed);
     return () => observer.disconnect();
   }, [compact, text]);
+  // The other control replaces the one with the focus, so the focus moves with it.
+  useLayoutEffect(() => {
+    if (!focused.current) return;
+    probe.current?.parentElement
+      ?.querySelector<HTMLElement>("[role=combobox], [role=radio][tabindex='0']")
+      ?.focus();
+  }, [fits]);
 
   return (
     <div className="relative w-full">

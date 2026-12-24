@@ -15,6 +15,8 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
   pretendToBeVisual: true,
 });
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+const observers: Array<{ seen: Element[]; notify: () => void }> = [];
 Object.assign(globalThis, {
   matchMedia: (query: string) => ({
     matches: false,
@@ -43,9 +45,19 @@ Object.assign(globalThis, {
   sessionStorage: dom.window.sessionStorage,
   localStorage: dom.window.localStorage,
   ResizeObserver: class {
-    observe() {}
+    seen: Element[] = [];
+    notify: () => void;
+    constructor(notify: () => void) {
+      this.notify = notify;
+      observers.push(this);
+    }
+    observe(element: Element) {
+      this.seen.push(element);
+    }
     unobserve() {}
-    disconnect() {}
+    disconnect() {
+      this.seen = [];
+    }
   },
   Element: dom.window.Element,
   Node: dom.window.Node,
@@ -216,6 +228,22 @@ void test("a finished one-time plan says Completed and can take a new time or ru
   await unmount();
 });
 
+void test("a one-time plan that missed its time says Ended and can take a new one", async () => {
+  const { container, unmount } = await open({
+    ...plan,
+    status: "ended",
+    pause_reason: "missed",
+    schedule: { ...plan.schedule, frequency: "once", extra: ["2026-12-01T09:00"] },
+    next_check_at: null,
+    upcoming_checks: [],
+  });
+  assert.match(container.textContent ?? "", /Ended/);
+  assert.doesNotMatch(container.textContent ?? "", /Completed|Did not start/);
+  assert.ok(button(container, "Run now"));
+  assert.ok(button(container, "Edit"));
+  await unmount();
+});
+
 void test("a plan whose first run failed still says that it did not start", async () => {
   const { container, unmount } = await open({
     ...plan,
@@ -315,33 +343,97 @@ void test("the editor shows the stored rule, and Save without a change sends not
   }
 });
 
-void test("the repeats are segments only while every name fits in full", async () => {
+/** Lay out the repeats with the given widths; `resize` changes one as the browser would. */
+async function withWidths(
+  body: (widths: { room: number; names: number }, resize: (names?: boolean) => Promise<void>) => Promise<void>,
+) {
   const proto = dom.window.HTMLElement.prototype;
-  let room = 0;
+  const widths = { room: 0, names: 600 };
   Object.defineProperty(proto, "offsetWidth", {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute("data-preset-probe") ? 600 : 0;
+      return this.hasAttribute("data-preset-probe") ? widths.names : 0;
     },
   });
-  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => room });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => widths.room });
+  const resize = (names = false) =>
+    React.act(async () => {
+      for (const { seen, notify } of observers) {
+        const hit = seen.some((element) =>
+          names
+            ? element.hasAttribute("data-preset-probe")
+            : element.querySelector(":scope > [data-preset-probe]"),
+        );
+        if (hit) notify();
+      }
+    });
   try {
-    for (const [width, segments] of [
-      [599, false],
-      [600, true],
-    ] as const) {
-      room = width;
-      const { container, unmount } = await open(plan);
-      await click(button(container, "Edit"));
-      const dropdown = container.querySelector("[role=combobox][aria-label='Check schedule']");
-      assert.equal(Boolean(dropdown), !segments, `${width}`);
-      const names = [...container.querySelectorAll("[data-preset-probe] > span")];
-      assert.equal(names.length, 7);
-      assert.equal(names[5]?.textContent, "Once");
-      await unmount();
-    }
+    await body(widths, resize);
   } finally {
     delete (proto as { offsetWidth?: number }).offsetWidth;
     delete (proto as { clientWidth?: number }).clientWidth;
   }
+}
+
+const dropdown = (root: ParentNode) =>
+  root.querySelector<HTMLElement>("[role=combobox][aria-label='Check schedule']");
+const picked = (root: ParentNode) =>
+  root.querySelector<HTMLElement>("[aria-label='Check schedule'] [role=radio][aria-checked=true]");
+
+void test("the repeats are segments only while every name fits in full", async () => {
+  await withWidths(async (widths, resize) => {
+    widths.room = 599;
+    const { container, unmount } = await open(plan);
+    await click(button(container, "Edit"));
+    const names = [...container.querySelectorAll("[data-preset-probe] > span")];
+    assert.equal(names.length, 7);
+    assert.equal(names[5]?.textContent, "Once");
+    assert.ok(dropdown(container));
+    widths.room = 600;
+    await resize();
+    assert.ok(!dropdown(container), "the room got wide enough");
+    widths.names = 601;
+    await resize(true);
+    assert.ok(dropdown(container), "the names got too wide, as with another font");
+    await click(button(container, "Cancel"));
+    assert.ok(
+      observers.every(({ seen }) => !seen.some((e) => e.hasAttribute("data-preset-probe"))),
+      "a closed editor watches nothing",
+    );
+    await unmount();
+  });
+});
+
+void test("the repeats keep the keyboard focus when they change their shape", async () => {
+  await withWidths(async (widths, resize) => {
+    widths.room = 600;
+    const { container, unmount } = await open(plan);
+    await click(button(container, "Edit"));
+    const setRoom = async (room: number) => {
+      widths.room = room;
+      await resize();
+    };
+    const isFocused = (element: HTMLElement | null) =>
+      element !== null && element === document.activeElement;
+    await React.act(async () => picked(container)!.focus());
+    await setRoom(500);
+    assert.ok(isFocused(dropdown(container)), "segments to dropdown");
+    await setRoom(600);
+    assert.ok(isFocused(picked(container)), "dropdown to segments");
+    await setRoom(500);
+    await React.act(async () => {
+      dropdown(container)!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+      );
+    });
+    assert.equal(dropdown(container)?.getAttribute("aria-expanded"), "true");
+    await setRoom(600);
+    await React.act(() => new Promise((done) => setTimeout(done, 10)));
+    assert.ok(isFocused(picked(container)), "open dropdown to segments");
+    const other = button(container, "Cancel")!;
+    await React.act(async () => other.focus());
+    await setRoom(500);
+    assert.ok(isFocused(other), "the focus elsewhere stays");
+    await unmount();
+  });
 });

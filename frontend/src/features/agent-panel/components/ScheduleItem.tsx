@@ -100,17 +100,17 @@ function runWords(): ScheduleWords {
 }
 
 /**
- * The one-time rule of a schedule; null when its time is not known. The server keeps
- * only the next time, so after the run its start stands for it. A run by hand does not.
+ * The one-time rule of a schedule; null when its time is not known. An older
+ * server sends only the next time, so after the run its start stands for it. A run by hand does not.
  */
 function oneTimeRule(schedule: RepeatFacts): ScheduleRule | null {
   const ran = schedule.runs?.find((run) => !run.by_hand)?.at ?? schedule.last_run_at;
-  const at = schedule.next_at ?? ran ?? schedule.created_at;
+  const at = schedule.next_at ?? schedule.run_at ?? ran;
   return at ? onceRule(localSlot(new Date(at), schedule.timezone), schedule.timezone) : null;
 }
 
 type RepeatFacts = Pick<ChatSchedule, "kind" | "interval_seconds" | "rule" | "timezone"> &
-  Partial<Pick<ChatSchedule, "next_at" | "runs" | "last_run_at" | "created_at">>;
+  Partial<Pick<ChatSchedule, "next_at" | "run_at" | "runs" | "last_run_at">>;
 
 /** When the schedule runs, in words. */
 export function repeatText(schedule: RepeatFacts): string {

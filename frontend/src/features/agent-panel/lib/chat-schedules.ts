@@ -48,6 +48,8 @@ export interface ChatSchedule {
   reason: string | null;
   running: boolean;
   next_at: string | null;
+  /** The set time of a one-time schedule, which Resume uses; an older server does not send it. */
+  run_at?: string | null;
   last_run_at: string | null;
   last_conversation_id: string | null;
   run_count: number;

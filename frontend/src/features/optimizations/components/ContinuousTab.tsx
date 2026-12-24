@@ -302,7 +302,7 @@ function ContinuousPanel({
     );
   }
   const { status, pause_reason: why } = state.plan;
-  if (status === "waiting" || (status === "ended" && why !== "completed")) {
+  if (status === "waiting" || (status === "ended" && why !== "completed" && why !== "missed")) {
     return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
   }
   return (
@@ -379,7 +379,7 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
   minimize: boolean;
 }) {
   const paused = plan.status === "paused";
-  const completed = plan.status === "ended";
+  const ended = plan.status === "ended";
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
   const pauseKey = paused && plan.pause_reason ? PAUSE_KEYS[plan.pause_reason] : undefined;
@@ -400,16 +400,18 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
 
         <div className="space-y-2 p-5 sm:p-6">
           <ScheduleState
-            tone={paused || completed ? "muted" : "success"}
+            tone={paused || ended ? "muted" : "success"}
             label={msg(
-              completed
-                ? "continuous_tab.status.completed"
+              ended
+                ? plan.pause_reason === "missed"
+                  ? "chat_schedule.status.ended"
+                  : "continuous_tab.status.completed"
                 : paused
                   ? "continuous_tab.status.paused"
                   : "continuous_tab.status.active",
             )}
             hint={
-              paused || completed
+              paused || ended
                 ? null
                 : formatMsg("continuous_tab.next_check_on", {
                     when: formatWhen(plan.next_check_at),
@@ -423,7 +425,7 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
                   void act(() => runContinuousNow(plan.id, source), "continuous_tab.toast.run_now")
                 }
               />
-              {!completed && (
+              {!ended && (
                 <Switch
                   checked={!paused}
                   disabled={busy}
