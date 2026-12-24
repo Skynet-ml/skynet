@@ -5347,7 +5347,7 @@
   "agent.tool.task_result.title": "Resultado de la tarea",
   "agent.tool.send_message.title": "Enviar un mensaje",
   "settings.agent.command_sandbox.label": "Sandbox de comandos",
-  "settings.agent.command_sandbox.description": "Los comandos del agente de Skynet en este Mac solo pueden cambiar archivos en la carpeta del chat y conectarse solo a los sitios que indica cada comando. Normalmente se ejecutan sin pedir tu aprobación. Un comando que necesita un sitio, un puerto local o ejecutarse fuera del sandbox sigue pidiéndola cuando tu configuración lo exige. Se aplica desde tu próximo mensaje. Claude Code, Codex y otras CLI usan su propia configuración.",
+  "settings.agent.command_sandbox.description": "Los comandos del agente de Skynet en este Mac solo pueden cambiar archivos en la carpeta del chat y conectarse solo a los sitios que indica cada comando. Normalmente se ejecutan sin pedir tu aprobación. Un comando que necesita un sitio, un puerto local o ejecutarse fuera del sandbox sigue pidiéndola cuando tu configuración lo exige. Aun así, pueden leer tus otros archivos, los valores con los que se iniciaron otros programas en ejecución, que pueden incluir claves de inicio de sesión, y los nombres de algunos elementos del llavero. Se aplica desde tu próximo mensaje. Claude Code, Codex y otras CLI usan su propia configuración.",
   "agent.tool.command.unsandboxed": "Se ejecuta fuera del sandbox de comandos",
   "agent.tool.command.hosts": "Puede conectarse a: {hosts}"
 }

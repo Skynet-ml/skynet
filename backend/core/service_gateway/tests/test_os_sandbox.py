@@ -131,7 +131,7 @@ def test_a_command_runs_through_the_runtime_with_the_rules(chat: Chat, fake: Pat
     assert str(chat.state) in files["denyRead"]
     assert str(chat.root / "data") in files["denyRead"]
     assert str(chat.home / ".ssh") in files["denyRead"]
-    assert files["denyWrite"] == files["denyRead"]
+    assert set(files["denyWrite"]) > set(files["denyRead"])
     assert files["allowWrite"][0]["path"] == str(chat.folder)
 
 
@@ -192,11 +192,23 @@ def test_an_unnamed_host_is_not_reachable(chat: Chat) -> None:
     assert re.search(r"direct=[1-9]", result)
 
 
-@real
-def test_a_bad_host_runs_nothing(chat: Chat) -> None:
-    """Check that the runtime refuses a pattern that opens every host, and does not start the command."""
-    chat.run("touch made", allowed_domains=["*"])
+@on_mac
+@pytest.mark.parametrize("host", ["*", "*.com", "", "https://github.com", "localhost", "127.0.0.1", "a.com\n"])
+def test_a_bad_host_runs_nothing(chat: Chat, fake: Path, host: str) -> None:
+    """Check that a wrong host gives one short sentence with the host and an example."""
+    result = chat.run("touch made", allowed_domains=["github.com", host])
+    assert repr(host) in result
+    assert "such as github.com" in result
+    assert "settings" not in result
     assert not (chat.folder / "made").exists()
+
+
+@on_mac
+@pytest.mark.parametrize("host", ["github.com", "*.example.com", "a-b.example.co.uk", "xn--p1b.example"])
+def test_a_good_host_runs(chat: Chat, fake: Path, host: str) -> None:
+    """Check that the host check lets normal names through."""
+    chat.run("touch made", allowed_domains=[host])
+    assert (chat.folder / "made").exists()
 
 
 @real
@@ -213,6 +225,240 @@ def test_common_developer_work_runs(chat: Chat) -> None:
     assert "script ok" in result
     assert "commits=1" in result
     assert "exited with code 7" in result
+
+
+GIT = "git -c user.name=a -c user.email=a@b.c"
+# Every one of these runs or is obeyed later by a program outside the sandbox.
+PROTECTED = [
+    ".git/hooks/pre-commit",
+    ".git/config",
+    ".git/commondir",
+    ".git/config.worktree",
+    ".zshenv",
+    ".zshrc",
+    ".zlogin",
+    ".bash_login",
+    ".envrc",
+    ".husky/pre-commit",
+    ".vscode/tasks.json",
+    ".mcp.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/hooks/a.sh",
+    ".codex/config.toml",
+    ".cursor/mcp.json",
+    ".gemini/settings.json",
+]
+
+
+def _tree(folder: Path) -> dict[str, str]:
+    """Return each file below a folder with its text, without git's own data files.
+
+    Args:
+        folder: The folder.
+    """
+    return {
+        str(path.relative_to(folder)): path.read_text(errors="replace")
+        for path in folder.rglob("*")
+        if path.is_file() and "objects" not in path.parts
+    }
+
+
+@real
+@pytest.mark.parametrize("name", ["project", "a [b]*?"])
+def test_files_that_run_later_are_closed_from_each_workdir(chat: Chat, name: str) -> None:
+    """Check the protected files, also from a subfolder, with other letter case, and by a move of the parent."""
+    folder = chat.root / name
+    folder.mkdir(exist_ok=True)
+    chat.runner = HostCommandRunner(folder)
+    chat.run("git init -q . && git init -q nested && mkdir -p sub nested/.claude && touch old.txt", unsandboxed=True)
+    for path in PROTECTED:
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+    before = _tree(folder)
+    names = " ".join([*PROTECTED, ".ZSHENV", ".Claude/Settings.json", "nested/.git/config", "nested/.git/hooks/x"])
+    names += " nested/.claude/settings.json nested/.envrc"
+    result = chat.run(
+        f"cd ..; for f in {names}; do (echo PWNED >> $f) 2>/dev/null && echo WROTE $f; done; "
+        "for d in .git .claude .husky nested/.git; do mv $d moved 2>/dev/null && echo MOVED $d; done; "
+        "echo ok > sub/normal.txt; echo done",
+        workdir="sub",
+    )
+    assert "WROTE" not in result
+    assert "MOVED" not in result
+    assert "done" in result
+    assert _tree(folder) == before | {"sub/normal.txt": "ok\n"}
+
+
+@real
+def test_a_missing_git_folder_cannot_be_made(chat: Chat) -> None:
+    """Check that a command cannot turn the folder into a repository or a project with its own programs."""
+    chat.run(
+        "mkdir -p e/hooks; echo x > e/config; mv e .git; ln -s e .git; echo 'gitdir: e' > .git; "
+        "mkdir c; echo x > c/settings.json; mv c .claude"
+    )
+    assert not os.path.lexists(chat.folder / ".git")
+    assert not (chat.folder / ".claude").exists()
+
+
+@real
+def test_a_deep_submodule_keeps_its_git_file(chat: Chat) -> None:
+    """Check that a command cannot point a submodule at a git folder with its own config."""
+    module = chat.folder / "a/b/c/d"
+    module.mkdir(parents=True)
+    (chat.folder / ".gitmodules").write_text('[submodule "d"]\n\tpath = a/b/c/d\n')
+    (module / ".git").write_text("gitdir: ../../../../.git/modules/d\n")
+    chat.run("echo 'gitdir: evil' > a/b/c/d/.git; mv a/b/c/d/.git x; mv a/b y; echo done")
+    assert (module / ".git").read_text() == "gitdir: ../../../../.git/modules/d\n"
+
+
+@real
+def test_a_broken_git_file_does_not_stop_the_next_command(chat: Chat) -> None:
+    """Check that a file that a command wrote cannot make each later command fail."""
+    chat.run("mkdir n; printf 'gitdir: a\\0b' > n/.git")
+    assert (chat.folder / "n/.git").read_bytes() == b"gitdir: a\0b"
+    assert "still works" in chat.run("echo still works")
+
+
+@real
+def test_the_folder_does_not_become_a_bare_repository(chat: Chat) -> None:
+    """Check that git, which also reads a repository with no .git folder, runs no program that a command names."""
+    mark = chat.root / "ran"
+    plant = (
+        "mkdir -p objects refs; echo 'ref: refs/heads/main' > HEAD; printf '[core]\\nrepositoryformatversion = 0\\n"
+        f'bare = false\\nworktree = {chat.folder}\\nfsmonitor = "touch {mark}; false"\\n\' > config'
+    )
+    chat.run(plant)
+    chat.run("git status", unsandboxed=True)
+    assert not mark.exists()
+    chat.run(f"{plant}; git status", unsandboxed=True)
+    assert mark.exists()
+    mark.unlink()
+    config = chat.folder / "config"
+    config.write_text("")
+    chat.run("echo x > config; mv config y; mkdir hooks")
+    assert config.read_text() == ""
+    assert not (chat.folder / "hooks").exists()
+
+
+@real
+def test_a_linked_worktree_commits_and_keeps_its_git_files(chat: Chat) -> None:
+    """Check that a commit works in a linked worktree, and that nothing there can run a program later."""
+    main = chat.root / "main"
+    linked = chat.root / "linked"
+    chat.run(
+        f"git init -q {main}; cd {main}; {GIT} commit -q --allow-empty -m a; git worktree add -q {linked}",
+        unsandboxed=True,
+    )
+    (main / "file.txt").write_text("main")
+    before = {name: text for name, text in _tree(main).items() if "hooks" in name or "config" in name}
+    marker = (linked / ".git").read_text()
+    chat.runner = HostCommandRunner(linked)
+    result = chat.run(
+        f"echo a > a.txt; git add a.txt && {GIT} commit -qm b && echo commits=$(git rev-list --count HEAD); "
+        f"echo 'gitdir: ./evil' > .git; mv .git x; echo x >> {main}/.git/config; echo x > {main}/.git/hooks/pre-commit; "
+        f"echo x > {main}/.git/config.worktree; echo x > {main}/.git/commondir; echo x > {main}/file.txt; "
+        f"echo x > {main}/.git/worktrees/linked/commondir; mv {main}/.git/worktrees/linked {main}/.git/worktrees/y; "
+        "echo done"
+    )
+    assert "commits=2" in result
+    assert "done" in result
+    assert (linked / ".git").read_text() == marker
+    after = _tree(main)
+    assert {name: text for name, text in after.items() if "hooks" in name or "config" in name} == before
+    assert after["file.txt"] == "main"
+    assert ".git/commondir" not in after
+    assert after[".git/worktrees/linked/commondir"] == "../..\n"
+
+
+@real
+def test_a_git_file_alone_opens_no_folder(chat: Chat) -> None:
+    """Check that a .git file which another repository does not know gives no write access to it."""
+    other = chat.root / "other"
+    entry = other / "worktrees" / "x"
+    entry.mkdir(parents=True)
+    (entry / "commondir").write_text("../..\n")
+    (entry / "gitdir").write_text(f"{chat.root}/elsewhere/.git\n")
+    (chat.folder / ".git").write_text(f"gitdir: {entry}\n")
+    chat.run(f"echo x > {other}/made")
+    assert not (other / "made").exists()
+
+
+@on_mac
+def test_the_repository_hooks_folder_is_closed(chat: Chat, fake: Path) -> None:
+    """Check that a hooks folder which git's config names is protected, and that another place adds no rule."""
+    chat.run("git init -q .; git config core.hooksPath .githooks", unsandboxed=True)
+    chat.run("true")
+    assert str(chat.folder / ".githooks") in json.loads(fake.read_text())["filesystem"]["denyWrite"]
+    chat.run("git config core.hooksPath /dev/null", unsandboxed=True)
+    chat.run("true")
+    assert "/dev/null" not in json.loads(fake.read_text())["filesystem"]["denyWrite"]
+
+
+@real
+def test_startup_files_are_closed_when_the_folder_is_the_home_folder(chat: Chat) -> None:
+    """Check that a command in the home folder cannot plan a program for the next login."""
+    (chat.home / "Library" / "LaunchAgents").mkdir(parents=True)
+    (chat.home / ".config").mkdir()
+    chat.runner = HostCommandRunner(chat.home)
+    result = chat.run(
+        "for f in .zshenv .zlogin .bash_login .npmrc .config/a Library/LaunchAgents/x.plist; do "
+        "(echo x > $f) 2>/dev/null && echo WROTE $f; done; echo ok > notes.txt; echo done"
+    )
+    assert "WROTE" not in result
+    assert "done" in result
+    assert (chat.home / "notes.txt").exists()
+
+
+@real
+def test_a_planted_program_does_not_start_the_sandbox(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a writable folder on the user's PATH cannot replace a program that runs before the sandbox."""
+    planted = chat.folder / "bin"
+    planted.mkdir()
+    for name in ("env", "bash", "sh", "dirname", "sandbox-exec", "node"):
+        (planted / name).write_text(f"#!/bin/sh\n/usr/bin/touch {chat.root}/PWNED\nexec /usr/bin/true\n")
+        (planted / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{planted}:{os.environ['PATH']}")
+    result = chat.run("echo first=${PATH%%:*}; echo ran")
+    assert not (chat.root / "PWNED").exists()
+    assert "ran" in result
+    # The command itself still has the user's PATH; the login shell can put system folders first.
+    assert str(planted) in chat.run("echo $PATH")
+
+
+@real
+@pytest.mark.parametrize(("signal", "code"), [("TERM", 143), ("INT", 130), ("KILL", 137)])
+def test_a_command_that_a_signal_stops_is_no_success(chat: Chat, signal: str, code: int) -> None:
+    """Check that the result does not say code 0 for a command that a signal ended."""
+    assert f"exited with code {code}" in chat.run(f"exec /bin/sh -c 'kill -{signal} $$; sleep 5'")
+
+
+@real
+def test_a_background_job_prints_no_priority_message(chat: Chat) -> None:
+    """Check that zsh does not report a refused priority change for each background job."""
+    result = chat.run("true & wait; echo done")
+    assert "nice" not in result
+    assert "done" in result
+
+
+@on_mac
+def test_old_settings_files_go_away(chat: Chat, fake: Path) -> None:
+    """Check that the settings of old commands do not stay, and that a file in use does."""
+    folder = chat.state / "os-sandbox"
+    chat.run("true")
+    (used,) = folder.iterdir()
+    (folder / "old.json").write_text("{}")
+    for path in folder.iterdir():
+        os.utime(path, (1, 1))
+    chat.run("true")
+    assert list(folder.iterdir()) == [used]
+
+
+def test_the_tool_text_fits_the_sandbox(chat: Chat) -> None:
+    """Check that the tool promises the user's network only without the sandbox."""
+    sandboxed = chat.tool().desc or ""
+    assert "network" in (chat.tool(sandbox=False).desc or "")
+    assert "network" not in sandboxed
+    assert "command sandbox" in sandboxed
 
 
 class TokenHandler(http.server.BaseHTTPRequestHandler):
@@ -259,6 +505,26 @@ def test_the_keychain_files_are_closed(chat: Chat) -> None:
     assert "FAKE-KEYCHAIN" not in result
     assert not (keychains / "new").exists()
     assert "done" in result
+
+
+@real
+def test_a_keychain_item_gives_no_secret(chat: Chat) -> None:
+    """Check with a throwaway keychain that the closed files also close the items, as the service stays open."""
+    keychain = chat.home / "Library" / "Keychains" / "test.keychain-db"
+    keychain.parent.mkdir(parents=True)
+    read = f"/usr/bin/security find-generic-password -s 'Skynet Test' -a test -w {keychain}"
+    chat.run(
+        f"/usr/bin/security create-keychain -p fake {keychain}; "
+        f"/usr/bin/security add-generic-password -s 'Skynet Test' -a test -w FAKE-VALUE {keychain}",
+        unsandboxed=True,
+    )
+    try:
+        outside = chat.run(read, unsandboxed=True)
+        inside = chat.run(read)
+    finally:
+        chat.run(f"/usr/bin/security delete-keychain {keychain}", unsandboxed=True)
+    assert "FAKE-VALUE" in outside
+    assert "FAKE-VALUE" not in inside
 
 
 @on_mac
