@@ -24,7 +24,18 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
-from ...worker.chat_schedules import NewSchedule, claim_run, create_schedule, start_run
+from ...worker.chat_schedules import (
+    NewSchedule,
+    RunResult,
+    ScheduleRefusedError,
+    claim_run,
+    create_schedule,
+    owned_schedule,
+    pause_schedule,
+    release_run,
+    settle_run,
+    start_run,
+)
 from .. import account_data_service
 from ..account_data_service import delete_account
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -421,15 +432,73 @@ def _start(engine: Engine) -> int:
     return int(started)
 
 
-def _make_due(engine: Engine, step: _Act) -> None:
-    """Make the chat's schedule ready for one step of the sweep.
+def _settle(engine: Engine) -> int:
+    """Store the result of the chat's run that goes on, as the sweep does.
 
     Args:
         engine: The database.
-        step: :func:`_claim` or :func:`_start`; the second needs a claim.
+
+    Returns:
+        1 when the schedule still has the run, else 0.
+    """
+    with Session(engine) as session:
+        result = RunResult(outcome="balance", cents=5)
+        settled = settle_run(session, "due", "claimed", result, datetime.now(UTC))
+        session.commit()
+    return int(settled)
+
+
+def _release(engine: Engine) -> int:
+    """Give the claimed run back, as a server does that stops.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        1 when the schedule is free after it, else 0.
+    """
+    with Session(engine) as session:
+        release_run(session, "due", "claimed", datetime.now(UTC))
+        session.commit()
+        free = select(ChatScheduleModel.id).where(
+            ChatScheduleModel.id == "due", ChatScheduleModel.lease_token.is_(None)
+        )
+        return len(session.scalars(free).all())
+
+
+def _pause(engine: Engine) -> int:
+    """Pause the chat's schedule while a Run now waits, as its owner does.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        1 when it is paused, else 0.
+    """
+    with Session(engine) as session:
+        try:
+            pause_schedule(session, owned_schedule(session, _OWNER, "due"), datetime.now(UTC))
+        except ScheduleRefusedError:
+            return 0
+        session.commit()
+    return 1
+
+
+def _make_due(engine: Engine, step: _Act) -> None:
+    """Make the chat's schedule ready for one step of the sweep or of its owner.
+
+    Args:
+        engine: The database.
+        step: Tells what the schedule needs: a claim, a start or a waiting Run now.
     """
     now = datetime.now(UTC)
-    claim = {"lease_token": "claimed", "lease_until": now + timedelta(minutes=1)} if step is _start else {}
+    claim: dict[str, Any] = {}
+    if step in (_start, _settle, _release):
+        claim = {"lease_token": "claimed", "lease_until": now + timedelta(minutes=1)}
+    if step in (_settle, _release):
+        claim["started_at"] = now
+    if step is _pause:
+        claim["run_now_at"] = now
     with Session(engine) as session:
         session.execute(
             update(ChatScheduleModel)
@@ -440,7 +509,7 @@ def _make_due(engine: Engine, step: _Act) -> None:
 
 
 @pytest.mark.parametrize("delete_first", [True, False])
-@pytest.mark.parametrize("step", [_claim, _start])
+@pytest.mark.parametrize("step", [_claim, _start, _settle, _release, _pause])
 @pytest.mark.parametrize(("delete", "done"), [(_delete, 204), (_bulk_delete, 200), (_delete_account, 204)])
 def test_a_delete_and_the_sweep_do_not_deadlock(
     database: Engine, delete: _Act, done: int, step: _Act, delete_first: bool
@@ -454,7 +523,7 @@ def test_a_delete_and_the_sweep_do_not_deadlock(
     assert (_owner(database), _schedules(database)) == (None, 0)
 
 
-@pytest.mark.parametrize("step", [_claim, _start])
+@pytest.mark.parametrize("step", [_claim, _start, _settle, _release, _pause])
 def test_the_sweep_does_not_wait_for_a_change_of_the_chat(database: Engine, step: _Act) -> None:
     """A turn or a sharing change locks the chat for less than a delete, so it does not hold the sweep up."""
     _make_due(database, step)

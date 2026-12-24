@@ -558,6 +558,7 @@ def owned_schedule(session: Session, username: str, schedule_id: str) -> ChatSch
     Raises:
         ScheduleRefusedError: When it does not exist or is another user's; the two look the same.
     """
+    _keep_chat(session, schedule_id, ChatScheduleModel.username == username)
     row = session.scalars(
         select(ChatScheduleModel)
         .where(ChatScheduleModel.id == schedule_id, ChatScheduleModel.username == username)
@@ -609,7 +610,7 @@ def lock_chats(session: Session, *where: ColumnElement[bool]) -> dict[str, str]:
     return {row.id: row.username for row in rows}
 
 
-def _keep_chat(session: Session, schedule_id: str) -> None:
+def _keep_chat(session: Session, schedule_id: str, *where: ColumnElement[bool]) -> None:
     """Hold off a delete of a schedule's chat, before a transaction that writes the schedule twice.
 
     Turns and sharing changes of the chat go on. After a wait for a delete, the schedule is gone too.
@@ -617,11 +618,12 @@ def _keep_chat(session: Session, schedule_id: str) -> None:
     Args:
         session: The open session.
         schedule_id: The schedule.
+        *where: Whose schedule it must be, so that nobody waits for a stranger's chat.
     """
     session.execute(
         select(AgentConversationModel.id)
         .join(ChatScheduleModel, ChatScheduleModel.conversation_id == AgentConversationModel.id)
-        .where(ChatScheduleModel.id == schedule_id)
+        .where(ChatScheduleModel.id == schedule_id, *where)
         .with_for_update(read=True, key_share=True, of=AgentConversationModel)
     )
 
@@ -1309,6 +1311,7 @@ def release_run(session: Session, schedule_id: str, token: str, now: datetime) -
         token: The claim's lease.
         now: The current time.
     """
+    _keep_chat(session, schedule_id)
     row = leased_row(session, ChatScheduleModel, schedule_id, token)
     if row is not None:
         _free_claim(session, row, now)
@@ -1347,6 +1350,7 @@ def settle_run(session: Session, schedule_id: str, token: str, result: RunResult
     Returns:
         False when the run no longer holds the schedule.
     """
+    _keep_chat(session, schedule_id)
     row = session.scalars(
         select(ChatScheduleModel).where(ChatScheduleModel.id == schedule_id).with_for_update()
     ).first()
