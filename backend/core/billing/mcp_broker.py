@@ -341,7 +341,7 @@ class ToolCall:
         """Bind the physical request that receives this call's progress record.
 
         Args:
-            run: The broker request; it sets ``sent`` just before the remote tool call.
+            run: The broker request; it sets ``sent`` when bytes of the remote tool call can have left.
         """
         self.run = run
         self.sent = False
@@ -459,7 +459,7 @@ class McpToolsBroker:
         credentials: tuple[dict[str, str] | None, tuple[str, ...]] | None = None,
         expires: float | None = None,
         refusals: list[httpx.Response] | None = None,
-        posted: list[str] | None = None,
+        posted: set[str] | None = None,
         marks: list[tuple[str, tuple[str, str]]] | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
@@ -471,7 +471,7 @@ class McpToolsBroker:
             credentials: Request headers and redactions; defaults to the fixed ones.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
             refusals: A list that collects every 401 or 403 answer of the session.
-            posted: A list that collects the MCP method of every request that leaves.
+            posted: A set that collects the MCP method of every request that can have left.
             marks: A list that collects the MCP method and the origin mark of every
                 other HTTP error, which the SDK raises without its body.
 
@@ -509,12 +509,36 @@ class McpToolsBroker:
         if posted is not None:
 
             async def leave(request: httpx.Request) -> None:
-                """Keep the method of a request that is about to leave.
+                """Keep the method of a request that is about to leave, but not while its connection opens.
 
                 Args:
                     request: One request of the session.
                 """
-                posted.append(_rpc_method(request))
+                rpc = _rpc_method(request)
+
+                def mark(left: bool) -> None:
+                    """Record if bytes of the request can have left.
+
+                    Args:
+                        left: Whether they can.
+                    """
+                    (posted.add if left else posted.discard)(rpc)
+                    if call is not None and rpc == method:
+                        call.sent = left
+
+                async def trace(event: str, _info: Mapping[str, Any]) -> None:
+                    """Follow the request's transport.
+
+                    Args:
+                        event: The httpcore event; ``connection.`` events are the TCP and TLS
+                            connection, and the later ones are the request itself.
+                        _info: The event's details.
+                    """
+                    mark(not event.startswith("connection."))
+
+                # A reused connection has no ``connection.`` event, so the request counts as sent from here.
+                mark(True)
+                request.extensions["trace"] = trace
 
             client.event_hooks["request"].append(leave)
         # The httpx timeout is per read, so a server that drips bytes could hold
@@ -539,8 +563,6 @@ class McpToolsBroker:
                 if method == "tools/list":
                     result = await session.list_tools()
                 else:
-                    if call is not None:
-                        call.sent = True
                     result = await call_tool_once(session, params)
                 session_id = sid() if deadline is not None else None
             await self._end_session(client, session_id, str(initialized.protocolVersion))
@@ -612,7 +634,7 @@ class McpToolsBroker:
             McpNotSentError: When the hosted proxy failed before it sent the request.
             McpUnknownOriginError: When an error of the hosted proxy names no origin.
         """
-        posted: list[str] = []
+        posted: set[str] = set()
         try:
             return self._run_session(method, params, call, expires, posted)
         except (McpNoAnswerError, McpToolRefusalError) as error:
@@ -625,7 +647,7 @@ class McpToolsBroker:
         params: Mapping[str, Any],
         call: ToolCall | None,
         expires: float | None,
-        posted: list[str],
+        posted: set[str],
     ) -> dict[str, Any]:
         """Run one session for :meth:`_run_request` and turn its failure into one typed error.
 
@@ -634,7 +656,7 @@ class McpToolsBroker:
             params: Original call arguments with its already authorized tool name.
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
-            posted: A list that collects the MCP method of every request that leaves.
+            posted: A set that collects the MCP method of every request that can have left.
 
         Returns:
             The actual protocol result from the selected endpoint.

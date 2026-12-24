@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
+import ipaddress
 import json
 import socket
+import ssl
+import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from mcp import types
 from mcp.shared.exceptions import McpError
 
@@ -527,6 +535,156 @@ def test_a_failure_says_if_the_call_left(monkeypatch: pytest.MonkeyPatch, initia
 
     assert raised.value.sent is left
     assert ("tools/call" in seen) is left
+
+
+def _tls_contexts(folder: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """Make a throwaway certificate for 127.0.0.1.
+
+    Args:
+        folder: Where the certificate and its key go.
+
+    Returns:
+        The server's context, and a client's context that trusts only it.
+    """
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test server")])
+    now = dt.datetime.now(dt.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+        .sign(key, hashes.SHA256())
+    )
+    pem = folder / "server.pem"
+    pem.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        + certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(pem)
+    return server, ssl.create_default_context(cafile=str(pem))
+
+
+def _read_method(connection: socket.socket) -> str:
+    """Read one HTTP request from a socket.
+
+    Args:
+        connection: The accepted connection.
+
+    Returns:
+        The request's JSON-RPC method.
+    """
+    with connection.makefile("rb") as reader:
+        length = 0
+        while (line := reader.readline().strip()) != b"":
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        return json.loads(reader.read(length))["method"]
+
+
+@pytest.fixture
+def ending_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], tuple[str, list[str]]]]:
+    """Start a real server that finishes the handshake and then fails the tool call in a chosen way."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    released = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def start(ending: str) -> tuple[str, list[str]]:
+        """Serve one session.
+
+        Args:
+            ending: How the server fails the call.
+
+        Returns:
+            The server's url, and the methods that it read in order.
+        """
+        tls = ending.startswith("tls")
+        port = listener.getsockname()[1]
+        seen: list[str] = []
+        server, client = _tls_contexts(tmp_path) if tls else (None, None)
+        if client is not None:
+            original = httpx.AsyncHTTPTransport
+            monkeypatch.setattr(
+                mcp_broker.httpx, "AsyncHTTPTransport", lambda **options: original(verify=client, **options)
+            )
+
+        def serve() -> None:
+            """Answer the handshake, then end the call."""
+            for step in ("initialize", "notifications/initialized", "tools/call"):
+                connection = listener.accept()[0]
+                if step == "tools/call" and tls:
+                    if ending == "tls-stalled":
+                        released.wait(20)
+                    connection.close()
+                    return
+                if server is not None:
+                    connection = server.wrap_socket(connection, server_side=True)
+                seen.append(_read_method(connection))
+                if step == "tools/call":
+                    if ending == "unanswered":
+                        released.wait(20)
+                    connection.close()
+                    return
+                if step == "notifications/initialized" and ending == "refused":
+                    listener.close()
+                result = {
+                    "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "ending", "version": "1"},
+                }
+                body = json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}) if step == "initialize" else ""
+                connection.sendall(
+                    f"HTTP/1.1 {200 if body else 202} OK\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                    f"{body}".encode()
+                )
+                connection.close()
+                if step == "notifications/initialized" and ending == "refused":
+                    return
+
+        thread = threading.Thread(target=serve, daemon=True)
+        threads.append(thread)
+        thread.start()
+        return f"http{'s' if tls else ''}://127.0.0.1:{port}/mcp", seen
+
+    yield start
+    released.set()
+    for thread in threads:
+        thread.join(5)
+    listener.close()
+
+
+@pytest.mark.parametrize(
+    ("ending", "left"),
+    [
+        ("refused", False),
+        ("tls-cut", False),
+        ("tls-stalled", False),
+        ("closed", True),
+        ("unanswered", True),
+    ],
+)
+def test_a_call_left_only_when_its_connection_was_ready(
+    ending_server: Callable[[str], tuple[str, list[str]]], ending: str, left: bool
+) -> None:
+    """A failed connection proves that nothing ran, for the user's text and for the meter."""
+    url, seen = ending_server(ending)
+    broker = mcp_broker.McpToolsBroker(url, check_admission=lambda: None, allow_private=True)
+    call = mcp_broker.ToolCall(
+        lambda call: broker._run_request("tools/call", _CALL, call, expires=time.monotonic() + 2)
+    )
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        call()
+
+    assert seen == ["initialize", "notifications/initialized", *(["tools/call"] if left else [])]
+    assert raised.value.sent is left
+    assert call.sent is left
 
 
 def test_nothing_after_a_call_can_lose_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
