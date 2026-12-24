@@ -58,7 +58,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
-const { EntryRow } = await import("./EntryRow");
+const { ExactRow } = await import("./ExactRow");
 const { SubagentItemsContext } = await import("./AgentToolBody");
 
 after(() => dom.window.close());
@@ -251,7 +251,7 @@ void test("a nested value in an approval row wraps in full, never cuts", async (
   const long = `start ${"word ".repeat(80)}end`;
   const view = await mount(
     <dl>
-      <EntryRow argKey="change" value={{ message: long }} />
+      <ExactRow argKey="change" value={{ message: long }} />
     </dl>,
   );
   const dd = [...view.container.querySelectorAll("dd")].find((d) => d.textContent === long);

@@ -946,7 +946,8 @@ async def _ask_native_approval(
     call_id = pending["id"]
     key = approval_key(call_id, owner)
     fut = registry.register(key)
-    emit({"event": "pending_approval", "data": {**pending, "chat_rule": True, "native": True}})
+    card = {**pending, **_exact_numbers(pending.get("arguments")), "chat_rule": True, "native": True}
+    emit({"event": "pending_approval", "data": card})
     try:
         approved = await registry.wait_for_decision(key, fut)
     except asyncio.CancelledError:
@@ -1287,6 +1288,10 @@ _ERROR_RESULT_TOOLS = frozenset(
 _WIZARD_PATCH_TOOLS = frozenset({_SAMPLE_STAGE_TOOL, "set_column_roles_datasets_column_roles_post"})
 
 
+# The largest integer that JavaScript holds exactly.
+_JS_MAX_SAFE_INTEGER = 2**53 - 1
+
+
 def _non_finite(arguments: Mapping[str, Any]) -> str | None:
     """Refuse a call with a number that JSON cannot carry.
 
@@ -1309,6 +1314,35 @@ def _non_finite(arguments: Mapping[str, Any]) -> str | None:
         elif isinstance(value, list | tuple):
             pending.extend((f"{path}[{index}]", item) for index, item in enumerate(value))
     return None
+
+
+def _exact_numbers(arguments: Any) -> dict[str, dict[str, str]]:
+    """Give an approval card the text of each number that JavaScript changes.
+
+    JavaScript rounds an integer above 2^53 and writes ``1.0`` as ``1``, so the card would
+    show another value than the tool gets.
+
+    Args:
+        arguments: The tool arguments.
+
+    Returns:
+        The card's ``exact_numbers`` field, by JSON pointer; empty when no number needs it.
+    """
+    numbers: dict[str, str] = {}
+    pending: list[tuple[str, Any]] = [("", arguments)]
+    while pending:
+        path, value = pending.pop()
+        if isinstance(value, Mapping):
+            pending.extend(
+                (f"{path}/{str(key).replace('~', '~0').replace('/', '~1')}", item) for key, item in value.items()
+            )
+        elif isinstance(value, list | tuple):
+            pending.extend((f"{path}/{index}", item) for index, item in enumerate(value))
+        elif (isinstance(value, float) and value.is_integer()) or (
+            isinstance(value, int) and not isinstance(value, bool) and abs(value) > _JS_MAX_SAFE_INTEGER
+        ):
+            numbers[path] = json.dumps(value)
+    return {"exact_numbers": numbers} if numbers else {}
 
 
 class _ApprovalGatedTool:
@@ -1626,6 +1660,7 @@ class _ApprovalGatedTool:
                     # The card shows every host that the saved value goes to, not only the new one.
                     "arguments": {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs,
                     "chat_rule": self._rule_allowed(),
+                    **_exact_numbers(kwargs),
                 }
                 if change is not None:
                     pending["pull_request"] = change.card

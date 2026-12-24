@@ -6,7 +6,8 @@ import { msg } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
 
-import { EntryRow } from "./EntryRow";
+import { ExactRow } from "./ExactRow";
+import { visibleText } from "../lib/exact-value";
 import type { ApprovalSeverity } from "../lib/tool-meta";
 
 export interface ApprovalStyles {
@@ -96,9 +97,9 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
       </span>
       <span
         dir="auto"
-        className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}
+        className={cn("min-w-0 flex-1 break-words text-[0.875rem] font-semibold leading-tight", styles.titleText)}
       >
-        {title}
+        {visibleText(title)}
       </span>
     </>
   );
@@ -137,7 +138,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
           )}
         >
           <div className="overflow-hidden">
-            {/* Every EntryRow root becomes a two-column row, so the labels line up. */}
+            {/* Every ExactRow root becomes a two-column row, so the labels line up. */}
             <dl
               className={cn(
                 "space-y-2 border-b bg-muted/40 px-4 py-3 text-[0.75rem]",
@@ -146,7 +147,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
               )}
             >
               {entries.map(([key, value]) => (
-                <EntryRow key={key} argKey={key} value={value} labelClassName={styles.descText} />
+                <ExactRow key={key} argKey={key} value={value} labelClassName={styles.descText} />
               ))}
             </dl>
           </div>

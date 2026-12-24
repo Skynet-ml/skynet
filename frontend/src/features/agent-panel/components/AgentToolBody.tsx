@@ -39,7 +39,7 @@ function AgentText({ text }: { text: string }) {
     : Object.entries(data);
   return (
     <dl className="space-y-1.5">
-      <FoldedRows entries={entries} tidy />
+      <FoldedRows entries={entries} />
     </dl>
   );
 }

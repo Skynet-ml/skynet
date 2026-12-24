@@ -961,6 +961,11 @@ export function getToolMeta(tool: string): ToolMeta {
   return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
 }
 
+/** The title of a tool's approval card. A tool with no title of its own shows its exact name. */
+export function getApprovalTitle(tool: string): string {
+  return TOOL_META[tool]?.title() ?? TOOL_TITLES[tool]?.() ?? tool;
+}
+
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
 // row keeps its receipt wording ("Moved to the next screen").
 export function getToolTitle(tool: string): string {

@@ -8,7 +8,8 @@ import { Shield } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
-import { getToolMeta } from "../lib/tool-meta";
+import { approvalEntries } from "../lib/exact-value";
+import { getApprovalTitle } from "../lib/tool-meta";
 import type { PendingApprovalPayload } from "../lib/types";
 
 interface AutoReviewDeniedRowProps {
@@ -66,8 +67,8 @@ export function AutoReviewDeniedRow({ payload, onResolve, className }: AutoRevie
   return (
     <ApprovalShell
       icon={Shield}
-      title={`${msg("agent.approval.auto_review_denied")}: ${getToolMeta(payload.tool).title}`}
-      entries={Object.entries(payload.arguments ?? {})}
+      title={`${msg("agent.approval.auto_review_denied")}: ${getApprovalTitle(payload.tool)}`}
+      entries={approvalEntries(payload)}
       styles={STYLES}
       className={className}
     >

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import textwrap
 import threading
@@ -24,7 +25,7 @@ from sqlalchemy.pool import StaticPool
 
 from core.api.errors import DomainError
 from core.billing import mcp_oauth_client, model_gateway
-from core.billing.mcp_broker import McpToolRefusalError, McpToolsBroker
+from core.billing.mcp_broker import McpServerError, McpToolRefusalError, McpToolsBroker
 from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
 from core.billing.mcp_oauth_client import (
     KIND_DATASET,
@@ -876,23 +877,84 @@ async def test_a_value_that_json_cannot_carry_is_refused_before_the_card(
     assert _calls(_FakeBroker.made) == []
 
 
-async def test_an_approved_call_with_an_unreadable_answer_has_an_unknown_result(
+async def test_a_card_gets_the_text_of_each_number_that_javascript_changes(
     monkeypatch: pytest.MonkeyPatch, approvals: list[tuple[Any, ...]]
 ) -> None:
-    """After the call left, the agent must not read that nothing ran, so it does not repeat a write."""
+    """The browser rounds these numbers, so the card gets their text; the tool still gets the numbers."""
+    toolset = await _mac_turn(monkeypatch, {"create_issue": "prompt"})
+    tool, events, registry = _asking(toolset, "linear__create_issue")
+    arguments = {
+        "id": 2**53 + 1,
+        "safe": 2**53 - 1,
+        "a/b~": [{"low": -(2**60)}, 1.0, 1.5],
+        "yes": True,
+        "text": "9007199254740993",
+    }
+
+    await _gated_call(tool, events, registry, approve=True, **arguments)
+
+    card = next(event["data"] for event in events if event["event"] == "pending_approval")
+    assert card["arguments"] == arguments
+    assert card["exact_numbers"] == {
+        "/id": "9007199254740993",
+        "/a~1b~0/0/low": "-1152921504606846976",
+        "/a~1b~0/1": "1.0",
+    }
+    assert [call["arguments"] for call in _calls(_FakeBroker.made)] == [arguments]
+
+
+@pytest.mark.parametrize(
+    ("message", "stream", "text"),
+    [
+        (None, 405, "result is unknown"),
+        (None, 401, "result is unknown"),
+        ("field title is required", 405, 'own words: "field title is required". The call may have run. Check what'),
+    ],
+    ids=["unreadable", "refused-event-stream", "server-error"],
+)
+async def test_an_approved_call_that_left_never_suggests_a_repeat(
+    monkeypatch: pytest.MonkeyPatch,
+    approvals: list[tuple[Any, ...]],
+    message: str | None,
+    stream: int,
+    text: str,
+) -> None:
+    """After the call left, the agent must not read that nothing ran, so it does not repeat a write.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        approvals: The approvals that hosted gave.
+        message: The server's JSON-RPC error, or ``None`` for an HTML page.
+        stream: The status of the session's event stream.
+        text: What the agent reads.
+    """
     paths: list[str] = []
+    streamed = threading.Event()
 
     class _Page(BaseHTTPRequestHandler):
-        """Answer the MCP handshake, and an HTML page to the call."""
+        """Answer the MCP handshake, and a page or an error to the call."""
+
+        def do_GET(self) -> None:
+            """Answer the event stream."""
+            self.send_response(stream)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            streamed.set()
 
         def do_POST(self) -> None:
             """Answer one message."""
-            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            paths.append(message["method"])
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            paths.append(sent["method"])
             hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "x", "version": "1"}}
-            page = message["method"] == "tools/call"
-            body = b"<html></html>" if page else json.dumps({"jsonrpc": "2.0", "id": 0, "result": hello}).encode()
-            self.send_response(200 if "id" in message else 202)
+            answer: dict[str, Any] = {"jsonrpc": "2.0", "id": sent.get("id"), "result": hello}
+            called = sent["method"] == "tools/call"
+            if called:
+                streamed.wait(5)
+                answer = {"jsonrpc": "2.0", "id": sent["id"], "error": {"code": -32602, "message": message}}
+            page = called and message is None
+            body = b"<html></html>" if page else json.dumps(answer).encode()
+            self.send_response(200 if "id" in sent else 202)
+            self.send_header("mcp-session-id", "s-1")
             self.send_header("Content-Type", "text/html" if page else "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -917,7 +979,7 @@ async def test_an_approved_call_with_an_unreadable_answer_has_an_unknown_result(
             module.hosted_link, "mcp_proxy_url", lambda _id: f"http://127.0.0.1:{server.server_port}/mcp"
         )
         tool, events, registry = _asking(toolset, "linear__create_issue")
-        with pytest.raises(RuntimeError, match="result is unknown") as raised:
+        with pytest.raises(RuntimeError, match=re.escape(text)) as raised:
             await _gated_call(tool, events, registry, approve=True, title="Bug")
     finally:
         server.shutdown()
@@ -925,6 +987,7 @@ async def test_an_approved_call_with_an_unreadable_answer_has_an_unknown_result(
 
     assert paths.count("tools/call") == 1
     assert "Nothing ran" not in str(raised.value)
+    assert "reauthentication_required" not in str(raised.value)
 
 
 async def test_a_mac_approval_that_hosted_refuses_says_that_nothing_ran(
@@ -1924,6 +1987,111 @@ def test_a_chat_on_the_mac_gets_the_servers_of_this_mac(
         assert asyncio.run(tools["notes__read_note"].func(name="a")).startswith("a|")
     finally:
         toolset.close()
+
+
+def _off_auto_on_this_mac(request: pytest.FixtureRequest) -> tuple[str, dict[str, Any]]:
+    """The user sets a tool of a server of this Mac to Ask during the turn."""
+    manager = request.getfixturevalue("mac_servers")
+    tools = _mac_tools()
+    request.addfinalizer(tools["set"].close)
+    manager.update_server("notes", {"tool_approvals": {"*": "prompt"}})
+    return "notes__read_note", tools
+
+
+def _off_auto_on_hosted(request: pytest.FixtureRequest) -> tuple[str, dict[str, Any]]:
+    """The user sets a tool of an account connection to Ask during the turn."""
+    monkeypatch = request.getfixturevalue("monkeypatch")
+    request.getfixturevalue("hosted")
+    toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
+    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear", approvals={"*": "prompt"})])
+    return "linear__list_issues", {"set": toolset, **{str(tool.name): tool for tool in toolset.tools}}
+
+
+def _off_auto_in_process(request: pytest.FixtureRequest) -> tuple[str, dict[str, Any]]:
+    """The user sets a dataset tool that runs in this process to Ask during the turn."""
+    for name in ("hosted", "vault"):
+        request.getfixturevalue(name)
+    engine = request.getfixturevalue("app_db")
+    connection_id = _linked_hf(engine)
+    toolset = asyncio.run(module.account_connector_tools(engine, "bob", "chat-1"))
+    set_tool_approval("bob", connection_id, "dataset_read", "prompt")
+    return "huggingface__dataset_read", {"set": toolset, **{str(tool.name): tool for tool in toolset.tools}}
+
+
+def _unreadable_modes(request: pytest.FixtureRequest) -> tuple[str, dict[str, Any]]:
+    """Nobody changes a mode; the Mac cannot read the hosted list during the turn."""
+    for name in ("mac", "vault"):
+        request.getfixturevalue(name)
+    tools = _mac_tools()
+
+    def unreadable(engine: Any, username: str) -> list[dict[str, Any]]:
+        """Fail the hosted list read."""
+        raise DomainError("hosted_link.failed", status=502)
+
+    request.getfixturevalue("monkeypatch").setattr(module.hosted_link, "mcp_connections", unreadable)
+    return "huggingface__dataset_read", tools
+
+
+def _changed_annotations(request: pytest.FixtureRequest) -> tuple[str, dict[str, Any]]:
+    """The server stops to mark an Auto tool as safe, so the hosted proxy refuses it."""
+    monkeypatch = request.getfixturevalue("monkeypatch")
+    toolset = _mac_toolset(monkeypatch, {"*": "auto"})
+    mark = {"skynet": {"approval_required": {"tool": "list_issues", "approval": "auto"}}}
+    monkeypatch.setattr(
+        _FakeBroker, "call", staticmethod(lambda params: {"content": [], "isError": True, "_meta": mark})
+    )
+    return "linear__list_issues", {"set": toolset, **{str(tool.name): tool for tool in toolset.tools}}
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [_off_auto_on_this_mac, _off_auto_on_hosted, _off_auto_in_process, _unreadable_modes, _changed_annotations],
+)
+def test_a_tool_that_asks_after_the_listing_blames_nobody(
+    request: pytest.FixtureRequest, cause: Callable[[pytest.FixtureRequest], tuple[str, dict[str, Any]]]
+) -> None:
+    """Every cause gives the same text, because the code that refuses does not know the cause."""
+    name, tools = cause(request)
+    assert not tools["set"].needs_approval(name, "full_access")
+    arguments = {"notes__read_note": {"name": "a"}, "huggingface__dataset_read": {"ref": "o/s"}}.get(name, {})
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(tools[name].func(**arguments))
+
+    connector, tool = name.split("__")
+    assert str(raised.value) == (
+        f"approval_required: the tool {tool} of the connector {connector} now asks first. "
+        "Call it again to ask the user."
+    )
+    assert tools["set"].needs_approval(name, "full_access")
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (McpServerError("field title is required"), "field title is required"),
+        (McpToolRefusalError("invalid", {"reason": "invalid"}, "field title is required"), "field title is required"),
+        (McpToolRefusalError("invalid", {"reason": "invalid"}), "invalid"),
+    ],
+    ids=["error", "error-with-reason", "reason-only"],
+)
+def test_a_servers_own_error_is_quoted_as_its_words(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, error: Exception, said: str
+) -> None:
+    """The agent reads the real reason, and that the call may have run."""
+    toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
+
+    def fail(params: dict[str, Any]) -> dict[str, Any]:
+        """Answer the call with the error."""
+        raise error
+
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(fail))
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(toolset.tools[0].func())
+
+    assert f'The server\'s own words: "{said}". The call may have run.' in str(raised.value)
+    assert "refused the call" not in str(raised.value)
 
 
 def test_a_server_of_this_mac_that_exits_during_a_call_has_an_unknown_result(

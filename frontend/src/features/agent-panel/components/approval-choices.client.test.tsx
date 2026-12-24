@@ -505,3 +505,115 @@ void test("Escape sends nothing when the CLI offers no decline", async () => {
   assert.deepEqual(calls, []);
   await React.act(async () => root.unmount());
 });
+
+const UUID = "7f3f0c1a-52b1-4b0e-9d56-0a1b2c3d4e5f";
+const LONG = `start ${"word ".repeat(200)}end`;
+const hidden = (code: number) => `a${String.fromCodePoint(code)}b`;
+const EXACT: Array<[name: string, value: unknown, shown: string[], numbers?: Record<string, string>]> = [
+  ["UUIDs in a list", [UUID, UUID.replace("7f3f", "8a4b")], [UUID, UUID.replace("7f3f", "8a4b")]],
+  ["a UUID", UUID, [UUID]],
+  ["an integer above 2^53", 9007199254740992, ["9007199254740993"], { "/value": "9007199254740993" }],
+  ["a nested integer above 2^53", { "a/b~": [1, 12345678901234567000] }, ["1", "12345678901234567890"], { "/value/a~1b~0/1": "12345678901234567890" }],
+  ["a float with no fraction", 1, ["1.0"], { "/value": "1.0" }],
+  ["a long fraction", 0.1234567890123456, ["0.1234567890123456"]],
+  ["true and false", [true, false], ["true", "false"]],
+  ["null", null, ["null"]],
+  ["an empty text", "", ['""']],
+  ["an empty list", [], ["[]"]],
+  ["an empty object", {}, ["{}"]],
+  ["empty values in a list", [null, "", [], {}], ["null", '""', "[]", "{}"]],
+  ["a list whose texts hold commas", ["a, b", "c"], ["a, b", "c"]],
+  ["texts that look like other values", ["1", "true", "null", "[]", '"a"'], ['"1"', '"true"', '"null"', '"[]"', '""a""']],
+  ["blank ends", " a  ", ['" a  "']],
+  ["a long text", LONG, [LONG]],
+  ["a long text in a list", [LONG], [LONG]],
+  ["JSON text", '{"a": 1}', ['{"a": 1}']],
+  ["lines", "a\n\tb", ["a\n\tb"]],
+  ["a carriage return", "a\rb", ["a\u240db"]],
+  ["a control character", hidden(0x1b), ["a\\u001bb"]],
+  ["a character that turns the text around", hidden(0x202e), ["a\\u202eb"]],
+  ["an isolate", [hidden(0x2066)], ["a\\u2066b"]],
+  ["a character with no width", hidden(0x200b), ["a\\u200bb"]],
+  ["another kind of space", hidden(0xa0), ["a\\u00a0b"]],
+  ["a letter with no shape", hidden(0x3164), ["a\\u3164b"]],
+  ["a tag character", hidden(0xe0041), ["a\\U000e0041b"]],
+];
+
+for (const [name, value, shown, numbers] of EXACT) {
+  for (const denied of [false, true]) {
+    void test(`an approval shows exactly what is sent: ${name}${denied ? " (after a denial)" : ""}`, async () => {
+      const { container, root } = await mount({
+        tool: "linear__create_issue",
+        arguments: { value },
+        exact_numbers: numbers,
+        ...(denied ? { auto_review: { denied: true } } : {}),
+      });
+      const parts = [...container.querySelectorAll("dd")].filter((dd) => !dd.querySelector("dl"));
+      assert.deepEqual(
+        parts.map((dd) => dd.textContent),
+        shown,
+        container.innerHTML,
+      );
+      for (const dd of parts) assert.doesNotMatch(dd.innerHTML + dd.className, /truncate|line-clamp/);
+      // The keyboard can scroll to the end of a long value.
+      if (shown[0] === LONG) assert.equal(parts[0]?.getAttribute("tabindex"), "0");
+      await React.act(async () => root.unmount());
+    });
+  }
+}
+
+void test("an approval opens a long list to every item", async () => {
+  const { container, root } = await mount({ arguments: { ids: Array.from({ length: 25 }, (_, i) => `id-${i + 1}`) } });
+  const more = [...container.querySelectorAll("button")].find((b) => b.textContent === "Show more");
+  assert.ok(more, container.innerHTML);
+  assert.doesNotMatch(container.textContent ?? "", /id-25/);
+  await React.act(async () => more.click());
+  assert.match(container.textContent ?? "", /id-25/);
+  await React.act(async () => root.unmount());
+});
+
+void test("an approval names the exact tool and the exact name of each argument", async () => {
+  const odd = Object.fromEntries([
+    ["__proto__", "x"],
+    [`to${String.fromCodePoint(0x202e)}`, "y"],
+    ["", "z"],
+  ]);
+  const { container, root } = await mount({
+    tool: "linear__create_issue",
+    arguments: { job_id: "j1", ...odd },
+  });
+  const text = container.textContent ?? "";
+  assert.match(text, /linear__create_issue/);
+  assert.doesNotMatch(text, /Tool action/);
+  const names = [...container.querySelectorAll("dt")].map((dt) => dt.textContent ?? "");
+  assert.ok(names.some((name) => name.includes("to\\u202e")), names.join("|"));
+  assert.ok(names.includes('""'), names.join("|"));
+  assert.ok(names.some((name) => name.includes("__proto__")), names.join("|"));
+  await React.act(async () => root.unmount());
+});
+
+void test("an argument is left out only when the card shows the same value above it", async () => {
+  const { container, root } = await mount({
+    tool: "cli_tool",
+    kind: "command",
+    title: `Run${String.fromCodePoint(0x202e)}`,
+    detail: `npm test${String.fromCodePoint(0x200b)}`,
+    reason: "Check the change",
+    arguments: { command: "rm -rf build", reason: "Something else" },
+  });
+  const text = container.textContent ?? "";
+  for (const part of ["Run\\u202e", "npm test\\u200b", "rm -rf build", "Check the change", "Something else"]) {
+    assert.ok(text.includes(part), `${part}: ${text}`);
+  }
+  await React.act(async () => root.unmount());
+});
+
+void test("a folder request shows hidden characters of its path and its reason", async () => {
+  const { container, root } = await mount({
+    tool: "set_environment",
+    arguments: { kind: "folder", path: `/repo${String.fromCodePoint(0x200b)}`, reason: hidden(0x202e) },
+  });
+  assert.ok(container.textContent?.includes("/repo\\u200b"), container.innerHTML);
+  assert.ok(container.textContent?.includes("a\\u202eb"), container.innerHTML);
+  await React.act(async () => root.unmount());
+});

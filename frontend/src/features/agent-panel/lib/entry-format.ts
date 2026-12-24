@@ -164,7 +164,7 @@ function shortenId(s: string): string {
 }
 
 export function formatValue(v: unknown): string {
-  // A string shows in full: its row wraps, and an approval must show all it asks for.
+  // A string shows in full: its row wraps.
   if (typeof v === "string") return v;
   if (typeof v === "boolean")
     return v

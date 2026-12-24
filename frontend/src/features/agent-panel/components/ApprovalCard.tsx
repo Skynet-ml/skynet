@@ -14,7 +14,8 @@ import { FolderAccessCard } from "./FolderRequestCard";
 import { PullRequestDetails } from "./PullRequestDetails";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
-import { getToolMeta } from "../lib/tool-meta";
+import { approvalEntries, visibleText } from "../lib/exact-value";
+import { getApprovalTitle, getToolMeta } from "../lib/tool-meta";
 import type { ApprovalChoice, ApprovalKind, ApprovalOffer, PendingApprovalPayload } from "../lib/types";
 
 interface ApprovalCardProps {
@@ -60,7 +61,7 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   return (
     <div className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]">
       {summary.title && (
-        <span dir={titleDir(summary.title)} className="truncate font-medium text-foreground">
+        <span dir={titleDir(summary.title)} className="break-words font-medium text-foreground">
           {summary.title}
         </span>
       )}
@@ -101,21 +102,23 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   const meta = getToolMeta(payload.tool);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
   // The CLI's detail (the command, the files) shows above the answers, as T3 Code shows it, so
-  // nobody approves a command they did not see. An argument that repeats it, or the reason, is
-  // not listed again in the details.
+  // nobody approves a command they did not see. An argument that repeats it, or the reason, word
+  // for word is not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
   const pull = payload.pull_request;
   // A pull request's own details show its title and body with hidden characters made visible.
-  const entries: Array<[string, unknown]> = Object.entries((!pull && payload.arguments) || {}).filter(
-    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
+  const entries = (pull ? [] : approvalEntries(payload)).filter(
+    ([key, value]) =>
+      !(key === detailKey && value === payload.detail) &&
+      !(shownReason && key === "reason" && value === payload.reason),
   );
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
   return (
     <ApprovalShell
       icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
-      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : meta.title)}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : getApprovalTitle(payload.tool))}
       entries={entries}
       styles={SEVERITY_STYLES[severity]}
       className={className}
@@ -136,7 +139,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
             className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
-            {payload.detail}
+            {visibleText(payload.detail)}
           </pre>
         ) : (
           // Codex sends a file change or a permission request as one line for each item.
@@ -146,16 +149,16 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
             className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all px-2 pt-1 text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
-            {payload.detail}
+            {visibleText(payload.detail)}
           </div>
         ))}
-      {shownReason && (
+      {payload.reason && shownReason && (
         <p
           dir="auto"
-          className="mb-1.5 px-2 pt-1 text-[0.75rem] text-muted-foreground"
+          className="mb-1.5 whitespace-pre-wrap break-words px-2 pt-1 text-[0.75rem] text-muted-foreground"
           data-testid="approval-reason"
         >
-          {payload.reason}
+          {visibleText(payload.reason)}
         </p>
       )}
       {/* A CLI that cannot remember the choice for the chat gets no "for this chat" answer. */}

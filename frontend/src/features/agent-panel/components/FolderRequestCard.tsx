@@ -11,6 +11,7 @@ import { Folder, FolderOpen, type Icon } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
+import { exactText, visibleText } from "../lib/exact-value";
 import type { PendingApprovalPayload } from "../lib/types";
 
 /** The chat panel binds the picked folder to the chat and sends the follow-up message. */
@@ -130,8 +131,8 @@ export function FolderAccessCard({
   onResolve: (approved: boolean) => void | Promise<void>;
   className?: string;
 }) {
-  const path = String(payload.arguments?.path ?? payload.arguments?.target ?? "").trim();
-  const reason = String(payload.arguments?.reason ?? "").trim();
+  const path = exactText(String(payload.arguments?.path ?? payload.arguments?.target ?? ""));
+  const reason = visibleText(String(payload.arguments?.reason ?? "").trim());
   const [busy, setBusy] = React.useState<"allow" | "deny" | null>(null);
 
   const resolve = async (approved: boolean) => {
@@ -163,7 +164,7 @@ export function FolderAccessCard({
     >
       <code
         dir="ltr"
-        className="mt-2 block w-fit max-w-full break-all rounded bg-muted px-1.5 py-0.5 font-mono text-[0.75rem] text-foreground"
+        className="mt-2 block w-fit max-w-full whitespace-pre-wrap break-all rounded bg-muted px-1.5 py-0.5 font-mono text-[0.75rem] text-foreground"
       >
         {path}
       </code>

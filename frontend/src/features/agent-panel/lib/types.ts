@@ -215,6 +215,8 @@ export interface PendingApprovalPayload {
   id: string;
   tool: string;
   arguments: Record<string, unknown>;
+  /** The exact text of each number that JavaScript changes, by its JSON pointer in `arguments`. */
+  exact_numbers?: Record<string, string>;
   /** True when "Allow for this chat" may cover this tool. */
   chat_rule?: boolean;
   /** The auto-review stopped this call; the user can approve it anyway. */

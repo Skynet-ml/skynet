@@ -336,7 +336,7 @@ export function ToolCallRow({
               {showArgs && (
                 <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
                   <dl className="space-y-1.5">
-                    <FoldedRows entries={shownArgs} tidy />
+                    <FoldedRows entries={shownArgs} />
                   </dl>
                 </Section>
               )}
@@ -494,7 +494,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        <FoldedRows entries={entries} tidy />
+        <FoldedRows entries={entries} />
       </dl>
     );
   }
@@ -509,7 +509,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} tidy />
+        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} />
       </dl>
     );
   }
