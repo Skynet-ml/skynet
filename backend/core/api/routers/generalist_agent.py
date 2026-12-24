@@ -205,6 +205,7 @@ from .chat_media import (
     load_owned_media,
     media_copy_bytes,
 )
+from .chat_turns import chat_turns
 from .connectors import connector_secret
 from .late_subagents import (
     AUTHOR_KEY,
@@ -990,7 +991,12 @@ class TurnClaim(NamedTuple):
 
 
 def _turn_owner(
-    job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
+    job_store,
+    conversation_id: str | None,
+    username: str,
+    attaches_media: bool,
+    replaces_turns: bool = False,
+    known_ends: bool = False,
 ) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
@@ -1009,6 +1015,8 @@ def _turn_owner(
         attaches_media: True when the turn attaches files.
         replaces_turns: True when the turn edits a user message or
             regenerates a reply, which deletes stored turns.
+        known_ends: True to skip the wait after overlapped turns that all
+            ended in this process (:mod:`.chat_turns`).
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -1039,7 +1047,10 @@ def _turn_owner(
         # local folder is on the owner's computer.
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
-        claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
+        overlaps = (chat_turns.may_run if known_ends else turn_may_run)(row)
+        at = datetime.now(UTC)
+        claim = TurnClaim(row.username, at, row.activity, row.activity_at, overlaps)
+        chat_turns.mark(row, at, at)
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
@@ -1098,6 +1109,9 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
                 .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity_at == claim.beat)
                 .values(activity=prior, activity_at=claim.prior_at)
             )
+            row = session.get(AgentConversationModel, conversation_id)
+            if row is not None:
+                chat_turns.end(row, claim.beat)
             session.commit()
     except Exception:
         logger.exception("Failed to release the turn's activity mark")
@@ -1764,19 +1778,20 @@ class _ChatWorksError(Exception):
     """Another turn of the chat started after the check of a turn that Skynet starts by itself."""
 
 
-def _chat_works(engine: Engine, conversation_id: str) -> bool | None:
+def _chat_works(engine: Engine, conversation_id: str, known_ends: bool = False) -> bool | None:
     """Tell whether a turn of a chat runs now, in any process.
 
     Args:
         engine: The database engine.
         conversation_id: The chat.
+        known_ends: As for :func:`_turn_owner`.
 
     Returns:
         Whether one runs, or ``None`` when the chat is gone.
     """
     with Session(engine) as session:
         row = session.get(AgentConversationModel, conversation_id)
-        return None if row is None else turn_may_run(row)
+        return None if row is None else (chat_turns.may_run if known_ends else turn_may_run)(row)
 
 
 def _wake_for_results(engine: Engine, late: LateTurn) -> None:
@@ -1805,7 +1820,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
                     await cli_busy.wait_for_update(resolved[0].provider_id)
                 await order.acquire()
                 try:
-                    works = await asyncio.to_thread(_chat_works, engine, chat)
+                    works = await asyncio.to_thread(_chat_works, engine, chat, not is_host_cli_model(model))
                 except BaseException:
                     order.release()
                     raise
@@ -2225,8 +2240,9 @@ def _write_activity(
         activity: The new state of a running turn. An end state comes from
             the chat's newest message.
         at: The heartbeat time to store.
-        own: Every heartbeat this turn tried to write. A write can commit
-            and still raise, so the turn cannot know which of them landed.
+        own: Every heartbeat this turn tried to write, the oldest first. A
+            write can commit and still raise, so the turn cannot know which
+            of them landed.
         overlaps: Whether the turn already knows of another turn of the chat.
         ending: Whether this is the turn's end state.
 
@@ -2251,10 +2267,15 @@ def _write_activity(
         asks = ending and _newest_message_asks(session, conversation_id)
         if ending:
             activity = ACTIVITY_QUESTION if asks else None
+        mark = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
+        chat_turns.mark(row, own[0], mark)
         if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
+            chat_turns.end(row, own[0])
             return overlaps
         row.activity = activity
-        row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
+        row.activity_at = mark
+        if ending:
+            chat_turns.end(row, own[0])
         session.commit()
     return overlaps
 
@@ -4824,6 +4845,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             current_user.username,
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
+            away and not is_host_cli_model(req.model),
         )
         if away and claim.overlaps:
             await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)

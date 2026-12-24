@@ -33,7 +33,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers import late_subagents
-from ..routers.agent_history import conversation_detail
+from ..routers.agent_history import conversation_detail, turn_may_run
 from ..routers.chat_share import create_chat_share_router
 
 _REPLY = "I started them."
@@ -372,6 +372,96 @@ async def test_a_wake_waits_for_a_message_that_starts_after_its_check(
     note(None, None)
     await _until(lambda: "answer 2" in chat.rows())
     assert "report of one" in chat.prompts[1]
+
+
+async def _overlap(chat: _Chat, user_ends_last: bool, meanwhile: Callable[[], None] = lambda: None) -> None:
+    """Run a turn that starts by itself and a message of the user at the same time, until both end.
+
+    Args:
+        chat: The chat, whose subagent "one" still works.
+        user_ends_last: Which of the two turns ends last.
+        meanwhile: Runs while both turns run.
+    """
+    own, users = asyncio.Event(), asyncio.Event()
+    chat.hold = own
+    chat.gates["one"].set()
+    await _until(lambda: len(chat.prompts) == 2)
+    chat.hold = users
+    message = asyncio.create_task(chat.send("And now?"))
+    if not chat.cli:
+        # A CLI chat runs its turns one after the other.
+        await _until(lambda: len(chat.prompts) == 3)
+    meanwhile()
+    if user_ends_last or chat.cli:
+        own.set()
+        await _until(lambda: not agent_mod._WAKE_TASKS)
+        users.set()
+        await message
+    else:
+        users.set()
+        await message
+        own.set()
+        await _until(lambda: not agent_mod._WAKE_TASKS)
+    chat.hold = None
+
+
+@pytest.mark.parametrize("user_ends_last", [True, False])
+async def test_a_message_beside_a_turn_by_itself_does_not_delay_the_next_one(chat: _Chat, user_ends_last: bool) -> None:
+    """Both turns ended here, so the next result starts its turn at once, and no two turns run together."""
+    await _overlap(chat, user_ends_last)
+    assert len(chat.prompts) == 3
+    chat.gates["two"].set()
+    await _until(lambda: "report of two" in chat.prompts[-1] and not agent_mod._WAKE_TASKS)
+    # That turn ran alone, so the chat is free for everyone after it.
+    with Session(chat.engine) as session:
+        assert not turn_may_run(session.query(AgentConversationModel).one())
+
+
+async def test_a_result_during_the_users_turn_waits_only_for_its_end(chat: _Chat) -> None:
+    """The turn by itself ended first and left the chat's mark; the message still runs, so nothing starts."""
+    if chat.cli:
+        pytest.skip("a CLI chat runs its turns one after the other")
+    own, users = asyncio.Event(), asyncio.Event()
+    chat.hold = own
+    chat.gates["one"].set()
+    await _until(lambda: len(chat.prompts) == 2)
+    chat.hold = users
+    message = asyncio.create_task(chat.send("And now?"))
+    await _until(lambda: len(chat.prompts) == 3)
+    own.set()
+    await _until(lambda: not agent_mod._WAKE_TASKS)
+    chat.gates["two"].set()
+    await _until(lambda: "report of two" in str(chat.helpers()))
+    await asyncio.sleep(0.2)
+    assert len(chat.prompts) == 3
+    chat.hold = None
+    users.set()
+    await message
+    await _until(lambda: len(chat.prompts) == 4)
+    assert "report of two" in chat.prompts[3]
+
+
+async def test_a_turn_of_another_server_process_still_holds_the_next_one(chat: _Chat) -> None:
+    """This process cannot see that turn's end, so the shared rule for overlapped turns decides."""
+    if chat.cli:
+        pytest.skip("a CLI chat has one server process")
+
+    def other_process() -> None:
+        """Store the chat's activity as a turn of another process does."""
+        with Session(chat.engine) as session:
+            row = session.get_one(AgentConversationModel, chat.conversation_id)
+            row.activity, row.activity_at = "working", datetime.now(UTC)
+            session.commit()
+
+    await _overlap(chat, True, other_process)
+    chat.gates["two"].set()
+    await _until(lambda: "report of two" in str(chat.helpers()))
+    await asyncio.sleep(0.2)
+    assert len(chat.prompts) == 3
+    with Session(chat.engine) as session:
+        session.query(AgentConversationModel).one().activity_at = None
+        session.commit()
+    await _until(lambda: len(chat.prompts) == 4)
 
 
 async def test_a_failed_wake_does_not_start_again(chat: _Chat) -> None:
