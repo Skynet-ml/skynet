@@ -61,11 +61,12 @@ def _refused(error: Exception) -> bool:
     return isinstance(error, RepoFetchError) and isinstance(cause, DomainError) and cause.code in _REFUSALS
 
 
-def _choice(github_token: GithubToken | None, repository: str, ref: str) -> RepoChoice:
+def _choice(github_token: GithubToken | None, username: str, repository: str, ref: str) -> RepoChoice:
     """Check the user's access to the selected branch now, and pin its newest commit.
 
     Args:
         github_token: Returns the caller's GitHub token, or None.
+        username: The chat's owner.
         repository: ``owner/name``.
         ref: The selected branch; empty for the default branch.
 
@@ -99,7 +100,7 @@ def _choice(github_token: GithubToken | None, repository: str, ref: str) -> Repo
         Returns:
             The paths.
         """
-        return checkout_gaps(archive, token, repository, commit)
+        return checkout_gaps(archive, token, repository, commit, username)
 
     try:
         commit = repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, ref or None)
@@ -144,7 +145,7 @@ def choose_chat_repo(
         if isinstance(held := held_chat_runner(conversation_id), SandboxCommandRunner):
             held.set_workspace(None)
         return None
-    choice = _choice(github_token, *checkout)
+    choice = _choice(github_token, username, *checkout)
     runner = chat_runner(engine, username, conversation_id)
     if not isinstance(runner, SandboxCommandRunner):
         return None

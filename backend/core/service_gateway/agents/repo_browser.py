@@ -36,7 +36,7 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
-from ...connectors.github_repo import RepoFetchError, commit_files
+from ...connectors.github_repo import RepoFetchError, commit_files, git_turn
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local import git_access
 from ...local.folder_tree import (
@@ -934,7 +934,7 @@ def checkout_tarball(data: bytes, *, links: bool = False) -> bytes:
     return out.getvalue()
 
 
-def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: str) -> list[str]:
+def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: str, username: str) -> list[str]:
     """List the paths where a checkout archive does not hold what its commit holds.
 
     GitHub's archive has no submodules and no ``export-ignore`` files, and it
@@ -946,6 +946,7 @@ def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: st
         token: The caller's GitHub token; None reads a public repository.
         repository: The repository as ``owner/name``.
         commit: The commit of the archive.
+        username: The chat's owner, who waits while another of their chats runs git.
 
     Returns:
         The paths that are missing or different, sorted.
@@ -953,7 +954,8 @@ def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: st
     Raises:
         RepoFetchError: The commit cannot be read.
     """
-    tree = commit_files(repository, commit, token)
+    with git_turn(username):
+        tree = commit_files(repository, commit, token)
     same: set[str] = set()
     extra: set[str] = set()
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:

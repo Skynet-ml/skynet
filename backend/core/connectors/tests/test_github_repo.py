@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import os
 import re
@@ -1406,6 +1407,38 @@ def test_only_a_few_limited_git_processes_run_at_once(tmp_path: Path, monkeypatc
     with pytest.raises(RepoFetchError, match="git rev-parse failed"):
         github_repo.limited_git(["rev-parse", "HEAD"], tmp_path, {**os.environ, "GIT_DIR": str(tmp_path / "none")})
     assert github_repo.limited_git(["version"], tmp_path, dict(os.environ)).startswith(b"git version")
+
+
+def test_one_user_never_holds_every_git_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second chat of one user waits without a slot, and the git command of another user runs."""
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_WAIT_SECONDS", 0.2)
+    marks = [tmp_path / "one", tmp_path / "two"]
+
+    def slow(mark: Path) -> None:
+        """Run a long command for the first user.
+
+        Args:
+            mark: The file that shows that it runs.
+        """
+        with contextlib.suppress(RepoFetchError), github_repo.git_turn("alice"):
+            alias = f"alias.wait=!touch '{mark}'; sleep 3"
+            github_repo.limited_git(["-c", alias, "wait"], tmp_path, dict(os.environ))
+
+    threads = [threading.Thread(target=slow, args=(mark,)) for mark in marks]
+    for thread in threads:
+        thread.start()
+    ends = time.monotonic() + 10
+    while not any(mark.exists() for mark in marks) and time.monotonic() < ends:
+        time.sleep(0.02)
+    with github_repo.git_turn("bob"):
+        assert github_repo.limited_git(["version"], tmp_path, dict(os.environ)).startswith(b"git version")
+    with pytest.raises(RepoFetchError, match="another chat"), github_repo.git_turn("alice"):
+        pass
+    for thread in threads:
+        thread.join()
+    assert sum(mark.exists() for mark in marks) == 1
+    with github_repo.git_turn("alice"):
+        pass
 
 
 def test_a_stopped_git_leaves_no_child(tmp_path: Path) -> None:

@@ -39,7 +39,15 @@ from ...connectors.github_publish import (
     push_edits,
     target_branch,
 )
-from ...connectors.github_repo import RepoFetchError, RepoTooLargeError, github_token, limited_git, resolve_commit
+from ...connectors.github_repo import (
+    RepoFetchError,
+    RepoSlowError,
+    RepoTooLargeError,
+    git_turn,
+    github_token,
+    limited_git,
+    resolve_commit,
+)
 from ...models.blackbox import REPO_COMMIT_PATTERN
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
@@ -66,7 +74,8 @@ MAX_BODY_CHARS = 20_000
 # The approval card is one event of the chat stream, so it holds only the first part of a long diff.
 MAX_SHOWN_DIFF_BYTES = 60_000
 
-_READ_SECONDS = 180
+# A normal comparison takes about a second. The user's own rule files can make git work for hours, before any approval.
+_READ_SECONDS = 30
 _ATTRIBUTE_FILES = (".gitignore", ".gitattributes")
 # Every control, format, separator, surrogate, private and unassigned character: they hide or reorder text on
 # the card, or show as nothing, as a box or as a common space. Only the common space itself is fine.
@@ -356,6 +365,11 @@ def _git(
         )
     except RepoTooLargeError as error:
         raise ChangeRefusedError("The change is too large to compare. Remove large files and try again.") from error
+    except RepoSlowError as error:
+        raise ChangeRefusedError(
+            "The comparison of the edited files took too long. Remove generated files, or make the .gitignore and "
+            ".gitattributes files shorter."
+        ) from error
     except RepoFetchError as error:
         logger.warning("git %s failed for a chat's change", arguments[0])
         raise ChangeRefusedError("Skynet could not compare the edited files with the repository.") from error
@@ -659,8 +673,9 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         # The prefix leaves out a tag or commit of this name, which GitHub refuses in the same way.
         resolve_commit(token, checkout.repository, f"heads/{base}")
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
-        gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit)
-        patch, shown = _compare(store, checkout, archive, gaps)
+        gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit, username)
+        with git_turn(username):
+            patch, shown = _compare(store, checkout, archive, gaps)
         # The text is part of the name: a branch keeps its first commit message and an open pull request its first
         # text, so another title or body needs a branch of its own to arrive as the card shows it.
         content = json.dumps([checkout.commit, patch, title, body])
@@ -730,7 +745,8 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
     try:
         # Read again after the approval: the user can disconnect GitHub while the card waits.
         token = github_token(engine, username)
-        push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
+        with git_turn(username):
+            push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
         pushed = True
         pull = open_pull_request(
             token,

@@ -763,6 +763,7 @@ def test_a_commit_that_cannot_be_checked_gets_no_card(odd: RepoChat, monkeypatch
 def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check each git command from the first copy to the pull request, so a new one cannot skip the limits (WC-c-1)."""
     commands: list[list[str]] = []
+    turns: list[set[str]] = []
     popen = subprocess.Popen
 
     class Recorder(popen):  # type: ignore[type-arg, valid-type, misc]
@@ -778,6 +779,7 @@ def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypa
             """
             if options.get("cwd") and "box-" not in str(options["cwd"]):
                 commands.append([str(part) for part in command])
+                turns.append(set(github_repo._GIT_TURNS))
             super().__init__(command, *arguments, **options)
 
     monkeypatch.setattr(subprocess, "Popen", Recorder)
@@ -796,10 +798,25 @@ def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypa
     for name in ("fetch", "ls-tree", "check-ignore", "write-tree", "diff", "read-tree", "apply", "commit-tree", "push"):
         assert f" {name} " in f"{used} ", name
     assert len(commands) > opened > 0
+    # Without the turn, two chats of one user could hold every git slot of the server (WC-e-2).
+    assert all(turn == {"alice"} for turn in turns)
     for command in commands:
         assert command[:2] == ["/bin/sh", "-c"], command
         assert "ulimit -f" in command[2]
         assert ("ulimit -v" in command[2]) == (sys.platform == "linux")
+
+
+def test_slow_ignore_rules_stop_before_other_users_give_up(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user's own rules can make git work for hours before any approval, so the time is short and the error clear."""
+    assert chat_repo_publish._READ_SECONDS < github_repo._LIMITED_GIT_WAIT_SECONDS
+    chat.run(f"cd repo && yes '{'*a' * 20}b' | head -n 40000 > .gitignore")
+    chat.run(f"cd repo && for n in $(seq 200); do echo x > {'a' * 200}$n; done")
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_repo_publish, "_READ_SECONDS", 1)
+        with pytest.raises(ChangeRefusedError, match=r"took too long.*\.gitignore"):
+            chat.prepare()
+    chat.run("echo node_modules > repo/.gitignore")
+    assert chat.prepare().card["files"]
 
 
 def test_a_repository_above_gits_limits_opens_nothing(

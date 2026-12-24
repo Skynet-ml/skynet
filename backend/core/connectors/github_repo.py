@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import threading
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,6 +55,8 @@ _LIMITED_GIT_MEMORY_BYTES = 512 * 1024 * 1024
 _LIMITED_GIT_FILE_BYTES = 256 * 1024 * 1024
 _LIMITED_GIT_SLOTS = threading.BoundedSemaphore(2)
 _LIMITED_GIT_WAIT_SECONDS = 60.0
+_GIT_TURNS: set[str] = set()
+_GIT_TURNS_CHANGED = threading.Condition()
 # One thread and small windows keep git's use of address space near its use of memory. All objects stay in one pack,
 # so the file limit covers a whole fetch. Git's own maintenance would run on after the command, outside the slot.
 _LIMITED_GIT_SETTINGS = tuple(
@@ -99,6 +101,10 @@ class RepoContentError(RepoFetchError):
 
 class RepoTooLargeError(RepoFetchError):
     """The repository needs more than Skynet's fixed limits, so the same commit fails each time."""
+
+
+class RepoSlowError(RepoFetchError):
+    """Git reached its time limit."""
 
 
 class RepoSubmoduleError(RepoContentError):
@@ -324,6 +330,33 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: 
     return result.stdout
 
 
+@contextlib.contextmanager
+def git_turn(user: str) -> Generator[None]:
+    """Let one user run one :func:`limited_git` command at a time, so no user can hold every slot.
+
+    The wait for the turn holds no slot.
+
+    Args:
+        user: Whose data git reads.
+
+    Yields:
+        Nothing, while the user has the turn.
+
+    Raises:
+        RepoFetchError: When another chat of the user kept the turn for too long.
+    """
+    with _GIT_TURNS_CHANGED:
+        if not _GIT_TURNS_CHANGED.wait_for(lambda: user not in _GIT_TURNS, timeout=_LIMITED_GIT_WAIT_SECONDS):
+            raise RepoFetchError("Skynet is busy with another chat of yours. Try again in a minute.")
+        _GIT_TURNS.add(user)
+    try:
+        yield
+    finally:
+        with _GIT_TURNS_CHANGED:
+            _GIT_TURNS.discard(user)
+            _GIT_TURNS_CHANGED.notify_all()
+
+
 def limited_git(
     arguments: list[str],
     cwd: Path,
@@ -358,7 +391,8 @@ def limited_git(
 
     Raises:
         RepoTooLargeError: When the command needs more memory, disk or output than the limits.
-        RepoFetchError: When it fails, runs out of time, or finds no free slot.
+        RepoSlowError: When it runs out of time.
+        RepoFetchError: When it fails, or finds no free slot.
     """
     limit = _MAX_LIST_BYTES if limit is None else limit
     name = next(part for part in arguments if part != "-c" and "=" not in part)
@@ -425,7 +459,7 @@ def limited_git(
             return bytes(output[: limit + 1])
         raise RepoTooLargeError("The repository has too many files for this check.")
     if expired.is_set():
-        raise RepoFetchError(f"git {name} ran out of time.")
+        raise RepoSlowError(f"git {name} ran out of time.")
     if process.returncode and _GIT_LIMIT_ERROR.search(detail):
         raise RepoTooLargeError("The repository is too large: git needs more memory or disk than Skynet allows.")
     if process.returncode not in accept:

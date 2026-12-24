@@ -320,7 +320,7 @@ class RepoChat:
             Returns:
                 The paths.
             """
-            return repo_browser.checkout_gaps(archive, TOKEN, repository, commit)
+            return repo_browser.checkout_gaps(archive, TOKEN, repository, commit, "alice")
 
         commit = self.commit if state == "ok" else ""
         self.runner.set_workspace(

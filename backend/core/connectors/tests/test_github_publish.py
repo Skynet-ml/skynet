@@ -905,7 +905,7 @@ class _SmartHttp(ThreadingHTTPServer):
 class _SmartHttpCall(BaseHTTPRequestHandler):
     """Pass one request to ``git http-backend``."""
 
-    server: _SmartHttp
+    server: Any
 
     def log_message(self, format: str, *args: Any) -> None:
         """Keep the test output clean.
