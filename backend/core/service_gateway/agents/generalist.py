@@ -115,7 +115,7 @@ from .attachment_sandbox import (
     local_workspace,
     write_local_chat_files,
 )
-from .auto_review import AutoReviewer
+from .auto_review import AutoReviewer, no_review_source
 from .background_calls import command_end_saver, command_notices_block, command_tables
 from .browser_tools import BROWSER_TOOLS, browser_needs_approval, browser_tools, read_control
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
@@ -124,6 +124,7 @@ from .cli_turn import (
     CliTurnSettings,
     TurnInterruptedError,
     can_plan,
+    cli_chat_mode,
     end_replaced_cli,
     helper_session_file,
     mark_helper_done,
@@ -453,8 +454,8 @@ _COMMAND_TOOLS: frozenset[str] = frozenset(
         TERMINAL_WRITE_TOOL,
     }
 )
-# Auto runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
-# Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
+# A managed web turn in Auto runs these only after the auto-review allows them. Every other turn (BYOK, CLI
+# or the Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
 # own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
 _ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
     {
@@ -882,8 +883,8 @@ class _TurnAuthoringFlag:
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
-        # Tools that Auto asks for when ``auto_review`` is ``None``, instead of running them
-        # unreviewed. Auto-accept edits asks for each of them through ``_COMMAND_TOOLS``.
+        # Tools that Auto asks for when ``auto_review`` is ``None`` or keeps the prompts. Auto-accept
+        # edits asks for each of them through ``_COMMAND_TOOLS``.
         self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
         # Reads the hosts that a ``set_secret_hosts`` call's secret has now; a call that adds a host asks in
         # every chat mode.
@@ -1592,10 +1593,10 @@ class _ApprovalGatedTool:
                     and (set_hosts_current is None or secret_hosts_added(set_hosts_current, kwargs))
                 )
                 or self._needs_approval(self._tool_name, self._trust_mode)
-                # With no auto-review, Auto must not run a Mac command or a secret change unchecked.
+                # Outside a managed web turn, no review takes the place of the user for these.
                 or (
                     self._trust_mode == ChatMode.AUTO
-                    and self._authoring_flag.auto_review is None
+                    and (self._authoring_flag.auto_review is None or self._authoring_flag.auto_review.keeps_prompts)
                     and self._tool_name in self._authoring_flag.ask_without_review
                     and not poll
                 )
@@ -5445,6 +5446,25 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> A
     return _summary_lm_from(config, timeout)
 
 
+def build_byok_review_lm(turn_config: ModelConfig, timeout: float) -> Any:
+    """Build the turn's own model on the user's key, for the auto-review of its tool calls.
+
+    Args:
+        turn_config: The turn's resolved BYOK config.
+        timeout: Seconds before the call gives up.
+
+    Returns:
+        A side-call LM with thinking off and a short output cap.
+    """
+    config = turn_config.model_copy(
+        update={
+            "max_tokens": _suggest_max_tokens(turn_config.name),
+            "extra": _byok_side_extra(turn_config, turn_config.name),
+        }
+    )
+    return _summary_lm_from(config, timeout)
+
+
 def _summary_lm_from(config: ModelConfig, timeout: float = _SUMMARY_TIMEOUT_SECONDS) -> Any:
     """Build a summary LM from ``config`` with a short timeout and no retries.
 
@@ -7379,9 +7399,10 @@ async def run_generalist_agent(
         images: Data URIs of the images attached to this message. Pass them
             only when the model accepts image input.
         chat_allowed_tools: Tool names the user allowed earlier in this chat.
-        auto_review_send: Sends one paid TypeSafe Jev review through the
-            protected dispatch of a managed turn. When set in the Auto mode, Jev
-            reviews each safe mutation before it runs. ``None`` turns the review off.
+        auto_review_send: Sends one review call that the turn's own payer pays
+            for. In the Auto mode the review model checks each safe mutation
+            before it runs. ``None`` means that no payer can run a review, so
+            each of them asks the user. A host CLI turn ignores it.
         file_tools: The chat's tools that read its attached files, or ``None``.
         change_environment: Stores the chat's new binding for
             ``set_environment``, or ``None``.
@@ -7417,6 +7438,8 @@ async def run_generalist_agent(
     # A host CLI turn makes no Skynet model call of its own: the user's CLI runs it, so it builds no LM.
     # Only its subagents' LMs reach the usage sink.
     cli_model = model_name if is_host_cli_model(model_name) else None
+    if cli_model:
+        trust_mode = cli_chat_mode(cli_model, ChatMode(trust_mode)).value
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
@@ -7456,10 +7479,15 @@ async def run_generalist_agent(
         return child
 
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
-    # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
+    # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review. A CLI reviews its own calls.
+    byok = model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK
     reviewer = (
-        AutoReviewer(send=auto_review_send, request=user_message)
-        if trust_mode == ChatMode.AUTO and auto_review_send is not None
+        AutoReviewer(
+            send=auto_review_send or no_review_source,
+            request=user_message,
+            keeps_prompts=settings.local_mode or byok,
+        )
+        if trust_mode == ChatMode.AUTO and cli_model is None
         else None
     )
 
@@ -7493,7 +7521,7 @@ async def run_generalist_agent(
             subagents=subagents,
             model_tags=model_tags,
             subagent_lm=subagent_lm,
-            byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
+            byok=byok,
             code_mode=code_mode,
             code_journal=code_journal,
             custom_instructions=custom_instructions,

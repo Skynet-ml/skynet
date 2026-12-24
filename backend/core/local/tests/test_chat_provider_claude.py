@@ -577,6 +577,7 @@ def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # The test's own config folder, so no test reads the user's Claude Code sessions.
     env = {"PATH": os.environ["PATH"], "FAKE_LOG": str(log), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
     monkeypatch.setattr(claude, "claude_env", lambda: env)
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
     return log
 
 
@@ -1210,11 +1211,13 @@ def test_a_tool_searchs_references_keep_their_tool_names() -> None:
     assert claude._tool_result_text([{"type": "text", "text": "a"}, {"type": "image"}]) == "a"
 
 
+@pytest.mark.usefixtures("fake_cli")
 def test_capabilities_declared() -> None:
     """The factory declares every optional feature this adapter implements."""
     assert claude.PROVIDER.capabilities == frozenset(
         {
             "attachments",
+            "auto_review",
             "background_work",
             "effort",
             "fast_mode",
@@ -1229,6 +1232,35 @@ def test_capabilities_declared() -> None:
             "user_input",
         }
     )
+
+
+@pytest.mark.usefixtures("fake_cli")
+@pytest.mark.parametrize(
+    ("file", "text", "offered"),
+    [
+        ("cfg/settings.json", '{"disableAutoMode": "disable"}', False),
+        ("cfg/settings.json", '{"permissions": {"disableAutoMode": "disable"}}', False),
+        ("cfg/remote-settings.json", '{"disableAutoMode": "disable"}', False),
+        ("managed/managed-settings.json", '{"permissions": {"disableAutoMode": "disable"}}', False),
+        ("managed/managed-settings.d/10-auto.json", '{"disableAutoMode": "disable"}', False),
+        ("cfg/settings.json", '{"permissions": {"defaultMode": "auto"}}', True),
+        ("cfg/settings.json", "[]", True),
+        ("cfg/settings.json", "not json", True),
+    ],
+)
+def test_a_settings_file_can_turn_the_auto_review_off(tmp_path: Path, file: str, text: str, offered: bool) -> None:
+    """``disableAutoMode`` in a user or organization file removes Auto-review, as in T3.
+
+    Args:
+        tmp_path: Holds the config folder and the organization's folder.
+        file: The settings file to write.
+        text: Its content.
+        offered: Whether Claude still has its auto review.
+    """
+    path = tmp_path / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    assert ("auto_review" in claude.PROVIDER.capabilities) is offered
 
 
 @pytest.mark.parametrize(

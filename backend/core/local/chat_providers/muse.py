@@ -1374,7 +1374,7 @@ class _MuseFactory:
     label = "Muse"
     binary = "muse"
     # No rollback: T3's Muse declares canRollbackThread false (provider-muse capabilities.ts).
-    capabilities = frozenset({"attachments", "effort", "interrupt", "steer", "user_input"})
+    capabilities = frozenset({"attachments", "auto_review", "effort", "interrupt", "steer", "user_input"})
 
     def available(self) -> bool:
         """Return whether ``muse`` is on this host.

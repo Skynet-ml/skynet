@@ -1172,13 +1172,38 @@ def test_a_managed_turn_gets_the_review_bound_to_its_own_wallet(model_config: Mo
         ModelConfig(name="anthropic/claude-sonnet-4.5", token_source="byok", byok_provider="anthropic"),
     ],
 )
-def test_byok_turns_never_get_the_paid_review(model_config: ModelConfig) -> None:
-    """A BYOK turn gets no sender, so its approvals can never charge the managed wallet for Jev.
+def test_byok_turns_never_get_the_paid_review(monkeypatch: pytest.MonkeyPatch, model_config: ModelConfig) -> None:
+    """A BYOK turn is reviewed on its own model, so its approvals can never charge the managed wallet.
 
     Args:
+        monkeypatch: Records the review and its payer.
         model_config: A turn that does not run on the managed route.
     """
-    assert agent_mod._auto_review_sender(model_config, "alice", object()) is None
+    paid: list[object] = []
+    own: list[ModelConfig] = []
+
+    def own_model(config: ModelConfig, _timeout: float) -> Any:
+        """Record the model that reviews and answer with no text.
+
+        Args:
+            config: The turn's model.
+            _timeout: Unused.
+
+        Returns:
+            A model that gives no answer.
+        """
+        own.append(config)
+        return lambda **_kwargs: []
+
+    monkeypatch.setattr(agent_mod, "send_protected_review", lambda *args, **_kwargs: paid.append(args))
+    monkeypatch.setattr(agent_mod, "build_byok_review_lm", own_model)
+    sender = agent_mod._auto_review_sender(model_config, "alice", object())
+    assert sender is not None
+    # The model gives no answer. The review must fail and not fall back to the wallet.
+    with pytest.raises((LookupError, TypeError, ValueError, RuntimeError)):
+        sender({"model": "review", "messages": []})
+    assert own == [model_config]
+    assert paid == []
 
 
 def test_a_local_turn_gets_no_review(monkeypatch: pytest.MonkeyPatch) -> None:

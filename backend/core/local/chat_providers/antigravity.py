@@ -376,7 +376,7 @@ class AntigravityChatProvider(AcpChatProvider):
     """One chat session on ``agy acp``."""
 
     provider_id = "antigravity"
-    capabilities = AcpChatProvider.capabilities | {"effort", "steer"}
+    capabilities = AcpChatProvider.capabilities | {"auto_review", "effort", "steer"}
     # T3 sessionModeForPolicy: agy's ``mode`` option carries the permission policy, so plan mode does not restore it.
     sets_policy_mode = True
     binary = "agy"

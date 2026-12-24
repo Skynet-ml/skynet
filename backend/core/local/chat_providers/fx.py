@@ -1590,7 +1590,9 @@ class _FxFactory:
     label = "fx"
     binary = "fx"
     # T3's fx spreads the ACP thread capabilities: canRollbackThread with no provider truncation.
-    capabilities = frozenset({"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"})
+    capabilities = frozenset(
+        {"attachments", "auto_review", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
+    )
 
     def available(self) -> bool:
         """Return whether ``fx`` is on this host.
