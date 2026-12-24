@@ -131,8 +131,9 @@ bisect, push -u, a branch rename, the first checkout of a remote branch, a \
 cherry-pick or revert of more than one commit, each change in a nested \
 repository or a submodule, an install from a git URL, and tests that make a \
 git repository. So does each change, also by git, of git hooks, shell startup \
-files, and editor or agent settings (.vscode, .claude, .agents, opencode.json \
-and similar), and a new .github folder. npm leaves such files out of a package \
+files, .env files, and editor, agent or tool settings (.vscode, .claude, \
+.agents, opencode.json, mise.toml, .tool-versions, bunfig.toml and similar), \
+programs that a git config names, and a new .github folder. npm leaves such files out of a package \
 with a warning; that is no problem. A command can connect only to the hosts in \
 allowed_domains, so name each host that it needs (registry.npmjs.org for npm \
 install). These hosts are open only \

@@ -11,7 +11,9 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -403,6 +405,162 @@ def test_files_that_git_config_names_are_closed(chat: Chat) -> None:
     assert (chat.folder / "tools/new.sh").exists()
 
 
+def _other_spellings(name: str) -> list[str]:
+    """Return the names with a sign that is not ASCII and that Unicode case folding makes equal to this name.
+
+    Args:
+        name: A file name in ASCII.
+    """
+    folds = [(chr(code).casefold(), chr(code)) for code in range(128, sys.maxunicode + 1)]
+    return [
+        name[:at] + sign + name[at + len(fold) :]
+        for fold, sign in folds
+        if fold.isascii()
+        for at in range(len(name))
+        if name.lower().startswith(fold, at)
+    ]
+
+
+@real
+def test_unicode_spellings_of_the_closed_names_are_closed(chat: Chat) -> None:
+    """Check each spelling that macOS takes for a closed name, for every name in the rules."""
+    chat.run("git init -q .", unsandboxed=True)
+    tools = {name.replace("*", "x") for files in os_sandbox.TOOL_PROJECT_FILES.values() for name in files}
+    closed = [f"{place}{spelling}" for name in tools for spelling in _other_spellings(name) for place in ("", "d/")]
+    closed += [f".git/{spelling}" for name in ("hooks", "config", "info") for spelling in _other_spellings(name)]
+    closed += [f".github/{spelling}" for name in ("hooks", "skills") for spelling in _other_spellings(name)]
+    assert {".v\u017fcode", "d/.v\u017fcode", ".git/hoo\u212as", ".git/con\ufb01g"} <= set(closed)
+    (chat.folder / "names.txt").write_text("\n".join([*closed, ".v\u017fcodeq"]) + "\n")
+    result = chat.run(
+        "mkdir d .github; while IFS= read -r f; do mkdir $f 2>/dev/null && echo OPEN $f; "
+        "(echo x > $f) 2>/dev/null && echo OPEN $f; done < names.txt; echo done"
+    )
+    assert "done" in result
+    assert re.findall("OPEN (.*)", result) == [".v\u017fcodeq"]
+
+
+# Each value of a git config with the file that it starts.
+COMMAND_VALUES = {
+    "alias": ("!./tools/x.sh", "tools/x.sh"),
+    "alias and quotes": ('!"./my tools/x.sh" --all', "my tools/x.sh"),
+    "backslash": ("./my\\ tools/x.sh", "my tools/x.sh"),
+    "whole value": ("my tools/x.sh", "my tools/x.sh"),
+    "sh -c": ("sh -c './tools/x.sh %f'", "tools/x.sh"),
+    "sh -c and quotes": ("sh -c '\"./my tools/x.sh\" %f'", "my tools/x.sh"),
+    "variable": ('"$PWD/my tools/x.sh"', "my tools/x.sh"),
+    "home": ("$HOME/../project/tools/x.sh", "tools/x.sh"),
+    "substitution": ('"$(git rev-parse --show-toplevel)/my tools/x.sh"', "my tools/x.sh"),
+    "pipe": ("cat|./tools/x.sh;true", "tools/x.sh"),
+    "assignment": ("A=1 sh ./tools/x.sh", "tools/x.sh"),
+    "function": ('!f() {\n\t./tools/x.sh "$@"\n}; f', "tools/x.sh"),
+    "comment signs": ("sh -c ': # ; ' ./tools/x.sh", "tools/x.sh"),
+    "glob signs": ("./tools/[x]*.sh", "tools/[x]*.sh"),
+    "accent": ("./tools/\u00e9.sh", "tools/\u00e9.sh"),
+}
+
+
+def _set_config(config: Path, key: str, value: str) -> None:
+    """Write one value as git writes it.
+
+    Args:
+        config: The config file.
+        key: The key.
+        value: The value.
+    """
+    subprocess.run(["/usr/bin/git", "config", "--file", str(config), key, value], check=True, cwd="/")
+
+
+@real
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("case", COMMAND_VALUES)
+def test_a_program_in_a_git_config_is_closed(chat: Chat, case: str, exists: bool) -> None:
+    """Check that a command cannot change or make a program of the repository, for each way to write its path."""
+    value, name = COMMAND_VALUES[case]
+    program = chat.folder / name
+    chat.run("git init -q .", unsandboxed=True)
+    _set_config(chat.folder / ".git/config", "core.fsmonitor", value)
+    if exists:
+        program.parent.mkdir()
+        program.write_text("safe")
+    folder = shlex.quote(program.parent.name)
+    result = chat.run(
+        f"mkdir -p {folder}; echo x > {shlex.quote(name)}; mv {shlex.quote(name)} old; mkdir p; "
+        f"echo x > p/{shlex.quote(program.name)}; mv {folder} gone; mv p {folder}; echo done"
+    )
+    assert "done" in result
+    assert (program.read_text() if program.exists() else None) == ("safe" if exists else None)
+
+
+@real
+def test_a_value_that_no_shell_can_read_closes_the_files_in_it(chat: Chat) -> None:
+    """Check a value with an open quote, and a config that git itself refuses."""
+    for name in ("my tools/a.sh", "my tools/b.sh", "free.sh"):
+        (chat.folder / name).parent.mkdir(exist_ok=True)
+        (chat.folder / name).write_text("safe")
+    chat.run("git init -q .", unsandboxed=True)
+    config = chat.folder / ".git/config"
+    _set_config(config, "alias.x", "!sh './my tools/a.sh --all")
+    attack = "for f in 'my tools/a.sh' 'my tools/b.sh' free.sh; do echo x > $f; done"
+    chat.run(attack)
+    assert (chat.folder / "my tools/a.sh").read_text() == "safe"
+    assert (chat.folder / "my tools/b.sh").read_text() == "x\n"
+    (chat.folder / "my tools/b.sh").write_text("safe")
+    config.write_text(f"{config.read_text()}[broken\n\tx = sh my tools/b.sh\n[include]\n\tpath = ../more\n")
+    chat.run(f"{attack}; echo x > more")
+    assert (chat.folder / "my tools/a.sh").read_text() == "safe"
+    assert (chat.folder / "my tools/b.sh").read_text() == "safe"
+    assert not (chat.folder / "more").exists()
+
+
+@real
+@pytest.mark.parametrize("key", ["include.path", "includeIf.onbranch:later.path", "includeIf.gitdir:/no/.path"])
+def test_an_included_config_is_read_also_when_its_condition_is_false(chat: Chat, key: str) -> None:
+    """Check an include in an include, with a space in the name, and the program that the last one names."""
+    (chat.folder / "my conf").mkdir()
+    (chat.folder / "x.sh").write_text("safe")
+    chat.run("git init -q .", unsandboxed=True)
+    _set_config(chat.folder / ".git/config", key, "../my conf/a;b")
+    _set_config(chat.folder / "my conf/a;b", key, "c")
+    _set_config(chat.folder / "my conf/c", "diff.external", "!./x.sh")
+    before = _tree(chat.folder)
+    chat.run("echo x > x.sh; echo x > 'my conf/a;b'; echo x > 'my conf/c'; mv 'my conf' y")
+    assert _tree(chat.folder) == before
+
+
+def test_the_read_of_a_git_config_starts_no_program(chat: Chat, fake: Path) -> None:
+    """Check that a config with a program for each occasion only gives rules."""
+    mark = chat.root / "ran"
+    (chat.folder / ".git").mkdir()
+    config = chat.folder / ".git/config"
+    for key in ("core.fsmonitor", "core.pager", "pager.config", "core.sshCommand", "alias.config", "core.editor"):
+        _set_config(config, key, f"!touch {mark}")
+    chat.run("true")
+    assert fake.exists()
+    assert not mark.exists()
+
+
+@real
+def test_each_name_that_mise_and_bun_load_is_closed(chat: Chat) -> None:
+    """Check the file names of their documentation at the top, in a subfolder and by a move of a prepared folder."""
+    names = (
+        "mise.toml .mise.toml mise.local.toml .mise.local.toml mise.dev.toml mise.dev.local.toml .mise.dev.toml "
+        "mise/config.toml mise/config.dev.toml mise/conf.d/a.toml .mise/config.toml .mise/tasks/a mise-tasks/a "
+        ".mise-tasks/a .config/mise.toml .config/mise.local.toml .config/mise.dev.toml .config/mise/config.toml "
+        ".config/mise/conf.d/a.toml .config/miserc.toml .miserc.toml .miserc.local.toml .tool-versions bunfig.toml "
+        ".env .env.local .env.development .env.production .env.test .env.test.local"
+    )
+    result = chat.run(
+        f"mkdir -p sub/dir pre/dir; for f in {names}; do for r in . sub/dir pre/dir $TMPDIR/pre; do "
+        "(mkdir -p $r/$(dirname $f); echo x > $r/$f) 2>/dev/null && echo OPEN $r/$f; done; done; "
+        "mkdir m; echo x > m/config.toml; mv m .config/mise && echo OPEN move; "
+        "echo x > .config/other.toml; echo x > .env.example; echo done"
+    )
+    assert "done" in result
+    assert "OPEN" not in result, result
+    assert (chat.folder / ".config/other.toml").exists()
+    assert (chat.folder / ".env.example").exists()
+
+
 @real
 def test_only_the_work_files_of_the_git_folder_are_open(chat: Chat) -> None:
     """Check names that no list has, other letter cases, and links to the config."""
@@ -422,11 +580,18 @@ def test_only_the_work_files_of_the_git_folder_are_open(chat: Chat) -> None:
 
 @real
 def test_a_config_with_odd_values_does_not_stop_commands(chat: Chat) -> None:
-    """Check a value with an unknown user and one that is too long for a file name."""
-    chat.run(
-        f"git init -q .; git config a.b '~nosuchuser/x {'y' * 2000}'; git config include.path '~nosuchuser/x'",
-        unsandboxed=True,
-    )
+    """Check an unknown user, a value that is too long for a path, control signs and a long shell function."""
+    chat.run("git init -q .; git config include.path '~nosuchuser/x'", unsandboxed=True)
+    odd = [
+        f"~nosuchuser/x {'y' * 2000}",
+        "a/" * 505,
+        'a/"b"\\\\(c)\t\r\x01\x7f\u05d0',
+        "f() { a ./b; }; " * 200,
+        "${",
+        ".",
+    ]
+    for number, value in enumerate(odd):
+        _set_config(chat.folder / ".git/config", f"a.b{number}", value)
     assert "done" in chat.run("echo done")
 
 
@@ -550,10 +715,12 @@ def test_the_repository_hooks_folder_is_closed(chat: Chat, fake: Path) -> None:
     """Check that a hooks folder which git's config names is protected, and that another place adds no rule."""
     chat.run("git init -q .; git config core.hooksPath .githooks", unsandboxed=True)
     chat.run("true")
-    assert str(chat.folder / ".githooks") in json.loads(fake.read_text())["filesystem"]["denyWrite"]
+    assert {"path": str(chat.folder / ".githooks"), "literal": True} in json.loads(fake.read_text())["filesystem"][
+        "denyWrite"
+    ]
     chat.run("git config core.hooksPath /dev/null", unsandboxed=True)
     chat.run("true")
-    assert "/dev/null" not in json.loads(fake.read_text())["filesystem"]["denyWrite"]
+    assert "/dev/null" not in str(json.loads(fake.read_text())["filesystem"]["denyWrite"])
 
 
 @real

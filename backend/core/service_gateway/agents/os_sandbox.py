@@ -21,6 +21,10 @@ turn's token for the backend's tools, which is of no use in the sandbox because 
 The runtime also leaves the keychain service open. The rules close the keychain files, so the items of the
 login keychain cannot be read, but the names of other items stay visible. The setting's text says both.
 
+A list of names can never be complete: a tool that is not in ``TOOL_PROJECT_FILES`` can load a file that a
+command wrote. A program that the user or a git config starts can also start other code of the project
+(``npm run``, ``npx``, ``make``, a script that calls a script). No rule can follow that.
+
 Two ways to make a repository stay open, because the runtime has no rule for them:
 
 - A command can write the files of a repository into a subfolder with a plain name and no ``.git``. git in
@@ -33,11 +37,15 @@ Two ways to make a repository stay open, because the runtime has no rule for the
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import json
 import os
 import re
+import shlex
 import string
+import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
@@ -73,18 +81,40 @@ _PUBLIC_SSH_FILES = (".ssh/known_hosts", ".ssh/allowed_signers", ".ssh/*.pub")
 # The project files that load a program or a setting with no new question, for each provider that the app
 # starts (the ids of ``chat_providers.registry``) and for the other tools of a developer. A name closes the
 # file or the whole folder, at any depth, also when it does not exist: the move of a prepared folder into
-# place checks only the folder's own name.
+# place checks only the folder's own name. The page above an entry is where the names come from.
 TOOL_PROJECT_FILES: dict[str, tuple[str, ...]] = {
+    # code.claude.com/docs/en/claude-directory
     "claude-code": (".claude", ".mcp.json"),
+    # learn.chatgpt.com/docs/config-file/config-reference
     "codex-cli": (".codex", ".agents"),
+    # antigravity.google/docs/hooks, geminicli.com/docs/reference/configuration
     "antigravity": (".agents", ".agent", ".antigravity", ".gemini"),
+    # docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference
     # Also .github, see _GITHUB_FILES.
     "copilot": (".copilot", ".claude", ".mcp.json"),
+    # opencode.ai/docs/config, opencode.ai/docs/plugins
     "opencode": (".opencode", "opencode.json", "opencode.jsonc"),
-    "kiro": (".kiro",),
+    # kiro.dev/docs/custom-agents/configuration-reference, kiro.dev/docs/upgrade-guides/migrating-from-q
+    "kiro": (".kiro", ".amazonq"),
+    # docs.earendil.com/pi/latest/extensions
     "pi": (".pi", ".agents"),
+    # dev.meta.ai/docs/muse-code/extending
     "muse": (".muse", ".agents", ".claude", ".codex"),
-    "fx": (".fx", ".fx.json", ".mcp.json"),
+    # fx.sh/docs/configure-fx/configuration, fx.sh/docs/capabilities/skills
+    "fx": (".fx", ".fx.json", ".mcp.json", ".claw"),
+    # Programs that Bun packs, as some of these CLIs are, load these from the folder that they start in:
+    # bun.com/docs/bundler/executables, bun.com/docs/runtime/environment-variables. Gemini loads .env too.
+    "bun": (
+        "bunfig.toml",
+        ".env",
+        ".env.local",
+        ".env.development",
+        ".env.development.local",
+        ".env.production",
+        ".env.production.local",
+        ".env.test",
+        ".env.test.local",
+    ),
     # The agents of the ACP registry, which grows without a new version of the app: an agent that is not here
     # and that uses a folder of its own has no rule.
     "acp": (
@@ -117,27 +147,40 @@ TOOL_PROJECT_FILES: dict[str, tuple[str, ...]] = {
         ".vibe",
         ".vtcode",
     ),
+    # code.visualstudio.com/docs/agents/reference/mcp-configuration, cursor.com/docs/hooks, zed.dev/docs/tasks,
+    # docs.devin.ai/desktop/cascade/hooks (Windsurf), docs.continue.dev/customize/deep-dives/mcp,
+    # docs.roocode.com/features/mcp/using-mcp-in-roo, docs.trae.ai/ide/add-mcp-servers,
+    # containers.dev/implementors/spec, docs.helix-editor.com/configuration,
+    # jetbrains.com/help/idea/run-debug-configuration, neovim.io/doc/user/options ('exrc').
+    # By convention, with no page: .continuerc.json, .run, .exrc, .nvimrc, .vimrc, .gvimrc.
     "editors": (
         ".continue",
+        ".continuerc.json",
         ".cursor",
         ".devcontainer",
         ".devcontainer.json",
+        ".exrc",
+        ".gvimrc",
+        ".helix",
         ".idea",
+        ".nvim.lua",
+        ".nvimrc",
         ".roo",
+        ".run",
         ".trae",
+        ".vimrc",
         ".vscode",
         ".windsurf",
         ".zed",
         "*.code-workspace",
     ),
+    # The manuals of bash, zsh and ripgrep, and direnv.net/man/direnv.1.html.
     "shells": (
         ".bash_login",
         ".bash_logout",
         ".bash_profile",
         ".bashrc",
         ".envrc",
-        ".mise",
-        ".mise.toml",
         ".profile",
         ".ripgreprc",
         ".zlogin",
@@ -145,7 +188,24 @@ TOOL_PROJECT_FILES: dict[str, tuple[str, ...]] = {
         ".zprofile",
         ".zshenv",
         ".zshrc",
+    ),
+    # mise.jdx.dev/configuration.html, mise.jdx.dev/tasks/task-discovery.html. These names also cover all that
+    # mise loads from .config, which stays open for other tools. asdf-vm.com/manage/configuration.html:
+    # a "path:" version in .tool-versions names a folder with programs.
+    "mise": (
+        ".mise",
+        ".mise-tasks",
+        ".mise.*.toml",
+        ".mise.toml",
+        ".miserc.*.toml",
+        ".miserc.toml",
+        ".tool-versions",
+        "mise",
+        "mise-tasks",
+        "mise.*.toml",
         "mise.toml",
+        "miserc.*.toml",
+        "miserc.toml",
     ),
     "git": (".gitconfig", ".gitmodules", ".husky"),
 }
@@ -163,10 +223,14 @@ _GIT_WORK_NAMES = tuple(
 _GIT_PINS = ("commondir", "config", "hooks")
 # The runtime opens these for each command. The tool text and the setting's text promise two places only.
 _RUNTIME_FOLDERS = ("/tmp/claude", "/private/tmp/claude", "~/.npm/_logs", "~/.claude/debug")
-_HOOKS_PATH = re.compile(r"\bhookspath\s*=\s*\"?([^\"\n#;]+)", re.IGNORECASE)
-_INCLUDE_PATH = re.compile(r"^\s*path\s*=\s*\"?([^\"\n#;]+)", re.IGNORECASE | re.MULTILINE)
-_CONFIG_VALUE = re.compile(r"=(.*)")
-_CONFIG_WORD = re.compile(r"[^\s\"'\\;|&()]+")
+# A git config that git itself refuses: the names that matter there, and each value.
+_RAW_CONFIG_LINE = re.compile(r"([\w-]+)[ \t]*=[ \t]*(.*)")
+_RAW_CONFIG_KEYS = {"path": "include.path", "hookspath": "core.hookspath"}
+_HOME_VARIABLE = re.compile(r"\$HOME\b|\$\{HOME\}")
+_SHELL_EXPANSION = re.compile(r"\$\{[^{}]*\}|\$\w+|\$\([^()]*\)|`[^`]*`")
+_VALUE_PIECE = re.compile(r"[^\s\"'\\;|&()<>=`!${}:,]+")
+# A path with more spaces than this is found only as a word of the shell or as the whole value.
+_MAX_PATH_PIECES = 10
 _SUBMODULE_PATH = re.compile(r"^\s*path\s*=\s*(.+?)\s*$", re.MULTILINE)
 
 # The runtime finds "env" and "bash" on its own PATH before the sandbox starts. The user's PATH can name a
@@ -290,6 +354,7 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
     # A user can link a credential folder to another place, so the rules name the target too.
     shared_git = [common] if (common := _worktree_common_dir(folder)) else []
     denied = sorted({str(path) for entry in private for path in (entry.absolute(), entry.resolve())})
+    rules, config_files = _protected(folder, tmp, shared_git)
     return {
         # An open localhost would let a command use every service of the user, the backend included.
         "network": {"allowedDomains": list(allowed_domains), "deniedDomains": [], "allowLocalBinding": False},
@@ -298,9 +363,10 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
             "allowRead": [*(str(home / path) for path in _PUBLIC_SSH_FILES), str(attachments)],
             "allowWrite": [{"path": str(path), "literal": True} for path in (folder, tmp, *shared_git)],
             # The chat's folder can be the home folder, so the denied files are closed for writes too.
-            "denyWrite": sorted(
-                {*denied, *_protected(folder, tmp, shared_git), *map(os.path.expanduser, _RUNTIME_FOLDERS)}
-            ),
+            "denyWrite": [
+                *sorted({*denied, *rules, *map(os.path.expanduser, _RUNTIME_FOLDERS)}),
+                *({"path": path, "literal": True} for path in sorted(config_files)),
+            ],
         },
     }
 
@@ -389,7 +455,85 @@ def _place(base: Path, name: str) -> Path:
     return base / os.path.expanduser(name.strip())  # noqa: PTH111 - Path.expanduser raises for an unknown user.
 
 
-def _config_rules(config: Path, worktree: Path, folder: Path, seen: set[Path]) -> list[str]:
+@functools.lru_cache(maxsize=256)
+def _config_values(data: bytes) -> list[tuple[str, str]]:
+    """Return each key of a git config with its value, as git reads them.
+
+    git gets the text on its input and no repository, so no setting in it can start a program.
+
+    Args:
+        data: The content of the config file.
+
+    Returns:
+        The keys as git writes them (``core.hookspath``) and the values. When git refuses the file, each
+        ``name = value`` in the text.
+    """
+    argv = ["/usr/bin/git", "config", "--file", "-", "--no-includes", "--null", "--list"]
+    env = {"PATH": _SYSTEM_PATH, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    try:
+        done = subprocess.run(argv, input=data, capture_output=True, check=True, cwd="/", env=env, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        lines = _RAW_CONFIG_LINE.findall(os.fsdecode(data).replace("\\\n", "").replace("\0", " "))
+        return [(_RAW_CONFIG_KEYS.get(name.lower(), name), value.strip('" \t\r')) for name, value in lines]
+    entries = [os.fsdecode(entry).partition("\n") for entry in done.stdout.split(b"\0")]
+    return [(key, value) for key, _, value in entries]
+
+
+def _shell_words(value: str) -> set[str]:
+    """Return the words of a command as sh reads them, and the words of each word: ``sh -c`` takes a command.
+
+    Args:
+        value: The command. A leading ! is git's sign for a shell command.
+
+    Returns:
+        The words and the whole value. A variable or a substitution before a path counts as the current folder.
+    """
+    words: set[str] = set()
+    todo = [value.strip().removeprefix("!")]
+    while todo:
+        text = todo.pop()
+        if text in words:
+            continue
+        words.add(text)
+        todo += [_SHELL_EXPANSION.sub(".", text), text.partition("=")[2]]
+        lexer = shlex.shlex(text.replace("`", " "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        # An open quote ends the words here. _named_files still finds the files in such a value.
+        with contextlib.suppress(ValueError):
+            todo += list(lexer)
+    return words
+
+
+def _named_files(key: str, value: str, worktree: Path) -> list[Path]:
+    """Return the files that a value of a git config can start or load.
+
+    Args:
+        key: The key.
+        value: The value.
+        worktree: The folder that git starts its programs in.
+
+    Returns:
+        Each existing file whose path is in the value, also when no shell can read the value. Also each word
+        that looks like a path and that does not exist: a command could make that file.
+    """
+    value = _HOME_VARIABLE.sub(lambda _: str(Path.home()), value)
+    words = _shell_words(value)
+    pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
+    parts = {
+        value[start:end].replace("\\", "")
+        for at, (start, _) in enumerate(pieces)
+        for _, end in pieces[at : at + _MAX_PATH_PIECES]
+    }
+    files = [place for text in words | parts if os.path.isfile(place := _place(worktree, text))]  # noqa: PTH113 - is_file raises for a long name.
+    if not key.startswith(("branch.", "user.")):
+        # A word with a colon is a URL or a refspec.
+        paths = [_place(worktree, word) for word in words if re.search(r"[/.]", word) and ":" not in word]
+        files += [place for place in paths if not os.path.lexists(place)]
+    return files
+
+
+def _config_files(config: Path, worktree: Path, folder: Path, seen: set[Path]) -> list[str]:
     """List the files in the chat's folder that a git config names: hooks, programs and other config files.
 
     Args:
@@ -404,21 +548,32 @@ def _config_rules(config: Path, worktree: Path, folder: Path, seen: set[Path]) -
     if config in seen:
         return []
     seen.add(config)
-    text = _read(config)
-    includes = [_place(config.parent, value).resolve() for value in _INCLUDE_PATH.findall(text)]
-    named = [_place(worktree, value) for value in _HOOKS_PATH.findall(text)]
-    for value in _CONFIG_VALUE.findall(text):
-        words = [_place(worktree, word) for word in _CONFIG_WORD.findall(value)]
-        named += [word for word in words if os.path.isfile(word)]  # noqa: PTH113 - is_file raises for a long name.
+    includes, named = [], []
+    for key, value in _config_values(config.read_bytes() if config.is_file() else b""):
+        if key.startswith("include") and key.endswith(".path"):
+            # Also with a condition that is false now: a checkout can make it true.
+            includes.append(_place(config.parent, value))
+        elif key == "core.hookspath":
+            named.append(_place(worktree, value))
+        else:
+            named += _named_files(key, value, worktree)
     # A program can be a link, so the rules name the link and its target.
-    places = {*includes, *(place for name in named for place in (Path(os.path.normpath(name)), name.resolve()))}
-    rules = [str(place) for place in places if folder in place.parents]
+    places = {str(place) for name in (*includes, *named) for place in (os.path.normpath(name), name.resolve())}
+    inside = os.path.join(folder, "").casefold()  # noqa: PTH118 - Path drops the last slash.
+    # macOS has no longer names or paths, and it refuses a rule that has one.
+    rules = [
+        place
+        for place in places
+        if place.casefold().startswith(inside)
+        and len(os.fsencode(place)) < 1024
+        and max(map(len, os.fsencode(place).split(b"/"))) < 256
+    ]
     for include in includes:
-        rules += _config_rules(include, worktree, folder, seen)
+        rules += _config_files(include.resolve(), worktree, folder, seen)
     return rules
 
 
-def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> list[str]:
+def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> tuple[list[str], list[str]]:
     """List what a command must not change in the folders that it may write in.
 
     One rule holds at every depth: no command makes, moves or changes a ``.git``, or a file that a tool loads.
@@ -431,8 +586,9 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> list[str]
         shared_git: The git folder outside the chat's folder that a linked worktree uses.
 
     Returns:
-        Paths and glob patterns. The runtime applies each to all below it, and macOS compares them
-        without case. A plain path also keeps its parent folders from being moved away or made.
+        Paths and glob patterns, and then the files that a git config names, which are no patterns. The
+        runtime applies each to all below it, and macOS compares them without case, also for signs that are
+        not ASCII. A plain path also keeps its parent folders from being moved away or made.
     """
     names = sorted({name for files in TOOL_PROJECT_FILES.values() for name in files})
     rules = [f"{root}/**/{name}" for root in (folder, tmp, *shared_git) for name in names]
@@ -468,12 +624,11 @@ def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> list[str]
     home = Path.home().resolve()
     configs += [(home / name, folder) for name in (".gitconfig", ".config/git/config")]
     seen: set[Path] = set()
-    for config, worktree in configs:
-        rules += _config_rules(config, worktree, folder, seen)
+    files = [file for config, worktree in configs for file in _config_files(config, worktree, folder, seen)]
     if home == folder or folder in home.parents:
         # Too many hidden files here start a program at the next login or in the next terminal to list them.
         rules += [f"{home}/.*", str(home / "Library")]
-    return rules
+    return rules, files
 
 
 def _write_settings(policy: dict[str, object]) -> Path:
