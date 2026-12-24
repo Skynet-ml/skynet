@@ -178,6 +178,10 @@ class SkynetCi:
                     "-rfEs",
                     "-n",
                     str(CORE_SHARD_WORKERS),
+                    # The folders of all passed tests take 2.5 GB, which can
+                    # fill the engine disk. Failed tests keep their folders.
+                    "-o",
+                    "tmp_path_retention_policy=failed",
                 ],
                 expect=ReturnType.ANY,
             )
@@ -571,7 +575,12 @@ class SkynetCi:
     @check
     async def frontend_build(self) -> None:
         """Run the Next.js production build."""
-        await self._frontend().with_exec(["npm", "run", "build"]).sync()
+        # No check reads the build output, and it takes 700 MB of engine disk.
+        await (
+            self._frontend()
+            .with_exec(["sh", "-c", "npm run build && rm -rf .next"])
+            .sync()
+        )
 
     @function
     async def source_exclude_proof(self) -> str:
