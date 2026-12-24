@@ -16,6 +16,7 @@ import dataclasses
 import logging
 import math
 import re
+import reprlib
 import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +46,10 @@ SERVICES_START_TIMEOUT = 900.0
 # kilobytes, but a few hundred bytes of nested aliases can stand for gigabytes.
 MAX_COMPOSE_EXPANDED = 1_000_000
 MAX_COMPOSE_DEPTH = 64
+# No real number needs more digits. A regular expression or an int conversion on
+# a very long digit text holds the interpreter lock and stops every other thread.
+MAX_NUMBER_CHARS = 64
+MAX_SHOWN_CHARS = 100
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -60,6 +65,10 @@ _KEPT_TAGS = ("tag:yaml.org,2002:null", "tag:yaml.org,2002:merge")
 _INTERPOLATION = re.compile(r"\$(?:(\$)|\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|(\{))")
 _BRACED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])(.*))?$", re.DOTALL)
 _DEPENDS_CONDITIONS = ("service_started", "service_healthy")
+# Only the first level is shown: the text of a nested value can be many times larger than its file.
+_REPR = reprlib.Repr()
+_REPR.maxlevel = 1
+_REPR.maxstring = MAX_SHOWN_CHARS
 
 
 class _ComposeLoader(yaml.SafeLoader):
@@ -101,7 +110,7 @@ class _ComposeLoader(yaml.SafeLoader):
         if self.check_event(yaml.AliasEvent):
             node = super().compose_node(parent, index)
             if anchor not in self._anchored:
-                raise yaml.YAMLError(f"the anchor {anchor!r} contains itself")
+                raise yaml.YAMLError(f"the anchor {_shown(anchor)} contains itself")
             size, levels = self._anchored[anchor]
             self._count(size, self._depth + levels)
             return node
@@ -150,6 +159,49 @@ class ComposeError(SandboxSpecError):
     """Signal a compose file that the box cannot run."""
 
 
+def _short(text: str, limit: int = MAX_SHOWN_CHARS) -> str:
+    """Cut a text from the compose file for an error.
+
+    Args:
+        text: The text.
+        limit: The most characters to keep.
+
+    Returns:
+        The text, with ``...`` in place of the part above the limit.
+    """
+    return text if len(text) <= limit else f"{text[:limit]}..."
+
+
+def _shown(value: Any) -> str:
+    """Write a compose value for an error.
+
+    Args:
+        value: The value, of any type and size.
+
+    Returns:
+        The ``repr`` of the value, cut to a short text.
+    """
+    try:
+        return _short(_REPR.repr(value))
+    except ValueError:
+        # Python refuses to write a very large integer as decimal text.
+        return "with too many digits"
+
+
+def _too_long(value: Any) -> bool:
+    """Tell if a number from the compose file is too long to parse.
+
+    Args:
+        value: The value of a number field.
+
+    Returns:
+        True for a text above ``MAX_NUMBER_CHARS`` or an integer of about as many digits.
+    """
+    if isinstance(value, str):
+        return len(value) > MAX_NUMBER_CHARS
+    return isinstance(value, int) and value.bit_length() > MAX_NUMBER_CHARS * 4
+
+
 class ServicesTooLargeError(SandboxSpecError):
     """Signal compose services that do not fit in the largest box."""
 
@@ -196,10 +248,10 @@ def parse_compose(text: str) -> tuple[ComposeService, ...]:
     try:
         data = yaml.load(text, Loader=_ComposeLoader)
     except yaml.YAMLError as error:
-        raise ComposeError(f"The compose file is not valid YAML: {error}") from error
+        raise ComposeError(f"The compose file is not valid YAML: {_short(str(error), 500)}") from error
     if not isinstance(data, Mapping) or not isinstance(data.get("services"), Mapping):
         raise ComposeError("The compose file needs a 'services' mapping.")
-    bodies = {str(name): _interpolated(str(name), body, {}) for name, body in data["services"].items()}
+    bodies = {str(name): _interpolated(_short(str(name)), body, {}) for name, body in data["services"].items()}
     # No compose profile is active in the box, so a service that sets profiles never starts.
     skipped = {name for name, body in bodies.items() if isinstance(body, Mapping) and body.get("profiles")}
     services = [_service(name, body) for name, body in bodies.items() if name not in skipped]
@@ -207,7 +259,7 @@ def parse_compose(text: str) -> tuple[ComposeService, ...]:
         needs = sorted(set(service.depends_on) & skipped)
         if needs:
             raise ComposeError(
-                f"The compose service {service.name} depends on {', '.join(needs)}, which sets 'profiles'. "
+                f"The compose service {_short(service.name)} depends on {_short(', '.join(needs))}, which sets 'profiles'. "
                 "No profile is active in the box: remove 'profiles' from that service or remove the depends_on entry."
             )
     return _start_order(services)
@@ -284,18 +336,20 @@ def _interpolate(name: str, text: str) -> str:
             return ""
         if "${" in match.group(2):
             raise ComposeError(
-                f"The compose service {name} uses nested interpolation {match.group(0)!r}, which is not supported. "
+                f"The compose service {name} uses nested interpolation {_shown(match.group(0))}, which is not supported. "
                 "Write the default value directly."
             )
         braced = _BRACED.match(match.group(2))
         if braced is None:
-            raise ComposeError(f"The compose service {name} has an invalid interpolation format {match.group(0)!r}.")
+            raise ComposeError(
+                f"The compose service {name} has an invalid interpolation format {_shown(match.group(0))}."
+            )
         variable, operator, word = braced.groups()
         if operator in ("-", ":-"):
             return _interpolate(name, word)
         if operator in ("?", ":?"):
             raise ComposeError(
-                f"The compose service {name} needs the variable {variable} ({word or 'not set'}). "
+                f"The compose service {name} needs the variable {_short(variable)} ({_short(word) or 'not set'}). "
                 "The box has no host environment: write the value into the compose file."
             )
         return ""
@@ -317,7 +371,9 @@ def _service(name: str, body: Any) -> ComposeService:
         ComposeError: The service is invalid or has no command.
     """
     if not _NAME.match(name):
-        raise ComposeError(f"The compose service name {name!r} must use only letters, digits, '.', '_' and '-'.")
+        raise ComposeError(f"The compose service name {_shown(name)} must use only letters, digits, '.', '_' and '-'.")
+    # From here the name is only for the errors.
+    full_name, name = name, _short(name)
     if not isinstance(body, Mapping):
         raise ComposeError(f"The compose service {name} must be a mapping.")
     parts = [_command_text(name, key, body.get(key)) for key in ("entrypoint", "command") if body.get(key) is not None]
@@ -334,7 +390,7 @@ def _service(name: str, body: Any) -> ComposeService:
     if working_dir is not None and not isinstance(working_dir, str):
         raise ComposeError(f"The compose service {name} has a working_dir that is not a string.")
     return ComposeService(
-        name=name,
+        name=full_name,
         command=" ".join(part for part in parts if part),
         environment=_environment(name, body.get("environment")),
         working_dir=working_dir or None,
@@ -560,7 +616,7 @@ def _environment(name: str, value: Any) -> tuple[tuple[str, str], ...]:
         raise ComposeError(f"The compose service {name} has an environment that is not a mapping or a list.")
     for key, _ in pairs:
         if not _ENV_KEY.match(key):
-            raise ComposeError(f"The compose service {name} has an invalid environment name {key!r}.")
+            raise ComposeError(f"The compose service {name} has an invalid environment name {_shown(key)}.")
     return tuple((key, item) for key, item in pairs)
 
 
@@ -578,11 +634,11 @@ def _cpus(name: str, value: Any) -> float:
         ComposeError: The value is not a positive number.
     """
     try:
-        cpus = float(value)
+        cpus = math.nan if _too_long(value) else float(value)
     except (TypeError, ValueError):
         cpus = math.nan
     if isinstance(value, bool) or not math.isfinite(cpus) or cpus <= 0:
-        raise ComposeError(f"The compose service {name} has an invalid cpus value {value!r}.")
+        raise ComposeError(f"The compose service {name} has an invalid cpus value {_shown(value)}.")
     return cpus
 
 
@@ -599,15 +655,17 @@ def _memory_mb(name: str, value: Any) -> int:
     Raises:
         ComposeError: The value is not a positive size.
     """
+    if _too_long(value) or not isinstance(value, str | int | float):
+        raise ComposeError(f"The compose service {name} has an invalid memory value {_shown(value)}.")
     if isinstance(value, int) and not isinstance(value, bool):
         size = float(value)
     else:
         match = _BYTES.match(str(value).strip().lower())
         if match is None:
-            raise ComposeError(f"The compose service {name} has an invalid memory value {value!r}.")
+            raise ComposeError(f"The compose service {name} has an invalid memory value {_shown(value)}.")
         size = float(match.group(1)) * _UNIT_BYTES[match.group(2)]
     if size <= 0:
-        raise ComposeError(f"The compose service {name} has an invalid memory value {value!r}.")
+        raise ComposeError(f"The compose service {name} has an invalid memory value {_shown(value)}.")
     return math.ceil(size / 1024**2)
 
 
@@ -633,7 +691,7 @@ def _depends_on(name: str, value: Any) -> tuple[str, ...]:
             condition = _mapping(name, "depends_on", spec).get("condition", "service_started")
             if condition not in _DEPENDS_CONDITIONS:
                 raise ComposeError(
-                    f"The compose service {name} depends on {item} with condition {condition!r}. The box supports "
+                    f"The compose service {name} depends on {_short(str(item))} with condition {_shown(condition)}. The box supports "
                     "only service_started and service_healthy: use one of them, or run the one-time step in the "
                     "service command."
                 )
@@ -659,6 +717,8 @@ def _duration(name: str, value: Any, default: float) -> float:
     """
     if value is None:
         return default
+    if _too_long(value):
+        raise ComposeError(f"The compose service {name} has an invalid duration {_shown(value)}.")
     if isinstance(value, int | float) and not isinstance(value, bool):
         seconds = float(value)
     elif isinstance(value, str):
@@ -669,12 +729,12 @@ def _duration(name: str, value: Any, default: float) -> float:
         elif parts and "".join(number + unit for number, unit in parts) == text:
             seconds = sum(float(number) * _UNIT_SECONDS[unit] for number, unit in parts)
         else:
-            raise ComposeError(f"The compose service {name} has an invalid duration {value!r}.")
+            raise ComposeError(f"The compose service {name} has an invalid duration {_shown(value)}.")
     else:
-        raise ComposeError(f"The compose service {name} has an invalid duration {value!r}.")
+        raise ComposeError(f"The compose service {name} has an invalid duration {_shown(value)}.")
     if not math.isfinite(seconds) or not 0 <= seconds <= MAX_HEALTHCHECK_DURATION:
         raise ComposeError(
-            f"The compose service {name} has a healthcheck duration {value!r} outside "
+            f"The compose service {name} has a healthcheck duration {_shown(value)} outside "
             f"0 to {MAX_HEALTHCHECK_DURATION:g} seconds."
         )
     return seconds
@@ -697,7 +757,9 @@ def _retries(name: str, value: Any, default: int) -> int:
     """
     if value is None:
         return default
-    if isinstance(value, str) and _INTEGER.match(value.strip()):
+    if _too_long(value):
+        retries = 0
+    elif isinstance(value, str) and _INTEGER.match(value.strip()):
         retries = int(value)
     elif isinstance(value, int) and not isinstance(value, bool):
         retries = value
@@ -705,7 +767,7 @@ def _retries(name: str, value: Any, default: int) -> int:
         retries = 0
     if not 1 <= retries <= MAX_HEALTHCHECK_RETRIES:
         raise ComposeError(
-            f"The compose service {name} has healthcheck retries {value!r}; "
+            f"The compose service {name} has healthcheck retries {_shown(value)}; "
             f"use an integer from 1 to {MAX_HEALTHCHECK_RETRIES}."
         )
     return retries
@@ -770,7 +832,9 @@ def _start_order(services: list[ComposeService]) -> tuple[ComposeService, ...]:
     for service in services:
         unknown = sorted(set(service.depends_on) - names)
         if unknown:
-            raise ComposeError(f"The compose service {service.name} depends on unknown services: {', '.join(unknown)}.")
+            raise ComposeError(
+                f"The compose service {_short(service.name)} depends on unknown services: {_short(', '.join(unknown))}."
+            )
     ordered: list[ComposeService] = []
     placed: set[str] = set()
     pending = list(services)
@@ -778,7 +842,7 @@ def _start_order(services: list[ComposeService]) -> tuple[ComposeService, ...]:
         ready = next((service for service in pending if set(service.depends_on) <= placed), None)
         if ready is None:
             cycle = ", ".join(service.name for service in pending)
-            raise ComposeError(f"The compose services have a depends_on cycle: {cycle}.")
+            raise ComposeError(f"The compose services have a depends_on cycle: {_short(cycle)}.")
         ordered.append(ready)
         placed.add(ready.name)
         pending.remove(ready)

@@ -423,6 +423,100 @@ def test_anchors_aliases_and_merge_keys_still_work() -> None:
         assert dict(service.environment) == {"LOG": "info", "MODE": "test"}
 
 
+def test_levels_below_an_alias_count_after_its_list_closes() -> None:
+    """Check that a chain is refused when a flat item follows each nested alias."""
+    text = _nested_aliases("[x]", "[[%s], x]", 120, 1) + "services: {s: {command: x}}\n"
+    with pytest.raises(ComposeError, match="nested more than 64 levels"):
+        parse_compose(text)
+
+
+def test_a_deep_value_does_not_count_for_a_later_anchor() -> None:
+    """Check that a small anchor after a deep value keeps its own level count."""
+    text = (
+        "x-deep: " + "[" * 60 + "]" * 60 + "\nx-small: &small [x]\nx-use: [[[[*small]]]]\nservices: {s: {command: x}}\n"
+    )
+    assert [service.name for service in parse_compose(text)] == ["s"]
+
+
+_LONG_DIGITS = "0" * 30_000 + "1"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (f"healthcheck: {{test: x, {field}: '{number}'}}", "invalid duration")
+        for field in ("interval", "timeout", "start_period", "start_interval")
+        for number in (_LONG_DIGITS, _LONG_DIGITS + "s", _LONG_DIGITS + ".5x")
+    ]
+    + [
+        (f"healthcheck: {{test: x, retries: '{_LONG_DIGITS}'}}", "healthcheck retries"),
+        (f"cpus: '{_LONG_DIGITS}'", "invalid cpus"),
+        (f"mem_limit: '{_LONG_DIGITS}'", "invalid memory"),
+        (f"mem_limit: '{'9' * 400}'", "invalid memory"),
+        (f"deploy: {{resources: {{limits: {{memory: '{_LONG_DIGITS}m'}}}}}}", "invalid memory"),
+        # A hexadecimal tag gives an integer that no digit limit of Python stops.
+        (f"cpus: !!int 0x{'f' * 9_000}", "invalid cpus"),
+        (f"cpus: [!!int 0x{'f' * 9_000}]", "invalid cpus"),
+        (f"mem_limit: !!int 0x{'f' * 9_000}", "invalid memory"),
+        (f"healthcheck: {{test: x, interval: !!int 0x{'f' * 9_000}}}", "invalid duration"),
+        (f"healthcheck: {{test: x, retries: !!int 0x{'f' * 9_000}}}", "healthcheck retries"),
+    ],
+    ids=lambda text: text[:50],
+)
+def test_a_very_long_number_is_refused_at_once(fields: str, message: str) -> None:
+    """Check that no number parser works on a very long text, which can stop the process for minutes."""
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose(f"services: {{s: {{command: x, {fields}}}}}\n")
+    assert len(str(caught.value)) < 500
+
+
+# YAML reads each one as one character, and repr writes ten for it.
+_WIDE = "\U000e0001" * 5_000
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("command: x, cpus: %s", "invalid cpus"),
+        ("command: x, mem_limit: %s", "invalid memory"),
+        ("command: x, healthcheck: {test: x, interval: %s}", "invalid duration"),
+        ("command: x, healthcheck: {test: x, retries: %s}", "healthcheck retries"),
+        ("command: x, depends_on: {b: {condition: %s}}", "with condition"),
+    ],
+)
+def test_error_text_shows_only_a_short_value(body: str, message: str) -> None:
+    """Check that a value just below the expansion limit does not fill the error text."""
+    text = f'x-a: &a "{_WIDE}"\nx-l: &l [{",".join(["*a"] * 90)}]\nservices: {{s: {{{body % "*l"}}}}}\n'
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose(text)
+    assert len(str(caught.value)) < 500
+
+
+@pytest.mark.parametrize(
+    ("services", "message"),
+    [
+        ('{"-%s": {command: x}}', "service name"),
+        ('{s: {command: x, environment: {"-%s": x}}}', "invalid environment name"),
+        ('{s: {command: "${1%s}"}}', "invalid interpolation"),
+        ('{s: {command: "${A:-${%s}}"}}', "nested interpolation"),
+        ('{s: {command: "${A:?%s}"}}', "needs the variable A"),
+        ('{s: {command: x, depends_on: {"%s": {condition: y}}}}', "with condition"),
+        ('{s: {command: x, depends_on: ["%s"]}}', "unknown services"),
+        ('{s: {command: x, depends_on: ["%s"]}, "%s": {command: x, profiles: [p]}}', "sets 'profiles'"),
+        ("{s: {command: x, cpus: !%s 1}}", "not valid YAML"),
+        ("{s: {command: x, x-a: &%s [*%s]}}", "contains itself"),
+        ("{%s: {command: x, cpus: no}}", "invalid cpus"),
+        ("{%s: {command: x, depends_on: [%s]}}", "depends_on cycle"),
+    ],
+)
+def test_error_text_shows_only_a_short_name(services: str, message: str) -> None:
+    """Check that a very long name, message or tag from the file does not fill the error text."""
+    # YAML permits no key above 1,024 characters.
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose("services: " + services.replace("%s", "n" * 1_000) + "\n")
+    assert len(str(caught.value)) < 700
+
+
 def test_disabled_healthcheck_is_no_check() -> None:
     """Check the compose forms that turn the healthcheck off."""
     text = (
