@@ -57,166 +57,31 @@ export const schema = new Schema({
     }),
 }) as unknown as Schema<NodeName, MarkName>;
 
-/** What can follow the signs at the end of a mention: only punctuation or an "'s". */
-const MENTION_END = /^[^\p{L}\p{N}\s/]*(?:['’]\p{L}+[^\p{L}\p{N}\s/]*)?(?:\s|$)/u;
-/** Whether stars with the text `after` them stand at the end of a mention, with no more stars after them. */
-const endsMention = (after: string) => MENTION_END.test(after) && !/^\S*/.exec(after)![0].includes("*");
-/** The part of a word up to its end, when the word holds a mention. An `@` in an address is none. */
-const IN_MENTION = /(?<![\p{L}\p{N}])@\S*$/u;
-/** The longest text around a star that the rule looks at, and the most signs in one text block. */
-const REACH = 2000;
-/** The most stars of a run that can close a format here. */
-const LONGEST_RUN = 6;
-
 type InlineRule = Parameters<ReturnType<typeof MarkdownIt>["inline"]["ruler"]["push"]>[1];
-type InlineState = Parameters<InlineRule>[0];
-const STAR = 0x2a;
-/** The signs `_` or `*` of a text block that opened a format and became text, as its end was not clear. */
-const unclear = new WeakMap<InlineState, string>();
-
-/** The signs of a text block, paired as markdown-it does it after the next `runs` of closing stars. */
-function paired(state: InlineState, runs: number[] = []) {
-  const signs = state.delimiters.map((each) => ({ ...each }));
-  let token = signs.at(-1)?.token ?? 0;
-  for (const length of runs) {
-    token++;
-    for (let i = 0; i < length; i++)
-      signs.push({ marker: STAR, length, token: ++token, end: -1, open: false, close: true });
-  }
-  const pair = state.md.inline.ruler2.getRules("")[0]!;
-  pair({ delimiters: signs, tokens_meta: [] } as unknown as InlineState);
-  return signs;
-}
 
 /**
- * What the next runs of closing stars, one number for each run, would close: "whole" when they close
- * complete opening runs only, "part" when they close anything else.
+ * Read each `_` in a mention such as `@src/__init__.py` as text, so the path stays as typed. The rest
+ * is plain Markdown. This editor writes its own formats with `*`, so it loses none of them.
  */
-function fit(state: InlineState, runs: number[]): "whole" | "part" | undefined {
-  const first = state.delimiters.length;
-  const signs = paired(state, runs);
-  const taken = signs.flatMap(({ end }, i) => (end >= first ? [i] : []));
-  if (!taken.length) return undefined;
-  const whole =
-    taken.length === signs.length - first &&
-    taken.every((opener) => {
-      let from: number = opener;
-      while (signs[from - 1]?.marker === STAR && signs[from - 1]?.token === signs[from]!.token - 1) from--;
-      return signs.slice(from, from + signs[opener]!.length!).every(({ end }) => end >= 0);
-    });
-  return whole ? "whole" : "part";
-}
-
-/**
- * Whether later stars in `rest` can close the format too, by `closes`. "text": they can, and they are
- * no part of a path. "unclear": they can, but they stand in a mention or after a new format.
- */
-function nextEnd(rest: string, closes: (count: number) => boolean): "text" | "unclear" | undefined {
-  const runs = [...rest.matchAll(/\S+/g)].flatMap(({ 0: word }) =>
-    [...word.matchAll(/\*+/g)].map(({ 0: { length }, index }) => {
-      const [before, after] = [word.slice(0, index), word.slice(index + length)];
-      const mention = IN_MENTION.test(before);
-      const starts = !mention && after !== "" && !/[\p{L}\p{N}]/u.test(before);
-      const ends = mention ? endsMention(after) : !starts && before !== "" && !/^[\p{L}\p{N}]/u.test(after);
-      return { length, mention, starts, ends };
-    }),
-  );
-  let formats = 0;
-  for (let i = 0; i < runs.length; i++) {
-    const { length, mention, starts, ends } = runs[i]!;
-    const end = starts ? runs.findIndex((run, at) => at > i && run.ends && run.length === length) : -1;
-    if (end > 0) {
-      formats++;
-      i = end;
-    } else if (ends) {
-      // Some of the stars at the end of a mention can belong to its path.
-      const counts = Array.from({ length: Math.min(length, LONGEST_RUN) }, (_, at) => at + 1);
-      if (mention ? counts.some(closes) : length <= LONGEST_RUN && closes(length))
-        return mention || formats ? "unclear" : "text";
-    }
+const mentionSigns: InlineRule = (state, silent) => {
+  if (silent || state.src[state.pos] !== "_") return false;
+  const near = state.src.slice(Math.max(0, state.pos - 500), state.pos);
+  // The signs since the last code, link or line end: an `@` in one of these is no mention.
+  let from = near.length - state.pending.length;
+  for (let i = state.tokens.length - 1; from > 0 && i >= 0; i--) {
+    const { type, content, markup } = state.tokens[i]!;
+    if (type !== "text" && type !== "text_special") break;
+    from -= type === "text" ? content.length : markup.length;
   }
-  return undefined;
-}
-
-/**
- * Read a run of `_` or `*` in a mention such as `@src/__init__.py`. The path must stay as typed, so
- * the signs are text. Only stars can close a format, because this editor writes its formats with
- * them: they stand at the end of the mention, they fit the stars that are open, and no other reading
- * fits too. When it is not clear, or a `_` ends the mention, the equal signs that are open become
- * text as well.
- */
-function mentionSigns(state: InlineState, silent: boolean): boolean {
-  const { src, pos, posMax } = state;
-  const sign = src[pos]!;
-  if (sign !== "_" && sign !== "*") return false;
-  const mention = IN_MENTION.exec(src.slice(Math.max(0, pos - REACH), pos))?.[0];
-  let end = pos;
-  while (end < posMax && src[end] === sign) end++;
-  const length = end - pos;
-  const marker = sign.charCodeAt(0);
-  const isOpen = (each: (typeof state.delimiters)[number]) => each.marker === marker && each.open;
-  const loseFormat = () => {
-    // A format that already has its end stays.
-    paired(state).forEach(({ end: closed }, i) => {
-      const each = state.delimiters[i]!;
-      if (closed < 0 && isOpen(each)) each.open = false;
-    });
-    unclear.set(state, (unclear.get(state) ?? "") + sign);
-  };
-  if (!mention) {
-    // The end of a format that became text must not start a new one.
-    if (silent || !unclear.get(state)?.includes(sign) || state.delimiters.some(isOpen)) return false;
-    const { can_open, can_close } = state.scanDelims(pos, sign === "*");
-    if (!can_open || !can_close) return false;
-    state.pending += sign.repeat(length);
-    state.pos = end;
-    return true;
-  }
-  state.pos = end;
-  if (silent) return true;
-  // A star with a backslash is text, so it is no sign here.
-  const rest = src.slice(end, Math.min(end + REACH, posMax)).replace(/\\\*/g, "\\\\");
-  let closing = 0;
-  if (sign === "_") {
-    if (MENTION_END.test(rest) && state.delimiters.length <= REACH && state.delimiters.some(isOpen)) loseFormat();
-  } else if (
-    endsMention(rest) &&
-    length <= LONGEST_RUN &&
-    state.delimiters.length <= REACH &&
-    state.delimiters.some(isOpen)
-  ) {
-    // There are few different runs, so a long text asks for each answer only once.
-    const known = new Map<string, boolean>();
-    const close = (...runs: number[]) => {
-      const key = runs.join();
-      if (!known.has(key)) known.set(key, fit(state, runs.filter(Boolean)) === "whole");
-      return known.get(key)!;
-    };
-    const counts = Array.from({ length: length + 1 }, (_, i) => i);
-    if (fit(state, [length]) || counts.some((count) => count && close(count))) {
-      // In a name such as `*x*`, the path has as many stars at the end as at the start, and
-      // `*` after a dot, as in `a.*`, is a part of the path.
-      const name = withoutTagMarks(mention).slice(1).replace(/^.*\//, "");
-      const own = name.includes(".")
-        ? Number(name.endsWith("."))
-        : /^[_*]*/.exec(name)![0].split("*").length - 1;
-      if (name && length !== own)
-        closing = [length - own, length].find((count) => count > 0 && close(count)) ?? 0;
-      // The other readings: more or fewer of these stars belong to the path, and later stars close.
-      const others = counts.filter((count) => !closing || count !== closing);
-      const next = nextEnd(rest, (count) => others.some((other) => close(other, count)));
-      if (next) closing = 0;
-      if (!closing && next !== "text") loseFormat();
-    }
-  }
-  state.pending += sign.repeat(length - closing);
-  for (let i = 0; i < closing; i++) {
-    state.push("text", "", 0).content = sign;
-    const token = state.tokens.length - 1;
-    state.delimiters.push({ marker: STAR, length: closing, token, end: -1, open: false, close: true });
-  }
+  // A mention starts a word or follows a format sign. An `@` in a mail address or a URL starts none.
+  const mention = /(?<=^|[\s*~[]|(?:^|[^\p{L}\p{N}_])_+)@\S*$/gu;
+  mention.lastIndex = Math.max(0, from);
+  const at = mention.exec(near)?.index;
+  if (at === undefined || /:\/\/[^\s)*~[]*$/.test(near.slice(0, at))) return false;
+  state.pending += "_";
+  state.pos++;
   return true;
-}
+};
 
 const tokenizer = () => {
   const md = MarkdownIt("commonmark", { html: false }).enable("strikethrough");

@@ -214,7 +214,7 @@ test("text goes out as typed: as before with no tag, and with a tag only needed 
     [String.raw`\--`, String.raw`\\--`],
     ["--", "--"],
     ["see @src/*.ts now", "see @src/*.ts now"],
-    ["see @src/*.ts and @src/**/x_*.py", "see @src/*.ts and @src/**/x_*.py"],
+    ["see @src/*.ts and @src/**/x_*.py", "see @src/*.ts and @src/**/x_*.py", String.raw`see @src/\*.ts and @src/**/x_*.py`],
     ["@src/__init__.py", "@src/__init__.py"],
     ["https://a.com/?a=1&b_c=2&amp=3", "https://a.com/?a=1&b_c=2&amp=3"],
     ["a &amp; b", "a &amp; b", String.raw`a \&amp; b`],
@@ -332,9 +332,22 @@ test("a star closes a format after a mention, and each other sign at a mention s
     ["*see @src/a.py* and **ask @bob** ok", "*see @src/a.py* and **ask @bob** ok"],
     ["*see @src/a.py* and *ask @bob* ok", "*see @src/a.py* and *ask @bob* ok"],
     ["read @a*b*.md and @c/*d* ok", "read @a*b*.md and @c/*d* ok"],
-    // It is not clear if the star is a part of the path, so the stars stay.
-    ["***see @src/a.py** now* ok", "\\*\\**see @src/a.py** now* ok"],
-    ["*see @src/a.* ok", "\\*see @src/a.* ok"],
+    ["***see @src/a.py** now* ok", "***see @src/a.py** now* ok"],
+    ["*see @src/a.* ok", "*see @src/a.* ok"],
+    ["*Read @src/__init__.py.* ok", "*Read @src/__init__.py.* ok"],
+    ["*@src/__init__.py.* ok", "*@src/__init__.py.* ok"],
+    ["**@src/__init__.py**—check it", "**@src/__init__.py**—check it"],
+    ["**@src/__init__.py**(new)", "**@src/__init__.py**(new)"],
+    ["*@src/__init__.py*-style ok", "*@src/__init__.py*-style ok"],
+    ["*@src/a.py?* *a_b @src/__tests__.* ok", "*@src/a.py?* *a_b @src/__tests__.* ok"],
+    ["~~see @src/__init__.py~~ ok", "~~see @src/__init__.py~~ ok"],
+    // An `@` in code, a URL or a mail address is no mention.
+    ["_use `@dataclass`_ ok", "*use `@dataclass`* ok"],
+    ["_see [docs](https://npmjs.com/package/@types/node)_ ok", "*see [docs](https://npmjs.com/package/@types/node)* ok"],
+    ["_see https://medium.com/@bob/a_ ok", "*see https://medium.com/@bob/a* ok"],
+    ["_ask me@x.co_ ok", "*ask me@x.co* ok"],
+    ["**`@app.x`**—ok", "**`@app.x`**—ok"],
+    ["*see [d](https://x.co/@a)*-style ok", "*see [d](https://x.co/@a)*-style ok"],
     // A `_` that touches a mention is always a part of its path, so it closes no format.
     ["_see @src/foo_ ok", "\\_see @src/foo_ ok"],
     ["_see @src/a.py_", "\\_see @src/a.py_"],
@@ -359,9 +372,12 @@ test("a star closes a format after a mention, and each other sign at a mention s
     ["*now* read @src/a.* ok", "*now* read @src/a.* ok"],
     // Right after a plain sign, the editor writes a mention as other text, with escapes.
     ["_@src/__init__.py_ ok", "\\_@src/\\_\\_init\\_\\_.py\\_ ok"],
-    ["_see @src/foo_ now_ ok", "\\_see @src/foo_ now\\_ ok"],
-    ["_see @src/__tests__ ok_", "\\_see @src/__tests__ ok\\_"],
+    // The editor writes a path with a second `@` with escapes after it. The path in the box stays.
+    ["see @node_modules/@types/__x__/y.ts ok", "see @node_modules/@types/\\_\\_x\\_\\_/y.ts ok"],
+    ["@a_b `x` @c/@d/_e_ ok", "@a_b `x` @c/@d/\\_e\\_ ok"],
     // A `_` inside a path leaves the format open, and a later word can close it.
+    ["_see @src/foo_ now_ ok", "*see @src/foo_ now* ok"],
+    ["_see @src/__tests__ ok_", "*see @src/__tests__ ok*"],
     ["_see @src/foo_/_bar.py now_ ok", "*see @src/foo_/_bar.py now* ok"],
     ["@src/__init__.py ok", "@src/__init__.py ok"],
     ["@src/__init__.py_ ok", "@src/__init__.py_ ok"],
@@ -381,67 +397,172 @@ test("a star closes a format after a mention, and each other sign at a mention s
   }
 });
 
-test("the path of a mention stays as typed in a random text, also after an edit and a new start", () => {
-  const seed = Number(process.env.ROUND_TRIP_SEED ?? 1);
-  const FORMATS = ["_", "*", "__", "**", "***", "___", "_**", "**_", "*__", "__*", "~~"];
-  const NAMES = ["a", "b_c", "_x", "x_", "_x_", "__x__", "_x_y", "*", "**", "*x", "x*", "x*y", "*x*", "a-b", "[id]", "שלום"];
-  const ENDS = ["", "", ".ts", ".test.py", "_*.py", ".*"];
-  const plain = (text: string) => text.replace(/[\\*_~]/g, "");
-  for (let i = 0; i < Number(process.env.ROUND_TRIP_DOCS ?? 3000); i++) {
-    const { below, pick } = randomOf(seed * 1_000_003 + i);
-    const paths: string[] = [];
-    const mention = () => {
-      const names = Array.from({ length: 1 + below(3) }, () => pick(NAMES));
-      paths.push(`@${names.join("/")}${pick(ENDS)}`);
-      return paths.at(-1)!;
-    };
-    const part = (): string => {
-      const text = Array.from({ length: 1 + below(3) }, () => (below(2) ? mention() : pick(["see", "a_b", "2 * 3"])));
-      const after = pick(["", "", "", ",", ".", "?", "!", ":", ")", '"', "'s"]);
-      if (!below(3)) return text.join(" ") + after;
-      const format = pick(FORMATS);
-      const inner = pick(["", "", ".", "?", ","]);
-      return `${pick(["", "", "("])}${format}${text.join(" ")}${inner}${[...format].reverse().join("")}${after}`;
-    };
-    const typed = Array.from({ length: 1 + below(3) }, part).join(pick([" ", " ", "\n"]));
-    // With no `*` in it, a mention stays as typed to its end. With one, only the signs after its path
-    // can change. A `~~` is a sign of a format in each place. Right after a plain
-    // sign, as in `(@a`, the editor writes a mention as other text, so its signs have escapes there.
-    const mentionsIn = (text: string) =>
-      [...text.matchAll(/@\S+/g)].map(({ 0: word, index }) =>
-        /(?:\\[*_]|\()$/.test(text.slice(0, index)) ? word.replace(/\\([*_])/g, "$1") : word,
-      );
-    const check = (text: string, shown: string, step: string) => {
-      const about = `text ${i} of seed ${seed}, ${step}: ${JSON.stringify({ typed, text, shown })}`;
-      const [before, written, seen] = [typed, text, shown].map(mentionsIn) as [string[], string[], string[]];
-      assert.equal(written.length, paths.length, about);
-      paths.forEach((path, at) => {
-        assert.ok(written[at]!.startsWith(path) && seen[at]!.startsWith(path), about);
-        if (!before[at]!.includes("*"))
-          for (const word of [written[at]!, seen[at]!])
-            assert.equal(before[at]!.includes("~") ? plain(word) : word, before[at]!.includes("~") ? plain(before[at]!) : before[at], about);
-        assert.equal(plain(written[at]!.slice(path.length)), plain(before[at]!.slice(path.length)), about);
-      });
-    };
-    const shownBy = (doc: PMNode) => doc.textBetween(0, doc.content.size, "\n", "\n").replaceAll("@GPT-6 ", "");
-    const tag = [{ ...TAGS["@GPT-6"], at: [[0, 6]] }] as never;
-    const ways: Array<[string, string, PMNode]> = [
-      ["pasted text", "", parseMarkdown(typed)],
-      ["a draft", "", parseDraft(typed)],
-      ["an old message", "```\nf(*args)\n```\n\n", parseDraft(`    f(*args)\n\n${typed}`)],
-      ["a draft with a tag", "@GPT-6 ", parseDraft(`@GPT-6 ${typed}`, tag)],
-    ];
-    for (const [way, before, doc] of ways) {
-      const state = EditorState.create({ schema, doc });
-      const edited = state.apply(state.tr.insertText(" now", doc.content.size - 1)).doc;
-      for (const [step, each] of [["opened", doc], ["edited", edited]] as const) {
-        const sent = serializeTagged(each);
-        assert.ok(sent.text.startsWith(before), way);
-        check(sent.text.slice(before.length), shownBy(each), `${way}, ${step}`);
-        const again = parseDraft(sent.text, sent.tags);
-        const second = serializeTagged(again).text;
-        check(second.slice(before.length), shownBy(again), `${way}, ${step}, new start`);
+test("repeated edits add no more escapes to star paths next to a tag", () => {
+  const typed = "see @src/*.ts and @src/**/x_*.py ok";
+  let { text, tags } = serializeTagged(paragraph(chip, schema.text(` ${typed}`)));
+  // The first send has these escapes, as before.
+  const first = text;
+  for (let i = 1; i <= 5; i++) {
+    const doc = parseDraft(text, tags);
+    assert.equal(shownBy(doc), `@GPT-6 ${typed}${" now".repeat(i - 1)}`);
+    const edited = paragraph(...doc.firstChild!.content.content, schema.text(" now"));
+    ({ text, tags } = serializeTagged(edited));
+    assert.equal(text, `${first}${" now".repeat(i)}`);
+  }
+});
+
+const DOCS = Number(process.env.ROUND_TRIP_DOCS ?? 3000);
+const SEED = Number(process.env.ROUND_TRIP_SEED ?? 1);
+const NAMES = ["a", "b_c", "_x", "x_", "_x_", "__x__", "_x_y", "__init__", "a-b", "[id]", "שלום"];
+const mentionOf = ({ below, pick }: ReturnType<typeof randomOf>) =>
+  `@${Array.from({ length: 1 + below(3) }, () => pick(NAMES)).join("/")}${pick(["", "", ".ts", ".test.py", "_"])}`;
+const chip = schema.text("@GPT-6", [tagMark(TAGS["@GPT-6"], "@GPT-6")]);
+const shownBy = (doc: PMNode) => doc.textBetween(0, doc.content.size, "\n", "\n");
+/** The document with a "-" for each "_". Where Markdown cannot write this one, "_" is not the cause. */
+const dashed = (doc: PMNode) =>
+  schema.nodeFromJSON(
+    JSON.parse(JSON.stringify(doc), (key, value) => (key === "text" ? value.replaceAll("_", "-") : value)),
+  );
+const opens = (doc: PMNode) => {
+  const { text, tags } = serializeTagged(doc);
+  return String(parseDraft(text, tags)) === String(doc);
+};
+/** Save and open again three times: the text and the document stay the same after the first save. */
+const isStable = (doc: PMNode) => {
+  const first = serializeTagged(doc);
+  let last = parseDraft(first.text, first.tags);
+  for (let i = 0; i < 2; i++) {
+    const { text, tags } = serializeTagged(last);
+    const next = parseDraft(text, tags);
+    if (text !== first.text || String(next) !== String(last)) return false;
+    last = next;
+  }
+  return true;
+};
+
+test("random typed text with mentions opens as typed, and an edit adds no escape to it", () => {
+  const parts = ["see", "a_b", "_", "__", "*", "**", "_now_", "*now*", "(", ")", ",", ".", "—", "'s", "2 * 3"];
+  for (let i = 0; i < DOCS; i++) {
+    const random = randomOf(SEED * 1_000_003 + i);
+    const { below, pick } = random;
+    const typed = Array.from({ length: 1 + below(8) }, () =>
+      // A star right after a mention is a part of its path, so a space stands between them.
+      below(3) ? pick(parts) + pick(["", " ", " "]) : `${mentionOf(random)}${pick(["", ".", ",", "—ok"])} `).join("").trim();
+    for (const doc of [paragraph(schema.text(typed)), paragraph(chip, schema.text(` ${typed}`))]) {
+      const { text, tags } = serializeTagged(doc);
+      const about = `text ${i} of seed ${SEED}: ${JSON.stringify({ typed, text })}`;
+      const opened = parseDraft(text, tags);
+      if (shownBy(opened) !== shownBy(doc)) {
+        // With no tag, the text goes out as before tags existed, so its stars can be formats.
+        assert.ok(!tags.length && typed.includes("*"), about);
+        const read = (each: string) => each.replaceAll("*", "");
+        assert.equal(read(shownBy(opened)), read(typed), about);
       }
+      assert.ok(isStable(doc), about);
     }
   }
+});
+
+test("random Markdown keeps each path as it is, in the box and in the text that the agent gets", () => {
+  let unstable = 0;
+  const formats = ["_", "*", "__", "**", "***", "___", "_**", "**_"];
+  for (let i = 0; i < DOCS; i++) {
+    const random = randomOf(SEED * 1_000_003 + i);
+    const { below, pick } = random;
+    const paths: string[] = [];
+    const some = () =>
+      Array.from({ length: 1 + below(3) }, () => {
+        if (below(2)) return pick(["see", "a_b", "`@c_d`", "[l](https://x.co/@a_b)"]);
+        paths.push(mentionOf(random));
+        return paths.at(-1)!;
+      }).join(" ");
+    const stored = Array.from({ length: 1 + below(3) }, () => {
+      const format = below(3) ? pick(formats) : "";
+      // Right after a "(", a mention is no mention to the reader, as before.
+      return `${format && pick(["", "", "("])}${format}${some()}${pick(["", "", ".", "?"])}${[...format].reverse().join("")}${pick(["", "", ",", ".", "—ok", ")", "'s"])}`;
+    }).join(pick([" ", "\n"]));
+    const tag = [{ ...TAGS["@GPT-6"], at: [[0, 6]] }] as never;
+    for (const doc of [parseMarkdown(stored), parseDraft(stored), parseDraft(`@GPT-6 ${stored}`, tag)]) {
+      const { text, tags } = serializeTagged(doc);
+      const about = `text ${i} of seed ${SEED}: ${JSON.stringify({ stored, text })}\n${doc}`;
+      // The first send of the shown text as typed text. It has the only escapes that a path can get.
+      const words = schema.text(shownBy(doc).replace(/^@GPT-6 /, "").replaceAll("\n", " "));
+      const typed = serializeTagged(tags.length ? paragraph(chip, schema.text(" "), words) : paragraph(words)).text;
+      let [seen, sent, first] = [0, 0, 0];
+      for (const path of paths) {
+        const at = shownBy(doc).indexOf(path, seen);
+        assert.ok(at >= 0, about);
+        seen = at + path.length;
+        const form = new RegExp([...path].map((sign) => (/[_[\]]/.test(sign) ? `\\\\?\\${sign}` : sign)).join(""), "g");
+        const place = (each: string, from: number) => {
+          form.lastIndex = from;
+          const [found] = form.exec(each) ?? [];
+          return { end: found ? form.lastIndex : -1, raw: found === path };
+        };
+        const [now, before] = [place(text, sent), place(typed, first)];
+        assert.ok(now.end > 0 && before.end > 0 && (now.raw || !before.raw), `${path} has new escapes, ${about}\n${typed}`);
+        [sent, first] = [now.end, before.end];
+      }
+      if (isStable(doc)) continue;
+      unstable++;
+      if (!isStable(dashed(doc))) continue;
+      // Next to a tag, formats that cross each other go away, as before. The escapes at them can change
+      // in the next save, and then nothing changes.
+      const again = parseDraft(text, tags);
+      assert.ok(tags.length && isStable(again), `not stable, ${about}`);
+      assert.equal(shownBy(again), shownBy(doc), about);
+    }
+  }
+  assert.ok(unstable < DOCS / 100, `${unstable} documents`);
+});
+
+test("a random document with formats at mentions, code and URLs opens again as the same document", () => {
+  const { strong, em, code, link } = MARKS;
+  let kept = 0;
+  for (let i = 0; i < DOCS; i++) {
+    const random = randomOf(SEED * 1_000_003 + i);
+    const { below, pick } = random;
+    const parts = Array.from({ length: 1 + below(5) }, () => {
+      const marks = pick([[], [], [em], [strong], [em, strong]] as (typeof em)[][]);
+      const inner = Array.from({ length: 1 + below(3) }, () =>
+        pick([
+          () => ({ text: mentionOf(random) + pick(["", "", ".", "?", ","]) }),
+          () => ({ text: mentionOf(random) }),
+          () => ({ text: pick(["see", "a_b", "שלום", "https://x.co/@a_b"]) }),
+          () => ({ text: "@c_d", mark: code }),
+          () => ({ text: "docs", mark: link }),
+        ])(),
+      );
+      return { marks, inner, after: pick([" ", " ", " ", "—", ", ", "(new) ", "-style ", ": "]) };
+    });
+    const doc = paragraph(
+      ...parts.flatMap(({ marks, inner, after }, at) => [
+        ...inner.flatMap(({ text, mark }: { text: string; mark?: typeof em }, n) => [
+          ...(n ? [schema.text(" ", marks)] : []),
+          schema.text(text, mark ? mark.addToSet(marks) : marks),
+        ]),
+        schema.text(at === parts.length - 1 ? "." : after),
+      ]),
+    );
+    // Markdown cannot write each format. If it can with "-" in the place of "_", it must with "_".
+    if (opens(dashed(doc))) {
+      kept++;
+      assert.ok(opens(doc), `document ${i} of seed ${SEED}: ${doc}\n${serializeTagged(doc).text}`);
+      assert.ok(isStable(doc), `document ${i} of seed ${SEED}: ${doc}`);
+    }
+  }
+  assert.ok(kept > DOCS / 2, `${kept} documents`);
+});
+
+test("random Markdown with no mention, but with an @ in code, a URL or a word, reads as before", () => {
+  const parts = ["_", "_", "__", "*", "**", "~~", " ", " ", "\n", "see", "a_b", ".", "(", ")", "`@c_d`", "`@a`", "https://x.co/@a_b", "https://x.co/@a", "[l_](https://x.co/@b_)", "me_@x_y.co", "\\_", "\\*", "`"];
+  const hash = createHash("sha256");
+  for (let i = 0; i < 3000; i++) {
+    const { below, pick } = randomOf(i);
+    const text = Array.from({ length: 1 + below(12) }, () => pick(parts)).join("");
+    const tag = [{ ...TAGS["@GPT-6"], at: [[0, 6]] }] as never;
+    hash.update(`${[parseMarkdown(text), parseDraft(text), parseDraft(`@GPT-6 ${text}`, tag)].join("\0")}\0`);
+  }
+  // The hash of the documents that the reader gave before it had one rule for mentions (466bff5d8).
+  assert.equal(hash.digest("hex"), "d919d53696038d6fd4c8403a8794642b4169268a1a5d9b3304f92a668713eea1");
 });
