@@ -254,6 +254,11 @@ async function mountChat(messages: AgentMessage[], prior = "") {
     rewind: (nth: number) => click(buttons("Rewind to here")[nth]),
     undo: () => click(undoButton()),
     send: () => click(form().querySelector<HTMLElement>('button[type="submit"]')!),
+    clear: () =>
+      React.act(async () => {
+        const view = editor().pmView;
+        view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+      }),
     /** Types at the end of the composer. */
     keys: (text: string) =>
       React.act(async () => {
@@ -316,6 +321,36 @@ void test("Undo keeps a message that the user changed, and a new rewind does not
   assert.equal(chat.shown(), 1);
   await chat.rewind(0);
   assert.equal(chat.text(), "first and more");
+});
+
+void test("a rewind keeps a message that the unsent draft starts with by chance", async () => {
+  const chat = await mountChat([user("fix"), reply], "fixture path is wrong");
+  await chat.rewind(0);
+  assert.equal(chat.text(), "fix\n\nfixture path is wrong");
+  await chat.send();
+  assert.equal(chat.sent[0]!.content, "fix\n\nfixture path is wrong");
+});
+
+void test("a rewind keeps a message whose left text the user deleted", async () => {
+  const chat = await mountChat([user("fix"), reply]);
+  await chat.rewind(0);
+  await chat.keys(" it");
+  await chat.undo();
+  await chat.clear();
+  await chat.keys("fixture path is wrong");
+  await chat.rewind(0);
+  assert.equal(chat.text(), "fix\n\nfixture path is wrong");
+});
+
+void test("a rewind to another message and back does not repeat a changed one", async () => {
+  const chat = await mountChat([user("first"), reply, user("second"), reply]);
+  await chat.rewind(1);
+  await chat.keys(" and more");
+  await chat.rewind(0);
+  assert.equal(chat.text(), "first\n\nsecond and more");
+  await chat.undo();
+  await chat.rewind(1);
+  assert.equal(chat.text(), "second and more");
 });
 
 void test("a second rewind replaces the message of the first", async () => {

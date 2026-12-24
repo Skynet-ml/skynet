@@ -12,6 +12,8 @@ import type { AgentMessage, ModelTag } from "./types";
 interface Draft {
   text: string;
   tags: readonly ModelTag[];
+  /** The sent text that an ended rewind left at the start of `text`. */
+  left?: string;
 }
 
 interface Rewound {
@@ -24,6 +26,8 @@ interface Rewound {
   prior: Draft;
   /** The text the rewind put in the composer. */
   filled: string;
+  /** The sent message's own part of `filled`. */
+  lead: string;
   media: readonly string[];
   comments: readonly LineComment[];
 }
@@ -44,11 +48,15 @@ interface RewindHost {
   comments?: { add: (comment: LineComment) => void; remove: (comment: LineComment) => void };
 }
 
+/** The words of a draft, without its cards. */
+const wordsOf = (draft: string) => splitPastes(draft).text.trim();
+
 /** The sent message first, then what was in the composer, as the Claude app does. */
 function mergeDrafts(sent: Draft, prior: Draft): Draft {
-  const first = splitPastes(sent.text).text.trim();
-  // An undone rewind leaves its text in a composer that the user changed.
-  const repeats = first !== "" && splitPastes(prior.text).text.trim().startsWith(first);
+  const first = wordsOf(sent.text);
+  // An undone rewind leaves its text in a composer that the user changed. Text that only
+  // starts with the same letters is the user's own.
+  const repeats = first !== "" && prior.left === first && wordsOf(prior.text).startsWith(first);
   const merge = (a: string, b: string) => {
     const [top, rest] = [splitPastes(a), splitPastes(b)];
     return joinPastes({
@@ -79,6 +87,7 @@ export function useRewind(host: RewindHost) {
   const { messages, chatKey, busy, draft, modelTags, changeDraft, media, comments } = host;
   const [state, setState] = React.useState<Rewound | null>(null);
   const [focusKey, setFocusKey] = React.useState(0);
+  const left = React.useRef<string | undefined>(undefined);
   const active =
     state &&
     !busy &&
@@ -90,7 +99,11 @@ export function useRewind(host: RewindHost) {
 
   /** Take the rewind's message out of the composer, but only when the user did not change it. */
   const takeBack = (rewound: Rewound): Draft | null => {
-    if (draft !== rewound.filled) return null;
+    if (draft !== rewound.filled) {
+      left.current = rewound.lead;
+      return null;
+    }
+    left.current = rewound.prior.left;
     media?.release(rewound.media);
     for (const comment of rewound.comments) comments?.remove(comment);
     return rewound.prior;
@@ -107,7 +120,11 @@ export function useRewind(host: RewindHost) {
   const rewind = (index: number) => {
     const message = messages[index];
     if (!message || busy) return;
-    const prior = (active && takeBack(active)) ?? { text: draft, tags: modelTags };
+    const prior = (active && takeBack(active)) ?? {
+      text: draft,
+      tags: modelTags,
+      left: left.current,
+    };
     const sent = sentDraft(message);
     const next = mergeDrafts({ text: sent.draft, tags: sent.tags }, prior);
     changeDraft(next.text, next.tags);
@@ -120,6 +137,7 @@ export function useRewind(host: RewindHost) {
       chatKey,
       prior,
       filled: next.text,
+      lead: wordsOf(sent.draft),
       media: sent.media.map((m) => m.id),
       comments: sent.comments,
     });
@@ -130,10 +148,18 @@ export function useRewind(host: RewindHost) {
 
   // The chat changed under the rewind. In another chat the message does not belong in the composer.
   const dropped = React.useEffectEvent((rewound: Rewound) => {
-    const prior = rewound.chatKey === chatKey ? null : takeBack(rewound);
-    if (prior) changeDraft(prior.text, prior.tags);
+    if (rewound.chatKey === chatKey) left.current = rewound.lead;
+    else {
+      const prior = takeBack(rewound);
+      if (prior) changeDraft(prior.text, prior.tags);
+    }
     setState(null);
   });
+  // Once the user deletes the left text, the same letters typed again are their own.
+  React.useEffect(() => {
+    if (left.current !== undefined && !wordsOf(draft).startsWith(left.current))
+      left.current = undefined;
+  }, [draft]);
   const stale = state !== null && active === null;
   React.useEffect(() => {
     if (stale && state) dropped(state);
