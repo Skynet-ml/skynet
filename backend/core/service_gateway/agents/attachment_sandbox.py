@@ -715,6 +715,53 @@ class SandboxCommandRunner(SessionTable):
             )
         )
 
+    def run_program(self, name: str, command: str, seconds: float) -> str:
+        """Run a program that Skynet starts around a command, without the chat's environment variables.
+
+        Args:
+            name: What the program is, for the record of a lost sandbox.
+            command: The shell command.
+            seconds: The longest wait.
+
+        Returns:
+            Its output, which is not complete when the time ran out or the user stopped it.
+
+        Raises:
+            WorkspaceError: When it did not start, with the text for the agent.
+        """
+        session = self.open()
+        session.cmd = name
+        streamed: list[bool] = []
+
+        def sink(_stream: str, text: str) -> None:
+            """Copy a chunk of output into the session.
+
+            Args:
+                _stream: ``stdout`` or ``stderr``.
+                text: The chunk.
+            """
+            streamed.append(True)
+            session.append(text)
+
+        try:
+            problem = _CLOSED_FIRST
+            # A box that closes first gets one new try, as for a command.
+            for _ in range(2):
+                if problem == _CLOSED_FIRST:
+                    env = self._try_ready()
+                    if isinstance(env, str):
+                        problem = env
+                    else:
+                        problem = self._launch(env, session, name, command, sink, streamed, variables=False)
+            if problem:
+                session.finish(1)
+                raise WorkspaceError(problem)
+            if not session.wait_end(seconds) and not self.stop_and_wait(session, LOST_TIME_LIMIT):
+                return ""
+            return session.read(0)[0]
+        finally:
+            self.drop(session)
+
     def _try_ready(self) -> SandboxEnvironment | str:
         """Open the box, or say why no command can run.
 
@@ -809,6 +856,8 @@ class SandboxCommandRunner(SessionTable):
         command: str,
         sink: Callable[[str, str], None],
         streamed: list[bool],
+        *,
+        variables: bool = True,
     ) -> str:
         """Send a command to the box.
 
@@ -819,6 +868,7 @@ class SandboxCommandRunner(SessionTable):
             command: The shell command to run.
             sink: Takes the output.
             streamed: Not empty when the box streamed output.
+            variables: Whether the command gets the variables of the chat's environment.
 
         Returns:
             Why the command did not start, or an empty string.
@@ -843,7 +893,7 @@ class SandboxCommandRunner(SessionTable):
                         "Could not record a chat command for %s: %s", self._conversation_id, type(error).__name__
                     )
                     return "Error: the storage did not answer, so the command did not run. Try again later."
-            if self._environment is not None:
+            if self._environment is not None and variables:
                 command = self._environment.command(command)
             if copy is not None:
                 command = tag_command(command, command_id)
@@ -2542,11 +2592,14 @@ def charge_chat_sandbox(runner: CommandRunner) -> int:
     return runner.take_charge_cents() if isinstance(runner, SandboxCommandRunner) else 0
 
 
-def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
+def command_tools(
+    runner: CommandRunner, around: Callable[[str, str | None, Callable[[], str]], str] | None = None
+) -> list[dspy.Tool]:
     """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools.
 
     Args:
         runner: The chat's command runner.
+        around: Runs each command, given its text, its folder and the call that starts it; None starts it directly.
 
     Returns:
         The tools.
@@ -2568,7 +2621,8 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
         Returns:
             The result text for the model.
         """
-        return await run_command_call(lambda: runner.exec_command(cmd, workdir, yield_time_ms, max_output_tokens))
+        run = partial(runner.exec_command, cmd, workdir, yield_time_ms, max_output_tokens)
+        return await run_command_call(run if around is None else partial(around, cmd, workdir, run))
 
     async def write_stdin(
         session_id: int,

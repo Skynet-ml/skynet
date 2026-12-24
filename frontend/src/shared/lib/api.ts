@@ -2308,6 +2308,14 @@ function pickerPath(list: "repos" | "branches", host: RepoHost) {
   return gitPickerPath(list, host, isLocalMode());
 }
 
+/** What a web chat loads from its repository. Hooks and MCP servers run code from it. */
+export interface ChatRepositoryConfig {
+  instructions: boolean;
+  skills: boolean;
+  hooks: boolean;
+  mcp_servers: boolean;
+}
+
 /** What a web chat's sandbox starts with (SKY-1406). */
 export interface ChatEnvironmentBody {
   name: string;
@@ -2317,6 +2325,7 @@ export interface ChatEnvironmentBody {
   allowed_hosts: string[];
   image: string | null;
   dockerfile: string | null;
+  repository_config: ChatRepositoryConfig;
 }
 
 export interface ChatEnvironment extends ChatEnvironmentBody {

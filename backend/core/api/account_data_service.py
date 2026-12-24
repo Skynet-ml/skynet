@@ -51,7 +51,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -65,6 +65,7 @@ from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
 from ..sandbox.vcr_copy import delete_copies
+from ..service_gateway.agents.chat_environment import stored_config
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
@@ -719,6 +720,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                 "allowed_hosts": row.allowed_hosts,
                 "image": row.image,
                 "dockerfile": row.dockerfile,
+                "repository_config": asdict(stored_config(row.repository_config)),
                 "created_at": _iso(row.created_at),
                 "archived_at": _iso(row.archived_at),
             }

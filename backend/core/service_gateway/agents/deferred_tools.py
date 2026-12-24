@@ -42,6 +42,8 @@ CORE_TOOLS = frozenset(
         "exec_command",
         "write_stdin",
         "stop_command",
+        "repository_mcp_tools",
+        "repository_mcp_call",
         "apply_patch",
         "read_repo_file",
         "list_repo_folder",

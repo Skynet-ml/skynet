@@ -87,6 +87,7 @@ const DEFAULT: ChatEnvironment = {
   allowed_hosts: [],
   image: null,
   dockerfile: null,
+  repository_config: { instructions: true, skills: true, hooks: false, mcp_servers: false },
   saved_at: null,
   setup: null,
 };
@@ -275,10 +276,60 @@ void test("a new environment is saved with its settings and becomes the chat's",
         allowed_hosts: ["registry.npmjs.org", "*.npmjs.org"],
         image: "node:22",
         dockerfile: null,
+        repository_config: { instructions: true, skills: true, hooks: false, mcp_servers: false },
       },
     });
     assert.deepEqual(view.picked, ["env-new"]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("the switches show the saved choice, and a save sends each change", async () => {
+  const calls = serve([
+    DEFAULT,
+    {
+      ...PYTHON,
+      repository_config: { instructions: true, skills: false, hooks: true, mcp_servers: false },
+    },
+  ]);
+  const view = await openMenu("env-python");
+  try {
+    await click("Environment settings…");
+    const group = document.querySelector('[role="dialog"] [role="group"]')!;
+    const named = (id: string | null) => document.getElementById(id ?? "")?.textContent ?? "";
+    assert.equal(named(group.getAttribute("aria-labelledby")), "Loaded from the repository");
+    assert.match(
+      named(group.getAttribute("aria-describedby")),
+      /Hooks and MCP servers are programs from the repository that run in the sandbox/,
+    );
+    const switches = () => [...group.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+    const shown = () =>
+      switches().map((item) => [
+        item.getAttribute("aria-label"),
+        item.getAttribute("aria-checked"),
+      ]);
+    assert.deepEqual(shown(), [
+      ["Instructions", "true"],
+      ["Skills, commands and agents", "false"],
+      ["Hooks", "true"],
+      ["MCP servers", "false"],
+    ]);
+    for (const item of switches())
+      assert.notEqual(named(item.getAttribute("aria-describedby")), "", "each switch has its help");
+    for (const index of [0, 2, 3]) await React.act(async () => switches()[index]!.click());
+    assert.deepEqual(
+      shown().map(([, checked]) => checked),
+      ["false", "false", "false", "true"],
+    );
+    await click("Save");
+    assert.deepEqual((calls.at(-1)?.body as ChatEnvironment).repository_config, {
+      instructions: false,
+      skills: false,
+      hooks: false,
+      mcp_servers: true,
+    });
   } finally {
     await view.unmount();
   }

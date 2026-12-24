@@ -139,6 +139,49 @@ def test_each_user_has_a_default_environment_before_the_first_save(app: SimpleNa
         assert session.query(ChatEnvironmentModel).count() == 0
 
 
+_DEFAULT_CONFIG = {"instructions": True, "skills": True, "hooks": False, "mcp_servers": False}
+
+
+def test_the_repository_switches_keep_their_defaults_until_the_user_saves_them(app: SimpleNamespace) -> None:
+    """A new and an old environment show the defaults, a save stores them, and an older client resets nothing."""
+    (default,) = app.client.get(_PATH).json()["environments"]
+    environment = _create(app)
+    path = f"{_PATH}/{environment['id']}"
+    with Session(app.engine) as session:
+        assert session.get_one(ChatEnvironmentModel, environment["id"]).repository_config is None
+    assert default["repository_config"] == environment["repository_config"] == _DEFAULT_CONFIG
+
+    chosen = {"instructions": False, "skills": True, "hooks": True, "mcp_servers": True}
+    assert app.client.put(path, json={"name": "Web", "repository_config": chosen}).status_code == 200
+    for body in ({"name": "Web"}, {"name": "Web", "repository_config": None}):
+        assert app.client.put(path, json=body).json()["repository_config"] == chosen
+    assert app.client.get(_PATH).json()["environments"][1]["repository_config"] == chosen
+
+    app.user = _BOB
+    assert app.client.put(path, json={"name": "Web", "repository_config": _DEFAULT_CONFIG}).status_code == 404
+    app.user = _ALICE
+    assert app.client.get(_PATH).json()["environments"][1]["repository_config"] == chosen
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, {}])
+def test_a_repository_switch_is_only_true_or_false(app: SimpleNamespace, value: Any) -> None:
+    """A value that only looks true turns no program on."""
+    body = {"name": "Web", "repository_config": {"hooks": value}}
+    assert app.client.post(_PATH, json=body).status_code == 422
+
+
+def test_the_repository_switches_make_no_new_saved_copy(app: SimpleNamespace) -> None:
+    """A switch changes no input of the setup, so the paid copy stays."""
+    environment = _create(app, setup_script="make")
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, environment["id"]).saved_copy = {"id": "copy-1", "key": "k"}
+        session.commit()
+    body = {"name": "Web", "setup_script": "make", "repository_config": {**_DEFAULT_CONFIG, "hooks": True}}
+    assert app.client.put(f"{_PATH}/{environment['id']}", json=body).status_code == 200
+    with Session(app.engine) as session:
+        assert session.get_one(ChatEnvironmentModel, environment["id"]).saved_copy == {"id": "copy-1", "key": "k"}
+
+
 def test_the_default_environment_can_be_changed_but_not_archived(app: SimpleNamespace) -> None:
     """A first save creates its row, a second one replaces it, and it always stays."""
     path = f"{_PATH}/{default_environment_id(_ALICE)}"

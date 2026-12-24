@@ -4103,6 +4103,27 @@ async def _pending_or_result(
     raise AssertionError("the call neither ran nor asked")
 
 
+@pytest.mark.parametrize("name", ["repository_mcp_tools", "repository_mcp_call"])
+async def test_the_repositorys_mcp_tools_use_the_approvals_and_the_auto_review(name: str) -> None:
+    """They ask as a command does, Auto-review sees each call, and no "allow for this chat" covers them.
+
+    Args:
+        name: The tool.
+    """
+    kwargs = {"server": "docs", "tool": "delete_page", "arguments": {"id": 1}} if name.endswith("call") else {}
+    flag = _TurnAuthoringFlag()
+    flag.chat_allowed = {name}
+    for mode in cast("tuple[TrustMode, ...]", ("supervised", "auto_accept_edits")):
+        pending = await _pending_or_result(name, mode, flag, **kwargs)
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+    assert await _pending_or_result(name, "full_access", flag, **kwargs) == "ran"
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert isinstance(await _pending_or_result(name, "auto", flag, **kwargs), dict)
+    assert reviewer.reviewed == [name]
+
+
 async def test_use_folder_asks_in_every_trust_mode_and_no_chat_rule_covers_it(tmp_path: Path) -> None:
     """use_folder shows its card in Yolo too, and an earlier "allow for this chat" does not skip it.
 

@@ -446,9 +446,28 @@ class RepoChat:
             """
             return repo_browser.checkout_gaps(archive, TOKEN, repository, commit, "alice")
 
+        def read(path: str, max_bytes: int) -> dict[str, Any]:
+            """Read one file of the commit as GitHub does.
+
+            Args:
+                path: The file.
+                max_bytes: The size limit.
+
+            Returns:
+                Its bytes, or why there are none.
+            """
+            try:
+                data = subprocess.run(
+                    ["git", "show", f"{commit}:{path}"], cwd=self.remote, capture_output=True, check=True
+                ).stdout
+            except subprocess.CalledProcessError:
+                return {"content": None, "size": None, "missing": True, "too_large": False}
+            large = len(data) > max_bytes
+            return {"content": None if large else data, "size": len(data), "missing": False, "too_large": large}
+
         commit = self.commit if state == "ok" else ""
         self.runner.set_workspace(
-            RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem)
+            RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem, read=read)
         )
 
     def advance(self, seconds: float, *, wait: bool = True) -> None:

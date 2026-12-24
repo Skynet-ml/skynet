@@ -5,12 +5,13 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -31,6 +32,7 @@ from ...service_gateway.agents.chat_environment import (
     owned_environment,
     read_variables,
     seal_variables,
+    stored_config,
 )
 from ...service_gateway.agents.chat_environment_setup import ended_copy, setup_is_running
 from ...service_gateway.agents.chat_workspace import WorkspaceError
@@ -52,6 +54,15 @@ _HOST_SHOWN_CHARS = 100
 _CLAIM_WAIT_SECONDS = 15.0
 
 
+# Which agent configuration of the repository a web chat uses. Hooks and MCP servers are
+# programs of the repository, and they run in the chat's sandbox.
+class ChatRepositoryConfig(BaseModel):
+    instructions: StrictBool = Field(default=True, description="AGENTS.md, CLAUDE.md and .claude/rules.")
+    skills: StrictBool = Field(default=True, description="The skills, commands and agents of the repository.")
+    hooks: StrictBool = Field(default=False, description="Run the hooks of .claude/settings.json in the sandbox.")
+    mcp_servers: StrictBool = Field(default=False, description="Run the servers of .mcp.json in the sandbox.")
+
+
 # What the user writes. The setup script does not get the variables, and the agent can read them.
 # ``_checked`` holds the limits: a Pydantic error has no code, so the form could not translate it.
 class ChatEnvironmentBody(BaseModel):
@@ -64,6 +75,10 @@ class ChatEnvironmentBody(BaseModel):
     )
     image: str | None = Field(default=None, description="An image that replaces the default machine.")
     dockerfile: str | None = Field(default=None, description="Dockerfile text, built in place of an image.")
+    repository_config: ChatRepositoryConfig | None = Field(
+        default=None,
+        description="What a chat uses from its repository. Null keeps the stored values, or the defaults.",
+    )
 
 
 # The last setup: running, done, failed (the script's fault) or stopped (any other cause).
@@ -111,6 +126,7 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         allowed_hosts=list(row.allowed_hosts),
         image=row.image,
         dockerfile=row.dockerfile,
+        repository_config=ChatRepositoryConfig(**asdict(stored_config(row.repository_config))),
         saved_at=datetime.fromisoformat(saved_at) if saved_at else None,
         setup=setup,
     )
@@ -206,6 +222,7 @@ def _checked(body: ChatEnvironmentBody) -> ChatEnvironmentBody:
         allowed_hosts=hosts,
         image=image or None,
         dockerfile=dockerfile if dockerfile.strip() else None,
+        repository_config=body.repository_config,
     )
 
 
@@ -227,6 +244,9 @@ def _write(row: ChatEnvironmentModel, given: ChatEnvironmentBody) -> None:
     row.allowed_hosts = body.allowed_hosts
     row.image = body.image
     row.dockerfile = body.dockerfile
+    # A client that does not know the switches sends none, and must not reset them.
+    if body.repository_config is not None:
+        row.repository_config = body.repository_config.model_dump()
     row.updated_at = datetime.now(UTC)
     # No chat can start from the copy of the old inputs, so its owner stops paying now. The sweep deletes it.
     if row.saved_copy and _setup_inputs(row) != before:
