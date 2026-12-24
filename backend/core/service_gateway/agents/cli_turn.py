@@ -3129,9 +3129,7 @@ def _leaves_session(start: SessionStart, code_mode: bool, message: str, commands
     return True
 
 
-def _write_stopped_turn(
-    store: Callable[..., None], start: SessionStart, resume: str | None, rollback: int
-) -> None:
+def _write_stopped_turn(store: Callable[..., None], start: SessionStart, resume: str | None, rollback: int) -> None:
     """Store the session of a turn that the user stopped.
 
     The stopped turn may or may not be in the session, so its count is unknown. A
