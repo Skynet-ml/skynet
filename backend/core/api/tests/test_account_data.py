@@ -56,6 +56,7 @@ from ...storage.models import (
     BillingCustomerModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatWorkspaceModel,
     DatasetModel,
     EmailVerificationAttemptModel,
     ExecutionBudgetModel,
@@ -542,6 +543,51 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     assert sorted(ended) == [(chat, False) for chat in owned]
     assert sorted(closed) == owned
     assert drafts_of == [_EMAIL]
+
+
+def test_delete_drops_only_the_account_sandbox_images(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleting an account deletes the sandbox images of its chats after the commit, and no other account's.
+
+    Args:
+        harness: The test client and its engine.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    dropped: list[dict[str, Any]] = []
+    rows_left: list[str] = []
+
+    def drop(snapshots: list[dict[str, Any]]) -> None:
+        """Record the images and the workspaces that are left by then.
+
+        Args:
+            snapshots: The images.
+        """
+        dropped.extend(snapshots)
+        with Session(harness.engine) as session:
+            rows_left.extend(session.scalars(select(ChatWorkspaceModel.id)))
+
+    monkeypatch.setattr(account_data_mod, "drop_snapshots", drop)
+    with Session(harness.engine) as session:
+        for owner, name in ((_EMAIL, "mine"), (_OTHER, "theirs")):
+            session.add(AgentConversationModel(id=name, username=owner, title="t"))
+            session.flush()
+            session.add(
+                ChatWorkspaceModel(
+                    id=f"ws-{name}",
+                    conversation_id=name,
+                    repository="acme/shop",
+                    ref="main",
+                    commit="c" * 40,
+                    snapshot={"id": f"snap-{name}"},
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert dropped == [{"id": "snap-mine"}]
+    assert rows_left == ["ws-theirs"]
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:

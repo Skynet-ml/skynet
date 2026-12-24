@@ -48,6 +48,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     sandbox_lifetime_seconds,
     stop_chat_runner,
 )
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
@@ -691,10 +692,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
             release_conversation_artifacts(session, [conversation_id])
-            purge_chats(session, [conversation_id])
+            _, _, snapshots = purge_chats(session, [conversation_id])
             session.delete(row)
             session.commit()
         _stop_chat(conversation_id)
+        drop_snapshots(snapshots)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -851,7 +853,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 )
             }
             release_conversation_artifacts(session, list(owned))
-            purge_chats(session, list(owned))
+            _, _, snapshots = purge_chats(session, list(owned))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None:
@@ -862,6 +864,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.commit()
         for conversation_id in deleted:
             _stop_chat(conversation_id)
+        drop_snapshots(snapshots)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router

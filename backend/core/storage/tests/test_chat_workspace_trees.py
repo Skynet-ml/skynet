@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.sql import ClauseElement
 
 from core.storage.models import (
     AgentConversationModel,
@@ -173,10 +176,14 @@ def test_a_deleted_chat_takes_its_saved_files_with_it(engine: Engine, packs: Loc
     _save(engine, packs, "ws-one", b"one")
     kept = _save(engine, packs, "ws-two", b"two")
     with Session(engine) as session:
-        rows, unused = purge_chats(session, ["chat-one", "chat-gone"], grace_seconds=0)
+        session.get_one(ChatWorkspaceModel, "ws-one").snapshot = {"id": "snap-one"}
+        session.get_one(ChatWorkspaceModel, "ws-two").snapshot = {"id": "snap-two"}
+        session.commit()
+        rows, unused, snapshots = purge_chats(session, ["chat-one", "chat-gone"], grace_seconds=0)
         session.commit()
         assert session.scalars(select(ChatWorkspaceModel.id)).all() == ["ws-two"]
     assert (rows, len(unused)) == (3, 1)
+    assert snapshots == [{"id": "snap-one"}]
     assert _owned(engine, "ws-one") == set()
     assert _owned(engine, "ws-two") == kept
     # A save that was under way when the chat went finds no workspace, so it stores nothing.
@@ -194,11 +201,38 @@ def test_an_account_deletion_takes_the_saved_files_with_it(engine: Engine, packs
     _save(engine, packs, "ws-one", b"one")
     _save(engine, packs, "ws-two", b"two")
     with Session(engine) as session:
+        session.get_one(ChatWorkspaceModel, "ws-two").snapshot = {"id": "snap-two"}
+        session.commit()
         summary = purge_user(session, "ada", [], delete_objects=lambda keys: None, grace_seconds=0)
         session.commit()
         assert session.scalars(select(TreeObjectModel)).all() == []
         assert session.scalars(select(ChatWorkspaceModel)).all() == []
     assert len(summary.unused_packs) == 2
+    assert summary.snapshots == [{"id": "snap-two"}]
+
+
+def test_the_purge_locks_the_chats_before_it_reads_the_images(engine: Engine) -> None:
+    """Keep a sandbox from adding an image between the read of the images and the chat's delete.
+
+    Args:
+        engine: The database; the statements are compiled for PostgreSQL, because SQLite has no row locks.
+    """
+    locked: list[str] = []
+    with Session(engine) as session:
+
+        @event.listens_for(session, "do_orm_execute")
+        def record(state: ORMExecuteState) -> None:
+            """Keep the statement when it locks rows.
+
+            Args:
+                state: The statement that runs now.
+            """
+            text = str(cast(ClauseElement, state.statement).compile(dialect=postgresql.dialect()))
+            if "FOR UPDATE" in text:
+                locked.append(text.partition("FROM ")[2].split()[0] + (" snapshot" if ".snapshot" in text else ""))
+
+        purge_chats(session, ["chat-one"], grace_seconds=0)
+    assert locked[:2] == ["agent_conversations", "chat_workspaces snapshot"]
 
 
 def test_saved_files_count_in_the_storage_of_the_chat(engine: Engine, packs: LocalObjectStore) -> None:

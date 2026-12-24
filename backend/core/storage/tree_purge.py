@@ -143,6 +143,7 @@ class TreePurgeSummary:
         delete_objects: Deletes pack objects; ``None`` only when ``unused_packs`` is empty.
         pack_engines: The engine of the shard of each unused pack that is not on the main database.
         shard_purge: Purges the other shards; :func:`purge_user_shards` runs it once. ``None`` when done.
+        snapshots: The provider's images of the account's chat sandboxes; the caller deletes them after the commit.
     """
 
     deleted_rows: int
@@ -150,6 +151,7 @@ class TreePurgeSummary:
     delete_objects: Callable[[list[str]], None] | None = field(default=None, compare=False, repr=False)
     pack_engines: dict[str, Engine] = field(default_factory=dict, compare=False, repr=False)
     shard_purge: Callable[[], tuple[int, dict[str, Engine]]] | None = field(default=None, compare=False, repr=False)
+    snapshots: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _chunks(items: list[str]) -> Iterable[list[str]]:
@@ -574,8 +576,8 @@ def purge_user(
         shards: The step log shard map over the session's database; ``None`` reads ``STEP_LOG_SHARDS``.
 
     Returns:
-        The count of deleted rows, the unused packs, the delete function for them, and the pending
-        purge of the other shards.
+        The count of deleted rows, the unused packs, the delete function for them, the pending
+        purge of the other shards, and the images of the chat sandboxes.
 
     Raises:
         TreePurgeError: When a pack must go and ``SKYNET_TREE_BUCKET`` is not set or the bucket client
@@ -593,7 +595,7 @@ def purge_user(
     _check_run_shards(session, shards, run_ids)
     deleted_rows, unused = _purge_database(session, username, run_ids, grace_seconds)
     chats = select(AgentConversationModel.id).where(AgentConversationModel.username == username)
-    chat_rows, chat_packs = purge_chats(session, session.scalars(chats).all(), grace_seconds=grace_seconds)
+    chat_rows, chat_packs, snapshots = purge_chats(session, session.scalars(chats).all(), grace_seconds=grace_seconds)
     deleted_rows += chat_rows
     # A pack that the account's own rows and a chat both used shows as unused only in the last purge.
     unused = sorted({*unused, *chat_packs})
@@ -608,12 +610,13 @@ def purge_user(
         unused_packs=unused,
         delete_objects=deleter,
         shard_purge=partial(_purge_shards, shards, username, run_ids, grace_seconds),
+        snapshots=snapshots,
     )
 
 
 def purge_chats(
     session: Session, conversation_ids: Iterable[str], *, grace_seconds: float = GRACE_SECONDS
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[str], list[dict[str, Any]]]:
     """Delete the saved files of chats: their workspace rows and tree objects (SKY-1403).
 
     Chat workspaces are on the main database only. The compactor deletes the unused packs that the caller
@@ -625,28 +628,39 @@ def purge_chats(
         grace_seconds: An unused pack is listed only when its ``created_at`` is older than this.
 
     Returns:
-        The count of deleted rows, and the packs that nothing uses now.
+        The count of deleted rows, the packs that nothing uses now, and the provider's images of the chats'
+        sandboxes. The caller deletes the images after the commit, because the rows were the only ones to name them.
 
     Raises:
         TreePurgeError: When the packs keep moving for ``PACK_LOCK_TRIES`` tries.
     """
-    deleted_rows, unused = 0, set()
+    deleted_rows, unused, snapshots = 0, set(), []
     for chunk in _chunks(sorted(conversation_ids)):
-        # The row locks make a save of the same chat wait and then find no row, so it writes nothing behind this.
-        workspaces = session.scalars(
-            select(ChatWorkspaceModel.id)
+        # The lock on the chat makes a sandbox that opens now wait, so no new workspace appears before the chat goes.
+        session.execute(
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id.in_(chunk))
+            .order_by(AgentConversationModel.id)
+            .with_for_update()
+        )
+        # The row locks make a save of the same chat wait and then find no row, so it writes nothing behind this. An
+        # image that a sandbox adds is committed before the lock and read here, or finds no row and is deleted there.
+        workspaces = session.execute(
+            select(ChatWorkspaceModel.id, ChatWorkspaceModel.snapshot)
             .where(ChatWorkspaceModel.conversation_id.in_(chunk))
             .order_by(ChatWorkspaceModel.id)
             .with_for_update()
         ).all()
-        for workspace_id in workspaces:
+        for workspace_id, snapshot in workspaces:
+            if snapshot:
+                snapshots.append(snapshot)
             rows, packs = _purge_database(session, chat_owner(workspace_id), [], grace_seconds)
             deleted_rows += rows
             unused.update(packs)
         deleted_rows += _delete_rows(
             session, delete(ChatWorkspaceModel).where(ChatWorkspaceModel.conversation_id.in_(chunk))
         )
-    return deleted_rows, sorted(unused)
+    return deleted_rows, sorted(unused), snapshots
 
 
 def drop_unused_objects(session: Session, workspace_id: str, keep: set[str]) -> None:

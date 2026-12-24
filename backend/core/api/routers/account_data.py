@@ -25,6 +25,7 @@ from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...service_gateway.agents.cli_turn import end_chat_cli
 from ...storage.models import AgentConversationModel
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
@@ -172,6 +173,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
             app_terminal.close(conversation_id)
         # A new chat's shell has no saved chat until its first message.
         app_terminal.close_drafts(user.username)
+        drop_snapshots(summary.trees.snapshots)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

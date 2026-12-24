@@ -11,6 +11,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from core.sandbox import sync_bridge
@@ -104,7 +105,8 @@ class Rig:
         self.count += 1
         box = ShellBox(self.tmp_path / f"box-{self.count}", self.tmp_path / image if image else None)
         sync_bridge.run(box.start)
-        copy = DurableCopy(self.store, cast(Any, box), choice, f"box-{self.count}")
+        copy = DurableCopy(self.store, choice, f"box-{self.count}")
+        copy.attach(cast(Any, box))
         if image:
             copy.resume()
             return box, copy
@@ -468,6 +470,83 @@ def test_large_files_that_git_would_keep_are_an_error(rig: Rig, monkeypatch: pyt
         copy.save()
     (box.root / "repo/data.bin").unlink()
     copy.save()
+
+
+def test_folders_count_against_the_member_limit(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many empty folders are refused like many files, and ignored ones stay out.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit.
+    """
+    monkeypatch.setattr(chat_workspace, "MAX_SAVED_FILES", 5)
+    box, copy = rig.open()
+    repo = box.root / "repo"
+    (repo / "keep").mkdir()
+    for index in range(6):
+        (repo / f"node_modules/p{index}").mkdir(parents=True)
+    copy.save()
+    assert rig.row().left_out == ["repo/node_modules"]
+    second, again = rig.open()
+    assert (second.root / "repo/keep").is_dir()
+    assert not (second.root / "repo/node_modules").exists()
+    for index in range(6):
+        (second.root / f"repo/many/{index}").mkdir(parents=True)
+    with pytest.raises(SaveError, match="above the limit"):
+        again.save()
+
+
+@pytest.mark.parametrize("kind", ["files", "folders"])
+def test_a_list_with_too_many_rows_is_not_parsed(rig: Rig, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The backend counts the rows before it builds a path of any of them.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Lowers the limit and fails when a row is parsed.
+        kind: What the sandbox has too many of.
+    """
+    box, copy = rig.open()
+    monkeypatch.setattr(chat_workspace, "_MAX_ROWS", 40)
+    for index in range(41):
+        path = box.root / f"repo/many/{index}"
+        path.mkdir(parents=True)
+        if kind == "files":
+            path.rmdir()
+            path.write_text("x")
+    monkeypatch.setattr(chat_workspace, "_workspace_path", lambda raw: pytest.fail("a row was parsed"))
+    with pytest.raises(SaveError, match="more than 40 files and folders"):
+        copy.save()
+
+
+def test_a_failed_save_logs_no_command_text(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A database error carries the row's values, so only its type reaches the log.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Makes the database fail.
+        caplog: The log.
+    """
+    box, copy = rig.open()
+    (box.root / "repo/private-name.txt").write_text("x")
+    copy.begin("curl -H secret-word")
+
+    def fail(*_args: Any) -> None:
+        """Fail as the database does.
+
+        Raises:
+            OperationalError: Always, with the values of the row.
+        """
+        raise OperationalError("UPDATE", {"commands": "curl -H secret-word"}, Exception("private-name.txt"))
+
+    monkeypatch.setattr(rig.store, "save", fail)
+    with pytest.raises(SaveError) as caught:
+        copy.save()
+    assert "OperationalError" in caplog.text
+    for text in ("secret-word", "private-name"):
+        assert text not in caplog.text
+        assert text not in str(caught.value)
 
 
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ from ...storage.models import (
     Base,
     ChatMediaModel,
     ChatShareGrantModel,
+    ChatWorkspaceModel,
     SetupDraftModel,
 )
 from ...storage.remote import RemoteDBJobStore
@@ -776,6 +777,70 @@ def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytes
     assert resp.status_code == 200, resp.text
     assert stopped == ["c-1", "c-2"]
     assert closed == ["c-1", "c-2"]
+
+
+def _seed_image(store: _MemStore, chat: str) -> None:
+    """Give a chat a repository workspace with a sandbox image.
+
+    Args:
+        store: The store.
+        chat: The chat's id.
+    """
+    with store._session_factory() as session:
+        session.add(
+            ChatWorkspaceModel(
+                id=f"ws-{chat}",
+                conversation_id=chat,
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": f"snap-{chat}"},
+            )
+        )
+        session.commit()
+
+
+def test_delete_and_bulk_delete_drop_the_chats_sandbox_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deleted chat's sandbox images go after the commit; a failed delete and a skipped chat keep theirs."""
+    client, store = _client(_ALICE)
+    dropped: list[tuple[list[dict[str, Any]], bool]] = []
+
+    def drop(snapshots: list[dict[str, Any]]) -> None:
+        """Record the images, and whether the chat rows were gone by then.
+
+        Args:
+            snapshots: The images.
+        """
+        left = _ids(store)
+        dropped.append((snapshots, all(str(item["id"]).removeprefix("snap-") not in left for item in snapshots)))
+
+    monkeypatch.setattr(agent_history, "drop_snapshots", drop)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
+    for chat in ("c-1", "c-2", "c-3"):
+        _seed_image(store, chat)
+
+    def fail(_session: Session) -> None:
+        """Make a commit fail.
+
+        Args:
+            _session: The session.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no commit")
+
+    event.listen(Session, "before_commit", fail)
+    try:
+        with pytest.raises(RuntimeError, match="no commit"):
+            client.delete("/agent/conversations/c-1")
+    finally:
+        event.remove(Session, "before_commit", fail)
+    assert dropped == []
+
+    assert client.delete("/agent/conversations/c-1").status_code == 204
+    client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3"]})
+    assert dropped == [([{"id": "snap-c-1"}], True), ([{"id": "snap-c-2"}], True)]
 
 
 def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

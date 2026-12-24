@@ -25,9 +25,9 @@ import tarfile
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Literal, Protocol, TypeVar
@@ -81,6 +81,9 @@ _TOO_LARGE_EXIT = 73
 _BATCH_BYTES = 64 * 1024 * 1024
 _BATCH_FILES = 20_000
 _LIST_BYTES = 64 * 1024 * 1024
+# Files and folders that one listing may name: a commit at its limit, and four times as many ignored files. A path
+# can take a few bytes, so without this the size limit above would let millions of them into memory.
+_MAX_ROWS = 5 * MAX_TREE_MEMBERS
 # A file can grow between the listing and the read.
 _GROWTH_BYTES = 8 * 1024 * 1024
 _PACK_READ_BYTES = 16 * 1024 * 1024
@@ -371,7 +374,7 @@ def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing
         The listing, and the ids of the commands with a live process.
 
     Raises:
-        SaveError: When a folder or a name cannot be read.
+        SaveError: When a folder or a name cannot be read, or the sandbox holds too many of them.
         _MovedError: When the sandbox gave no valid list.
     """
     result = _call(partial(env.exec, _LIST_SCRIPT, timeout_sec=_READ_SECONDS))
@@ -383,6 +386,8 @@ def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing
     if known is not None and known.digest == found[1]:
         return known, alive
     data = _read_out(env, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES)
+    if data.count(b"\0") > _MAX_ROWS:
+        raise SaveError(f"the sandbox holds more than {_MAX_ROWS} files and folders. Delete some of them.")
     folders, _, rows = data.partition(b"\0\0")
     if folders.startswith(b"\0"):
         raise _MovedError
@@ -855,26 +860,6 @@ class VercelSnapshots:
             logger.warning("Could not delete a chat sandbox snapshot: %s", type(error).__name__)
 
 
-def chat_snapshots(session: Session, conversation_ids: Iterable[str]) -> list[dict[str, Any]]:
-    """Find the images of some chats, before their rows go away.
-
-    Args:
-        session: The open session.
-        conversation_ids: The chats.
-
-    Returns:
-        The images to give to :func:`drop_snapshots` after the commit.
-    """
-    ids = list(conversation_ids)
-    found: list[dict[str, Any]] = []
-    for start in range(0, len(ids), 1000):
-        rows = session.scalars(
-            select(ChatWorkspaceModel.snapshot).where(ChatWorkspaceModel.conversation_id.in_(ids[start : start + 1000]))
-        )
-        found += [row for row in rows if row]
-    return found
-
-
 def drop_snapshots(snapshots: list[dict[str, Any]], keeper: SnapshotKeeper | None = None) -> threading.Thread | None:
     """Delete images in the background, so the user's delete does not wait for the provider.
 
@@ -915,19 +900,18 @@ class _Known:
 class DurableCopy:
     """Link one open sandbox to its saved workspace."""
 
-    def __init__(self, store: WorkspaceStore, env: SandboxEnvironment, choice: RepoChoice, box_id: str) -> None:
-        """Take over the workspace for a new sandbox.
+    def __init__(self, store: WorkspaceStore, choice: RepoChoice, box_id: str) -> None:
+        """Take over the workspace for a new sandbox, which :meth:`attach` gives.
 
         Args:
             store: The chat's store.
-            env: The sandbox, which may not run yet.
             choice: The selected repository.
             box_id: The sandbox's id.
         """
         self.box_id = box_id
         self.saved = store.claim(choice, box_id)
         self._store = store
-        self._env = env
+        self._box: SandboxEnvironment | None = None
         self._lock = threading.RLock()
         self._known = _Known()
         self._commands: dict[str, str] = {}
@@ -943,12 +927,34 @@ class DurableCopy:
         return bool(self._alive)
 
     def attach(self, env: SandboxEnvironment) -> None:
-        """Use another sandbox, because the first one did not open.
+        """Set the running sandbox to read and write.
 
         Args:
             env: The sandbox.
         """
-        self._env = env
+        self._box = env
+
+    @property
+    def _env(self) -> SandboxEnvironment:
+        """Return the sandbox.
+
+        Returns:
+            The sandbox of the last :meth:`attach`.
+
+        Raises:
+            BoxLostError: When there is none.
+        """
+        if self._box is None:
+            raise BoxLostError("The sandbox did not start.")
+        return self._box
+
+    def check(self) -> None:
+        """Ask the sandbox for a sign of life.
+
+        Raises:
+            BoxLostError: When it does not answer.
+        """
+        _call(partial(self._env.exec, "true", timeout_sec=_READ_SECONDS))
 
     def matches(self, choice: RepoChoice) -> bool:
         """Tell whether this is the copy of the selected repository and branch.
@@ -1006,7 +1012,7 @@ class DurableCopy:
         if not result.ok:
             raise WorkspaceError(f"The sandbox could not take the saved files: {result.stderr[-300:]}")
 
-    def _write_saved(self, files: Mapping[str, SavedFile], dirs: Iterable[str]) -> None:
+    def _write_saved(self, files: Mapping[str, SavedFile], dirs: Collection[str]) -> None:
         """Unpack the saved files into the sandbox, in archives that fit in memory.
 
         Args:
@@ -1114,7 +1120,7 @@ class DurableCopy:
                     "Note: the sandbox of this chat is new. These commands were still running when the last one "
                     f"stopped. They do not run now, and Skynet did not start them again:\n{shown}\n\n"
                 )
-                self.saved = SavedWorkspace(**{**vars(self.saved), "stopped": ()})
+                self.saved = replace(self.saved, stopped=())
             return command_id
 
     def forget(self, command_id: str) -> None:
@@ -1172,7 +1178,8 @@ class DurableCopy:
             except WorkspaceError:
                 raise
             except Exception as error:
-                logger.exception("Could not save a chat workspace")
+                # A database error carries the row's values: command text and paths of the user.
+                logger.warning("Could not save a chat workspace: %s", type(error).__name__)
                 self.failure = f"the storage did not answer ({type(error).__name__})."
                 raise SaveError(self.failure) from error
 
@@ -1215,13 +1222,14 @@ class DurableCopy:
         removed = {*self.saved.deleted, *(known.base.keys() - base.keys()), *(known.base_dirs - base_dirs)}
         deleted = {path for path in removed if not any(parent in removed for parent in _parents(path))}
         changed = {path: item for path, item in listing.files.items() if path not in base}
+        dirs = listing.dirs - base_dirs
         left_out: set[str] = set()
-        if _too_large(changed):
-            left_out = self._ignored_roots(changed, listing, deleted)
+        if _too_large(changed, dirs):
+            left_out = self._ignored_roots([*changed, *dirs], listing, deleted)
             changed = {path: item for path, item in changed.items() if not _under(path, left_out)}
-            if problem := _too_large(changed):
+            dirs = {path for path in dirs if not _under(path, left_out)}
+            if problem := _too_large(changed, dirs):
                 raise SaveError(problem)
-        dirs = {path for path in listing.dirs - base_dirs if not _under(path, left_out)}
         files: dict[str, tuple[str, SavedFile]] = {}
         to_read: dict[str, _Listed] = {}
         for path, item in changed.items():
@@ -1265,19 +1273,25 @@ class DurableCopy:
         self.saved = self._store.save(self.saved, self.box_id, write, self._open_commands)
         self._known = _Known(listing=listing, base=base, base_dirs=base_dirs, files=files, objects=keep)
 
-    def _ignored_roots(self, changed: Mapping[str, _Listed], listing: _Listing, deleted: set[str]) -> set[str]:
+    def _ignored_roots(self, changed: Iterable[str], listing: _Listing, deleted: set[str]) -> set[str]:
         """Find the ignored folders to leave out when the difference is too large.
 
         Args:
-            changed: The files to save.
-            listing: Every file of the sandbox.
+            changed: The files and folders to save.
+            listing: Everything in the sandbox.
             deleted: The commit's files that changed or are gone.
 
         Returns:
-            The highest folders and files that hold only new, ignored files.
+            The highest folders and files that hold only new, ignored files and folders.
         """
         prefix = f"{REPO_FOLDER}/"
-        new = [path for path in changed if path.startswith(prefix) and not _under(path, deleted)]
+        empty = listing.dirs - _ancestors([*listing.files, *listing.dirs])
+        # A folder with something in it goes or stays with its content.
+        new = [
+            path
+            for path in changed
+            if path.startswith(prefix) and not _under(path, deleted) and (path in listing.files or path in empty)
+        ]
         upload_bytes(self._env, f"{_STATE}/new", b"".join(b"./" + p.removeprefix(prefix).encode() + b"\0" for p in new))
         git = f"git --git-dir=$S/git --work-tree=$S/../{REPO_FOLDER}"
         # Git exits with 1 when it ignores none of them. The repository has no history here, so git gets an empty one.
@@ -1289,7 +1303,8 @@ class DurableCopy:
         )
         names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
         ignored = {path for path in new if path.removeprefix(prefix) in names}
-        kept = _ancestors(path for path in listing.files if path not in ignored) | {REPO_FOLDER}
+        stays = [path for path in (*listing.files, *empty) if path not in ignored]
+        kept = {*stays, *_ancestors(stays), REPO_FOLDER}
         roots: set[str] = set()
         for path in ignored:
             folders = [path, *_parents(path)]
@@ -1328,28 +1343,29 @@ class DurableCopy:
             snapshots: Deletes the image.
         """
         old = self._store.set_snapshot(self.saved.id, self.box_id, None)
-        self.saved = SavedWorkspace(**{**vars(self.saved), "snapshot": None})
+        self.saved = replace(self.saved, snapshot=None)
         if old:
             snapshots.drop(old)
 
 
 _LIMIT_TEXT = (
-    f"the changed files are above the limit of {MAX_SAVED_BYTES // 1024**2} MB, {MAX_SAVED_FILES} files or "
+    f"the changed files are above the limit of {MAX_SAVED_BYTES // 1024**2} MB, {MAX_SAVED_FILES} files and folders or "
     f"{MAX_SAVED_FILE_BYTES // 1024**2} MB for one file. Remove large files, or keep them in a folder that "
     ".gitignore names."
 )
 
 
-def _too_large(files: Mapping[str, _Listed]) -> str:
+def _too_large(files: Mapping[str, _Listed], dirs: Collection[str]) -> str:
     """Check files against the save limits.
 
     Args:
         files: The files.
+        dirs: The new folders; each one is a stored tree, so it counts like a file.
 
     Returns:
         The refusal, or an empty string.
     """
-    if len(files) > MAX_SAVED_FILES or sum(item.size for item in files.values()) > MAX_SAVED_BYTES:
+    if len(files) + len(dirs) > MAX_SAVED_FILES or sum(item.size for item in files.values()) > MAX_SAVED_BYTES:
         return _LIMIT_TEXT
     return _LIMIT_TEXT if any(item.size > MAX_SAVED_FILE_BYTES for item in files.values()) else ""
 
@@ -1444,7 +1460,6 @@ __all__ = [
     "VercelSnapshots",
     "WorkspaceError",
     "WorkspaceStore",
-    "chat_snapshots",
     "drop_snapshots",
     "tag_command",
     "upload_bytes",
