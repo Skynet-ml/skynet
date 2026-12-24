@@ -119,6 +119,7 @@ import {
   useChatCliAccount,
   useChatCliAccounts,
   useLocalAgentMenuModels,
+  useCliCommands,
   useLocalSkills,
 } from "@/features/local-runtime";
 import {
@@ -149,6 +150,7 @@ import { composeTurn } from "../hooks/compose-turn";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { LOCAL_OWNER, useComposerDrafts, type ComposerDrafts } from "../hooks/use-composer-drafts";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
+import { cliCommands, type CliCommandTexts } from "../lib/cli-commands";
 import { isCodeRun } from "../lib/code-run";
 import { latestCompactionIndex } from "../lib/compaction";
 import { rollbackRefused } from "../lib/edit-turn";
@@ -323,6 +325,35 @@ const CUSTOM_THEME_TOOLS: ReadonlySet<string> = new Set([
 // play the splash banner, then route to the new optimization's details.
 const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_post"]);
 const NO_COMMENTS: readonly LineComment[] = [];
+
+/** The words beside a CLI's commands, in the language on screen. */
+function cliCommandTexts(cli: string): CliCommandTexts {
+  return {
+    described: {
+      compact: msg("agent.slash.compact"),
+      goal: msg("agent.slash.cli.goal"),
+      init: msg("agent.slash.cli.init"),
+      rename: msg("agent.slash.name"),
+      review: msg("agent.slash.cli.review"),
+    },
+    screens: {
+      fast: msg("agent.slash.model"),
+      usage: msg("settings.tab.usage"),
+      mcp: msg("connectors.mcp.heading"),
+    },
+    instead: {
+      permissions: msg("agent.slash.cli.permissions"),
+      attach: msg("agent.slash.cli.attach"),
+      rewind: msg("agent.slash.cli.rewind"),
+    },
+    // The isolates keep the names whole between right-to-left words.
+    terminalOnly: (command) =>
+      formatMsg("agent.slash.cli.terminal_only", {
+        command: `\u2066/${command}\u2069`,
+        cli: `\u2068${cli}\u2069`,
+      }),
+  };
+}
 
 /**
  * Cut a slash-menu row label at 80 code points, so a surrogate pair is never
@@ -1758,6 +1789,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     skillsAccount(chatAccounts.data, localMenu.side === "local" ? (cliModel ?? agent.model) : null, cliPicks),
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
+  const cliCommandList = useCliCommands(
+    cliProvider,
+    // The backend's name for the account of a CLI with one account.
+    cliAccount ? (cliAccount.current?.id ?? null) : "first",
+    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+    // The model list reloads after an update too, and can bring the commands of its CLI.
+    React.useMemo(() => ({ activeBusy, models: localMenu.models }), [activeBusy, localMenu.models]),
+  );
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   // A turn's own subagent stops only in the last turn; one that works on after its launch, at any time.
@@ -2305,14 +2344,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const runSlash = React.useCallback(
     (command: SlashCommand, arg: string, fromMenu: boolean, menu = modelMenuRef) => {
-      switch (command.name) {
+      // A CLI's own name for a command ("/clear") runs the one of this app ("/new").
+      const name = command.as ?? command.name;
+      switch (name) {
+        case "fast":
+          requestAnimationFrame(() => menu.current?.open("models"));
+          return;
+        case "usage":
+          openSettingsTo("usage");
+          return;
+        case "mcp":
+          openSettingsTo("connectors");
+          return;
         case "model":
         case "thinking": {
           if (!arg) {
             // After the slash menu's keypress, so the menu keeps the focus it takes.
-            requestAnimationFrame(() =>
-              menu.current?.open(command.name === "model" ? "models" : "effort"),
-            );
+            requestAnimationFrame(() => menu.current?.open(name === "model" ? "models" : "effort"));
             return;
           }
           const value = resolveSlashOption(arg, command.options ?? []);
@@ -2322,7 +2370,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             );
             return;
           }
-          if (command.name === "thinking") {
+          if (name === "thinking") {
             agent.setReasoningEffort(value === "default" ? null : value);
             return;
           }
@@ -2447,10 +2495,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       setupChat,
     ],
   );
-  const slash = React.useMemo(
-    () => ({ commands: slashCommands, run: runSlash }),
-    [slashCommands, runSlash],
-  );
+  const slash = React.useMemo(() => {
+    if (!cliProvider) return { commands: slashCommands, run: runSlash };
+    const cli = cliCommandList?.label ?? HOST_CLI_PROVIDERS[cliProvider] ?? cliProvider;
+    const rows = cliCommandList?.commands ?? [];
+    return {
+      commands: cliCommands(slashCommands, cliProvider, cli, rows, cliCommandTexts(cli)),
+      run: runSlash,
+    };
+  }, [slashCommands, runSlash, cliProvider, cliCommandList]);
 
   const emptyState = (
     <ChatGreeting

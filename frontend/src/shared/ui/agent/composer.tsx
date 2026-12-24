@@ -67,6 +67,7 @@ import {
   slashPickAction,
   slashTokenLength,
   stepSlashMenu,
+  sentCommand,
   type SlashCommand,
 } from "./slash-commands";
 import type { AgentMessage, ModelTag } from "./types";
@@ -343,12 +344,16 @@ function SlashRow({
   );
 }
 
-function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+function GroupHeading({ children }: { children: React.ReactNode }) {
   return (
     <p aria-hidden className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground">
-      {msg(MENTION_HEADINGS[kind])}
+      {children}
     </p>
   );
+}
+
+function MentionHeading({ kind }: { kind: keyof typeof MENTION_HEADINGS }) {
+  return <GroupHeading>{msg(MENTION_HEADINGS[kind])}</GroupHeading>;
 }
 
 /** The cursor's block: its text, the cursor offset in it, and the block's start position. */
@@ -606,10 +611,19 @@ export function Composer({
   // open next to the model menu or another popup.
   const [focused, setFocused] = React.useState(false);
   const plainDraft = !draft.pastes.length && !draft.files.length;
+  // The CLI's command that the user picked in the menu. A command of this app can have the same
+  // name, so the pick decides which one runs, until the first word changes.
+  const [cliPick, setCliPick] = React.useState<string | null>(null);
+  const cliPicked = cliPick !== null && /^\S*/.exec(draft.text)![0] === `/${cliPick}`;
+  React.useEffect(() => {
+    if (cliPick !== null && !cliPicked) setCliPick(null);
+  }, [cliPick, cliPicked]);
   // A draft that runs as a command marks "/name" as a token.
   const tokenLength =
     slash && ownSlash && !picking && plainDraft && !disabled && !locked
-      ? slashTokenLength(draft.text, slash.commands)
+      ? cliPicked
+        ? cliPick.length + 1
+        : slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
   const ready = models ?? NO_MODELS;
@@ -636,7 +650,7 @@ export function Composer({
     ? null
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
-      : ownSlash && slashDismissed !== draft.text
+      : ownSlash && !cliPicked && slashDismissed !== draft.text
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
@@ -821,13 +835,17 @@ export function Composer({
   }, [dictationKind]);
 
   /** Run the draft as a command, when the user wrote its name. */
-  const runDraft = () => ownSlash && runSlash(draft.text);
+  const runDraft = () => ownSlash && !cliPicked && runSlash(draft.text);
 
   /** Run a command that the user typed or picked. */
   const runSlash = (text: string, fromMenu = false): boolean => {
     if (!slash || !plainDraft) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
+    if (call.command.notice) {
+      toast.info(call.command.notice);
+      return true;
+    }
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
     onChange(slash.rest ?? "", slash.restTags, slash.restParts);
     if (call.command.hidden)
@@ -851,7 +869,11 @@ export function Composer({
     if (action === "options" && menu.kind === "commands") {
       setPicking(menu.items[index].name);
       onChange("");
-    } else onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
+    } else {
+      const picked = menu.kind === "commands" ? menu.items[index] : undefined;
+      if (picked?.send) setCliPick(picked.name);
+      onChange(joinPastes({ ...draft, text: completeSlash(menu, index) }));
+    }
     setSlashIndex(0);
     refocus();
   };
@@ -936,7 +958,9 @@ export function Composer({
     if (mode === "steer" && onStop) {
       midTurn.interruptWith(message);
       onStop();
-    } else if (mode === "steer") midTurn.steer(message);
+    } else if (mode === "steer" && !(ownSlash && slash && sentCommand(draft.text, slash.commands)))
+      midTurn.steer(message);
+    // A CLI cannot run a command inside a turn, so a command waits for the turn's end.
     else midTurn.queue(message);
     onChange("");
   };
@@ -1115,6 +1139,17 @@ export function Composer({
       }
       if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
         e.preventDefault();
+        const row = menu.kind === "commands" ? menu.items[slashRow] : undefined;
+        // A CLI's command typed to its end needs no fill, so one Enter sends it.
+        if (
+          e.key === "Enter" &&
+          row?.send &&
+          draft.text === `/${row.name}` &&
+          !parseSlashCommand(draft.text, slash?.commands ?? [])
+        ) {
+          handleSubmit(e);
+          return;
+        }
         // In a picker or a labels-only menu the draft is only a filter, so
         // Tab picks the row too; filling it would put a hidden value there.
         pickSlash(
@@ -1328,9 +1363,9 @@ export function Composer({
                 {menu.kind === "commands"
                   ? menu.items.map((c, i) => {
                       const Icon = c.icon;
-                      return (
+                      const row = (
                         <SlashRow
-                          key={c.name}
+                          key={c.cli ? `${c.cli}/${c.name}` : c.name}
                           id={`${slashListId}-${i}`}
                           active={i === slashRow}
                           onPick={() => pickSlash(i, true)}
@@ -1341,8 +1376,13 @@ export function Composer({
                           <span className="shrink-0 text-start font-mono text-xs text-foreground">
                             <bdi dir="ltr">/{c.name}</bdi>
                           </span>
+                          {c.cli && c.argHint ? (
+                            <span className="max-w-[30%] shrink-0 truncate font-mono text-xs text-muted-foreground">
+                              <bdi dir="ltr">{c.argHint}</bdi>
+                            </span>
+                          ) : null}
                           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                            {c.description}
+                            <bdi dir="auto">{c.description}</bdi>
                           </span>
                           {c.options?.length && !c.picker ? (
                             <CaretRight
@@ -1351,6 +1391,16 @@ export function Composer({
                             />
                           ) : null}
                         </SlashRow>
+                      );
+                      return c.cli && c.cli !== menu.items[i - 1]?.cli ? (
+                        <React.Fragment key={`${c.cli}/${c.name}`}>
+                          <GroupHeading>
+                            <bdi dir="auto">{c.cli}</bdi>
+                          </GroupHeading>
+                          {row}
+                        </React.Fragment>
+                      ) : (
+                        row
                       );
                     })
                   : menu.items.map((o, i) => {

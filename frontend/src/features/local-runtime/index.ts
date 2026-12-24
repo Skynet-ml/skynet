@@ -56,3 +56,4 @@ export {
   tellAccountsChanged,
 } from "./lib/cli-accounts";
 export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";
+export { useCliCommands } from "./hooks/use-cli-commands";

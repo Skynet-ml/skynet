@@ -57,6 +57,14 @@ export interface SlashCommand {
    * menu filter and typed text match only labels. A menu pick sends the value.
    */
   labelsOnly?: boolean;
+  /** The CLI that the command belongs to. The menu shows these rows last, under this name. */
+  cli?: string;
+  /** The CLI runs the command, so the draft goes out as a message. */
+  send?: boolean;
+  /** The control of this app that runs a CLI's command; its `name` stays as the CLI spells it. */
+  as?: string;
+  /** Why the command cannot run here. A typed call shows it and keeps the draft. */
+  notice?: string;
 }
 
 /** What the slash menu lists for a draft. */
@@ -71,6 +79,8 @@ const CALL = /^\/(\S+)(?:\s+([\s\S]*))?$/;
  * not start with the name of an offered command. Other text that starts with
  * a slash (a path, say) stays a normal message. A command that takes no
  * argument matches only alone, as in Pi's terminal, so "/new idea" is a message.
+ * A CLI's command that this app runs or refuses matches with any text: the CLI
+ * must never get it as a message. One that the CLI runs (`send`) is a message.
  */
 export function parseSlashCommand(
   text: string,
@@ -81,12 +91,42 @@ export function parseSlashCommand(
   const command = findCommand(commands, match[1]!.toLowerCase());
   if (!command) return null;
   const arg = (match[2] ?? "").trim();
-  return arg && !command.argHint ? null : { command, arg };
+  return arg && !command.argHint && !command.cli ? null : { command, arg };
 }
 
 /** The command a typed name calls, by its name or one of its aliases. */
 function findCommand(commands: readonly SlashCommand[], name: string): SlashCommand | undefined {
-  return commands.find((c) => c.name === name || c.aliases?.includes(name));
+  return commands.find((c) => !c.send && calls(c, name));
+}
+
+function calls(command: SlashCommand, name: string): boolean {
+  return command.name === name || !!command.aliases?.includes(name);
+}
+
+/** The command of the chat's CLI that a draft sends as a message, by its first word. */
+export function sentCommand(
+  text: string,
+  commands: readonly SlashCommand[],
+): SlashCommand | undefined {
+  const name = CALL.exec(text.trim())?.[1];
+  if (!name) return undefined;
+  const sent = commands.filter((c) => c.send);
+  // As the backend: the exact name first, then the same letters in another case.
+  return (
+    sent.find((c) => calls(c, name)) ??
+    sent.find((c) =>
+      [c.name, ...(c.aliases ?? [])].some((n) => n.toLowerCase() === name.toLowerCase()),
+    )
+  );
+}
+
+/** Whether the menu lists a command for the typed start of a name. A CLI's aliases count, as they have no other row. */
+function startsWith(command: SlashCommand, typed: string): boolean {
+  if (!command.cli) return command.name.startsWith(typed);
+  // An agent can list a skill as "$name".
+  return [command.name, ...(command.aliases ?? [])].some((n) =>
+    n.replace(/^\$/, "").toLowerCase().startsWith(typed),
+  );
 }
 
 /**
@@ -98,7 +138,8 @@ function findCommand(commands: readonly SlashCommand[], name: string): SlashComm
 export function slashTokenLength(text: string, commands: readonly SlashCommand[]): number {
   // A hidden command still matches, but it only shows an error, so it gets no mark.
   const parsed = text.startsWith("/") ? parseSlashCommand(text, commands) : null;
-  if (!parsed || parsed.command.hidden) return 0;
+  if (!(parsed && !parsed.command.hidden) && !(text.startsWith("/") && sentCommand(text, commands)))
+    return 0;
   return /^\/\S+/.exec(text)![0].length;
 }
 
@@ -114,7 +155,7 @@ export function slashMenu(text: string, commands: readonly SlashCommand[]): Slas
   const space = text.search(/\s/);
   if (space < 0) {
     const typed = text.slice(1).toLowerCase();
-    const items = commands.filter((c) => !c.hidden && c.name.startsWith(typed));
+    const items = commands.filter((c) => !c.hidden && startsWith(c, typed));
     return items.length ? { kind: "commands", items } : null;
   }
   const command = findCommand(commands, text.slice(1, space).toLowerCase());
@@ -198,7 +239,7 @@ export function slashPickAction(menu: SlashMenu, index: number): "run" | "option
   if (menu.kind === "options") return "run";
   const command = menu.items[index];
   if (command?.options?.length && !command.picker) return "options";
-  return command?.needsText ? "fill" : "run";
+  return command?.needsText || command?.send ? "fill" : "run";
 }
 
 /** The menu row a key moves the highlight to, wrapping at both ends; `undefined` for other keys. */
@@ -216,7 +257,8 @@ export function stepSlashMenu(index: number, count: number, key: string): number
 export function completeSlash(menu: SlashMenu, index: number): string {
   if (menu.kind === "options") return `/${menu.command.name} ${menu.items[index]!.value}`;
   const command = menu.items[index]!;
-  return command.argHint ? `/${command.name} ` : `/${command.name}`;
+  // The space closes the menu, so the next Enter sends a CLI's command.
+  return command.argHint || command.send ? `/${command.name} ` : `/${command.name}`;
 }
 
 /** The models /model and /thinking read, by the model menu's rule: every available model. */
