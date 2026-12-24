@@ -518,12 +518,11 @@ class SkynetCi:
                     await run_check()
                 except Exception as error:  # noqa: BLE001
                     result = "FAIL"
-                    errors.append(f"--- {name} ---\n{error}")
+                    details = [f"--- {name} ---", str(error)]
                     if isinstance(error, ExecError):
                         output = f"{error.stdout}\n{error.stderr}".splitlines()
-                        errors.append(
-                            "\n".join([" ".join(error.command), *output[-30:]])
-                        )
+                        details += [" ".join(error.command), *output[-30:]]
+                    errors.append("\n".join(details))
                 line = f"{result} {name} {time.monotonic() - start:.0f}s"
                 lines.append(line)
                 print(line, flush=True)
