@@ -239,6 +239,7 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
         "tool_approvals",
         "kind",
         "preset",
+        "uses_key",
     }
     assert (item["kind"], item["preset"]) == ("remote", None)
     assert (item["id"], item["status"], item["enabled"]) == (connection["id"], "connected", True)
@@ -275,6 +276,99 @@ def test_directory_marks_connected_presets(
     _sign_in(api, added.json()["authorize_url"])
     after = {preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]}
     assert after == {name: name == "tracker" for name in ready}
+
+
+def test_directory_names_the_category_of_each_preset(api: TestClient) -> None:
+    """Give every directory entry its category, so the client can group and search the list."""
+    listed = api.get("/mcp/connections/directory").json()["presets"]
+
+    assert {preset["name"]: preset["category"] for preset in listed} == {
+        name: preset.category for name, preset in PRESETS.items() if preset_ready(preset)
+    }
+
+
+def test_an_access_key_connects_a_server_with_no_sign_in(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Check the key with the server, store it, send it on each call and never return it."""
+    oauth_server.access.add("key-1")
+
+    added = _add(api, oauth_server, credentials={"token": " key-1 "})
+
+    assert added["authorize_url"] is None
+    assert (added["connection"]["status"], added["connection"]["uses_key"]) == ("connected", True)
+    assert oauth_server.mcp_auth[0] == "Bearer key-1"
+    listed = api.get(f"/mcp/connections/{added['connection']['id']}/tools")
+    assert listed.status_code == 200, listed.text
+    assert oauth_server.mcp_auth[-1] == "Bearer key-1"
+    assert "key-1" not in api.get("/mcp/connections").text + str(added) + listed.text
+
+
+@pytest.mark.parametrize("key", ["wrong-key", "two words", "line\nbreak", "", "\u05de\u05e4\u05ea\u05d7"])
+def test_a_refused_access_key_is_not_stored_or_shown(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    key: str,
+) -> None:
+    """Refuse a key that the server or the header format does not accept, and keep no row for it."""
+    answer = api.post(
+        "/mcp/connections",
+        json={"name": "tracker", "url": f"{oauth_server.base}/mcp", "credentials": {"token": key}},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.key_refused")
+    assert not key or key not in answer.text
+    assert api.get("/mcp/connections").json()["connections"] == []
+
+
+def test_a_new_access_key_replaces_a_refused_one(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Ask for auth when the server stops taking the key, then connect the same row again with a new key."""
+    oauth_server.access.add("key-1")
+    connection_id = _add(api, oauth_server, credentials={"token": "key-1"})["connection"]["id"]
+    oauth_server.access.clear()
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    assert api.get("/mcp/connections").json()["connections"][0]["uses_key"] is True
+
+    oauth_server.access.add("key-2")
+    again = _add(api, oauth_server, credentials={"token": "key-2"})["connection"]
+
+    assert (again["id"], again["status"], again["last_error"]) == (connection_id, "connected", None)
+    assert api.get(f"/mcp/connections/{connection_id}/tools").status_code == 200
+
+
+def test_an_access_key_never_goes_to_a_private_address(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apply the address guard before the key leaves Skynet."""
+    monkeypatch.setattr(settings, "discover_allow_private", False)
+
+    answer = api.post(
+        "/mcp/connections",
+        json={"name": "tracker", "url": "https://127.0.0.1/mcp", "credentials": {"token": "key-1"}},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.blocked_address")
+    assert oauth_server.mcp_auth == []
+
+
+def test_an_access_key_is_refused_for_a_preset(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not drop a key silently: a preset signs in with OAuth."""
+    _tracker_preset(monkeypatch, oauth_server)
+
+    answer = api.post("/mcp/connections", json={"preset": "tracker", "credentials": {"token": "key-1"}})
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.invalid_request")
 
 
 @pytest.mark.parametrize("name", [name for name, preset in PRESETS.items() if preset.requires_client])

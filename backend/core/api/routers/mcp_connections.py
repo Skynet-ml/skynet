@@ -40,6 +40,7 @@ from ...billing.mcp_oauth_client import (
     DEFAULT_MODE_KEY,
     KIND_DATASET,
     KIND_REMOTE,
+    REGISTRATION_KEY,
     STATUS_CONNECTED,
     STATUS_FAILED,
     STATUS_NEEDS_AUTH,
@@ -51,6 +52,7 @@ from ...billing.mcp_oauth_client import (
     callback_client,
     callback_error_key,
     complete_connection,
+    connect_with_key,
     connections_engine,
     disconnect,
     get_connection,
@@ -114,6 +116,7 @@ class McpDirectoryEntryResponse(BaseModel):
     name: str
     title: str
     url: str
+    category: str
     connected: bool
 
 
@@ -134,6 +137,7 @@ class McpConnectionResponse(BaseModel):
     tool_approvals: dict[str, str]
     kind: str
     preset: str | None
+    uses_key: bool
 
 
 # The caller's connections, by name.
@@ -143,7 +147,8 @@ class McpConnectionListResponse(BaseModel):
 
 # Add a connection from a preset, or from a name and an HTTPS MCP server URL.
 # A ``dataset`` preset is a dataset provider: it signs in with the provider's
-# own OAuth app, or links with ``credentials`` (SKY-1240).
+# own OAuth app, or links with ``credentials`` (SKY-1240). A typed URL with
+# ``credentials.token`` connects with that access key and no sign-in.
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
@@ -253,6 +258,7 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
         tool_approvals=view.tool_approvals,
         kind=view.kind,
         preset=view.preset,
+        uses_key=view.client_registration == REGISTRATION_KEY,
     )
 
 
@@ -350,6 +356,33 @@ def _start(
     if view is None:
         raise DomainError("mcp_connection.not_found", status=404)
     return McpConnectionStartResponse(connection=_response(view), authorize_url=authorize_url)
+
+
+def _start_with_key(user: AuthenticatedUser, body: McpConnectionCreateRequest) -> McpConnectionStartResponse:
+    """Connect a typed server URL with the access key the user pasted.
+
+    Args:
+        user: The caller.
+        body: The name, the URL and ``credentials.token``. A preset signs in with OAuth and takes no key.
+
+    Returns:
+        The connected connection, with no sign-in URL.
+
+    Raises:
+        DomainError: The failure, with its key and status.
+    """
+    if body.preset is not None or not body.name or not body.url or body.credentials is None:
+        raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
+    try:
+        connect_with_key(
+            user.username, body.name, body.url, body.credentials.get("token", "").strip(), title=body.title
+        )
+    except McpOAuthError as error:
+        raise _http_error(error) from error
+    view = next((item for item in list_connections(user.username) if item.name == body.name), None)
+    if view is None:
+        raise DomainError("mcp_connection.not_found", status=404)
+    return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
 
 
 def _serving(username: str, provider: str) -> ConnectionView:
@@ -633,7 +666,9 @@ def create_mcp_connections_router() -> APIRouter:
         }
         return McpDirectoryResponse(
             presets=[
-                McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
+                McpDirectoryEntryResponse(
+                    name=p.name, title=p.title, url=p.url, category=p.category, connected=p.name in connected
+                )
                 for p in PRESETS.values()
                 if preset_ready(p)
             ]
@@ -650,7 +685,7 @@ def create_mcp_connections_router() -> APIRouter:
         """Add a connection from a preset or an HTTPS URL and return its sign-in URL, if any.
 
         Args:
-            body: A preset, or a name and a server URL, and the client app.
+            body: A preset, or a name and a server URL with an optional access key, and the client app.
             request: Incoming request, for the callback URL.
             user: The caller.
 
@@ -677,6 +712,8 @@ def create_mcp_connections_router() -> APIRouter:
                 return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
             return _start_dataset(user, request, body.preset, body.client)
         _refuse_mac_remote()
+        if body.credentials is not None:
+            return _start_with_key(user, body)
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
             if preset is None:
