@@ -55,7 +55,7 @@ _FAKE = textwrap.dedent(
     log = open(os.environ["FAKE_CODEX_LOG"], "a")
     scenario = os.environ.get("FAKE_CODEX_SCENARIO", "text")
     log.write(json.dumps({"argv": sys.argv[1:], "token": os.environ.get("SKYNET_MCP_TOKEN"),
-                          "secret": os.environ.get("OPENAI_API_KEY")}) + "\\n")
+                          "secret": os.environ.get("OPENAI_API_KEY"), "names": sorted(os.environ)}) + "\\n")
     log.flush()
     T, U = "thr_1", "turn_1"
     # The thread goal outlives each process, as Codex keeps it with the thread.
@@ -1326,6 +1326,147 @@ async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_co
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert "effort" not in turn
+
+
+@pytest.mark.parametrize("resume_id", [None, "thr_old"])
+async def test_the_code_mode_switch_sets_one_key_of_the_thread(
+    tmp_path: Path, fake_codex: Path, resume_id: str | None
+) -> None:
+    """The switch adds one key to a new and a resumed thread, and off sends the config of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread to resume, if any.
+    """
+    threads = []
+    for code_mode in (False, True, False):
+        session = codex.CodexChatSession(str(fake_codex))
+        try:
+            await _run(session, _config(tmp_path, "text", resume_id=resume_id, code_mode=code_mode))
+        finally:
+            await session.close()
+        assert _log(tmp_path)[-1] is not None
+        method = "thread/resume" if resume_id else "thread/start"
+        threads.append([row for row in _log(tmp_path) if row.get("method") == method][-1]["params"])
+    off, on, off_again = threads
+    assert not [key for key in off["config"] if "code_mode" in key]
+    assert on == {**off, "config": {**off["config"], "features.code_mode": True}}
+    assert off_again == off
+    starts = [row["argv"] for row in _log(tmp_path) if "argv" in row]
+    assert starts == [starts[0]] * 3
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "rows"),
+    [
+        (
+            "text",
+            [
+                ToolStarted("c1", "commandExecution", "ls", {"command": "ls", "cwd": "/w"}, "command"),
+                ToolFinished("c1", "a.txt", exit_code=0),
+                ToolStarted(
+                    "t1",
+                    "list_runs",
+                    "skynet: list_runs",
+                    {"limit": 1},
+                    "mcp_tool",
+                    mcp_server="skynet",
+                    mcp_tool="list_runs",
+                ),
+                ToolFinished("t1", "no runs"),
+            ],
+        ),
+        (
+            "approval",
+            [
+                ApprovalRequested(
+                    "100",
+                    "command",
+                    "",
+                    "rm x\ncwd /w",
+                    {
+                        "threadId": "thr_1",
+                        "turnId": "turn_1",
+                        "startedAtMs": 0,
+                        "itemId": "c1",
+                        "command": "rm x",
+                        "cwd": "/w",
+                        "reason": "clean up",
+                    },
+                    reason="clean up",
+                ),
+                ApprovalRequested(
+                    "101",
+                    "command",
+                    "",
+                    "rm x\ncwd /w",
+                    {
+                        "threadId": "thr_1",
+                        "turnId": "turn_1",
+                        "startedAtMs": 0,
+                        "itemId": "c1",
+                        "command": "rm x",
+                        "cwd": "/w",
+                        "reason": "clean up",
+                    },
+                    reason="clean up",
+                ),
+            ],
+        ),
+    ],
+)
+async def test_with_the_switch_off_a_codex_chat_is_the_same_as_before_the_switch(
+    tmp_path: Path, fake_codex: Path, own: bool, scenario: str, rows: list[Any]
+) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        own: Whether the user turned code mode on in Codex's own config.
+        scenario: The fake's scenario.
+        rows: The expected rows and approvals.
+    """
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    settings = "[features]\ncode_mode = true\n" if own else ""
+    (home / "config.toml").write_text(settings)
+    config = _config(tmp_path, scenario)
+    config.env["CODEX_HOME"] = str(home)
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, config, ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    [start] = [row for row in _log(tmp_path) if "argv" in row]
+    assert start["argv"] == ["app-server", "-c", "thread_unload_delay_secs=0"]
+    assert not [name for name in start["names"] if "CODE_MODE" in name]
+    assert _sent(tmp_path, "thread/start") == {
+        "cwd": str(tmp_path),
+        "model": "gpt-a",
+        "config": {
+            "tools.update_plan.enabled": True,
+            "mcp_optional_startup_grace_ms": 10000,
+            "features.concurrent_reasoning_summaries": True,
+            "mcp_servers.skynet": {
+                "url": "http://127.0.0.1:9/mcp",
+                "bearer_token_env_var": "SKYNET_MCP_TOKEN",
+                "tool_timeout_sec": 3900,
+            },
+        },
+        "threadSource": "user",
+    }
+    assert (home / "config.toml").read_text() == settings
+    assert [event for event in events if isinstance(event, (ToolStarted, ToolFinished, ApprovalRequested))] == rows
+
+
+def test_only_the_clis_with_a_known_code_mode_read_the_switch() -> None:
+    """Every other CLI's module never reads the switch, so its start cannot depend on it."""
+    folder = Path(codex.__file__).parent
+    readers = {path.stem for path in folder.glob("*.py") if "config.code_mode" in path.read_text(encoding="utf-8")}
+    assert readers == {"claude", "codex", "opencode", "pi"}
 
 
 @pytest.fixture

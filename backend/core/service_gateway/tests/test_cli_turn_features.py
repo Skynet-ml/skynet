@@ -14,6 +14,7 @@ import dataclasses
 import json
 import threading
 from collections.abc import AsyncIterator, Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,7 @@ import pytest
 from core.api.tests.turn_ends import quiet_background
 from core.exceptions import ServiceError
 from core.local import cli_busy
-from core.local.chat_providers import claude, kept_clis, registry
+from core.local.chat_providers import claude, codex, kept_clis, opencode, pi, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
@@ -260,6 +261,9 @@ async def _turn(
     settings: cli_turn.CliTurnSettings | None = None,
     history: list[dict] | None = None,
     helper: bool = False,
+    model: str = "fake/m1",
+    message: str = "hi",
+    mode: ChatMode = ChatMode.AUTO,
 ) -> str:
     """Run one turn of the chat ``c-1`` on the fake provider.
 
@@ -271,6 +275,9 @@ async def _turn(
         settings: The composer's options and files.
         history: The chat's earlier turns.
         helper: Run a helper agent of the chat, which has no session file.
+        model: The composer's pick.
+        message: The user's message.
+        mode: The runtime mode.
 
     Returns:
         The reply.
@@ -289,12 +296,12 @@ async def _turn(
 
     return await cli_turn.run_host_cli_turn(
         _program(),
-        model="fake/m1",
+        model=model,
         cwd=tmp_path,
-        mode=ChatMode.AUTO,
+        mode=mode,
         system_prompt="Be brief.",
         history=history or [],
-        fields={"user_message": "hi"},
+        fields={"user_message": message},
         state_file=None if helper else tmp_path / "cli-session.json",
         conversation_id="c-1",
         emit=events.append,
@@ -1783,6 +1790,77 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
 
 
+@pytest.mark.parametrize("stores", [True, False])
+async def test_a_failed_resume_gives_the_taken_steers_to_the_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stores: bool
+) -> None:
+    """A message that the refused session took reaches the new session once, after the message of the turn.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+        stores: Whether the chat can store the steers.
+    """
+
+    async def script(config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Take two steers and refuse the resume, then answer in the new session.
+
+        Args:
+            config: The session config.
+            provider: Records the steers.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id:
+            await provider.steered.wait()
+            provider.steered.clear()
+            inbox.store.post("alice", "k1", "and no semicolons")
+            await provider.steered.wait()
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="No.", resume_failed=True)
+        else:
+            yield TextDelta("ok")
+            yield TurnCompleted(resume_id="new")
+
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    factory = _install(monkeypatch, script, frozenset({"steer"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "old"}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+    if not stores:
+
+        def fail(_text: str) -> None:
+            """Fail like a chat store that is gone.
+
+            Args:
+                _text: Unused.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("no store")
+
+        inbox.on_taken = fail
+    reply = await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox, history=_HISTORY), 10)
+    assert reply == "ok"
+    refused, fresh = factory.sessions
+    assert refused.steers == ["use tabs", "and no semicolons"]
+    assert fresh.steers == []
+    [prompt] = fresh.prompts
+    parts = ["earlier question", "earlier answer", "hi", "use tabs", "and no semicolons"]
+    places = [prompt.rindex(part) for part in parts]
+    assert places == sorted(places)
+    assert [prompt.count(part) for part in parts[3:]] == [1, 1]
+    assert stored == (parts[3:] if stores else [])
+    assert [e["data"]["text"] for e in events if e["event"] == STEER_APPLIED_EVENT] == parts[3:]
+    assert inbox.store.take("alice", "k1") == []
+    session = json.loads((tmp_path / "cli-session.json").read_text())
+    assert session["resume_id"] == "new"
+    assert "steered" not in session
+
+
 async def test_a_wake_turn_whose_cli_is_gone_starts_no_new_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2620,3 +2698,80 @@ async def test_a_turn_and_an_update_of_one_cli_never_overlap(monkeypatch: pytest
     assert claims == [False]
     assert cli_busy.begin_update("fake")
     cli_busy.end_update("fake")
+
+
+async def test_the_code_mode_switch_of_each_message_reaches_the_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The prewarm and each turn get the switch as it is at that moment.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s1", stop_reason="end_turn")))
+    prewarmed: list[SessionConfig] = []
+
+    async def prewarm(config: SessionConfig) -> bool:
+        """Record the prewarm's config.
+
+        Args:
+            config: The draft's config.
+
+        Returns:
+            True.
+        """
+        prewarmed.append(config)
+        return True
+
+    monkeypatch.setattr(factory, "prewarm", prewarm, raising=False)
+    for code_mode in (False, True, False):
+        settings = cli_turn.CliTurnSettings(code_mode=code_mode)
+        assert await cli_turn.prewarm_host_cli("fake/m1", ChatMode.AUTO, settings)
+        await _turn(tmp_path, [], settings=settings)
+    assert [config.code_mode for config in prewarmed] == [False, True, False]
+    assert [config.code_mode for session in factory.sessions for config in session.configs] == [False, True, False]
+
+
+@pytest.mark.parametrize("provider", [codex.PROVIDER, opencode.PROVIDER, pi.PROVIDER], ids=lambda one: one.binary)
+@pytest.mark.parametrize("mode", [ChatMode.SUPERVISED, ChatMode.AUTO])
+@pytest.mark.parametrize("started", [False, True], ids=["started-off", "started-on"])
+@pytest.mark.parametrize("now", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("message", ["hello", "/compact", "/Users/me/notes.txt"], ids=["text", "command", "path"])
+async def test_a_cli_that_resumes_each_session_never_gets_the_code_mode_mark(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    provider: Any,
+    mode: ChatMode,
+    started: bool,
+    now: bool,
+    message: str,
+) -> None:
+    """Codex, OpenCode and Pi go on in the same session after each change, and only the switch reaches them.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        provider: The real CLI whose name and features the fake has.
+        mode: The runtime mode.
+        started: The switch at the session's start.
+        now: The switch now.
+        message: The user's message, which is sent twice.
+    """
+    end = TurnCompleted(resume_id="s1", stop_reason="end_turn")
+    factory = _install(monkeypatch, _events(end), provider.capabilities)
+    monkeypatch.setattr(factory, "binary", provider.binary, raising=False)
+    monkeypatch.setattr(factory, "provider_id", provider.provider_id, raising=False)
+    monkeypatch.setattr(registry, "PROVIDERS", {provider.provider_id: factory})
+    turn = partial(_turn, tmp_path, [], model=f"{provider.provider_id}/m1", mode=mode)
+    await turn(message="one", settings=cli_turn.CliTurnSettings(code_mode=started))
+    history = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "earlier answer"}]
+    for _ in range(2):
+        await turn(message=message, history=history, settings=cli_turn.CliTurnSettings(code_mode=now))
+        state = json.loads(await asyncio.to_thread((tmp_path / "cli-session.json").read_text))
+        assert state["resume_id"] == "s1"
+        assert "code_mode" not in state
+    [first, *later] = [config for session in factory.sessions for config in session.configs]
+    assert (first.resume_id, first.code_mode) == (None, started)
+    assert [(config.resume_id, config.code_mode) for config in later] == [("s1", now)] * 2
+    assert all("earlier answer" not in prompt for session in factory.sessions for prompt in session.prompts)

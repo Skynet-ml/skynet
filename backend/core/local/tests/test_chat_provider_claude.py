@@ -83,6 +83,7 @@ def read():
 
 log("argv", args)
 log("pid", os.getpid())
+log("env", dict(os.environ))
 if spare:
     # A spare waits, parked, for claim_session; then the MCP servers come over stdin.
     claim = read()
@@ -154,12 +155,19 @@ def tool_result(call_id, text, parent=None, detail=None, is_error=False):
 
 def ask(tool, tool_input, call_id):
     assistant([{"type": "tool_use", "id": call_id, "name": tool, "input": tool_input}])
-    out({"type": "control_request", "request_id": "req-" + call_id, "request": {
-        "subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "tool_use_id": call_id}})
+    ask_only(tool, tool_input, call_id)
+    return read_answer()
+
+def read_answer():
     while True:
         answer = read()
         if answer.get("type") == "control_response":
             return answer["response"]["response"]
+
+def ask_only(tool, tool_input, call_id, **extra):
+    # A script's own call: the CLI asks for it and never writes a line for it.
+    out({"type": "control_request", "request_id": "req-" + call_id, "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "tool_use_id": call_id, **extra}})
 
 def stopped(task_id):
     # A stopped subagent that waits for its own agents gets a "killed" update and no notification.
@@ -493,6 +501,54 @@ elif scenario == "multi":
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
+elif scenario == "refuse_usage":
+    result(subtype="error_during_execution", is_error=True, text="This session cannot continue here.",
+           usage={"input_tokens": 0, "output_tokens": 0}, total_cost_usd=0)
+    finish()
+elif scenario == "paid_error":
+    assistant([{"type": "text", "text": "Working"}])
+    result(subtype="error_during_execution", is_error=True, text="It broke.")
+    finish()
+elif scenario == "nested_only_auto":
+    ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
+        {"type": "setMode", "mode": "auto", "destination": "session"}])
+    log("answer", read_answer())
+    result()
+    finish()
+elif scenario == "nested_auto":
+    ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
+        {"type": "setMode", "mode": "auto", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}])
+    log("answer", read_answer())
+    result()
+    finish()
+elif scenario.startswith("nested"):
+    assistant([{"type": "tool_use", "id": "toolu_script", "name": "REPL", "input": {"code": "run()"}}])
+    if scenario == "nested_two":
+        assistant([{"type": "tool_use", "id": "toolu_script_2", "name": "REPL", "input": {"code": "run()"}}])
+    ask_only("Bash", {"command": "ls"}, "repl_1")
+    if scenario == "nested_stop":
+        ask_only("Bash", {"command": "pwd"}, "repl_2")
+        while read().get("request", {}).get("subtype") != "interrupt":
+            pass
+        result(subtype="error_during_execution", is_error=True, text="", terminal_reason="aborted_tools")
+        finish()
+    read_answer()
+    if scenario == "nested_silent":
+        read()
+    tool_result("toolu_script", "ok")
+    if scenario == "nested_two":
+        tool_result("toolu_script_2", "ok")
+    tool_result("repl_1", "late")
+    delta("text_delta", "text", "Done")
+    result()
+    finish()
+elif scenario == "refuse":
+    message = "This session was started in code mode. Turn on code mode to resume it."
+    if "--resume" not in sys.argv or "CODE_MODE" in sys.argv[sys.argv.index("--settings") + 1]:
+        message = "Something else about code mode"
+    print(message, file=sys.stderr)
+    sys.exit(1)
 elif scenario == "crash":
     sys.stderr.write("fatal: boom\n")
     sys.stderr.flush()
@@ -3069,6 +3125,30 @@ async def test_a_user_turn_that_meets_the_clis_own_turn_loses_no_reply(
     assert kept_clis.open_background_calls() == set()
 
 
+async def test_a_session_to_leave_gives_its_own_reply_first(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """The CLI's own reply streams, then the CLI stops with no message sent and the turn asks for a new session.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    woke = asyncio.Event()
+    config = partial(_kept_config, tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": "wake"}, on_wake=woke.set)
+    session = claude.PROVIDER.create()
+    await _collect(session, config(code_mode=True))
+    await session.close()
+    await asyncio.wait_for(woke.wait(), 5)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, config(resume_id="sess-1", leave_session=True))
+    await session.close()
+    assert next(event.text for event in events if isinstance(event, TextDelta)) == "woke"
+    assert events[-1].resume_failed
+    assert len(_log(fake_cli, "argv")) == 1
+    assert kept_clis.kept == {}
+
+
 _REPORT = {"summary": "The report.", "summary_is_report": True}
 
 
@@ -3307,6 +3387,359 @@ async def test_a_wake_turn_with_no_woken_cli_fails_without_a_start(
     assert events[-1].stop_reason == "error"
     assert events[-1].resume_failed
     assert not await asyncio.to_thread(fake_cli.exists)
+
+
+_CODE_MODE_SETTINGS = {
+    "showThinkingSummaries": True,
+    "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
+    "useAutoModeDuringPlan": False,
+}
+
+
+async def test_the_code_mode_switch_goes_only_to_the_settings_of_the_started_cli(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    """The switch changes one argument, and off starts the CLI with the arguments of today.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    for code_mode in (False, True):
+        session = claude.PROVIDER.create()
+        await _collect(session, _config(tmp_path, "text", code_mode=code_mode))
+        await session.close()
+    off, on = _log(fake_cli, "argv")
+    place = off.index("--settings") + 1
+    assert json.loads(off[place]) == {"showThinkingSummaries": True}
+    assert json.loads(on[place]) == _CODE_MODE_SETTINGS
+    assert claude.claude_settings(_config(tmp_path, "text")) == {"showThinkingSummaries": True}
+
+
+async def test_a_changed_code_mode_switch_replaces_the_kept_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """The next message after a switch change resumes the session in a new CLI with the new value.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    pid = await _first_turn(tmp_path)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", code_mode=True))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    first, second = _log(fake_cli, "argv")
+    assert json.loads(first[first.index("--settings") + 1]) == {"showThinkingSummaries": True}
+    assert json.loads(second[second.index("--settings") + 1]) == _CODE_MODE_SETTINGS
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+async def test_a_spare_with_the_other_code_mode_stays_parked(fake_cli: Path, tmp_path: Path, no_spare: None) -> None:
+    """A turn never takes a prewarmed CLI that has the other switch value.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+    """
+    assert await claude.prewarm(_config(tmp_path, "text"))
+    spare = claude._spare
+    assert spare is not None
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", code_mode=True))
+    await session.close()
+    assert claude._spare is spare
+    await claude._drop_spare(spare)
+    claude._spare = None
+
+
+@pytest.mark.parametrize("code_mode", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "resume_id"),
+    [("refuse", "old-sess"), ("refuse_usage", "old-sess"), ("paid_error", "old-sess"), ("refuse", None)],
+)
+async def test_an_error_of_a_started_cli_is_not_a_failed_resume(
+    fake_cli: Path, tmp_path: Path, scenario: str, resume_id: str | None, code_mode: bool
+) -> None:
+    """A CLI that got the prompt may have run a part of it, so the turn never runs again.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        scenario: How the turn fails.
+        resume_id: The session to resume, if any.
+        code_mode: The switch.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, scenario, resume_id=resume_id, code_mode=code_mode))
+    await session.close()
+    [done] = [event for event in events if isinstance(event, TurnCompleted)]
+    assert (done.stop_reason, done.resume_failed) == ("error", False)
+    assert done.error
+
+
+async def test_a_session_to_leave_starts_no_cli(fake_cli: Path, tmp_path: Path) -> None:
+    """The adapter reports the failed resume before a CLI starts, so nothing can run twice.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess", leave_session=True))
+    await session.close()
+    assert events[-1].resume_failed
+    assert not _stdin_if_logged(fake_cli)
+
+
+@pytest.mark.parametrize("interaction_mode", ["default", "plan"])
+def test_auto_mode_never_turns_code_mode_on(tmp_path: Path, interaction_mode: str) -> None:
+    """Auto mode reviews a script and not its calls, so an Auto chat keeps the settings of today.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        interaction_mode: Build or plan.
+    """
+    for mode in ChatMode:
+        settings = claude.claude_settings(
+            _config(tmp_path, "text", code_mode=True, mode=mode, interaction_mode=interaction_mode)
+        )
+        assert settings == ({"showThinkingSummaries": True} if mode is ChatMode.AUTO else _CODE_MODE_SETTINGS)
+
+
+def _answer(session: claude.ClaudeCodeSession, decision: ApprovalDecision) -> Any:
+    """Build an approval handler that gives each request the same answer.
+
+    Args:
+        session: The session to answer.
+        decision: The answer.
+
+    Returns:
+        A handler for ``_collect``.
+    """
+
+    async def answer(event: ApprovalRequested) -> None:
+        """Answer one request.
+
+        Args:
+            event: The request.
+        """
+        await session.respond(event.request_id, decision)
+
+    return answer
+
+
+@pytest.mark.parametrize("code_mode", [False, True])
+async def test_allow_for_the_chat_never_puts_a_code_mode_session_in_auto_mode(
+    fake_cli: Path, tmp_path: Path, code_mode: bool
+) -> None:
+    """A suggestion that changes the CLI to auto mode is not sent back while code mode is on.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        code_mode: The switch.
+    """
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "nested_auto", code_mode=code_mode)
+    await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION))
+    await session.close()
+    [answer] = _log(fake_cli, "answer")
+    modes = [item.get("mode") for item in answer["updatedPermissions"] if item["type"] == "setMode"]
+    assert modes == ([] if code_mode else ["auto"])
+
+
+async def test_an_approval_with_only_a_switch_to_auto_mode_counts_once_in_code_mode(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    """With no suggestion left, the card offers no session answer, and such an answer allows this call only.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "nested_only_auto", code_mode=True)
+    events = await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION))
+    await session.close()
+    assert [event.session_scope for event in events if isinstance(event, ApprovalRequested)] == [False]
+    [answer] = _log(fake_cli, "answer")
+    assert answer["behavior"] == "allow"
+    assert answer["decisionClassification"] == "user_temporary"
+    assert "updatedPermissions" not in answer
+
+
+@pytest.mark.parametrize(("decision", "is_error"), [(ApprovalDecision.ACCEPT, False), (ApprovalDecision.DECLINE, True)])
+async def test_a_nested_approval_row_sits_under_its_script_and_ends_before_the_reply(
+    fake_cli: Path, tmp_path: Path, decision: ApprovalDecision, is_error: bool
+) -> None:
+    """The CLI writes no line for the call, so the answer or the script's end closes its row, once.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        decision: The user's answer.
+        is_error: Whether the row must end as failed.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "nested", code_mode=True), _answer(session, decision))
+    await session.close()
+    [row] = [event for event in events if isinstance(event, ToolStarted) and event.call_id == "repl_1"]
+    assert row.parent_call_id == "toolu_script"
+    ends = [event for event in events if isinstance(event, ToolFinished)]
+    assert [(end.call_id, end.is_error) for end in ends] == [("repl_1", is_error), ("toolu_script", False)]
+    last_text = max(index for index, event in enumerate(events) if isinstance(event, TextDelta))
+    assert events.index(ends[-1]) < last_text
+
+
+async def test_a_denied_nested_row_ends_while_the_script_still_runs(fake_cli: Path, tmp_path: Path) -> None:
+    """The deny closes the row at once, although the CLI writes nothing more.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    seen: list[Any] = []
+
+    async def run() -> None:
+        """Deny the call, and stop reading when its row ends."""
+        async for event in session.run_turn(_config(tmp_path, "nested_silent", code_mode=True), "go"):
+            seen.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.DECLINE)
+            if isinstance(event, ToolFinished):
+                return
+
+    await asyncio.wait_for(run(), 10)
+    await session.close()
+    assert (seen[-1].call_id, seen[-1].is_error) == ("repl_1", True)
+
+
+async def test_stop_ends_an_open_nested_row(fake_cli: Path, tmp_path: Path) -> None:
+    """A Stop with an allowed call open closes its row as failed before the turn ends.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "nested_stop", code_mode=True), _answer(session, ApprovalDecision.CANCEL)
+    )
+    await session.close()
+    assert events[-1].stop_reason == "interrupted"
+    ends = [event for event in events if isinstance(event, ToolFinished)]
+    assert {end.call_id for end in ends} == {"repl_1", "repl_2"}
+    assert all(end.is_error for end in ends)
+
+
+async def test_a_nested_row_has_no_parent_when_two_scripts_run(fake_cli: Path, tmp_path: Path) -> None:
+    """With two open scripts the row stays at the top level and ends with the last one.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "nested_two", code_mode=True), _answer(session, ApprovalDecision.ACCEPT)
+    )
+    await session.close()
+    [row] = [event for event in events if isinstance(event, ToolStarted) and event.call_id == "repl_1"]
+    assert row.parent_call_id is None
+    ends = [event.call_id for event in events if isinstance(event, ToolFinished)]
+    assert ends == ["toolu_script", "repl_1", "toolu_script_2"]
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize(
+    ("scenario", "rows", "updates"),
+    [
+        (
+            "nested",
+            [("toolu_script", None), ("repl_1", None), ("toolu_script", "ok", False), ("repl_1", "late", False)],
+            [],
+        ),
+        (
+            "nested_two",
+            [
+                ("toolu_script", None),
+                ("toolu_script_2", None),
+                ("repl_1", None),
+                ("toolu_script", "ok", False),
+                ("toolu_script_2", "ok", False),
+                ("repl_1", "late", False),
+            ],
+            [],
+        ),
+        (
+            "nested_auto",
+            [("repl_1", None)],
+            [
+                [
+                    {"type": "setMode", "mode": "auto", "destination": "session"},
+                    {
+                        "type": "addRules",
+                        "rules": [{"toolName": "Bash"}],
+                        "behavior": "allow",
+                        "destination": "session",
+                    },
+                ]
+            ],
+        ),
+        ("nested_only_auto", [("repl_1", None)], [[{"type": "setMode", "mode": "auto", "destination": "session"}]]),
+    ],
+)
+async def test_with_the_switch_off_a_claude_chat_is_the_same_as_before_the_switch(
+    fake_cli: Path, tmp_path: Path, own: bool, scenario: str, rows: list[Any], updates: list[Any]
+) -> None:
+    """The expected values are those of the adapter before Skynet had the switch.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        own: Whether the user turned code mode on in Claude Code's own environment.
+        scenario: The fake CLI's scenario.
+        rows: The expected starts and ends of rows.
+        updates: The permission changes that go back to the CLI.
+    """
+    env = {"FAKE_SCENARIO": scenario, **({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if own else {})}
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, scenario, env=env)
+    events = await _collect(session, config, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION))
+    await session.close()
+    [argv] = _log(fake_cli, "argv")
+    argv[argv.index("--mcp-config") + 1] = "mcp.json"
+    assert argv == [
+        "-p",
+        *("--output-format", "stream-json", "--verbose", "--input-format", "stream-json"),
+        *("--thinking=adaptive", "--thinking-display", "summarized"),
+        *("--settings", '{"showThinkingSummaries": true}', "--model", "claude-opus-5-5"),
+        *("--permission-prompt-tool=stdio", "--allowedTools", "mcp__skynet__*", "--mcp-config", "mcp.json"),
+        *("--permission-mode", "default", "--include-partial-messages", "--prompt-suggestions", "true"),
+    ]
+    [child] = _log(fake_cli, "env")
+    assert {name: value for name, value in child.items() if "CODE_MODE" in name} == (
+        {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if own else {}
+    )
+    # The shell and Python of the fake add these by themselves.
+    added = {"_", "PWD", "SHLVL", "OLDPWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    assert set(child) - set(env) - added == {"PATH", "FAKE_LOG", "CLAUDE_CONFIG_DIR"}
+    assert [
+        (event.call_id, event.parent_call_id)
+        if isinstance(event, ToolStarted)
+        else (event.call_id, event.output, event.is_error)
+        for event in events
+        if isinstance(event, (ToolStarted, ToolFinished))
+    ] == rows
+    assert [event.session_scope for event in events if isinstance(event, ApprovalRequested)] == [True]
+    assert [answer.get("updatedPermissions") for answer in _log(fake_cli, "answer")] == updates
 
 
 # A fake CLI that writes exactly the lines that the test puts into its own feed file.
@@ -3874,3 +4307,70 @@ async def test_a_cli_that_another_one_replaces_ends_its_open_tasks(fed: _Fed) ->
     await _until(lambda: bool(fed.ends))
     assert _lost(fed.ends) == [("tu_a", "cli_closed")]
     assert await _gone(entry.proc.pid)
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("wake", [False, True])
+async def test_the_clis_own_turn_follows_the_code_mode_of_that_cli(fed: _Fed, started: bool, wake: bool) -> None:
+    """A changed switch does not change a CLI that still runs, so its approvals follow the value it started with.
+
+    Args:
+        fed: The chat.
+        started: The switch when the CLI started; the turn that reads its approval has the other value.
+        wake: Whether the CLI's own turn runs as a wake turn, or before the user's next prompt.
+    """
+    fed.config = replace(fed.config, code_mode=started)
+    await fed.reach("begun")
+    ask = {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "tu_b"}
+    auto = {"type": "setMode", "mode": "auto", "destination": "session"}
+    fed.feed(
+        {"type": "control_request", "request_id": "ask", "request": {**ask, "permission_suggestions": [auto]}},
+        _said("own"),
+        _RESULT,
+        _SUGGESTION,
+    )
+    session = claude.PROVIDER.create()
+    config = replace(fed.config, code_mode=not started, resume_id="sess-1", wake=wake)
+    scopes: list[bool] = []
+    async for event in session.run_turn(config, "hi"):
+        if isinstance(event, ApprovalRequested):
+            scopes.append(event.session_scope)
+            await session.respond(event.request_id, ApprovalDecision.ACCEPT_FOR_SESSION)
+            await _until(lambda: any(m.get("type") == "control_response" for m in _log(fed.log, "stdin")))
+            if not wake:
+                break
+    code_mode = session._code_mode
+    await session.close()
+    assert scopes == [not started]
+    assert code_mode is started
+    [answer] = [m["response"]["response"] for m in _log(fed.log, "stdin") if m.get("type") == "control_response"]
+    assert ("updatedPermissions" in answer) is not started
+
+
+async def test_a_new_cli_after_the_old_ones_own_turn_uses_the_new_code_mode(fed: _Fed) -> None:
+    """The old CLI's value ends with it, so the next CLI follows the changed switch.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("begun")
+    fed.feed(_said("own"), _RESULT, _SUGGESTION)
+    session = claude.PROVIDER.create()
+    turn = asyncio.create_task(_collect(session, replace(fed.config, code_mode=True, resume_id="sess-1")))
+    await _until(lambda: len(fed.pids()) == 2)
+    await _until(lambda: fed.prompts() == 2)
+    assert session._code_mode
+    fed.feed(_INIT, _said("new"), _RESULT, _SUGGESTION)
+    await asyncio.wait_for(turn, 10)
+    await session.close()
+
+
+async def test_a_background_command_of_a_script_still_owes_a_reply_when_it_ends() -> None:
+    """The row of such a call ended with its script, so its task's end comes after the result, as for other calls."""
+    session = claude.PROVIDER.create()
+    session._started_tools.add("tu_a")
+    session._asked["tu_a"] = None
+    await session._handle(_task_line("task_started"))
+    session._end_asked(["tu_a"], "", is_error=False)
+    await session._handle(_task_line("task_notification"))
+    assert session._reply_due

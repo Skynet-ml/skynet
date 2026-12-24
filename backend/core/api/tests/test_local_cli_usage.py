@@ -203,12 +203,13 @@ def test_prewarm_route_passes_the_composer_options(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(local_cli_usage_router, "prewarm_host_cli", fake_prewarm)
     body = {"model": "claude-opus-5-5", "reasoning_effort": "high", "fast_mode": True, "interaction_mode": "plan"}
+    body["code_mode"] = True
     response = _client().post("/local/cli-usage/prewarm", json=body)
     assert response.status_code == 200
     assert response.json() == {"ready": True}
     [(model, _mode, turn)] = seen
     assert model == "claude-opus-5-5"
-    assert (turn.effort, turn.fast_mode, turn.interaction_mode) == ("high", True, "plan")
+    assert (turn.effort, turn.fast_mode, turn.interaction_mode, turn.code_mode) == ("high", True, "plan", True)
 
 
 def test_prewarm_route_refuses_an_unknown_mode(monkeypatch: pytest.MonkeyPatch) -> None:

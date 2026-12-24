@@ -6718,7 +6718,10 @@ async def _drive_generalist_agent(
                     owner=approval_owner,
                     ask_input=ask_input,
                     turn_settings=CliTurnSettings(
-                        effort=effort, interaction_mode="plan" if planning else "default", plan_required=planning
+                        effort=effort,
+                        interaction_mode="plan" if planning else "default",
+                        code_mode=code_mode,
+                        plan_required=planning,
                     ),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,

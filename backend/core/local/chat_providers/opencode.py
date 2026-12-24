@@ -88,6 +88,7 @@ _ALWAYS_ALLOWED = ("question", "read", "glob", "grep", "lsp", "todowrite", "task
 _RESTRICTED = ("bash", "edit", "webfetch", "websearch", "codesearch", "external_directory", "doom_loop")
 _FILE_CHANGE = {"edit", "write", "patch", "apply_patch"}
 _FILE_READ = {"read", "glob", "grep", "lsp", "external_directory"}
+_CODE_MODE_FLAG = "full_codemode"
 # T3: "OpenCode 1.x keeps an 'always' reply for every session of the project",
 # so accept-for-session answers "once" like accept.
 _REPLIES = {
@@ -294,12 +295,13 @@ def file_changes(tool: str, tool_input: dict[str, Any], metadata: dict[str, Any]
     return (FileChange(path, change, str(metadata.get("diff") or metadata.get("patch") or "")),)
 
 
-def opencode_env(password: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+def opencode_env(password: str, extra: dict[str, str] | None = None, *, code_mode: bool = False) -> dict[str, str]:
     """Return the environment of one ``opencode serve`` process.
 
     Args:
         password: The server's basic-auth password.
         extra: Allow-listed variables from the caller.
+        code_mode: Whether to add OpenCode's code mode to the flags that the environment already has.
 
     Returns:
         The environment.
@@ -307,6 +309,9 @@ def opencode_env(password: str, extra: dict[str, str] | None = None) -> dict[str
     env = {**cli_env(), "PATH": search_path(), **(extra or {})}
     env["OPENCODE_SERVER_PASSWORD"] = password
     env.setdefault("OPENCODE_CONFIG_CONTENT", "{}")
+    if code_mode:
+        flags = [flag for flag in env.get("OPENCODE_FLAGS", "").split(",") if flag]
+        env["OPENCODE_FLAGS"] = ",".join(dict.fromkeys([*flags, _CODE_MODE_FLAG]))
     return env
 
 
@@ -411,6 +416,11 @@ class OpenCodeSession:
         self._questions: dict[str, list[dict[str, Any]]] = {}
         self._task_by_child: dict[str, str] = {}
         self._tool_output: dict[str, int] = {}
+        # OpenCode can run scripts by itself; with Skynet's switch off they keep their plain row.
+        self._code_mode = False
+        # The calls of each running code mode script that have no end yet.
+        self._script_calls: dict[str, set[str]] = {}
+        self._script_calls_done: set[str] = set()
         self._steps: set[str] = set()
         self._prompt: dict[str, Any] = {}
         self._mcp_name = ""
@@ -420,12 +430,13 @@ class OpenCodeSession:
         # Set when the server is OpenCode 2; OpenCode 1 has other routes.
         self._v2: OpenCodeV2 | None = None
 
-    async def _start(self, cwd: Path, extra_env: dict[str, str]) -> None:
+    async def _start(self, cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False) -> None:
         """Start ``opencode serve`` and wait until it listens (T3 ``startServerAttempt``).
 
         Args:
             cwd: The server's working folder.
             extra_env: Allow-listed variables from the caller.
+            code_mode: Whether this server runs with OpenCode's code mode.
 
         Raises:
             OpenCodeError: When the binary is missing or the server does not start.
@@ -440,7 +451,7 @@ class OpenCodeSession:
             f"--hostname={_HOSTNAME}",
             f"--port={_free_port()}",
             cwd=str(cwd),
-            env=opencode_env(password, extra_env),
+            env=opencode_env(password, extra_env, code_mode=code_mode),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -467,7 +478,7 @@ class OpenCodeSession:
             info = await self._call("GET", "/api/info")
             if isinstance(info, dict) and info.get("version"):
                 self._client.params = httpx.QueryParams({"location[directory]": str(cwd)})
-                self._v2 = OpenCodeV2(self._call)
+                self._v2 = OpenCodeV2(self._call, self._code_mode)
 
     async def _read_output(self, stream: asyncio.StreamReader | None, ready: asyncio.Future[str] | None) -> None:
         """Keep the output tail and resolve ``ready`` with the server URL.
@@ -681,9 +692,10 @@ class OpenCodeSession:
             The turn's events, ending with one ``TurnCompleted``.
         """
         self._mcp_name = config.mcp.name
+        self._code_mode = config.code_mode
         try:
             model = split_model(config.model)
-            await self._start(config.cwd, config.env)
+            await self._start(config.cwd, config.env, code_mode=config.code_mode)
             connected: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             self._tasks.append(asyncio.create_task(self._read_events(connected)))
             await asyncio.wait_for(connected, _START_TIMEOUT_SECONDS)
@@ -839,7 +851,7 @@ class OpenCodeSession:
             The provider events.
         """
         if isinstance(event, BackgroundEnded):
-            return [event]
+            return [*self._end_script_calls(event.call_id, is_error=event.outcome != "completed"), event]
         kind = event.get("type")
         props = event.get("properties") or {}
         if kind in ("session.created", "session.updated"):
@@ -1028,6 +1040,11 @@ class OpenCodeSession:
         if kind == "subagent" and child and str(child) not in self._task_by_child:
             self._task_by_child[str(child)] = call_id
             self._sessions.add(str(child))
+        if self._code_mode and tool == "execute":
+            out.extend(self._on_script_calls(call_id, metadata.get("toolCalls")))
+            # A script that moved to the background still runs, and so do its open calls.
+            if status in ("completed", "error") and not part.get("background"):
+                out.extend(self._end_script_calls(call_id, is_error=status == "error"))
         live = metadata.get("output")
         if status == "running" and kind == "command" and isinstance(live, str):
             start = self._tool_output.get(call_id, 0)
@@ -1046,6 +1063,55 @@ class OpenCodeSession:
         elif status == "error":
             out.append(ToolFinished(call_id, str(state.get("error") or ""), is_error=True))
         return out
+
+    def _on_script_calls(self, script_id: str, calls: Any) -> list[ProviderEvent]:
+        """Map the calls that a code mode script made to rows under the script.
+
+        OpenCode sends the script's whole call list again with each update and only adds to its end,
+        so a call's place in the list names the call.
+
+        Args:
+            script_id: The ``execute`` call.
+            calls: The ``toolCalls`` metadata, if any.
+
+        Returns:
+            The provider events.
+        """
+        running = self._script_calls.setdefault(script_id, set())
+        out: list[ProviderEvent] = []
+        for index, call in enumerate(calls if isinstance(calls, list) else []):
+            call_id = f"{script_id}/{index}"
+            if not isinstance(call, dict) or call_id in self._script_calls_done:
+                continue
+            tool_input = value if isinstance(value := call.get("input"), dict) else {}
+            state = {
+                "status": "error" if call.get("status") == "interrupted" else call.get("status"),
+                "input": tool_input,
+                "title": tool_input.get("description"),
+                "metadata": call.get("metadata"),
+            }
+            events = self._on_tool({"callID": call_id, "tool": call.get("tool"), "state": state}, script_id)
+            out.extend(events)
+            if any(isinstance(event, ToolFinished) for event in events):
+                running.discard(call_id)
+                self._script_calls_done.add(call_id)
+            else:
+                running.add(call_id)
+        return out
+
+    def _end_script_calls(self, script_id: str, is_error: bool) -> list[ProviderEvent]:
+        """End a script's open calls: an ended script sends no more updates, so they would show as running forever.
+
+        Args:
+            script_id: The call that ended; one that is no script has no such calls.
+            is_error: Whether the script failed.
+
+        Returns:
+            The ends.
+        """
+        calls = sorted(self._script_calls.pop(script_id, ()))
+        self._script_calls_done.update(calls)
+        return [ToolFinished(call_id, "", is_error=is_error) for call_id in calls]
 
     def _usage(self, part: dict[str, Any]) -> list[ProviderEvent]:
         """Report the context use after one model step (T3 ``openCodeContextUsage``).

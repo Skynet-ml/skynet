@@ -203,6 +203,7 @@
     "admin.user_not_found": "'{email}' のアカウントが見つかりません。",
     "agent.approval.unknown_call_id": "指定された call_id に対する保留中の承認はありません。",
     "agent.cli.rollback_unavailable": "このプロバイダーは会話履歴の巻き戻しに対応していません。代わりに新しいチャットを開始してください。",
+    "agent.cli.command_needs_code_mode": "このチャットはコードモードで開始されたため、コマンドは実行されませんでした。コードモードをオンにして「自動」モードを解除するか、先に通常のメッセージを送信してください。",
     "agent.cli.updating": "{cli} は更新中です。更新が終わったら、メッセージをもう一度送信してください。",
     "agent.media.changed": "チャットの保存中にファイルが変更されました。もう一度お試しください。",
     "agent.steer_pending_full": "保留中のメッセージ数が上限に達しました。このメッセージをキューに追加してください。",

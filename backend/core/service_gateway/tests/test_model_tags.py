@@ -845,6 +845,7 @@ async def _tagged_turn(
     custom_instructions: str = "",
     tagged: bool = True,
     target: FeedbackTarget | None = None,
+    code_mode: bool = False,
 ) -> dict[str, Any]:
     """Run a Mac app turn on Claude Code whose message tags a Codex model.
 
@@ -863,6 +864,7 @@ async def _tagged_turn(
         custom_instructions: What the user wrote for every chat.
         tagged: Whether the message tags the model.
         target: The stored chat, or ``None`` for one that is not stored.
+        code_mode: The Code mode switch.
 
     Returns:
         What the main CLI got.
@@ -931,6 +933,7 @@ async def _tagged_turn(
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
         custom_instructions=custom_instructions,
         feedback_target=target,
+        code_mode=code_mode,
     )
     return seen
 

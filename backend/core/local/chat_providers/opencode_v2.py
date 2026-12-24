@@ -40,13 +40,15 @@ Call = Callable[..., Awaitable[Any]]
 class OpenCodeV2:
     """The routes and the event translation of one OpenCode 2 server."""
 
-    def __init__(self, call: Call) -> None:
+    def __init__(self, call: Call, code_mode: bool = False) -> None:
         """Prepare the state of one turn.
 
         Args:
             call: Sends one request: ``call(method, path, body=None, *, query=None)``.
+            code_mode: Whether Skynet's code mode switch is on; only then a moved script is background work.
         """
         self._call = call
+        self._code_mode = code_mode
         self._session_id = ""
         self._admitted_at = 0.0
         self._ended = False
@@ -446,8 +448,10 @@ class OpenCodeV2:
         }
         part = {"type": "tool", "sessionID": data.get("sessionID"), "callID": call_id, "tool": tool["name"]}
         out: list[dict[str, Any] | BackgroundEnded] = []
-        if step == "success" and tool["metadata"].get("status") == "running":
-            work = str(tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
+        # A script has no "running" status: only a moved one's result names its job.
+        moved = tool["metadata"].get("jobID") if self._code_mode and tool["name"] == "execute" else None
+        if step == "success" and (moved or tool["metadata"].get("status") == "running"):
+            work = str(moved or tool["metadata"].get("shellID") or tool["metadata"].get("sessionID"))
             part["background"] = True
             self._open[work] = call_id
             if work in self._early:
@@ -467,7 +471,7 @@ class OpenCodeV2:
             The end, or none while the job runs or when no call started it.
         """
         outcome = _JOB_OUTCOMES.get(str(info.get("status")))
-        work = str(info.get("shellID") or info.get("childSessionID"))
+        work = str(info.get("shellID") or info.get("childSessionID") or info.get("id"))
         if outcome is None:
             return []
         call_id = self._open.pop(work, None)

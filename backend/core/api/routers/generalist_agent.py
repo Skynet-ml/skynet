@@ -363,7 +363,8 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Whether the model may call its tools from a script, so only the script's output enters "
             "the context. It applies to managed and own-key models, and to subagents on such a model, also in "
-            "a host CLI chat. A host CLI model and a setup screen ignore it."
+            "a host CLI chat. A host CLI model turns on the CLI's own code mode instead, where Skynet knows "
+            "how. A setup screen ignores it."
         ),
     )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
@@ -3624,6 +3625,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         effort=req.reasoning_effort,
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
+        code_mode=req.code_mode,
         rewind=_rewinds(req),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )

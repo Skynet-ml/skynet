@@ -203,6 +203,7 @@
     "admin.user_not_found": "Não foi encontrada nenhuma conta para '{email}'.",
     "agent.approval.unknown_call_id": "Não há nenhuma aprovação pendente para o call_id indicado.",
     "agent.cli.rollback_unavailable": "Este fornecedor não permite reverter o histórico da conversa. Inicie antes uma nova conversa.",
+    "agent.cli.command_needs_code_mode": "Este chat começou no modo de código, por isso o comando não foi executado. Ative o Modo de código e saia do modo “Automático”, ou envie primeiro uma mensagem normal.",
     "agent.cli.updating": "O {cli} está a ser atualizado. Envie a mensagem novamente quando a atualização terminar.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
