@@ -950,10 +950,12 @@ def note_user_turn(session: Session, username: str, conversation_id: str, trust_
         conversation_id: The chat.
         trust_mode: The message's permission mode.
     """
+    # Locked, so a schedule that its card deletes at this moment is not in the list and never fails the user's turn.
     rows = session.scalars(
-        select(ChatScheduleModel).where(
-            ChatScheduleModel.conversation_id == conversation_id, ChatScheduleModel.username == username
-        )
+        select(ChatScheduleModel)
+        .where(ChatScheduleModel.conversation_id == conversation_id, ChatScheduleModel.username == username)
+        .order_by(ChatScheduleModel.id)
+        .with_for_update()
     )
     for row in rows:
         row.needs_user = False

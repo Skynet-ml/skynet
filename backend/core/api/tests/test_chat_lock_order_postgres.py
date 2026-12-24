@@ -23,13 +23,21 @@ from sqlalchemy import Engine, create_engine, delete, event, select, text, updat
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from ...storage.models import AgentConversationModel, Base, ChatScheduleModel, ChatShareGrantModel, UserModel
+from ...storage.models import (
+    AgentConversationModel,
+    Base,
+    ChatScheduleModel,
+    ChatShareGrantModel,
+    ChatShareLinkModel,
+    UserModel,
+)
 from ...worker.chat_schedules import NewSchedule, claim_run, create_schedule, start_run
 from .. import account_data_service
 from ..account_data_service import delete_account
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.agent_history import create_agent_history_router, purge_stale_conversations, turn_may_run
+from ..routers.chat_schedules import create_chat_schedules_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _turn_owner
 
@@ -55,6 +63,11 @@ _GIVEN_LOCKS = re.compile(
     r"SELECT .*\sFROM chat_schedules\b.*\sFOR UPDATE|(DELETE FROM|UPDATE) (chat_schedules|chat_share_grants)\b",
     re.DOTALL,
 )
+
+# The read of the row that a transaction then writes, with or without a lock, and the delete of a sharing row.
+_CARD_READ = re.compile(r"SELECT .*\btrust_mode\b.*\sFROM chat_schedules\b", re.DOTALL)
+_GRANT = re.compile(r"(SELECT .*\sFROM|DELETE FROM) chat_share_grants\b", re.DOTALL)
+_LINK = re.compile(r"(SELECT .*\sFROM|DELETE FROM) chat_share_links\b", re.DOTALL)
 
 _Act = Callable[[Engine], int]
 
@@ -469,6 +482,21 @@ def test_the_sweep_does_not_wait_for_a_change_of_the_chat(database: Engine, step
             holder.rollback()
 
 
+@pytest.mark.parametrize("turn_first", [True, False])
+@pytest.mark.parametrize("step", [_claim, _start])
+def test_a_turn_starts_while_the_sweep_works(database: Engine, step: _Act, turn_first: bool) -> None:
+    """Both write the schedule row at the same moment, and the user's turn starts in each order (SCH-p-1)."""
+    _make_due(database, step)
+    with Session(database) as session:
+        # A chat that no turn used yet belongs to its scheduled run, which refuses the user's turn by design.
+        session.execute(update(AgentConversationModel).values(activity_at=datetime.now(UTC) - timedelta(hours=1)))
+        session.commit()
+    if turn_first:
+        assert _together(database, _turn, step)[0] == 200
+    else:
+        assert _together(database, step, _turn)[1] == 200
+
+
 def _purge(engine: Engine) -> int:
     """Delete the old chats.
 
@@ -625,7 +653,8 @@ def test_a_stranger_does_not_wait_for_the_chat(database: Engine, method: str, pa
 
 
 @pytest.mark.parametrize(
-    ("change", "done"), [(_delete, 204), (_bulk_delete, 200), (_delete_account, 204), (_promote, 200), (_transfer, 200)]
+    ("change", "done"),
+    [(_delete, 204), (_bulk_delete, 200), (_delete_account, 204), (_promote, 200), (_transfer, 200), (_turn, 200)],
 )
 def test_many_schedules_are_locked_in_id_order(database: Engine, change: _Act, done: int) -> None:
     """While the lowest schedule is locked elsewhere, the change holds no later one."""
@@ -687,3 +716,101 @@ def test_an_account_delete_and_the_new_owners_change_do_not_deadlock(
     else:
         assert _together(database, other, _delete_account, _GIVEN_LOCKS) == (before, 204)
     assert _schedules(database) == 0
+
+
+def _delete_card(engine: Engine) -> int:
+    """Delete the chat's schedule on its card.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    app = FastAPI()
+    app.include_router(create_chat_schedules_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_OWNER, role="user", groups=()
+    )
+    return TestClient(app).delete("/chat-schedules/card").status_code
+
+
+@pytest.mark.parametrize("delete_first", [True, False])
+@pytest.mark.parametrize("change", [{"needs_user": False}, {"trust_mode": "supervised"}])
+def test_a_turn_starts_while_its_schedule_is_deleted(
+    database: Engine, change: dict[str, Any], delete_first: bool
+) -> None:
+    """The user's turn never fails because of a schedule, whichever of its two writes the turn has (SCH-p-1)."""
+    with Session(database) as session:
+        session.execute(
+            update(ChatScheduleModel).where(ChatScheduleModel.conversation_id == _CHAT).values(id="card", **change)
+        )
+        session.commit()
+    if delete_first:
+        assert _together(database, _delete_card, _turn, _CARD_READ) == (204, 200)
+    else:
+        assert _together(database, _turn, _delete_card, _CARD_READ) == (200, 204)
+    with Session(database) as session:
+        assert session.scalar(select(AgentConversationModel.activity).where(AgentConversationModel.id == _CHAT))
+    assert _schedules(database) == 0
+
+
+def _invite_member(engine: Engine) -> int:
+    """Invite the viewer again, as an editor.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    return _call(engine, "POST", f"/{_CHAT}/sharing/members", username=_MEMBER, role="editor")
+
+
+def _remove(engine: Engine) -> int:
+    """Remove the viewer.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    return _call(engine, "DELETE", f"/{_CHAT}/sharing/members/{_MEMBER}")
+
+
+def _open_link(engine: Engine) -> int:
+    """Let anyone with the link read the chat.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    return _call(engine, "PUT", f"/{_CHAT}/sharing", general_access="anyone")
+
+
+@pytest.mark.parametrize("account_first", [True, False])
+@pytest.mark.parametrize(
+    ("change", "after"), [(_invite_member, 200), (_promote, 404), (_remove, 404), (_transfer, 404), (_open_link, 200)]
+)
+def test_a_sharing_change_and_the_members_account_delete_do_not_fail(
+    database: Engine, change: _Act, after: int, account_first: bool
+) -> None:
+    """The sharing row that goes with the account counts as gone, and the change does not answer 500 (SCH-p-1)."""
+    row = _LINK if change is _open_link else _GRANT
+    if change is _open_link:
+        with Session(database) as session:
+            # The member owned the chat before and made its link.
+            session.add(ChatShareLinkModel(token="old", conversation_id=_CHAT, created_by=_MEMBER))
+            session.commit()
+    if account_first:
+        assert _together(database, _delete_member_account, change, row) == (204, after)
+    else:
+        assert _together(database, change, _delete_member_account, row) == (200, 204)
+
+
+def test_a_member_is_removed_once(database: Engine) -> None:
+    """The second of two equal requests finds no member (SCH-p-1)."""
+    assert _together(database, _remove, _remove, _GRANT) == (200, 404)
