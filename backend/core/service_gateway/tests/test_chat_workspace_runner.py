@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,9 +16,15 @@ from sqlalchemy.orm import Session
 
 from core.service_gateway.agents import attachment_sandbox, chat_workspace
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
-from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, WorkspaceStore
-from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, open_holds
+from core.service_gateway.agents.chat_workspace import (
+    IDLE_CLOSE_SECONDS,
+    DurableCopy,
+    SupersededError,
+    WorkspaceStore,
+)
+from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
+from core.service_gateway.tests.chat_repo_rig import FakeTimer, RepoChat
+from core.service_gateway.tests.chat_shell_box import box_cents, no_thread, open_holds
 from core.storage.models import AgentConversationModel
 
 EDIT = (
@@ -100,6 +108,18 @@ def _second_runner(chat: RepoChat) -> SandboxCommandRunner:
     )
     runner.set_workspace(first.selected_repo())
     return runner
+
+
+def _refuse(_timer: Any) -> None:
+    """Fail as a process at its thread limit does.
+
+    Args:
+        _timer: The timer.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("can't start new thread")
 
 
 def test_the_first_command_finds_the_checkout(chat: RepoChat) -> None:
@@ -573,6 +593,148 @@ def test_a_sandbox_near_its_end_is_replaced_with_its_files(chat: RepoChat) -> No
     assert "ote:" not in result
     assert len(chat.boxes) == 2
     assert len(chat.open_boxes) == 1
+
+
+def test_a_command_whose_save_thread_cannot_start_is_saved_at_the_next_read(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that the result is only late: the next read saves the files and shows the same end."""
+    chat.run("true")
+    with monkeypatch.context() as patch:
+        failed = no_thread(patch, "chat-sandbox-save")
+        started = str(chat.runner.exec_command("echo x > repo/new.txt; echo done; exit 3", None, 250))
+        assert "Error" not in started
+        session = re.search(r"session ID (\d+)", started)
+        assert session is not None
+        deadline = time.monotonic() + 10
+        while not failed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        ended = str(chat.runner.write_stdin(int(session[1])))
+    assert "code 3" in ended
+    assert "Error" not in ended
+
+    chat.boxes[-1].lost = True
+    assert "x\n" in chat.run("cat repo/new.txt")
+
+
+@pytest.mark.parametrize("workspace", ["a repository", "no saved files"])
+def test_a_timer_that_cannot_start_starts_with_the_next_command(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, workspace: str
+) -> None:
+    """Check that the command works without the timer, and that the sandbox still closes when it is idle."""
+    if workspace == "no saved files":
+        chat.runner = chat.open_runner(storage=False)
+        chat.runner.set_workspace(None)
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeTimer, "start", _refuse)
+        assert "hi" in chat.run("echo hi")
+    assert chat.runner._timer is None
+
+    chat.run("true")
+    chat.advance(attachment_sandbox.PLAIN_IDLE_CLOSE_SECONDS)
+
+    assert chat.open_boxes == []
+
+
+def test_a_look_that_cannot_start_the_next_timer_looks_again_itself(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a sandbox closes when it is idle, also when no command comes and no timer starts."""
+    chat.run("echo x > repo/new.txt")
+    waits: list[float] = []
+
+    def wait(seconds: float) -> None:
+        """Move the clock in place of a sleep.
+
+        Args:
+            seconds: The time.
+        """
+        waits.append(seconds)
+        chat.now += seconds
+
+    monkeypatch.setattr(attachment_sandbox, "time", SimpleNamespace(sleep=wait, monotonic=time.monotonic))
+    monkeypatch.setattr(FakeTimer, "start", _refuse)
+    # The first look comes before the hold ends, so the sandbox is not idle yet.
+    chat.now += 1
+    chat.runner._on_timer()
+
+    assert waits
+    assert chat.open_boxes == []
+    assert open_holds(chat.engine) == 0
+
+
+@pytest.mark.parametrize("stop", ["a delete", "the end of the backend", "a newer sandbox"])
+def test_a_stop_that_cannot_start_a_thread_still_stops_the_sandbox(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """Check that the caller stops the sandbox itself."""
+    chat.run("true")
+    old = chat.boxes[-1]
+    monkeypatch.setattr(attachment_sandbox, "_RUNNERS", {"chat-1": chat.runner})
+    if stop == "a delete":
+        no_thread(monkeypatch, "chat-sandbox-stop")
+        assert attachment_sandbox.stop_chat_runner("chat-1") is None
+    elif stop == "the end of the backend":
+        no_thread(monkeypatch, "chat-sandbox-exit")
+        attachment_sandbox.close_all_chat_boxes()
+    else:
+        no_thread(monkeypatch, "chat-sandbox-drop")
+        begin = DurableCopy.begin
+
+        def superseded(copy: DurableCopy, command: str) -> str:
+            """Let the first command find a newer sandbox.
+
+            Args:
+                copy: The saved copy.
+                command: The command.
+
+            Returns:
+                The command's id.
+
+            Raises:
+                SupersededError: For the old sandbox.
+            """
+            if chat.boxes[-1] is old:
+                raise SupersededError("A newer sandbox of this chat is open.")
+            return begin(copy, command)
+
+        monkeypatch.setattr(DurableCopy, "begin", superseded)
+        assert "hi" in chat.run("echo hi")
+
+    assert old.stopped
+
+
+def test_a_failed_box_that_no_thread_drops_is_dropped_before_the_next_command(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check a sandbox without saved files: the next command gets a new one."""
+    chat.runner = chat.open_runner(storage=False)
+    chat.runner.set_workspace(None)
+    chat.run("true")
+    old = chat.boxes[-1]
+    failed = no_thread(monkeypatch, "chat-sandbox-drop")
+    old.lost = True
+    assert "failed in the workspace" in chat.run("true")
+    assert failed
+
+    assert "hi" in chat.run("echo hi")
+    assert old.stopped
+
+
+def test_a_command_streams_its_output_when_no_timer_starts(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the live output of a command is only late, and that the result stays the same."""
+    chat.run("true")
+    monkeypatch.setattr(threading.Timer, "start", _refuse)
+    events: list[dict[str, Any]] = []
+    token = tool_stream.set(ToolOutputStream("call-1", events.append))
+    try:
+        result = chat.run("echo hi")
+    finally:
+        tool_stream.reset(token)
+
+    assert "code 0" in result
+    assert "hi" in result
+    assert "".join(event["data"]["chunk"] for event in events) == "hi\n"
 
 
 def test_a_deleted_chat_opens_no_sandbox_again(chat: RepoChat) -> None:

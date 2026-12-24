@@ -41,6 +41,7 @@ from core.service_gateway.tests.chat_shell_box import (
     box_cents,
     chat_database,
     fund,
+    no_thread,
     open_holds,
     wait_for_deletes,
     wallet_charges,
@@ -286,18 +287,24 @@ def test_many_ends_of_one_image_charge_it_once(database: str, request: pytest.Fi
     image = PaidSnapshots(engine, "alice", Images()).take(cast(Any, None))
     _age(engine, 2)
     ready = threading.Barrier(4)
+    keepers = [PaidSnapshots(engine, "alice", Images()) for _ in range(4)]
 
-    def end() -> None:
-        """End the image at the same time as the other workers."""
+    def end(keeper: PaidSnapshots) -> None:
+        """End the image at the same time as the other workers.
+
+        Args:
+            keeper: The worker's keeper.
+        """
         ready.wait()
-        PaidSnapshots(engine, "alice", Images()).drop(image)
+        keeper.drop(image)
 
-    threads = [threading.Thread(target=end) for _ in range(4)]
+    threads = [threading.Thread(target=end, args=(keeper,)) for keeper in keepers]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    settle_storage(engine, image["id"], datetime.now(UTC) + timedelta(days=9))
+    assert sorted(keeper.take_cents() for keeper in keepers) == [0, 0, 0, _cents(2)]
+    assert settle_storage(engine, image["id"], datetime.now(UTC) + timedelta(days=9)) == 0
     settle_ended_storage(engine, datetime.now(UTC) + timedelta(days=9))
 
     assert _storage_charges(engine) == _cents(2)
@@ -739,23 +746,57 @@ def test_no_step_waits_for_the_delete_of_an_image(chat: RepoChat, monkeypatch: p
     assert (paid.take_cents(), paid.take_cents()) == (_cents(1), 0)
 
 
+@pytest.mark.parametrize("restart", [False, True])
 def test_an_image_that_the_chat_could_not_forget_shows_its_cost_once(
-    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, restart: bool
 ) -> None:
-    """Check that the next save deletes the image again without a second cost in the turn."""
+    """Check that the next save deletes the image again without a second cost, also in another backend process."""
     chat.run("echo x > repo/new.txt")
     chat.advance(IDLE_CLOSE_SECONDS)
     _age(chat.engine, 1)
     with monkeypatch.context() as patch:
         patch.setattr(WorkspaceStore, "forget_image", _fail)
         chat.run("echo y > repo/new.txt")
+    keepers: list[Any] = [chat.runner._snapshots]
+    if restart:
+        chat.runner.shutdown()
+        chat.runner = chat.open_runner()
+        chat.select("dev")
+        keepers.append(chat.runner._snapshots)
     chat.run("echo z > repo/new.txt")
 
     assert chat.snapshots.events == ["take", "drop snap-1", "drop snap-1"]
-    paid: Any = chat.runner._snapshots
-    assert paid.take_cents() == _storage_charges(chat.engine) == _cents(1)
+    assert sum(keeper.take_cents() for keeper in keepers) == _storage_charges(chat.engine) == _cents(1)
     chat.run("echo last > repo/new.txt")
     assert len(chat.snapshots.events) == 3
+
+
+@pytest.mark.parametrize("step", ["a command ends", "the box is idle", "the image does not open"])
+def test_a_delete_that_cannot_start_changes_no_step(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    """Check that the step works as usual, and that the usage job ends the image later."""
+    chat.run("echo x > repo/new.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    if step == "the box is idle":
+        chat.run("true")
+        (chat.boxes[-1].root / "repo/new.txt").write_text("y\n")
+        # The close keeps no new image, so only its save can end the old one.
+        chat.snapshots.fails = True
+    elif step == "the image does not open":
+        shutil.rmtree(chat.snapshots.root / "snap-1")
+    failed = no_thread(monkeypatch, "chat-snapshot-delete")
+
+    if step == "the box is idle":
+        chat.advance(IDLE_CLOSE_SECONDS)
+        assert chat.open_boxes == []
+    elif step == "a command ends":
+        assert "Error" not in chat.run("echo y > repo/new.txt")
+    else:
+        assert "x\n" in chat.run("cat repo/new.txt")
+
+    assert failed
+    assert _storage_holds(chat.engine) == 1
+    settle_ended_storage(chat.engine, datetime.now(UTC) + timedelta(days=1), chat.snapshots)
+    assert (_storage_holds(chat.engine), _kept(chat)) == (0, 0)
 
 
 def test_the_job_leaves_a_newer_image_that_the_chat_took_during_the_delete(

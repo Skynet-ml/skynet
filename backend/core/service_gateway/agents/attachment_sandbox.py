@@ -37,6 +37,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -56,6 +57,7 @@ from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.factory import create_environment
 from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
+from .background_thread import start_thread
 from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import (
@@ -480,6 +482,8 @@ class SandboxCommandRunner(SessionTable):
         self._snapshots = snapshots or VercelSnapshots()
         self._timer_factory = timer
         self._timer: threading.Timer | None = None
+        # The work of threads that did not start.
+        self._late: deque[Callable[[], None]] = deque()
         # The workspace that a plain chat edits, and the open copy of it (SKY-1403). None saves no files.
         self._choice: RepoChoice | None = None
         self._copy: DurableCopy | None = None
@@ -560,6 +564,7 @@ class SandboxCommandRunner(SessionTable):
         Returns:
             The running box, or the error for the model.
         """
+        self._catch_up()
         try:
             env = self._ready_box()
         except WorkspaceError as exc:
@@ -569,6 +574,35 @@ class SandboxCommandRunner(SessionTable):
             logger.warning("Chat sandbox failed to open for %s: %s", self._conversation_id, type(exc).__name__)
             return f"Error: the file workspace did not open ({type(exc).__name__}). Try again later."
         return "Error: this chat was deleted, so its file workspace is closed." if env is None else env
+
+    def _catch_up(self) -> None:
+        """Do the work of threads that did not start, and start a missing timer."""
+        while self._late:
+            # Another caller can take the last one first.
+            with contextlib.suppress(IndexError):
+                self._late.popleft()()
+        # A busy lock means that another step uses the box, so a read of output does not wait for it.
+        if self._timer is None and self._box_lock.acquire(blocking=False):
+            try:
+                if self._env is not None and self._timer is None:
+                    self._arm(_IDLE_RECHECK_SECONDS)
+            finally:
+                self._box_lock.release()
+
+    def collect(self, session: CommandSession, *, started: float, yield_ms: int, max_output_tokens: int | None) -> str:
+        """Read a session's new output, after any late end of a command.
+
+        Args:
+            session: The session to read.
+            started: ``time.monotonic()`` when the tool call started.
+            yield_ms: The longest wait in milliseconds.
+            max_output_tokens: The token budget of the output.
+
+        Returns:
+            The result text for the model.
+        """
+        self._catch_up()
+        return super().collect(session, started=started, yield_ms=yield_ms, max_output_tokens=max_output_tokens)
 
     def _launch(
         self,
@@ -604,7 +638,8 @@ class SandboxCommandRunner(SessionTable):
                     command_id = copy.begin(cmd)
                 except SupersededError:
                     self._detach()
-                    threading.Thread(target=self._stop, args=(env,), name="chat-sandbox-drop", daemon=True).start()
+                    stop = threading.Thread(target=self._stop, args=(env,), name="chat-sandbox-drop", daemon=True)
+                    start_thread(stop, or_run=True)
                     return _CLOSED_FIRST
                 except Exception as error:
                     logger.warning(
@@ -1112,22 +1147,34 @@ class SandboxCommandRunner(SessionTable):
             seconds = min(seconds, max(due, _COVER_RETRY_SECONDS))
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = self._timer_factory(seconds, self._on_timer)
-        self._timer.daemon = True
-        self._timer.start()
+        timer = self._timer_factory(seconds, self._on_timer)
+        timer.daemon = True
+        # Without a timer, _catch_up or the running _on_timer tries again.
+        self._timer = timer if start_thread(timer) else None
 
     def _on_timer(self) -> None:
-        """Close the open box when it is idle or the wallet cannot pay for it; else hold its next minutes."""
+        """Look at the open box, and again from this thread for as long as no next timer starts."""
+        while self._look():
+            time.sleep(_COVER_RETRY_SECONDS)
+
+    def _look(self) -> bool:
+        """Close the open box when it is idle or the wallet cannot pay for it; else hold its next minutes.
+
+        Returns:
+            Whether the box stays open and has no timer for the next look.
+        """
+        self._catch_up()
         with self._box_lock:
             if self._env is None:
-                return
+                return False
             stop, wait = self._close_idle(self._env, self._copy)
             if stop is None:
                 stop = self._cover(self._env, self._copy)
             if stop is None:
                 self._arm(wait)
-                return
+                return self._timer is None
         stop()
+        return False
 
     def _close_idle(self, env: SandboxEnvironment, copy: DurableCopy | None) -> tuple[Callable[[], None] | None, float]:
         """Save and close a box that no command uses, so the user does not pay for it; the caller holds ``_box_lock``.
@@ -1375,7 +1422,9 @@ class SandboxCommandRunner(SessionTable):
             # A box that stopped early fails every later command, so the next one opens a new box.
             # This callback can run on the bridge's loop thread, which must never wait on
             # ``_box_lock`` or ``sync_bridge.run``, so the drop runs in its own thread.
-            threading.Thread(target=self._drop_box, args=(env,), name="chat-sandbox-drop", daemon=True).start()
+            drop = threading.Thread(target=self._drop_box, args=(env,), name="chat-sandbox-drop", daemon=True)
+            if not start_thread(drop):
+                self._late.append(partial(self._drop_box, env))
             return
         result = future.result()
         if not streamed:
@@ -1403,12 +1452,10 @@ class SandboxCommandRunner(SessionTable):
             streamed: Not empty when the box streamed output into the session.
             future: The command's future.
         """
-        threading.Thread(
-            target=self._finish_saved,
-            args=(env, copy, command_id, session, streamed, future),
-            name="chat-sandbox-save",
-            daemon=True,
-        ).start()
+        finish = partial(self._finish_saved, env, copy, command_id, session, streamed, future)
+        if not start_thread(threading.Thread(target=finish, name="chat-sandbox-save", daemon=True)):
+            # The save would block the bridge's loop here, so the next read, command or timer does it.
+            self._late.append(finish)
 
     def _finish_saved(
         self,
@@ -1857,7 +1904,8 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
             _RUNNER_OWNERS[conversation_id] = username
         _RUNNERS_USED[conversation_id] = now
     if stale:
-        threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
+        sweep = threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True)
+        start_thread(sweep, or_run=True)
     return runner
 
 
@@ -1943,7 +1991,8 @@ def stop_chat_runner(conversation_id: str, owner: str | None = None) -> threadin
 
     Returns:
         The started thread that closes the runner, or None when the cached
-        runner is another owner's.
+        runner is another owner's or when no thread started, so this call
+        closed the runner itself.
     """
     with _RUNNERS_LOCK:
         if owner is not None and conversation_id in _RUNNERS and _RUNNER_OWNERS.get(conversation_id) != owner:
@@ -1952,8 +2001,7 @@ def stop_chat_runner(conversation_id: str, owner: str | None = None) -> threadin
         _RUNNERS_USED.pop(conversation_id, None)
         _RUNNER_OWNERS.pop(conversation_id, None)
     thread = threading.Thread(target=_close_chat, args=(conversation_id, runner), name="chat-sandbox-stop", daemon=True)
-    thread.start()
-    return thread
+    return thread if start_thread(thread, or_run=True) else None
 
 
 def _close_chat(conversation_id: str, runner: CommandRunner | None) -> None:
@@ -1983,9 +2031,7 @@ def close_all_chat_boxes() -> None:
     with _RUNNERS_LOCK:
         runners = [runner for runner in _RUNNERS.values() if isinstance(runner, SandboxCommandRunner)]
     threads = [threading.Thread(target=runner.shutdown, name="chat-sandbox-exit", daemon=True) for runner in runners]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
+    for thread in [thread for thread in threads if start_thread(thread, or_run=True)]:
         thread.join()
 
 

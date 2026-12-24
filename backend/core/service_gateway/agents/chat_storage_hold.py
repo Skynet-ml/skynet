@@ -18,8 +18,9 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ...billing.budgets import (
@@ -69,7 +70,6 @@ class PaidSnapshots:
         self._keeper = keeper or VercelSnapshots()
         self._lock = threading.Lock()
         self._billed = 0
-        self._counted: set[str] = set()
 
     def take(self, env: SandboxEnvironment) -> dict[str, Any]:
         """Stop a sandbox and keep a paid image of it.
@@ -117,10 +117,7 @@ class PaidSnapshots:
             logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
             return False
         with self._lock:
-            # An image that its workspace could not forget comes here again, and its cost shows only once.
-            if snapshot["id"] not in self._counted:
-                self._counted.add(snapshot["id"])
-                self._billed += billed
+            self._billed += billed
         return True
 
     def take_cents(self) -> int:
@@ -200,7 +197,7 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
         now: The end of the charge; the time now by default.
 
     Returns:
-        The whole cents that this image took from the wallet, also in an earlier call.
+        The whole cents that this call took from the wallet; 0 when another call ended the charge, so a cost shows once.
     """
     with Session(engine) as session:
         found = session.execute(
@@ -218,6 +215,7 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
         ).first()
     if found is None:
         return 0
+    billed = 0
     operation_id, state, started, username = found
     service = BudgetService(engine=engine)
     if state == "reserved":
@@ -234,21 +232,21 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
                 username,
                 evidence_key="end",
                 actual_cents=(held * part).quantize(_WALLET_UNIT),
-                evidence={"seconds": int(stored.total_seconds())},
+                # The id makes the settle of any other call a conflict, so only the call that paid returns the cents.
+                evidence={"seconds": int(stored.total_seconds()), "call": uuid4().hex},
             )
+            with Session(engine) as session:
+                billed = session.scalar(
+                    select(ExecutionUsageEvidenceModel.billed_cents).where(
+                        ExecutionUsageEvidenceModel.operation_id == operation_id,
+                        ExecutionUsageEvidenceModel.evidence_key == "end",
+                    )
+                )
         except (BudgetFundingLostError, BudgetConflictError):
             # Another worker settled it first, or the balance fell under the hold from outside and Skynet pays.
             if service.get_operation(operation_id, username).state in LIVE_STATES:
                 write_off(service, operation_id, username)
-    with Session(engine) as session:
-        return int(
-            session.scalar(
-                select(func.coalesce(func.sum(ExecutionUsageEvidenceModel.billed_cents), 0)).where(
-                    ExecutionUsageEvidenceModel.operation_id == operation_id
-                )
-            )
-            or 0
-        )
+    return int(billed or 0)
 
 
 def settle_ended_storage(engine: Any, now: datetime | None = None, keeper: SnapshotKeeper | None = None) -> int:

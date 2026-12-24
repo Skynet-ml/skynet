@@ -43,7 +43,7 @@ from core.service_gateway.agents.generalist import (
     _wrap_tool_with_approval,
     chat_rule_allowed,
 )
-from core.service_gateway.tests.chat_shell_box import chat_database, fund, wallet_charges
+from core.service_gateway.tests.chat_shell_box import chat_database, fund, no_thread, wallet_charges
 from core.storage.models import Base, ChatMediaModel
 
 on_mac = pytest.mark.skipif(
@@ -510,8 +510,10 @@ def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     assert not module.local_workspace("chat-1").exists()
 
 
-def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a web chat's runner leaves memory and stops its box after a whole idle lifetime."""
+@pytest.mark.parametrize("refused", ["", "chat-sandbox-sweep"])
+def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPatch, refused: str) -> None:
+    """Check that a web chat's runner leaves memory and stops its box after a lifetime, also when no thread starts."""
+    no_thread(monkeypatch, refused)
     monkeypatch.setattr(module.settings, "local_mode", False)
     monkeypatch.setattr(module, "_RUNNERS", {})
     monkeypatch.setattr(module, "_RUNNERS_USED", {})

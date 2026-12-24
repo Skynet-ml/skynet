@@ -78,6 +78,7 @@ class FakeTimer:
     """A timer that only :meth:`RepoChat.advance` fires."""
 
     daemon = False
+    name = "timer"
 
     def __init__(self, at: float, callback: Callable[[], None]) -> None:
         """Keep the time and the callback.

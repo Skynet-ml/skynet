@@ -58,6 +58,7 @@ from ...storage.tree_store import (
     is_git_part,
     object_id_of,
 )
+from .background_thread import start_thread
 
 logger = logging.getLogger(__name__)
 
@@ -1151,7 +1152,8 @@ def drop_snapshots(
         forget: Gets the id of each image that nobody pays for any more.
 
     Returns:
-        The started thread, or None when there is nothing to delete.
+        The started thread, or None when there is nothing to delete or no thread started. The usage job ends
+        those images.
     """
     if not snapshots:
         return None
@@ -1167,8 +1169,7 @@ def drop_snapshots(
                 logger.warning("An old image was not deleted: %s", type(error).__name__)
 
     thread = threading.Thread(target=run, name="chat-snapshot-delete", daemon=True)
-    thread.start()
-    return thread
+    return thread if start_thread(thread) else None
 
 
 @dataclass
