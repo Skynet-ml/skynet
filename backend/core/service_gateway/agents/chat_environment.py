@@ -60,12 +60,10 @@ def read_variables(text: str) -> dict[str, str]:
     Raises:
         VariablesError: At the first bad line, or for a name that Skynet uses itself.
     """
-    parsed = parse_env(text)
-    values = dict(parsed.values)
-    for skip in parsed.skipped:
-        if skip.reason != "empty_value" or skip.name is None:
-            raise VariablesError(skip.line, skip.name)
-        values.setdefault(skip.name, "")
+    parsed = parse_env(text, keep_empty=True)
+    if parsed.skipped:
+        raise VariablesError(parsed.skipped[0].line, parsed.skipped[0].name)
+    values = parsed.values
     for name in values:
         if _RESERVED_NAME.match(name):
             line = next(

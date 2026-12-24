@@ -50,6 +50,10 @@ _PEM_END = "-----END"
 # line of a wrapped key; a base64 line after it is then more of the same value.
 _WRAPPED_HEAD = re.compile(r"^[A-Za-z0-9+/]{40,}$")
 _CONTINUATION = re.compile(r"^[A-Za-z0-9+/]+=*$")
+_EMPTY_PAIR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}=$")
+# The line lengths of common base64 tools, and a value that is plainly hexadecimal and so never wrapped.
+_WRAP_WIDTHS = (64, 76)
+_HEX = re.compile(r"^(?:[0-9a-f]+|[0-9A-F]+)$")
 _DOUBLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
 
 
@@ -134,13 +138,37 @@ def _quoted(lines: list[str], start: int, rest: str) -> tuple[str | None, int]:
         text = lines[index]
 
 
-def parse_env(text: str) -> EnvFile:
+def _continues(line: str, value: str, *, keep_empty: bool) -> bool:
+    """Tell whether a line is more of the wrapped key that the line before it began.
+
+    ``OPT=`` can be an empty value or the end of a key. For a caller that
+    keeps empty values, it is the end of a key only after a line of the length
+    at which base64 tools wrap.
+
+    Args:
+        line: The stripped line.
+        value: The unquoted value of the line before it.
+        keep_empty: Whether the caller keeps empty values.
+
+    Returns:
+        True when the line must not be read as a name and a value.
+    """
+    if not _CONTINUATION.match(line):
+        return False
+    if not keep_empty or not _EMPTY_PAIR.match(line):
+        return True
+    return len(value) in _WRAP_WIDTHS and not _HEX.match(value)
+
+
+def parse_env(text: str, *, keep_empty: bool = False) -> EnvFile:
     """Parse dotenv text into names and values.
 
     A later line with the same name wins, as in most dotenv loaders.
 
     Args:
         text: Content of the ``.env`` file.
+        keep_empty: Take ``NAME=`` as an empty value. By default the line is
+            skipped, because a saved secret cannot be empty.
 
     Returns:
         The usable pairs and the skipped lines.
@@ -159,7 +187,7 @@ def parse_env(text: str) -> EnvFile:
         if not line or line.startswith("#"):
             index += 1
             continue
-        if before and _CONTINUATION.match(line):
+        if before and _continues(line, values.get(before[0], ""), keep_empty=keep_empty):
             head_name, head_number = before
             values.pop(head_name, None)
             skipped.append(EnvSkip(head_number, head_name, "unquoted_multiline"))
@@ -211,7 +239,7 @@ def parse_env(text: str) -> EnvFile:
         index += 1
         if not _NAME.match(name):
             skipped.append(EnvSkip(number, _shown(name), "invalid_name"))
-        elif not value:
+        elif not value and not keep_empty:
             skipped.append(EnvSkip(number, name, "empty_value"))
         elif len(value.encode("utf-8")) > MAX_SECRET_BYTES:
             skipped.append(EnvSkip(number, name, "too_long"))

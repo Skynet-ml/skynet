@@ -158,7 +158,13 @@ def test_variables_come_back_as_written_and_are_encrypted_at_rest(app: SimpleNam
         ("A=x # note", {"A": "x"}),
         ('A="one\ntwo"', {"A": "one\ntwo"}),
         ("A=", {"A": ""}),
+        ("A=1\nA=", {"A": ""}),
+        ("A=\nA=1", {"A": "1"}),
+        ("A=1\nA=''\nB=2", {"A": "", "B": "2"}),
         ("", {}),
+        # A whole key of one line, and a hexadecimal one with the length of a wrapped line.
+        (f"KEY={'aB3+' * 11}\nOPT=", {"KEY": "aB3+" * 11, "OPT": ""}),
+        (f"KEY={'0a1f' * 16}\nOPT=", {"KEY": "0a1f" * 16, "OPT": ""}),
     ],
 )
 def test_the_env_format_is_read(text: str, values: dict[str, str]) -> None:
@@ -167,7 +173,19 @@ def test_the_env_format_is_read(text: str, values: dict[str, str]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "line"), [("A=1\nnot a line", 2), ("A=1\n1B=2", 2), ('A="open', 1), ("\nSKYNET_COMMAND_ID=x", 2)]
+    ("text", "line"),
+    [
+        ("A=1\nnot a line", 2),
+        ("A=1\n1B=2", 2),
+        ('A="open', 1),
+        ("\nSKYNET_COMMAND_ID=x", 2),
+        # The last line can be the end of a wrapped key, and a key that lost its end must not be saved.
+        (f"KEY={'aB3+' * 16}\nQUJD\nOPT=", 1),
+        (f"KEY={'aB3+' * 16}\nOPT=", 1),
+        (f"KEY={'aB3+' * 19}\nOPT=", 1),
+        # Longer than one variable may be.
+        (f"KEY={'aB3+' * 5000}\nOPT=", 1),
+    ],
 )
 def test_a_bad_line_is_refused_with_its_number(app: SimpleNamespace, text: str, line: int) -> None:
     """No line is dropped in silence, and the error never shows a value."""
