@@ -415,6 +415,10 @@ export async function setupAgentBrowser(options: {
       }
       layout();
     },
+    visible: (tab) => {
+      const win = liveWindow();
+      return tab === shown && bounds !== null && win !== null && win.isVisible() && !win.isMinimized();
+    },
     emulate: async (page, size, colorScheme) => {
       const tab = page as ElectronTab;
       if (size !== undefined) {

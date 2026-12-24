@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
+import { AgentCursor } from "./agent-browser-cursor";
 import { pageCall } from "./agent-browser-page";
 
 // The chat agent's own browser. Each tab is a page in a separate session that
@@ -459,6 +460,8 @@ export interface TabHost {
   show(tab: PageTab | null): void;
   /** Resize the page's viewport, clear the size with null, or keep it with undefined. */
   emulate(tab: PageTab, size: Size | null | undefined, colorScheme: "light" | "dark" | undefined): Promise<void>;
+  /** True when the user can see the tab now. */
+  visible(tab: PageTab): boolean;
 }
 
 /**
@@ -489,6 +492,7 @@ export class AgentBrowser {
   private readonly popupRoot = new Map<string, string>();
   private readonly calls = new Set<Call>();
   private driving: string | null = null;
+  private readonly cursor: AgentCursor;
   private typeIn: BrowserState["typeIn"] = null;
   private turn = 0;
   /** The chat that drove a tab last: the one that Stop means between two tool calls. */
@@ -501,7 +505,9 @@ export class AgentBrowser {
   constructor(
     private readonly host: TabHost,
     private readonly blockedOrigins: () => readonly string[],
-  ) {}
+  ) {
+    this.cursor = new AgentCursor((tab) => host.visible(tab));
+  }
 
   /** Call a listener after each change the pane must show; returns the unsubscribe. */
   onChange(listener: () => void): () => void {
@@ -573,7 +579,7 @@ export class AgentBrowser {
     this.owner.delete(id);
     for (const call of this.calls) if (call.tabs.has(id)) call.abort(new ToolError(takenOver(id)));
     this.leaveAgentGroup(id);
-    if (this.driving === id) this.driving = null;
+    if (this.driving === id) this.setDriving(null);
     this.changed();
   }
 
@@ -586,7 +592,7 @@ export class AgentBrowser {
     if (this.driver !== null) chats.add(this.driver);
     for (const chat of chats) this.armStop(chat);
     for (const call of this.calls) call.abort(new ToolError(STOPPED));
-    this.driving = null;
+    this.setDriving(null);
     this.changed();
   }
 
@@ -610,8 +616,15 @@ export class AgentBrowser {
     this.agentTabs.add(tab.id);
     this.normalize();
     if (this.driving === tab.id) return;
-    this.driving = tab.id;
+    this.setDriving(tab.id);
     this.changed();
+  }
+
+  /** Set the tab that the agent uses now. The agent's cursor leaves the tab that it used before. */
+  private setDriving(id: string | null): void {
+    const before = this.driving === null ? undefined : this.tabs.get(this.driving);
+    this.driving = id;
+    if (before && before.id !== id) this.cursor.fade(before);
   }
 
   /** Put the agent's tabs together, at the place of the first one. */
@@ -962,7 +975,7 @@ export class AgentBrowser {
         this.lingerTimer = setTimeout(() => {
           this.lingerTimer = null;
           if (this.busy > 0 || this.driving === null) return;
-          this.driving = null;
+          this.setDriving(null);
           this.changed();
         }, DRIVE_LINGER_MS);
         this.lingerTimer.unref?.();
@@ -1017,6 +1030,7 @@ export class AgentBrowser {
         const id = ref(input);
         if (!id) throw new ToolError("form_input needs a ref.");
         const tab = this.target(call, input);
+        await this.step(call, () => this.cursor.glide(tab, { ref: id }));
         const { secret } = await this.page<{ secret: boolean }>(call, tab, "fill", id, input.value);
         return ok(text(secret ? `Filled ${id}` : `Set ${id} to ${JSON.stringify(input.value)}`));
       }
@@ -1084,7 +1098,7 @@ export class AgentBrowser {
     const size = region
       ? { width: Math.max(1, Math.round(region.width * (frame.width / viewport.width) * factor)), height: Math.max(1, Math.round(region.height * (frame.height / viewport.height) * factor)) }
       : { width: Math.max(1, Math.round(frame.width * factor)), height: Math.max(1, Math.round(frame.height * factor)) };
-    const data = await this.step(call, () => tab.capture(region ? target : null, size));
+    const data = await this.step(call, () => this.cursor.without(tab, () => tab.capture(region ? target : null, size)));
     return ok(
       text(`Screenshot of ${maskUrl(tab.url(), SECRET_PARAM)}: ${size.width}x${size.height} image. Coordinates use a ${frame.width}x${frame.height} frame.`),
       { type: "image", data, mimeType: "image/png" },
@@ -1096,7 +1110,9 @@ export class AgentBrowser {
   }
 
   private async click(call: Call, tab: PageTab, at: { x: number; y: number }, button: string, count: number, modifiers: number): Promise<void> {
+    await this.step(call, () => this.cursor.glide(tab, at));
     await this.step(call, () => this.mouse(tab, "mouseMoved", at, { modifiers }));
+    this.cursor.press(tab);
     for (let n = 1; n <= count; n += 1) {
       // The press and the release are one step, so an early end never leaves the button down.
       await this.step(call, async () => {
@@ -1147,17 +1163,22 @@ export class AgentBrowser {
       }
       case "hover": {
         const at = await this.targetPoint(call, tab, input);
+        await this.step(call, () => this.cursor.glide(tab, at));
         await this.step(call, () => this.mouse(tab, "mouseMoved", at, { modifiers }));
         return ok(text(`Moved the pointer to (${Math.round(at.x)}, ${Math.round(at.y)}).`));
       }
       case "left_click_drag": {
         const from = await this.targetPoint(call, tab, { coordinate: input.start_coordinate });
         const to = await this.targetPoint(call, tab, { coordinate: input.coordinate });
+        await this.step(call, () => this.cursor.glide(tab, from));
         await this.step(call, () => this.mouse(tab, "mouseMoved", from));
+        this.cursor.press(tab);
         await this.step(call, async () => {
           await this.mouse(tab, "mousePressed", from, { button: "left", clickCount: 1 });
           // An early end drops the item where it was.
           const end = call.signal.aborted ? from : to;
+          // No wait here: a held button that rests can start a long press.
+          if (end === to) void this.cursor.glide(tab, to);
           await this.mouse(tab, "mouseMoved", end, { button: "left" });
           await this.mouse(tab, "mouseReleased", end, { button: "left", clickCount: 1 });
         });
@@ -1166,12 +1187,14 @@ export class AgentBrowser {
       case "type": {
         const value = str(input, "text");
         if (value === undefined) throw new ToolError("type needs text.");
+        await this.step(call, () => this.cursor.glide(tab, "focus"));
         await this.step(call, () => tab.cdp("Input.insertText", { text: value }));
         return ok(text(`Typed ${value.length} characters.`));
       }
       case "key": {
         const value = str(input, "text");
         if (!value) throw new ToolError("key needs text, for example \"Enter\" or \"cmd+a\".");
+        await this.step(call, () => this.cursor.glide(tab, "focus"));
         const repeat = Math.min(Math.max(num(input, "repeat") ?? 1, 1), 100);
         for (let i = 0; i < repeat; i += 1) {
           for (const chord of value.split(/\s+/).filter(Boolean)) {
@@ -1197,13 +1220,15 @@ export class AgentBrowser {
         const delta = direction ? deltas[direction] : undefined;
         if (!delta) throw new ToolError("scroll needs scroll_direction: up, down, left or right.");
         const at = point(input, "coordinate") ? await this.targetPoint(call, tab, input) : await this.viewport(call, tab).then((v) => ({ x: v.width / 2, y: v.height / 2 }));
+        await this.step(call, () => this.cursor.glide(tab, at));
         await this.step(call, () => this.mouse(tab, "mouseWheel", at, { deltaX: delta[0] * amount * 100, deltaY: delta[1] * amount * 100 }));
         return ok(text(`Scrolled ${direction} by ${amount}.`));
       }
       case "scroll_to": {
         const id = ref(input);
         if (!id) throw new ToolError("scroll_to needs a ref.");
-        await this.page(call, tab, "point", id);
+        const at = await this.page<{ x: number; y: number }>(call, tab, "point", id);
+        await this.step(call, () => this.cursor.glide(tab, at));
         return ok(text(`Scrolled ${id} into view.`));
       }
       case "wait":
