@@ -213,7 +213,7 @@ void test("typed Markdown turns into formatting and the draft keeps the syntax",
 });
 
 void test("a typed sign in the path of a mention stays text, and each other format still works", async () => {
-  const rows: [string, string, RegExp?][] = [
+  const rows: Array<[string, string, RegExp?]> = [
     ["see @src/__init__.py ok", "see @src/__init__.py ok"],
     ["@lib/_x_/y.ts and @src/__tests__ ok", "@lib/_x_/y.ts and @src/__tests__ ok"],
     ["_see @src/foo_ ok", "\\_see @src/foo_ ok"],
