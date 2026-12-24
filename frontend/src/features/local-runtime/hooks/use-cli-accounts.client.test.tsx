@@ -3,7 +3,7 @@
  * through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, beforeEach, test as nodeTest } from "node:test";
+import { after, afterEach, beforeEach, mock, test as nodeTest } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -13,6 +13,9 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
   pretendToBeVisual: true,
 });
+// jsdom matches its whole default stylesheet for each call, which is slow.
+// No test here reads a style, so the menu's Radix parts get the element's own one.
+dom.window.getComputedStyle = (element) => (element as HTMLElement).style;
 Object.assign(globalThis, {
   React,
   window: dom.window,
@@ -29,7 +32,7 @@ Object.assign(globalThis, {
   CustomEvent: dom.window.CustomEvent,
   MutationObserver: dom.window.MutationObserver,
   customElements: dom.window.customElements,
-  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  getComputedStyle: dom.window.getComputedStyle,
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -55,11 +58,11 @@ Object.assign(globalThis, { matchMedia });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
-const { createRoot } = await import("react-dom/client");
+const { createRoot: createReactRoot } = await import("react-dom/client");
 const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
 const { listPickedCli, localAgentModel, ModelNotSentError, useLocalAgentMenuModels } = await import("./use-local-models");
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
-const { setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
+const { SETUP_POLL_MS, setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
 const { runUpdate } = await import("@/features/local-usage/lib/update-store");
 const { useLocalSkills } = await import("./use-local-skills");
 const { ComposerModelMenu } = await import("@/shared/ui/agent/composer-model-menu");
@@ -68,8 +71,21 @@ const { act } = React;
 
 after(() => dom.window.close());
 
+// A test that fails can leave its menu mounted, and then the process does not end.
+const roots = new Set<ReturnType<typeof createReactRoot>>();
+const createRoot = (container: Element) => {
+  const root = createReactRoot(container);
+  roots.add(root);
+  return root;
+};
+afterEach(async () => {
+  for (const root of roots) await act(async () => root.unmount());
+  roots.clear();
+  document.body.replaceChildren();
+});
+
 // A send that never ends must fail its own test, not hang the run.
-const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 30_000 }, run);
+const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 10_000 }, run);
 const MOST_LISTS = 50;
 let lists = 0;
 beforeEach(() => {
@@ -1168,7 +1184,16 @@ for (const [what, run] of ENDS)
     await b.reply("", b.ok(["claude-code/old", "kiro/auto"]));
     assert.deepEqual(before.view("claude-code").list, ["claude-code/old"]);
     await before.unmount();
-    await act(run);
+    // The sign-in reads its state on a timer.
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const ended = run();
+      await flush();
+      mock.timers.tick(SETUP_POLL_MS);
+      await act(() => ended);
+    } finally {
+      mock.timers.reset();
+    }
     const m = await openMenu("settings", "claude-code/old");
     await b.reply("", json({}, 500));
     await m.open();
