@@ -2994,7 +2994,7 @@ def test_the_lease_migration_keeps_existing_plans_and_checks(env: _Env) -> None:
 
 
 @pytest.mark.parametrize("store", ["postgres"], indirect=True)
-@pytest.mark.parametrize(("change", "answers"), [("delete", {204}), ("approve", {200, 404, 409})])
+@pytest.mark.parametrize(("change", "answers"), [("delete", {204}), ("approve", {200, 404, 409}), ("schedule", {200})])
 @pytest.mark.parametrize("work", ["review", "reclaim", "claim", "start"])
 def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     env: _Env, work: str, change: str, answers: set[int]
@@ -3066,6 +3066,8 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
         path = f"/continuous/{plan['id']}"
         if change == "delete":
             return env.client.delete(path).status_code
+        if change == "schedule":
+            return env.client.put(f"{path}/schedule", json=DAILY).status_code
         return env.client.post(f"{path}/cycles/{cycle.id}/approve").status_code
 
     def worker() -> None:
@@ -3092,6 +3094,116 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
         with Session(env.store.engine) as session:
             assert session.scalars(select(ContinuousPlanModel.id)).all() == []
             assert session.scalars(select(ContinuousCycleModel.id)).all() == []
+    if change == "schedule":
+        kept = env.plan()
+        assert continuous.plan_rule(kept).frequency == "daily"
+        # The worker's clock is ahead of the owner's; who comes last sets the time.
+        times = [continuous.next_check_after(kept, clock) for clock in (now, datetime.now(UTC))]
+        assert continuous.aware(kept.next_check_at) in times
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize("change", ["delete", "schedule"])
+def test_opening_a_run_page_while_its_waiting_plan_changes(env: _Env, change: str) -> None:
+    """The page starts a waiting plan; a delete or new times right after its first look at the plan win.
+
+    Args:
+        env: Test environment.
+        change: What the owner does in another window.
+    """
+    optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
+    plan = _enable(env, optimization_id)
+    assert plan["status"] == "waiting"
+    _finish(env, optimization_id, result=_result(0.5, INCUMBENT_SCORE))
+    path = f"/continuous/{plan['id']}"
+    changed: list[int] = []
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Change the plan, start to end, right after the page read it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if changed or not re.search(r"FROM continuous_plans\b", statement):
+            return
+        changed.append(0)
+        with ThreadPoolExecutor(1) as pool:
+            if change == "delete":
+                answer = pool.submit(env.client.delete, path)
+            else:
+                answer = pool.submit(env.client.put, f"{path}/schedule", json=DAILY)
+            changed[0] = answer.result(30).status_code
+
+    event.listen(env.store.engine, "after_cursor_execute", after)
+    try:
+        page = env.client.get(f"/optimizations/{optimization_id}/continuous")
+    finally:
+        event.remove(env.store.engine, "after_cursor_execute", after)
+    assert changed == [204 if change == "delete" else 200]
+    assert page.status_code == 200
+    if change == "delete":
+        assert page.json()["plan"] is None
+        return
+    shown = page.json()["plan"]
+    assert (shown["status"], shown["schedule"]["frequency"]) == ("active", "daily")
+    kept = env.plan()
+    assert continuous.aware(kept.next_check_at) == continuous.next_check_after(kept, datetime.now(UTC))
+
+
+@pytest.mark.parametrize("store", ["postgres"], indirect=True)
+@pytest.mark.parametrize("action", ["page", "enable", "pause", "resume", "schedule", "run", "approve"])
+def test_a_delete_right_after_an_answered_change(env: _Env, action: str) -> None:
+    """The owner deletes the plan in another window right after a change is stored; the change still answers.
+
+    Args:
+        env: Test environment.
+        action: The change.
+    """
+    source_id = _incumbent(env)
+    page = f"/optimizations/{source_id}/continuous"
+    if action != "enable":
+        path = f"/continuous/{_enable(env, source_id)['id']}"
+    if action == "approve":
+        env.better()
+        env.sweep(_due(env))
+        cycle = env.cycles()[-1]
+        assert cycle.optimization_id is not None
+        _finish(env, cycle.optimization_id, result=_result(0.6, 0.9))
+        env.sweep(datetime.now(UTC))
+        path += f"/cycles/{cycle.id}"
+    if action == "resume":
+        assert env.client.post(f"{path}/pause").status_code == 200
+    deleted: list[int] = []
+
+    def delete_plan(_session: Session) -> None:
+        """Delete the plan, start to end, right after the first commit of the change.
+
+        Args:
+            _session: Not used.
+        """
+        if deleted:
+            return
+        deleted.append(0)
+        with ThreadPoolExecutor(1) as pool:
+            with Session(env.store.engine) as other:
+                plan_id = other.scalar(select(ContinuousPlanModel.id))
+            deleted[0] = pool.submit(env.client.delete, f"/continuous/{plan_id}").result(30).status_code
+
+    sent: dict[str, Callable[[], Any]] = {
+        "page": lambda: env.client.get(page),
+        "enable": lambda: env.client.post(page, json={"schedule": WEEKLY, "permitted": {"task_model": True}}),
+        "schedule": lambda: env.client.put(f"{path}/schedule", json=DAILY),
+    }
+    event.listen(Session, "after_commit", delete_plan)
+    try:
+        answer = sent.get(action, lambda: env.client.post(f"{path}/{action}"))()
+    finally:
+        event.remove(Session, "after_commit", delete_plan)
+    assert deleted == [204]
+    assert answer.status_code == (201 if action == "enable" else 200)
 
 
 def _fill_hour(env: _Env, count: int, trigger: str, at: datetime, schedule_id: str = "other") -> None:

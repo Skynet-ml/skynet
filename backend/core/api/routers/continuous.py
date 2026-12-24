@@ -233,7 +233,8 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
     """Serialize a plan with its recent checks and this month's usage.
 
     Args:
-        session: Open session.
+        session: Open session. A caller that changed the plan commits after this, because the owner may
+            delete the plan right after the commit.
         plan: The plan.
 
     Returns:
@@ -422,16 +423,20 @@ def create_continuous_router(*, job_store) -> APIRouter:
         job = _owned_job(job_store, optimization_id, current_user, payload=True)
         with _session() as session:
             plan = _plan_for_run(session, optimization_id)
-            if plan is not None:
-                engine_mod.settle_waiting(plan, job["status"], datetime.now(UTC), held_out=engine_mod.has_held_out(job))
-            session.commit()
             held_out = engine_mod.has_held_out(job)
+            if plan is not None and plan.status == engine_mod.PLAN_WAITING:
+                # Locked and read again: another window may delete the plan or change its times meanwhile.
+                plan = session.get(ContinuousPlanModel, plan.id, with_for_update=True, populate_existing=True)
+                if plan is not None:
+                    engine_mod.settle_waiting(plan, job["status"], datetime.now(UTC), held_out=held_out)
             eligible = (
                 plan is None and job["status"] == OptimizationStatus.success.value and _is_rerunnable(job) and held_out
             )
-            return ContinuousStateResponse(
+            state = ContinuousStateResponse(
                 plan=_plan_item(session, plan) if plan else None, eligible=eligible, held_out=held_out
             )
+            session.commit()
+            return state
 
     @router.post(
         "/optimizations/{optimization_id}/continuous",
@@ -489,10 +494,12 @@ def create_continuous_router(*, job_store) -> APIRouter:
                 raise DomainError("continuous.already_enabled", status=409)
             session.add(plan)
             try:
-                session.commit()
+                session.flush()
             except IntegrityError as error:
                 raise DomainError("continuous.already_enabled", status=409) from error
-            return _plan_item(session, plan)
+            item = _plan_item(session, plan)
+            session.commit()
+            return item
 
     @router.post(
         "/continuous/{plan_id}/pause",
@@ -518,8 +525,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
             plan.next_check_at = None
             plan.updated_at = datetime.now(UTC)
             engine_mod.drop_run_now(session, plan)
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/{plan_id}/resume",
@@ -552,8 +560,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
             if plan.next_check_at is None:
                 raise DomainError("continuous.invalid_schedule", status=422)
             plan.updated_at = now
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/{plan_id}/run",
@@ -573,8 +582,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
             engine_mod.run_check_now(session, plan, datetime.now(UTC))
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.delete(
         "/continuous/{plan_id}",
@@ -626,8 +636,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
             _set_schedule(plan, body, now)
             if again and not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
                 raise DomainError("continuous.hour_limit", status=429)
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/schedule-preview",
@@ -682,8 +693,9 @@ def create_continuous_router(*, job_store) -> APIRouter:
                 cycle.detail_code = "continuous.review_rejected"
             cycle.updated_at = now
             plan.updated_at = now
+            item = _plan_item(session, plan)
             session.commit()
-            return _plan_item(session, plan)
+            return item
 
     @router.post(
         "/continuous/{plan_id}/cycles/{cycle_id}/approve",
