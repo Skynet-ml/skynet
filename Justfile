@@ -112,7 +112,7 @@ ci:
     log=$(mktemp "${TMPDIR:-/tmp}/skynet-ci.XXXXXX")
     echo "Full log: $log"
     dagger call --progress=plain skynet-ci run-all 2>&1 | tee "$log" \
-        | grep --line-buffered -aoE '(PASS|FAIL) [a-z0-9-]+ [0-9]+s$|CAUSE [a-z0-9-]+: .*|[0-9]+ checks, [0-9]+ failed, [0-9]+s$' \
+        | grep --line-buffered -aoE '(PASS|FAIL) [a-z0-9-]+ [0-9]+s$|CAUSE [a-z0-9-]+ [0-9]+: .*|[0-9]+ checks, [0-9]+ failed, [0-9]+s$' \
         | awk '!seen[$0]++ { print; fflush() }'
     # grep exits non-zero when no line matches, so report the exit code of dagger.
     code=${PIPESTATUS[0]}

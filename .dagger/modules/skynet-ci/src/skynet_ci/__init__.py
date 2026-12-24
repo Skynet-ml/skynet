@@ -20,7 +20,7 @@ from dagger_clients.core import (
     core,
 )
 
-from .causes import describe, failure_lines
+from .causes import cause_lines, describe, failure_lines
 
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
@@ -535,7 +535,7 @@ class SkynetCi:
         )
         if listed != marked:
             text = f"run_all lists {listed}, but the checks are {marked}"
-            print(f"CAUSE run-all: {text}", flush=True)
+            print("\n".join(cause_lines("run-all", text)), flush=True)
             raise RuntimeError(text)
         slots = asyncio.Semaphore(parallel)
         lines: list[str] = []
@@ -562,8 +562,7 @@ class SkynetCi:
                 line = f"{result} {name} {time.monotonic() - start:.0f}s"
                 lines.append(line)
                 # `just ci` shows only these lines of the log.
-                causes = [f"CAUSE {name}: {text}" for text in cause.splitlines()]
-                print("\n".join([line, *causes]), flush=True)
+                print("\n".join([line, *cause_lines(name, cause)]), flush=True)
 
         start = time.monotonic()
         await asyncio.gather(*(run(run_check) for run_check in checks))
