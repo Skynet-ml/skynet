@@ -690,7 +690,9 @@ async def _bobs_subagent(chat: _Chat) -> str:
 
 
 @pytest.mark.parametrize("marked", [True, False])
-async def test_a_turn_by_itself_takes_no_result_of_an_editor_who_left(chat: _Chat, marked: bool) -> None:
+async def test_a_turn_by_itself_takes_no_result_of_an_editor_who_left(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
     """The result of the removed editor waits for the owner's next message; an unknown author counts as another."""
     task = await _bobs_subagent(chat)
     chat.gates[task].set()
@@ -698,8 +700,17 @@ async def test_a_turn_by_itself_takes_no_result_of_an_editor_who_left(chat: _Cha
     chat.share(None)
     if not marked:
         chat.forget_author("Text of Bob.")
+    check, waiting = agent_mod.wake_permit, []
+
+    def permit(engine: Any, chat_id: str, owner: str, pending: set[str]) -> str:
+        """Note how many results ask for the turn: Bob's must not start one."""
+        waiting.append(len(pending))
+        return check(engine, chat_id, owner, pending)
+
+    monkeypatch.setattr(agent_mod, "wake_permit", permit)
     chat.gates["one"].set()
     await _until(lambda: "report of one" in chat.prompts[-1])
+    assert waiting == [1]
     assert task not in chat.prompts[-1]
     tasks, _ = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice", away=True)
     assert [done.task for done in tasks] == ["one"]
