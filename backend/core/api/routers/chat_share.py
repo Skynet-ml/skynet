@@ -210,18 +210,23 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         )
         return require_owner(session, conversation_id, user)
 
-    def _ensure_link(session: Session, conversation_id: str, created_by: str) -> ChatShareLinkModel:
+    def _ensure_link(
+        session: Session, conversation_id: str, created_by: str, *, lock: bool = False
+    ) -> ChatShareLinkModel:
         """Return the active link, minting one if none exists; the caller holds the chat's lock.
 
         Args:
             session: Open DB session (caller commits).
             conversation_id: Chat the link belongs to.
             created_by: Username recorded as the link creator.
+            lock: Lock the link, for a caller that then writes it. The account delete of
+                the link's creator holds it while the image registry works, so a caller
+                that only needs a link must not wait for it.
 
         Returns:
             The active :class:`ChatShareLinkModel`.
         """
-        link = get_active_link(session, conversation_id, lock=True)
+        link = get_active_link(session, conversation_id, lock=lock)
         if link is None:
             link = ChatShareLinkModel(
                 token=secrets.token_urlsafe(24),
@@ -296,9 +301,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             owner = _locked_owner(session, conversation_id, current_user)
             link = _ensure_link(session, conversation_id, current_user.username)
-            link.general_access = req.general_access
-            if req.general_role is not None:
-                link.general_role = req.general_role
+            same_role = req.general_role in (None, link.general_role)
+            if link.general_access != req.general_access or not same_role:
+                link = _ensure_link(session, conversation_id, current_user.username, lock=True)
+                link.general_access = req.general_access
+                if req.general_role is not None:
+                    link.general_role = req.general_role
             session.commit()
             return _sharing_state(session, conversation_id, owner)
 
