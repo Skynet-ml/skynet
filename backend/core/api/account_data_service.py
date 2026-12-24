@@ -91,6 +91,8 @@ from ..storage.models import (
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ContinuousCycleModel,
+    ContinuousPlanModel,
     ConversationEmbeddingModel,
     DatasetBlobModel,
     DatasetModel,
@@ -880,6 +882,12 @@ def delete_account(
     conversation_ids = list(lock_chats(session, AgentConversationModel.username == username))
     # A schedule of this account can live in a chat that now belongs to another owner.
     deleted += delete_chat_schedules(session, conversation_ids, username)
+    # The scheduled optimizations: first the plans, by id, then their checks, as every other path locks them.
+    plans = select(ContinuousPlanModel.id).where(ContinuousPlanModel.username == username)
+    plan_ids = list(session.scalars(plans.order_by(ContinuousPlanModel.id).with_for_update()))
+    if plan_ids:
+        _run_delete(delete(ContinuousCycleModel).where(ContinuousCycleModel.plan_id.in_(plan_ids)))
+        _run_delete(delete(ContinuousPlanModel).where(ContinuousPlanModel.id.in_(plan_ids)))
     if conversation_ids:
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
@@ -888,7 +896,6 @@ def delete_account(
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
-    _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
@@ -914,6 +921,8 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A worker writes the start of a run under this lock, so no start comes after this delete.
+    _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     # A first provider sign-in adds its identity row and writes the user row
     # in one transaction, so identities go after the user lock. Before it, a
     # sign-in could add an identity after this delete and outlive the

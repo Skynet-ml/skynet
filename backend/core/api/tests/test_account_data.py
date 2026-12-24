@@ -59,6 +59,8 @@ from ...storage.models import (
     BillingProviderKeyModel,
     ChatMediaModel,
     ChatScheduleModel,
+    ContinuousCycleModel,
+    ContinuousPlanModel,
     DatasetModel,
     EmailVerificationAttemptModel,
     ExecutionBudgetModel,
@@ -90,6 +92,7 @@ from ...storage.remote import RemoteDBJobStore
 from ...storage.run_call_store import PostgresRunCallStore
 from ...storage.shard_map import ShardMap
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs, mark_run_packs
+from ...worker.continuous import _claim_due
 from .. import account_data_service
 from ..account_data_service import _anonymized_username, delete_account
 from ..account_export_formats import EXPORT_FORMATS
@@ -404,6 +407,55 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
     assert resp.status_code == 200
     with Session(harness.engine) as session:
         assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
+
+
+def _plan(username: str, now: datetime) -> ContinuousPlanModel:
+    """Return a scheduled optimization that is due.
+
+    Args:
+        username: Its owner.
+        now: The current time.
+
+    Returns:
+        The plan, with an id made from the owner's name.
+    """
+    return ContinuousPlanModel(
+        id=f"plan-{username}",
+        username=username,
+        source_optimization_id=f"job-{username}",
+        incumbent_optimization_id=f"job-{username}",
+        status="active",
+        schedule="daily",
+        cycle_budget_cents=100,
+        next_check_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_delete_removes_only_the_account_scheduled_optimizations(harness: SimpleNamespace) -> None:
+    """Without it, the worker checks the plan forever, and a new account with the same email could use it.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    now = datetime.now(UTC)
+    with Session(harness.engine) as session:
+        for username in (_EMAIL, _OTHER):
+            session.add(_plan(username, now))
+            session.flush()
+            session.add(
+                ContinuousCycleModel(
+                    plan_id=f"plan-{username}", slot=now.isoformat(), month=now.strftime("%Y-%m"), status="checking"
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ContinuousPlanModel.username)).all() == [_OTHER]
+        assert session.scalars(select(ContinuousCycleModel.plan_id)).all() == [f"plan-{_OTHER}"]
 
 
 def test_delete_removes_a_schedule_whose_chat_belongs_to_another_user(harness: SimpleNamespace) -> None:
@@ -2748,3 +2800,44 @@ def test_a_progress_publish_locks_its_two_jobs_in_key_order(full_schema_engine: 
     assert published == [True]
     with Session(full_schema_engine) as session:
         assert session.get(JobModel, target_id).latest_metrics == {"score": 1}
+
+
+def test_a_check_that_starts_during_a_delete_leaves_no_row(full_schema_engine: Engine) -> None:
+    """A worker claims the plan right after the delete removed the counted runs; nothing of the account stays.
+
+    Args:
+        full_schema_engine: Engine holding the full schema.
+    """
+    if full_schema_engine.dialect.name != "postgresql":
+        pytest.skip("Row locks need PostgreSQL.")
+    now = datetime.now(UTC)
+    with Session(full_schema_engine) as session:
+        session.add(UserModel(email=_EMAIL, name="Owner", password_hash="x"))
+        session.add(_plan(_EMAIL, now))
+        session.commit()
+    claims: list[threading.Thread] = []
+
+    def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Start the worker after the delete of the runs, and give it time to end if nothing holds it.
+
+        Args:
+            _connection: Not used.
+            _cursor: Not used.
+            statement: The SQL.
+            *_rest: Not used.
+        """
+        if claims or "DELETE FROM schedule_runs" not in statement:
+            return
+        claims.append(threading.Thread(target=_claim_due, args=(full_schema_engine, now + timedelta(seconds=1))))
+        claims[0].start()
+        claims[0].join(1)
+
+    event.listen(full_schema_engine, "after_cursor_execute", after)
+    try:
+        _delete(full_schema_engine)
+    finally:
+        event.remove(full_schema_engine, "after_cursor_execute", after)
+    claims[0].join(30)
+    with Session(full_schema_engine) as session:
+        for table in (ScheduleRunModel, ContinuousPlanModel, ContinuousCycleModel):
+            assert session.scalars(select(table)).all() == []
