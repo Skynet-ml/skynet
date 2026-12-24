@@ -1080,8 +1080,10 @@ def _turn_owner(
             chat's schedules may not exceed; ``None`` leaves them as they are.
         scheduled: True for a turn that a schedule starts, which never runs
             beside another turn of the chat.
-        known_ends: True to skip the wait after overlapped turns that all
-            ended in this process (:mod:`.chat_turns`).
+        known_ends: True to also use what this process knows of its own turns
+            (:mod:`.chat_turns`). A turn that runs here then holds the chat
+            until it ends, also when its mark is stale. Overlapped turns that
+            all ended here do not hold it. False uses only the chat's row.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -1188,12 +1190,11 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
                 .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity_at == claim.beat)
                 .values(activity=prior, activity_at=claim.prior_at)
             )
-            row = session.get(AgentConversationModel, conversation_id)
-            if row is not None:
-                chat_turns.end(row, claim.beat)
             session.commit()
     except Exception:
         logger.exception("Failed to release the turn's activity mark")
+    finally:
+        chat_turns.end(conversation_id, claim.beat)
 
 
 def _turn_order_lock(conversation_id: str) -> asyncio.Lock:
@@ -2470,12 +2471,9 @@ def _write_activity(
         mark = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
         chat_turns.mark(row, own[0], mark)
         if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
-            chat_turns.end(row, own[0])
             return overlaps
         row.activity = activity
         row.activity_at = mark
-        if ending:
-            chat_turns.end(row, own[0])
         session.commit()
     return overlaps
 
@@ -2792,7 +2790,9 @@ async def _wrap_with_persistence(
     # writes nothing.
     tracking = bool(conversation_id and job_store is not None)
     activity_state: str | None = ACTIVITY_WORKING
-    own_beats: list[datetime] = [claimed_beat] if claimed_beat else []
+    own_beats: list[datetime] = [claimed_beat or datetime.now(UTC)]
+    if tracking and conversation_id is not None:
+        chat_turns.begin(conversation_id, own_beats[0])
     overlaps = claim_overlaps
     activity_lock = threading.Lock()
     activity_closed = False
@@ -2852,6 +2852,9 @@ async def _wrap_with_persistence(
                 # write saw is lost. So the turn ends as an overlapped turn.
                 overlaps = True
                 raise
+            finally:
+                if ending:
+                    chat_turns.end(conversation_id, own_beats[0])
 
     async def _mark(state: str | None) -> None:
         """Store ``state`` as the chat's activity; never raise.

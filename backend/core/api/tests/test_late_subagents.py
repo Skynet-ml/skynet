@@ -31,8 +31,8 @@ from ...service_gateway.tests.test_late_helpers import PATHS, _Turn
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatShareGrantModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import agent_history, chat_turns, late_subagents
 from ..routers import generalist_agent as agent_mod
-from ..routers import late_subagents
 from ..routers.agent_history import conversation_detail, turn_may_run
 from ..routers.chat_share import create_chat_share_router
 
@@ -437,6 +437,56 @@ async def test_a_result_during_the_users_turn_waits_only_for_its_end(chat: _Chat
     chat.hold = None
     users.set()
     await message
+    await _until(lambda: len(chat.prompts) == 4)
+    assert "report of two" in chat.prompts[3]
+
+
+async def test_an_outage_longer_than_the_beats_starts_no_second_turn(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's turn writes and ends first after the outage; the turn by itself still runs."""
+    if chat.cli:
+        pytest.skip("a CLI chat runs its turns one after the other")
+    for module in (agent_history, agent_mod, chat_turns):
+        monkeypatch.setattr(module, "ACTIVITY_STALE_SECONDS", 0.3)
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.05)
+    write = agent_mod.__dict__["_write_activity"]
+    away: set[str] = set()
+    firsts: list[datetime] = []
+    beats: list[datetime] = []
+
+    def save(store: Any, chat_id: str, activity: str | None, at: datetime, own: list[datetime], *args: Any) -> bool:
+        """Store a mark, unless the database is away for the turn."""
+        if own[0] not in firsts:
+            firsts.append(own[0])
+        if ("own", "user's")[firsts.index(own[0]) % 2] in away:
+            raise RuntimeError("no database")
+        overlaps = write(store, chat_id, activity, at, own, *args)
+        beats.append(own[0])
+        return overlaps
+
+    monkeypatch.setattr(agent_mod, "_write_activity", save)
+    own, users = asyncio.Event(), asyncio.Event()
+    chat.hold = own
+    chat.gates["one"].set()
+    await _until(lambda: len(chat.prompts) == 2)
+    chat.hold = users
+    message = asyncio.create_task(chat.send("And now?"))
+    await _until(lambda: len(chat.prompts) == 3)
+    away |= {"own", "user's"}
+    await asyncio.sleep(0.5)
+    away.remove("user's")
+    beats.clear()
+    await _until(lambda: bool(beats))
+    users.set()
+    await message
+    chat.gates["two"].set()
+    await _until(lambda: "report of two" in str(chat.helpers()))
+    await asyncio.sleep(0.5)
+    assert len(chat.prompts) == 3
+    chat.hold = None
+    away.clear()
+    own.set()
     await _until(lambda: len(chat.prompts) == 4)
     assert "report of two" in chat.prompts[3]
 
