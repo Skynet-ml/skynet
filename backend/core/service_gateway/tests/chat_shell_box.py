@@ -84,6 +84,9 @@ class ShellBox:
         self.transferred = 0
         self.late = 0
         self.cut = False
+        # How many of the next cuts fail, and how many were asked for.
+        self.cut_failures = 0
+        self.cut_calls = 0
 
     def network_use(self) -> NetworkUse:
         """Return the provider's count of the transfer."""
@@ -93,7 +96,14 @@ class ShellBox:
         """Do nothing, because the count is always current here."""
 
     async def disable_network(self) -> None:
-        """Note that the box has no network now."""
+        """Note that the box has no network now.
+
+        Raises:
+            ConnectionError: While the provider is down.
+        """
+        self.cut_calls += 1
+        if self.cut_calls <= self.cut_failures:
+            raise ConnectionError("provider down")
         self.cut = True
 
     def _check(self) -> None:

@@ -97,8 +97,12 @@ _IDLE_RECHECK_SECONDS = 60
 # A box whose files are not saved (the setup chat, or a server without storage) loses what commands made, so it
 # waits longer.
 PLAIN_IDLE_CLOSE_SECONDS = 1800
+# Above the largest part that a save reads, 6 MiB as base64 text.
+_BOX_READ_BYTES = 16 * 1024 * 1024
 # A wallet that did not answer is asked again after this time.
 _COVER_RETRY_SECONDS = 15
+# An unpaid box closes after so many failed tries to turn its network off.
+CUT_TRIES = 3
 # A box with a network can use its funded transfer long before its funded time.
 _TRANSFER_CHECK_SECONDS = 30
 # ``upload_files`` writes text only, so a file goes in as base64 parts of this many chars.
@@ -332,7 +336,10 @@ def _vercel_environment(
         tags={"purpose": "chat-files"},
         operation_key=f"chat-files:{conversation_id}:{uuid4().hex[:12]}",
     )
-    options: dict[str, Any] = {"count_network": True} if allowed_hosts else {}
+    # The agent is root in this box, so the backend limits each answer itself.
+    options: dict[str, Any] = {"read_limit_bytes": _BOX_READ_BYTES}
+    if allowed_hosts:
+        options["count_network"] = True
     if snapshot_id is not None:
         options["snapshot_id"] = snapshot_id
     return create_environment("vercel", spec, **options)
@@ -481,8 +488,11 @@ class SandboxCommandRunner(SessionTable):
         self._billed = 0
         # The box that closed because the wallet could not pay; a command that ran in it names the reason.
         self._unpaid: SandboxEnvironment | None = None
-        # The open box whose network ended because the wallet refused its next step.
+        # The open box whose next step the wallet refused. It never gets a paid step again; a new box does.
+        self._refused: SandboxEnvironment | None = None
+        # The refused box whose network is off, as the provider confirmed, and the failed tries before that.
         self._cut: SandboxEnvironment | None = None
+        self._cut_failures = 0
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -1181,9 +1191,13 @@ class SandboxCommandRunner(SessionTable):
         with self._box_lock:
             if self._env is None:
                 return
-            stop, wait = self._close_idle(self._env, self._copy)
+            stop, wait = None, float(_COVER_RETRY_SECONDS)
+            if self._refused is not self._env:
+                stop, wait = self._close_idle(self._env, self._copy)
             if stop is None:
                 stop = self._cover(self._env, self._copy)
+                if self._refused is self._env:
+                    wait = _COVER_RETRY_SECONDS
             if stop is None:
                 self._arm(wait)
                 return
@@ -1247,7 +1261,7 @@ class SandboxCommandRunner(SessionTable):
             return None
         if hold.network_covered:
             hold.count(env.network_use().transferred)
-        if self._cut is not env:
+        if self._refused is not env:
             if not hold.due(self._live()):
                 return None
             try:
@@ -1261,20 +1275,18 @@ class SandboxCommandRunner(SessionTable):
                 return None
             finally:
                 self._billed += hold.take_cents()
-            if hold.network_covered:
-                # The provider enforces this. A save takes time, and no more unpaid bytes may move meanwhile.
-                self._cut = env
-                try:
-                    sync_bridge.run(env.disable_network)
-                except Exception as error:
-                    logger.warning("The network of an unpaid chat sandbox stays on: %s", type(error).__name__)
+            self._refused, self._cut_failures = env, 0
+        # The rest of the paid time is left to try again.
+        wait = self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.overrun()
+        if hold.network_covered and not self._cut_network(env) and self._cut_failures < CUT_TRIES and wait:
+            # A save can take minutes, and the box would move unpaid bytes meanwhile.
+            return None
         kept, lost = copy is not None and not self._futures, ""
         if copy is not None:
             try:
                 copy.save()
             except SaveError:
-                if self._live() + _COVER_RETRY_SECONDS < hold.covered and not hold.overrun():
-                    # The rest of the paid time is left to save the files.
+                if wait and (self._cut is env or not hold.network_covered):
                     return None
                 kept, lost = False, _unsaved_note(copy)
             except WorkspaceError:
@@ -1287,6 +1299,26 @@ class SandboxCommandRunner(SessionTable):
             self._notice += "The files were saved first. "
         self._notice += "Tell the user to add credit.\n\n"
         return self._end_box(env, copy if kept else None)
+
+    def _cut_network(self, env: SandboxEnvironment) -> bool:
+        """Turn the network of an unpaid box off from outside the box; the caller holds ``_box_lock``.
+
+        Args:
+            env: The open box.
+
+        Returns:
+            Whether the provider confirmed, now or before, that the network is off.
+        """
+        if self._cut is env:
+            return True
+        try:
+            sync_bridge.run(env.disable_network)
+        except Exception as error:
+            self._cut_failures += 1
+            logger.warning("The network of an unpaid chat sandbox stays on: %s", type(error).__name__)
+            return False
+        self._cut = env
+        return True
 
     def _end_box(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None]:
         """Settle the open box; the caller holds ``_box_lock``.

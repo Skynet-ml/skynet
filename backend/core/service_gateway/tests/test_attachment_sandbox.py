@@ -1056,17 +1056,18 @@ def test_the_first_command_finds_the_checkout_and_the_token_never_enters_the_box
     specs: list[Any] = []
     boxes: list[FakeBox] = []
 
-    def create_environment(_kind: str, spec: Any) -> FakeBox:
+    def create_environment(_kind: str, spec: Any, **options: Any) -> FakeBox:
         """Record the box's spec and open a fake box.
 
         Args:
             _kind: The provider.
             spec: The box's spec, with its env.
+            options: The provider options.
 
         Returns:
             The box.
         """
-        specs.append(spec)
+        specs.append((spec, options))
         boxes.append(FakeBox())
         return boxes[-1]
 

@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from core.config import settings
 from core.sandbox.environment import ExecResult
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
-from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
+from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment, start_docker
 from core.service_gateway.agents.chat_box_hold import BoxHold, BoxHoldError, BoxUnpaidError
 from core.service_gateway.agents.chat_environment import environment_of_chat, new_default, seal_variables
 from core.service_gateway.agents.chat_environment_setup import (
@@ -657,6 +658,22 @@ def test_docker_starts_as_root_and_names_the_stopped_containers(tmp_path: Path) 
     runner.close()
 
 
+def test_the_box_cannot_fill_the_note_with_container_names() -> None:
+    """Root in the box chooses what ``docker`` prints, and the note goes to the model."""
+    answers = iter([ExecResult(stdout="1000", stderr="", exit_code=0)])
+
+    async def answer(*_args: Any, **_kwargs: Any) -> ExecResult:
+        """Answer the group first, and then one very long name.
+
+        Returns:
+            The result.
+        """
+        return next(answers, ExecResult(stdout="ready\n" + "x" * 1_000_000, stderr="", exit_code=0))
+
+    env: Any = SimpleNamespace(exec=answer)
+    assert len(start_docker(env)) < 3000
+
+
 def test_a_docker_failure_is_named(tmp_path: Path) -> None:
     """A daemon that does not start never looks like a working one, and other commands still work."""
     rig = Rig(tmp_path, script="")
@@ -672,15 +689,20 @@ def test_a_docker_failure_is_named(tmp_path: Path) -> None:
 
 
 def test_the_default_machine_has_claudes_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The box has 8 virtual CPUs and 16 GB, and the wallet hold prices the same size."""
+    """The box has 8 virtual CPUs and 16 GB, the wallet hold prices the same size, and each read has a limit."""
     specs: list[Any] = []
-    monkeypatch.setattr(attachment_sandbox, "create_environment", lambda _kind, spec, **_: specs.append(spec))
+    options: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        attachment_sandbox, "create_environment", lambda _kind, spec, **more: specs.append(spec) or options.append(more)
+    )
     attachment_sandbox._vercel_environment("chat-1")
     attachment_sandbox._vercel_environment("chat-1", None, ("pypi.org",))
 
     assert [(spec.resources.cpus, spec.resources.memory_mb) for spec in specs] == [(8, 16 * 1024)] * 2
     assert [spec.network_disabled for spec in specs] == [True, False]
     assert specs[1].allowed_hosts == ("pypi.org",)
+    limit = {"read_limit_bytes": 16 * 1024 * 1024}
+    assert options == [limit, {**limit, "count_network": True}]
     runner: Any = attachment_sandbox.chat_runner(None, "alice", "size-chat")
     try:
         assert runner._make_hold.args[2] == 8

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from core.billing.budgets import BudgetService
 from core.config import app_env
 from core.service_gateway.agents import attachment_sandbox
+from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
 from core.service_gateway.agents.chat_box_hold import (
     HOLD_SECONDS,
     BoxHold,
@@ -430,6 +431,99 @@ def test_a_refused_step_of_transfer_cuts_the_network_before_the_save(
         chat.objects.down = False
         chat.runner._on_timer()
         assert box.stopped
+
+
+def _refused_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, *, cut_failures: int) -> Any:
+    """Open a box with a network that used up what the wallet can pay, and change a file in it.
+
+    Args:
+        chat: The chat.
+        monkeypatch: Turns the network of each box on.
+        cut_failures: How many tries to turn the network off fail.
+
+    Returns:
+        The open box.
+    """
+    take = BoxHold.open
+    monkeypatch.setattr(BoxHold, "open", lambda self, **_: take(self, network=True))
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    _serve(chat)
+    box = chat.boxes[0]
+    (box.root / "repo/late.txt").write_text("late\n")
+    box.transferred = 3 * GB // 2
+    box.cut_failures = cut_failures
+    return box
+
+
+def test_a_cut_that_failed_once_is_tried_again(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a confirmed cut lets an unpaid box wait for its save, and then no look asks again."""
+    box = _refused_box(chat, monkeypatch, cut_failures=1)
+    chat.objects.down = True
+
+    chat.runner._on_timer()
+    assert (box.cut, box.stopped) == (False, False)
+    for _ in range(CUT_TRIES + 1):
+        chat.runner._on_timer()
+        assert (box.cut, box.cut_calls, box.stopped) == (True, 2, False)
+
+    chat.objects.down = False
+    chat.runner._on_timer()
+    assert box.stopped
+
+
+def test_a_cut_that_always_fails_closes_the_box_with_its_files(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long save would move unpaid bytes, so it waits for the last try to turn the network off."""
+    box = _refused_box(chat, monkeypatch, cut_failures=99)
+
+    for _ in range(CUT_TRIES):
+        assert not box.stopped
+        chat.runner._on_timer()
+
+    assert (box.cut, box.cut_calls, box.stopped) == (False, CUT_TRIES, True)
+    fund(chat.engine, 1000)
+    assert "late" in chat.run("cat repo/late.txt")
+
+
+def test_a_cut_and_a_save_that_both_fail_close_the_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unpaid box with a network never stays open because its save failed, also when credit comes back."""
+    box = _refused_box(chat, monkeypatch, cut_failures=99)
+    chat.objects.down = True
+
+    for look in range(1, CUT_TRIES + 1):
+        assert not box.stopped
+        chat.runner._on_timer()
+        assert box.cut_calls == look
+        fund(chat.engine, 1000)
+
+    assert box.stopped
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_new_box_starts_without_the_refusal_of_the_old_one(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next box pays its own network, and its own refusal starts a new count of tries."""
+    old = _refused_box(chat, monkeypatch, cut_failures=99)
+    chat.objects.down = True
+    for _ in range(CUT_TRIES - 1):
+        chat.runner._on_timer()
+    old.lost = True
+    chat.objects.down = False
+    fund(chat.engine, box_cents(HOLD_SECONDS, transferred=2 * GB))
+    chat.run("true")
+    new = chat.boxes[-1]
+    assert new is not old
+    calls = old.cut_calls
+
+    chat.runner._on_timer()
+    assert (new.cut_calls, new.stopped) == (0, False)
+
+    (new.root / "repo/late.txt").write_text("late\n")
+    new.transferred, new.cut_failures = 3 * GB // 2, 1
+    chat.objects.down = True
+    chat.runner._on_timer()
+    assert (new.cut, new.cut_calls, new.stopped) == (False, 1, False)
+    chat.runner._on_timer()
+    assert (new.cut, new.cut_calls, new.stopped) == (True, 2, False)
+    assert old.cut_calls == calls
 
 
 @pytest.mark.parametrize("database", ["engine", "postgres"])

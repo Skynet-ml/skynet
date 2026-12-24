@@ -60,7 +60,9 @@ def start_docker(env: SandboxEnvironment) -> str:
     ready, *stopped = result.stdout.split() or [""]
     if ready != "ready" or not stopped:
         return ""
-    return f"Note: this is a new sandbox, so these containers do not run: {', '.join(stopped[:50])}.\n"
+    # Root in the sandbox chooses this text, and it goes to the model.
+    names = ", ".join(stopped[:50])[:2000]
+    return f"Note: this is a new sandbox, so these containers do not run: {names}.\n"
 
 
 class ChatBoxEnvironment:
