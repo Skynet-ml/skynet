@@ -9,6 +9,7 @@ prove deletion never reaches another user's rows.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -17,7 +18,8 @@ import runpy
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -2926,6 +2928,8 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
 ) -> None:
     """A sweep that works on an account while the delete holds its wallet ends, and so does the delete.
 
+    The chat's turn goes on until the delete is over, so its result comes after its schedule is gone.
+
     PostgreSQL does not see a wait that goes through two connections of one thread. Without
     a time limit such a wait never ends, and it stops the checks of all accounts.
 
@@ -2950,14 +2954,50 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
     )
 
     def sweep() -> None:
-        """Do one pass of the real sweep of this kind."""
-        if work != "chat":
+        """Do one pass of the real sweep of this kind, with a turn that calls no model."""
+        in_sweep.set(True)
+        if work == "chat":
+            asyncio.run(sweep_chats())
+        else:
             ContinuousSweeper(store).sweep_once()
-            return
-        runner = ChatScheduleRunner(store)
-        for run in runner._claim(1, frozenset()):
-            runner._start(run)
 
+    async def sweep_chats() -> None:
+        """Start the due chat runs and wait for their end."""
+        runner = ChatScheduleRunner(store)
+        runner.start_turn = start_turn
+        await asyncio.gather(*await runner.sweep())
+
+    async def start_turn(_run: Any, _on_event: Any) -> Any:
+        """Answer with a turn that goes on until the delete is over.
+
+        Args:
+            _run: Not used.
+            _on_event: Not used.
+
+        Returns:
+            The response of the turn.
+        """
+
+        async def body() -> AsyncIterator[str]:
+            """Give nothing until the delete is over.
+
+            Yields:
+                One last event.
+            """
+            turns.append("begins")
+            await asyncio.to_thread(deleted.wait, 30)
+            turns.append("ends")
+            yield ""
+
+        async def close() -> None:
+            """Free nothing."""
+
+        return SimpleNamespace(body_iterator=body(), conversation_id=None, close=close)
+
+    # The threads that the sweep's own loop uses get a copy of it.
+    in_sweep: ContextVar[bool] = ContextVar("in_sweep", default=False)
+    deleted = threading.Event()
+    turns: list[str] = []
     sweeps: list[threading.Thread] = []
     errors: list[BaseException] = []
     touched: list[str] = []
@@ -2971,7 +3011,7 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
         connection.exec_driver_sql("SET LOCAL lock_timeout = '4s'")
 
     def after(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
-        """Start the sweep once the delete holds the wallet, and wait until it waits for a lock.
+        """Start the sweep once the delete holds the wallet, and wait until it waits for a lock or runs its turn.
 
         Args:
             _connection: Not used.
@@ -2979,14 +3019,19 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
             statement: The SQL.
             *_rest: Not used.
         """
-        if threading.current_thread() in sweeps:
+        if in_sweep.get():
             touched.append(statement)
         if sweeps or "FROM billing_customers" not in statement or "FOR UPDATE" not in statement:
             return
         sweeps.append(threading.Thread(target=sweep))
         sweeps[0].start()
         deadline = time.monotonic() + 3
-        while sweeps[0].is_alive() and not _waits_for_a_lock(full_schema_engine) and time.monotonic() < deadline:
+        while (
+            sweeps[0].is_alive()
+            and not turns
+            and not _waits_for_a_lock(full_schema_engine)
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.05)
 
     def failed(context: Any) -> None:
@@ -3002,12 +3047,15 @@ def test_a_sweep_and_an_account_delete_do_not_wait_for_each_other(
         event.listen(full_schema_engine, name, listener)
     try:
         response = TestClient(app).post("/account/delete")
+        deleted.set()
         sweeps[0].join(30)
     finally:
+        deleted.set()
         for name, listener in listeners:
             event.remove(full_schema_engine, name, listener)
 
     assert not sweeps[0].is_alive()
+    assert turns == (["begins", "ends"] if work == "chat" else [])
     assert errors == []
     assert response.status_code == 200
     table = "chat_schedules" if work == "chat" else "continuous_cycles"
