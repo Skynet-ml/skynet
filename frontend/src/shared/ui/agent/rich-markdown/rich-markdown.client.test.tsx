@@ -212,6 +212,32 @@ void test("typed Markdown turns into formatting and the draft keeps the syntax",
   assert.equal(draft, "say **hi** to `x`");
 });
 
+void test("a typed sign in the path of a mention stays text, and each other format still works", async () => {
+  const rows: [string, string, RegExp?][] = [
+    ["see @src/__init__.py ok", "see @src/__init__.py ok"],
+    ["@lib/_x_/y.ts and @src/__tests__ ok", "@lib/_x_/y.ts and @src/__tests__ ok"],
+    ["_see @src/foo_ ok", "\\_see @src/foo_ ok"],
+    ["(@src/__init__.py) ok", "(@src/\\_\\_init\\_\\_.py) ok"],
+    ["read @a*b*.md and @c/~d~ ok", "read @a*b*.md and @c/~d~ ok"],
+    ["read @src/*.ts and *now* ok", "read @src/*.ts and *now* ok", /<em>now<\/em>/],
+    ["_word_ and __bold__ ok", "*word* and **bold** ok", /<em>word<\/em>.*<strong>bold<\/strong>/],
+    ["see @src/a_b.py _now_ ok", "see @src/a_b.py *now* ok", /<em>now<\/em>/],
+    ["*see @src/a_b.py* ok", "*see @src/a_b.py* ok", /<em>see @src\/a_b\.py<\/em>/],
+    ["~~see @src/a_b.py~~ ok", "~~see @src/a_b.py~~ ok", /<s>|<del>/],
+    ["me@x.co _now_ ok", "me@x.co *now* ok", /<em>now<\/em>/],
+  ];
+  for (const [typed, draft, format] of rows) {
+    const editor = await mount("");
+    await editor.type(typed);
+    const html = editor.editor.innerHTML;
+    const written = editor.drafts.at(-1);
+    await editor.unmount();
+    assert.equal(written, draft, typed);
+    if (format) assert.match(html, format, typed);
+    else assert.doesNotMatch(html, /<(em|strong|s|del)>/, typed);
+  }
+});
+
 void test("a pasted format that ends after a mention stays a format", async () => {
   const editor = await mount("");
   const text = "*see @src/__init__.py* and **ask @bob**, ok";

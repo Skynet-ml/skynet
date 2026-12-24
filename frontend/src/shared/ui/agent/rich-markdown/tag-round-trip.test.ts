@@ -346,6 +346,12 @@ test("a star closes a format after a mention, and each other sign at a mention s
     ["_see [docs](https://npmjs.com/package/@types/node)_ ok", "*see [docs](https://npmjs.com/package/@types/node)* ok"],
     ["_see https://medium.com/@bob/a_ ok", "*see https://medium.com/@bob/a* ok"],
     ["_ask me@x.co_ ok", "*ask me@x.co* ok"],
+    ["_`x @c_d`_ ok", "*`x @c_d`* ok"],
+    ["_[x @c_d](https://x.co)_ ok", "*[x @c_d](https://x.co)* ok"],
+    // A mention can start right after a `~` or a `[`, and it goes on after an escaped sign.
+    ["~~@src/__x__~~ ok", "~~@src/__x__~~ ok"],
+    ["[@src/_a_](https://x.co) ok", "[@src/_a_](https://x.co) ok"],
+    ["@src/a\\-_b_ ok", "@src/a-_b_ ok"],
     ["**`@app.x`**—ok", "**`@app.x`**—ok"],
     ["*see [d](https://x.co/@a)*-style ok", "*see [d](https://x.co/@a)*-style ok"],
     // A `_` that touches a mention is always a part of its path, so it closes no format.

@@ -24,6 +24,9 @@ import { schema } from "./markdown";
 const N = schema.nodes;
 const M = schema.marks;
 
+/** Tell whether the text ends in a mention such as `@src/__init__.py`. A mail address or a URL is none. */
+const endsInMention = (text: string) => /(^|[^\p{L}\p{N}/])@\S*$/u.test(text);
+
 /**
  * Turn `<open>text<close>` into marked text when the closing delimiter is typed.
  *
@@ -33,7 +36,7 @@ const M = schema.marks;
  *   type: the mark to apply.
  *
  * Returns:
- *   An input rule that skips escaped openers, code spans and blank text.
+ *   An input rule that skips escaped openers, code spans, blank text and the signs of a mention's path.
  */
 function markRule(pattern: RegExp, type: MarkType): InputRule {
   return new InputRule(pattern, (state, match, start, end) => {
@@ -42,8 +45,11 @@ function markRule(pattern: RegExp, type: MarkType): InputRule {
     const $from = state.doc.resolve(start);
     if ($from.parent.type.spec.code) return null;
     if (state.doc.rangeHasMark(start, end, M.code)) return null;
-    const before = $from.parent.textBetween(0, $from.parentOffset) + pre;
+    const before = $from.parent.textBetween(0, $from.parentOffset, "\n", "\n") + pre;
     if (/(^|[^\\])(\\\\)*\\$/.test(before)) return null;
+    // A star or a tilde can close a format after a mention. A `_` there is a part of the path.
+    if (type !== M.code && endsInMention(before)) return null;
+    if (all.startsWith("_") && endsInMention(before + all)) return null;
     const from = start + pre.length;
     const contentFrom = from + (all.length - inner.length) / 2;
     // Only the delimiters go away: the text between them keeps its own marks and its tagged models.
