@@ -58,7 +58,7 @@ from ..models.common import ModelConfig, OptimizationStatus, ProviderRouting
 from ..service_gateway.agents.background_calls import as_utc
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
-from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel, ScheduleRunModel
+from ..storage.models import ContinuousCycleModel, ContinuousPlanModel, ExecutionBudgetModel, JobModel, ScheduleRunModel
 from .continuous_schedule import ScheduleRule, legacy_rule, next_runs
 from .repo_staging import is_repo_payload
 from .schedule_core import (
@@ -67,6 +67,7 @@ from .schedule_core import (
     PAUSED,
     TRIGGER_MANUAL,
     TRIGGER_SCHEDULE,
+    came_during,
     count_manual,
     free_lease,
     lock_account,
@@ -1429,6 +1430,44 @@ def _is_busy(session: Session, plan: ContinuousPlanModel) -> bool:
     return session.scalar(going_on.limit(1)) is not None
 
 
+def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -> tuple[str, datetime] | None:
+    """Find the earlier check, closed by now, that still went on at a due time, so that the time is skipped.
+
+    Args:
+        session: Open session with the plan locked.
+        plan: The due plan.
+        due: The time that came.
+
+    Returns:
+        I18n key of the reason and the end of that check, or ``None`` when the time counts. A one-time plan
+        has no later time, so its time always counts.
+    """
+    if plan_rule(plan).frequency == "once":
+        return None
+    closed = (
+        select(ContinuousCycleModel, JobModel.completed_at)
+        .outerjoin(JobModel, JobModel.optimization_id == ContinuousCycleModel.optimization_id)
+        .where(
+            ContinuousCycleModel.plan_id == plan.id,
+            ContinuousCycleModel.status.not_in((CYCLE_CHECKING, CYCLE_OPTIMIZING, CYCLE_AWAITING_REVIEW)),
+            ContinuousCycleModel.updated_at >= due,
+        )
+    )
+    ends = []
+    for cycle, completed_at in session.execute(closed):
+        if cycle.detail_code in _NOT_CHECKED:
+            continue
+        reviewed = cycle.status in (CYCLE_APPROVED, CYCLE_REJECTED)
+        # A sweep closes a check up to a minute after its run ended.
+        ended = cycle.updated_at if reviewed or completed_at is None else completed_at
+        if came_during(due, ended):
+            ends.append((as_utc(ended), "continuous.skip_review_pending" if reviewed else "continuous.skip_busy"))
+    if not ends:
+        return None
+    last, code = max(ends)
+    return code, last
+
+
 def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     """Claim every due check exactly once.
 
@@ -1437,8 +1476,9 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     transaction, so a second worker or an overlapping sweep claims nothing.
     The next check is the rule's first time after now, so checks missed while
     the service was down collapse into this one; when all of them are older
-    than seven days, none runs. Outside local mode a check over the account's
-    hourly limit waits until the hour has room.
+    than seven days, none runs. A time that came during an earlier check is
+    skipped, also when that check ended before this sweep. Outside local mode
+    a check over the account's hourly limit waits until the hour has room.
 
     Args:
         engine: Database engine.
@@ -1462,17 +1502,20 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                 if not write_if(session, ContinuousPlanModel, plan_id, same_slot, updated_at=now):
                     continue
                 plan = session.get_one(ContinuousPlanModel, plan_id)
-                missed = missed_too_long(slot_at, partial(next_check_after, plan), now)
+                if missed_too_long(slot_at, partial(next_check_after, plan), now):
+                    skipped = "continuous.skip_missed", now
+                else:
+                    skipped = _passed_during(session, plan, slot_at)
                 lock_account(session, plan.username)
                 # A time that comes during another check is skipped now, not kept for an hour with room.
-                room = None if missed or _is_busy(session, plan) else next_room(session, plan.username, now)
+                room = None if skipped or _is_busy(session, plan) else next_room(session, plan.username, now)
                 if room is not None:
                     plan.next_check_at = room
                     continue
-                if not missed and _waits_for_check(session, plan):
+                if not skipped and _waits_for_check(session, plan):
                     continue
                 # A one-time plan has no later time; the outcome of its check ends it.
-                plan.next_check_at = next_check_after(plan, now)
+                plan.next_check_at = next_check_after(plan, skipped[1] if skipped else now)
                 cycle = ContinuousCycleModel(
                     plan_id=plan_id,
                     slot=as_utc(slot_at).isoformat(),
@@ -1480,8 +1523,8 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                     status=CYCLE_CHECKING,
                 )
                 session.add(cycle)
-                if missed:
-                    _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_missed")
+                if skipped:
+                    _finish_cycle(session, cycle, CYCLE_SKIPPED, skipped[0])
                     continue
                 lease = new_lease(CYCLE_LEASE, now)
                 cycle.lease_token, cycle.lease_until = lease["lease_token"], lease["lease_until"]

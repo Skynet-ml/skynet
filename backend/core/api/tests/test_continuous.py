@@ -315,7 +315,9 @@ def _result(baseline: float, best: float, *, test: int = 2, held_out: bool = Tru
     }
 
 
-def _finish(env: _Env, optimization_id: str, status: str = "success", result: dict | None = None) -> None:
+def _finish(
+    env: _Env, optimization_id: str, status: str = "success", result: dict | None = None, ended: datetime | None = None
+) -> None:
     """Mark a run finished with a result.
 
     Args:
@@ -323,8 +325,10 @@ def _finish(env: _Env, optimization_id: str, status: str = "success", result: di
         optimization_id: The run.
         status: Terminal status.
         result: Stored result.
+        ended: When it ended, if a test needs the time.
     """
-    env.store.update_job(optimization_id, status=status, result=result)
+    at = {} if ended is None else {"completed_at": ended.isoformat()}
+    env.store.update_job(optimization_id, status=status, result=result, **at)
 
 
 class _PostgresJobStore(_SQLiteJobStore):
@@ -1073,7 +1077,7 @@ def test_a_spent_allowance_refuses_the_run_and_rollover_keeps_history(env: _Env)
     [first] = env.cycles()
     assert first.month == "2026-10"
     budget_before = BudgetService(engine=env.store.engine).get(first.execution_budget_id, "alice")
-    _finish(env, first.optimization_id, status="failed")
+    _finish(env, first.optimization_id, status="failed", ended=october + timedelta(seconds=2))
     env.sweep(october + timedelta(seconds=2))
     env.edit_cycle(first.id, spent_cents=CYCLE_BUDGET)
 
@@ -1085,6 +1089,8 @@ def test_a_spent_allowance_refuses_the_run_and_rollover_keeps_history(env: _Env)
     assert env.cycles()[-1].detail_code == "continuous.paused_allowance"
     assert env.count(JobModel) == jobs_before
 
+    # The sweep takes a given time, but a check closes at the real one.
+    env.edit_cycle(env.cycles()[-1].id, updated_at=october + timedelta(days=5, seconds=1))
     balance_before = env.balance()
     november = datetime(2026, 11, 3, tzinfo=UTC)
     env.edit_plan(next_check_at=november)
@@ -1131,7 +1137,7 @@ def test_a_finished_cycle_counts_usage_still_awaiting_reconciliation(env: _Env) 
     env.edit_plan(next_check_at=october)
     env.sweep(october + timedelta(seconds=1))
     [first] = env.cycles()
-    _finish(env, first.optimization_id, status="failed")
+    _finish(env, first.optimization_id, status="failed", ended=october + timedelta(seconds=2))
     continuous.review_cycle(env.store, first.id)
     # Usage the run reported but billing has not settled yet keeps its wallet hold after the run ends.
     with Session(env.store.engine) as session, session.begin():
@@ -3577,7 +3583,7 @@ def test_a_plan_that_checks_more_than_hourly_keeps_its_times_until_an_edit(env: 
 
 
 def _at(env: _Env, now: datetime) -> None:
-    """Set the clock of the routes.
+    """Set the clock of the routes and of the checks.
 
     Args:
         env: Test environment.
@@ -3599,6 +3605,7 @@ def _at(env: _Env, now: datetime) -> None:
             """
             return now
 
+    env.monkeypatch.setattr(continuous, "datetime", _Clock)
     env.monkeypatch.setattr(continuous_routes, "datetime", _Clock)
     env.monkeypatch.setattr(chat_schedule_routes, "datetime", _Clock)
 
@@ -3803,7 +3810,7 @@ def test_a_saved_edit_keeps_the_next_hourly_check(env: _Env, delay: timedelta, r
 
 
 # How a run that began may end, and the status of its job.
-_RUN_ENDS = {"ok": "success", "fail": "failed", "stop": "cancelled", "lose": ""}
+_RUN_ENDS = {"ok": "success", "end": "success", "fail": "failed", "stop": "cancelled", "lose": ""}
 
 
 def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> list[tuple[int, str, int | None]]:
@@ -3815,8 +3822,8 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
         first: The first rule, as in a step.
         steps: Minutes on the clock, and what happens then: ``once 45`` and ``daily 45`` edit the rule to
             that minute, ``start`` lets the sweep start and end what is due, ``begin`` lets it only start,
-            ``ok``, ``fail``, ``stop`` and ``lose`` end a run that began, ``empty`` starts one with an empty
-            wallet, and any other word is the route.
+            ``ok``, ``fail``, ``stop`` and ``lose`` end a run that began, ``end`` does so before the next sweep,
+            ``empty`` starts one with an empty wallet, and any other word is the route.
 
     Returns:
         After each step the status code (0 for what a worker does), the state, and the minute of the next run.
@@ -3872,19 +3879,16 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
             env.catalog(**CURRENT_MODELS, **{f"strong{len(trace)}": (60.0 + len(trace), 1e-6)})
         if step == "empty":
             env.set_balance(0)
-        if step in _RUN_ENDS and any(cycle.status == "optimizing" for cycle in env.cycles()):
-            # The sweep of each minute already saw the times that came during the run.
-            env.sweep(now)
         for cycle in env.cycles():
             if step in _RUN_ENDS and cycle.status == "optimizing":
                 assert cycle.optimization_id is not None
                 if step == "lose":
                     env.store.delete_job(cycle.optimization_id)
                 else:
-                    worse = _result(0.9, 0.1) if step == "ok" else None
-                    _finish(env, cycle.optimization_id, _RUN_ENDS[step], worse)
+                    worse = _result(0.9, 0.1) if step in ("ok", "end") else None
+                    _finish(env, cycle.optimization_id, _RUN_ENDS[step], worse, now)
         # What waited for the end of a run starts in the sweep after it.
-        for _ in range(2):
+        for _ in range(0 if step == "end" else 2):
             env.sweep(now)
         env.catalog(**CURRENT_MODELS)
         env.set_balance(10_000)
@@ -3902,9 +3906,9 @@ def _walk(env: _Env, kind: str, first: str, steps: list[tuple[int, str]]) -> lis
                 session.get_one(ChatScheduleModel, schedule_id).lease_until = now
                 session.flush()
             if step in _RUN_ENDS and tokens:
-                outcome = {"ok": "ok", "fail": "failed", "stop": "stopped"}[step]
+                outcome = {"ok": "ok", "end": "ok", "fail": "failed", "stop": "stopped"}[step]
                 assert settle_run(session, schedule_id, tokens.pop(), RunResult(outcome=outcome), now)
-            for _ in range(2):
+            for _ in range(0 if step == "end" else 2):
                 run = claim_run(session, schedule_id, now, lambda _chat: False)
                 if run is None or not start_run(session, schedule_id, run.token, now):
                     continue
@@ -4548,7 +4552,7 @@ def test_a_check_that_waits_for_a_review_counts_no_start(env: _Env, single: bool
     assert [trigger for trigger, _at in _starts(env)] == ["manual"]
 
 
-@pytest.mark.parametrize("status", ["checking", "optimizing", "awaiting_review"])
+@pytest.mark.parametrize("status", ["checking", "optimizing", "awaiting_review", "ended"])
 def test_a_time_during_a_check_is_skipped_in_a_full_hour(
     env: _Env, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
@@ -4557,7 +4561,7 @@ def test_a_time_during_a_check_is_skipped_in_a_full_hour(
     Args:
         env: Test environment.
         monkeypatch: Holds the check back.
-        status: What the check does when the time comes.
+        status: What the check does when the time comes, or ``ended`` for a run that ends before the sweep.
     """
     _enable(env, _incumbent(env), schedule=DAILY)
     due = _due(env)
@@ -4572,9 +4576,14 @@ def test_a_time_during_a_check_is_skipped_in_a_full_hour(
         assert job_id is not None
         _finish(env, job_id, "success", _result(0.5, 0.9))
         env.sweep(before)
-    assert env.cycles()[0].status == status
+    assert env.cycles()[0].status == ("optimizing" if status == "ended" else status)
+    if status == "ended":
+        job_id = env.cycles()[0].optimization_id
+        assert job_id is not None
+        _at(env, due + timedelta(seconds=30))
+        _finish(env, job_id, "success", _result(0.9, 0.1), due + timedelta(seconds=10))
     _fill_hour(env, RUNS_PER_HOUR, "schedule", due - timedelta(minutes=1), "other")
-    env.sweep(due)
+    env.sweep(due + timedelta(seconds=30))
     assert _due(env) - timedelta(days=1) == due
 
 
@@ -4641,6 +4650,127 @@ def test_a_pause_drops_a_click_that_a_worker_holds(env: _Env, monkeypatch: pytes
     assert _starts(env) == []
 
 
+@_both_databases
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+@pytest.mark.parametrize(
+    ("ended", "starts"),
+    [(-1, ["manual", "schedule"]), (0, ["manual"]), (1, ["manual"])],
+    ids=["before", "at", "after"],
+)
+def test_a_time_during_a_run_is_skipped_though_the_run_ended_before_the_sweep(
+    env: _Env, kind: str, ended: int, starts: list[str]
+) -> None:
+    """The end of the run decides, not the sweep that sees it.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+        ended: Minutes between the due time and the end of the run.
+        starts: What counts as a start after the sweep.
+    """
+    steps = [(-9, "run"), (-8, "begin"), (ended, "end"), (2, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 24 * 60)
+    assert [trigger for trigger, _at in _starts(env)] == starts
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+def test_a_time_after_the_end_of_the_run_is_still_caught_up(env: _Env, kind: str) -> None:
+    """Only the times up to the end of the run are skipped when the sweep comes a day later.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    day = 24 * 60
+    steps = [(-9, "run"), (-8, "begin"), (1, "end"), (day + 5, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 2 * day)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_time_before_the_decision_on_a_review_is_skipped(env: _Env, decision: str) -> None:
+    """A review that ends between the time and the sweep skips the time, though its run ended long before.
+
+    Args:
+        env: Test environment.
+        decision: What the customer decides.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    _at(env, zero - timedelta(hours=1))
+    plan = _enable(env, _incumbent(env), schedule={**DAILY, "timezone": "UTC", "time": "12:00"})
+    env.client.post(f"/continuous/{plan['id']}/run")
+    env.catalog(**CURRENT_MODELS, strong=(60.0, 1e-6))
+    env.sweep(zero - timedelta(minutes=50))
+    (cycle,) = env.cycles()
+    assert cycle.optimization_id is not None
+    _finish(env, cycle.optimization_id, "success", _result(0.5, 0.95), zero - timedelta(minutes=40))
+    env.sweep(zero - timedelta(minutes=39))
+    assert env.cycles()[0].status == "awaiting_review"
+    _at(env, zero + timedelta(seconds=20))
+    answer = env.client.post(f"/continuous/{plan['id']}/cycles/{cycle.id}/{decision}")
+    assert answer.status_code == 200, answer.text
+    # A click after the decision is a run of its own, as the time is skipped already.
+    _at(env, zero + timedelta(seconds=40))
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+    env.sweep(zero + timedelta(minutes=1))
+    codes = [row.detail_code for row in env.cycles() if row.id != cycle.id]
+    assert len(codes) == 2
+    assert codes.count("continuous.skip_review_pending") == 1
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "manual"]
+
+
+def test_a_slow_check_skips_the_time_that_came_before_its_outcome(env: _Env) -> None:
+    """A check that starts no run ends with its outcome; one that was itself skipped worked on nothing.
+
+    Args:
+        env: Test environment.
+    """
+    zero = (datetime.now(UTC) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    _at(env, zero - timedelta(hours=1))
+    plan = _enable(env, _incumbent(env), schedule={**DAILY, "timezone": "UTC", "time": "12:00"})
+    env.client.post(f"/continuous/{plan['id']}/run")
+    _at(env, zero + timedelta(seconds=20))
+    env.sweep(zero - timedelta(minutes=1))
+    assert env.cycles()[0].status == "skipped"
+    env.sweep(zero + timedelta(minutes=1))
+    assert [row.detail_code for row in env.cycles()][1:] == ["continuous.skip_busy"]
+    # The skipped time was closed after this one, and it holds nothing back.
+    _at(env, zero + timedelta(days=1, minutes=1))
+    with Session(env.store.engine) as session:
+        session.scalars(
+            select(ContinuousCycleModel).where(ContinuousCycleModel.detail_code == "continuous.skip_busy")
+        ).one().updated_at = zero + timedelta(days=1, seconds=30)
+        session.commit()
+    env.sweep(zero + timedelta(days=1, minutes=1))
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+def test_a_one_time_schedule_runs_after_the_run_that_passed_its_time(env: _Env, kind: str) -> None:
+    """A one-time schedule has no later time, so its time is not skipped.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    steps = [(-9, "run"), (-8, "begin"), (1, "end"), (2, "start")]
+    assert _walk(env, kind, "once 0", steps)[-1] == (0, "ended", None)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "schedule"]
+
+
+@pytest.mark.parametrize("kind", ["chat", "optimization"])
+def test_a_click_after_the_run_that_passed_the_time_is_one_run_by_hand(env: _Env, kind: str) -> None:
+    """The time is skipped already, so the click does not become its run.
+
+    Args:
+        env: Test environment.
+        kind: What the schedule starts.
+    """
+    steps = [(-9, "run"), (-8, "begin"), (1, "ok"), (2, "run"), (3, "start")]
+    assert _walk(env, kind, "daily 0", steps)[-1] == (0, "active", 24 * 60)
+    assert [trigger for trigger, _at in _starts(env)] == ["manual", "manual"]
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
     """Any order of actions gives both kinds the same answers, states and times.
@@ -4654,11 +4784,20 @@ def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
     for _ in range(16):
         minute += chance.choice((1, 1, 2, 9, 31, 61))
         step = chance.choice(
-            ["start", "begin", "ok", "fail", "stop", "lose", "empty", "run", "pause", *["resume", "once", "daily"] * 2]
+            ["start", "begin", "ok", "fail", "stop", "lose", "empty", "run", "pause"]
+            + ["resume", "once", "daily", "end"] * 2
         )
+        if step == "end":
+            # A run ends just before, at or just after a time, and the sweep comes a minute later.
+            rule = f"{chance.choice(('once', 'daily', 'daily'))} {minute + 3}"
+            steps += [(minute, rule), (minute + 1, "run"), (minute + 1, "begin")]
+            minute += chance.choice((2, 3, 4))
         if step in ("once", "daily"):
             step = f"{step} {minute + chance.choice((-5, 1, 10, 30, 70))}"
         steps.append((minute, step))
+        if step == "end":
+            minute += 1
+            steps.append((minute, "start"))
     first = chance.choice(("once 0", "daily 0"))
 
     optimization = _walk(env, "optimization", first, steps)
@@ -4667,6 +4806,9 @@ def test_random_actions_give_both_kinds_the_same(env: _Env, seed: int) -> None:
     works, rule = False, first
     for index, (minute, step) in enumerate(steps):
         works = step == "begin" or (works and step not in _RUN_ENDS)
+        if step == "end":
+            # The next sweep sees the end of a check, and the step after this one compares it.
+            continue
         next_minute = chat[index][2]
         rule = step if step.startswith(("once", "daily")) and chat[index][0] == 200 else rule
         skips = works and rule.startswith("daily") and next_minute is not None and next_minute <= minute

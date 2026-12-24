@@ -50,6 +50,7 @@ from .schedule_core import (
     TRIGGER_MANUAL,
     TRIGGER_RERUN,
     TRIGGER_SCHEDULE,
+    came_during,
     count_manual,
     earliest_next,
     free_lease,
@@ -1445,7 +1446,7 @@ def _settle_row(session: Session, row: ChatScheduleModel, token: str, result: Ru
         if is_loop(row) and not manual:
             later = now + LIMIT_WAIT
             row.next_at = _next_slot(row, later) if row.kind == KIND_INTERVAL else later
-    if row.next_at is None or as_utc(row.next_at) > now:
+    if row.next_at is None or not came_during(row.next_at, now):
         return
     # The run took longer than the time between two slots. A loop catches up with one run, a schedule skips.
     if row.kind == KIND_SELF_PACED:

@@ -324,6 +324,21 @@ def missed_too_long(due: datetime, next_slot: Callable[[datetime], datetime | No
     return later is None or later > now
 
 
+def came_during(due: datetime, ended: datetime) -> bool:
+    """Tell whether a time of a schedule came while its previous run still worked, so that it is skipped.
+
+    The end of the run decides, not the later moment when a sweep sees that end.
+
+    Args:
+        due: The time that waits.
+        ended: When the previous run ended.
+
+    Returns:
+        False for a time after the end of the run.
+    """
+    return as_utc(due) <= as_utc(ended)
+
+
 def write_if(session: Session, model: type[Any], row_id: str, *conditions: ColumnElement[bool], **values: Any) -> bool:
     """Write a row only while the conditions hold; of two workers that saw the same row, one succeeds.
 
