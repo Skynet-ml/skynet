@@ -190,12 +190,16 @@ class SecretStore:
             return head
         return self._read_file().get(account)
 
-    def save(self, account: str, value: str) -> None:
+    def save(self, account: str, value: str, *, fallback: bool = True) -> bool:
         """Write one secret, to the Keychain when it works and to the file when not.
 
         Args:
             account: The Keychain account name.
             value: The secret; ASCII, so ``security -w`` reads it back as text.
+            fallback: Whether the file may hold the secret.
+
+        Returns:
+            Whether the secret is stored.
         """
         old_count = self._part_count(self._find(account))
         parts = [value[start : start + _PART_SIZE] for start in range(0, len(value), _PART_SIZE)]
@@ -210,12 +214,14 @@ class SecretStore:
             for index in range(len(parts) if len(parts) > 1 else 0, old_count):
                 self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
             self._update_file(lambda data: data.pop(account, None))
-            return
+            return True
         # An older Keychain copy would win over the file on the next load.
         for index in range(max(len(parts), old_count)):
             self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
         self._security(["delete-generic-password", "-s", SERVICE, "-a", account])
-        self._update_file(lambda data: data.__setitem__(account, value))
+        if fallback:
+            self._update_file(lambda data: data.__setitem__(account, value))
+        return fallback
 
     def delete(self, account: str) -> None:
         """Remove one secret from the Keychain and the file.
