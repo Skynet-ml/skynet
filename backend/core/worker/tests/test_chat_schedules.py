@@ -1932,3 +1932,82 @@ def test_a_dropped_click_keeps_its_record_when_a_later_click_runs(engine: Engine
     assert run is not None
     assert _settle(engine, run, now + timedelta(minutes=2))
     assert _history(engine, schedule_id) == [("manual", "stopped"), ("manual", "ok")]
+
+
+@pytest.mark.parametrize("due_time", ["before the end", "in the outage", "after the return"])
+@pytest.mark.parametrize("how", ["ok", "failed", "stopped", "interrupted", "dies", "dies before a renewal"])
+def test_each_end_of_a_run_gives_the_next_time_its_one_answer(engine: Engine, how: str, due_time: str) -> None:
+    """A time during the work is skipped; any other time gives one run, also when the app was away.
+
+    A chat run is never resumed, so it has no budget stop by recovery and no wait for usage.
+
+    Args:
+        engine: The database.
+        how: How the run of the first day ends; one that dies stores nothing.
+        due_time: When the time of the second day comes.
+    """
+    if how == "dies before a renewal" and due_time == "before the end":
+        pytest.skip("Nothing shows that this run still worked.")
+    at = _START + timedelta(hours=1)
+    second = at + timedelta(days=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    ended = second + timedelta(seconds=30) if due_time == "before the end" else at + timedelta(minutes=2)
+    if how == "dies":
+        with Session(engine) as session:
+            assert keep_run(session, schedule_id, run.token, ended)
+            session.commit()
+    elif how != "dies before a renewal":
+        assert _settle(engine, run, ended, outcome=how)
+    back = second + (-timedelta(hours=1) if due_time == "after the return" else timedelta(hours=1))
+    minutes = {back + timedelta(minutes=minute) for minute in range(5)}
+    minutes |= {second + timedelta(minutes=minute) for minute in (*range(-2, 5), 23 * 60)}
+    started = []
+    for now in sorted(minute for minute in minutes if minute >= back):
+        again = _claim(engine, schedule_id, now)
+        if again is not None:
+            started.append(now)
+            _settle(engine, again, now)
+    runs = 0 if due_time == "before the end" else 1
+    assert len(started) == runs
+    assert [trigger for trigger, _outcome in _history(engine, schedule_id)] == ["schedule"] * (1 + runs)
+    assert _next(engine, schedule_id) == at + timedelta(days=2)
+
+
+def test_a_time_that_waited_for_room_when_the_run_died_is_caught_up(engine: Engine) -> None:
+    """The moved time came after the last sign of life, although a sweep finds the loss much later."""
+    at = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(at))
+    _fill_hour(engine, "schedule", at - timedelta(minutes=50), 100)
+    _run_now(engine, schedule_id, at)
+    assert _claim(engine, schedule_id, at) is not None
+    assert _next(engine, schedule_id) == at + timedelta(minutes=10)
+    started = [
+        now
+        for now in (at + timedelta(hours=2, minutes=minute) for minute in range(3))
+        if _claim(engine, schedule_id, now) is not None
+    ]
+    assert len(started) == 1
+    assert _next(engine, schedule_id) == at + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown"), [("hour_limit", None), ("busy", None), ("balance", "balance"), ("usage_limit", "usage_limit")]
+)
+def test_a_time_missed_long_ago_ends_only_its_own_wait(engine: Engine, reason: str, shown: str | None) -> None:
+    """The time no longer waits for room or for the chat; an empty wallet stays on the card.
+
+    Args:
+        engine: The database.
+        reason: What the card showed.
+        shown: What it shows after the skip.
+    """
+    rule = ScheduleRule(frequency="monthly", month_day=5, time="09:00", timezone="UTC")
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=rule)
+    _change(engine, schedule_id, lambda _session, row: setattr(row, "reason", reason))
+    opened = _next(engine, schedule_id) + timedelta(days=9)
+    assert _claim(engine, schedule_id, opened) is None
+    assert _history(engine, schedule_id) == [("schedule", "skipped")]
+    assert _next(engine, schedule_id) > opened
+    assert _row(engine, schedule_id).reason == shown

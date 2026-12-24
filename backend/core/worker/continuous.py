@@ -31,7 +31,7 @@ from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -59,6 +59,7 @@ from ..service_gateway.agents.background_calls import as_utc
 from ..service_gateway.optimization.blackbox.repo_constraints import MINIMIZE
 from ..service_gateway.optimization.blackbox.service import legacy_case_splits
 from ..storage.models import (
+    ENDED_WHILE_INTERRUPTED,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ExecutionBudgetModel,
@@ -1434,6 +1435,32 @@ def _busy_code(others: list[ContinuousCycleModel], now: datetime) -> str | None:
     return None
 
 
+def _run_undecided(session: Session, others: list[ContinuousCycleModel], now: datetime) -> bool:
+    """Tell whether an open check has a run that lost its worker and whose recovery is not settled yet.
+
+    Recovery resumes such a run or ends it, at the latest after ``ORPHANED_USAGE_WAIT`` without progress.
+    Until then nobody knows whether a time that came was skipped or missed.
+
+    Args:
+        session: Open session with the plan locked.
+        others: The plan's open checks, without a queued one.
+        now: Current time.
+
+    Returns:
+        ``True`` when a later sweep must decide about the time.
+    """
+    ids = [cycle.optimization_id for cycle in others if cycle.status == CYCLE_OPTIMIZING]
+    lost = and_(
+        JobModel.status.in_((OptimizationStatus.running.value, OptimizationStatus.validating.value)),
+        or_(JobModel.lease_expires_at.is_(None), JobModel.lease_expires_at <= now),
+    )
+    # A run can also end after this sweep reviewed the open checks; the next sweep closes its check.
+    undecided = select(JobModel.optimization_id).where(
+        JobModel.optimization_id.in_(ids), or_(lost, JobModel.status.in_(_TERMINAL_JOB))
+    )
+    return session.scalar(undecided.limit(1)) is not None
+
+
 def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -> tuple[str, datetime] | None:
     """Find the earlier check, closed by now, that still went on at a due time, so that the time is skipped.
 
@@ -1454,7 +1481,14 @@ def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -
         .scalar_subquery()
     )
     closed = (
-        select(ContinuousCycleModel, JobModel.completed_at, JobModel.stop_reason, JobModel.started_at, seen)
+        select(
+            ContinuousCycleModel,
+            JobModel.completed_at,
+            JobModel.stop_reason,
+            JobModel.terminal_evidence,
+            JobModel.started_at,
+            seen,
+        )
         .outerjoin(JobModel, JobModel.optimization_id == ContinuousCycleModel.optimization_id)
         .where(
             ContinuousCycleModel.plan_id == plan.id,
@@ -1463,10 +1497,12 @@ def _passed_during(session: Session, plan: ContinuousPlanModel, due: datetime) -
         )
     )
     ends = []
-    for cycle, completed_at, stop_reason, started_at, seen_at in session.execute(closed):
+    for cycle, completed_at, stop_reason, evidence, started_at, seen_at in session.execute(closed):
         if cycle.detail_code in _NOT_CHECKED:
             continue
-        if stop_reason == "interrupted":
+        # A live run that used its whole budget has the same stop reason, but not the mark.
+        unfunded = stop_reason == "budget_reached" and (evidence or {}).get(ENDED_WHILE_INTERRUPTED)
+        if stop_reason == "interrupted" or unfunded:
             # The service went away during the run, and ended it when it came back.
             completed_at = seen_at or started_at or completed_at
         reviewed = cycle.status in (CYCLE_APPROVED, CYCLE_REJECTED)
@@ -1489,7 +1525,8 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
     The next check is the rule's first time after now, so checks missed while
     the service was down collapse into this one; when all of them are older
     than seven days, none runs. A time that came during an earlier check is
-    skipped, also when that check ended before this sweep. Outside local mode
+    skipped, also when that check ended before this sweep. While the run of
+    that check waits for its recovery, the plan stays due. Outside local mode
     a check over the account's hourly limit waits until the hour has room.
 
     Args:
@@ -1529,6 +1566,8 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                     works = any(cycle.status != CYCLE_AWAITING_REVIEW for cycle in others)
                     if works and plan_rule(plan).frequency == "once":
                         # It has no later time, so it waits for the end of the other check.
+                        continue
+                    if _run_undecided(session, others, now):
                         continue
                     # Skipped here, before the hour is counted: it takes no place that another plan can use.
                     code = _busy_code(others, now)
@@ -1600,7 +1639,7 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
             plan, cycle = _locked_check(session, cycle_id)
             if cycle is None:
                 continue
-            given_up = _is_given_up(cycle)
+            given_up, first_try = _is_given_up(cycle), _is_queued(cycle)
             record = _start_record(session, cycle)
             token = take_lease(
                 session,
@@ -1626,6 +1665,9 @@ def _reclaim_stale(job_store: Any, now: datetime) -> list[tuple[str, str]]:
                     _finish_cycle(session, cycle, CYCLE_FAILED, "continuous.check_stuck", attempts=attempts - 1)
             else:
                 cycle.detail_params = {**(cycle.detail_params or {}), "attempts": attempts}
+                if record is not None and not first_try:
+                    # Its run starts now, so the hourly limit counts it in this hour. A click that waited keeps its time.
+                    record.created_at = now
                 taken.append((cycle_id, token))
     return taken
 

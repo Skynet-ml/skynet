@@ -38,7 +38,7 @@ from ...worker.chat_schedules import NewSchedule, create_schedule
 
 _BACKEND = Path(__file__).parents[3]
 _USER = "alice@example.com"
-_MARKS = frozenset({"turn", "stuck", "claim", "cut", "told", "sweeper", "ended"})
+_MARKS = frozenset({"turn", "stuck", "claim", "cut", "replying", "told", "sweeper", "ended"})
 
 _SERVER = """
 import asyncio
@@ -167,6 +167,7 @@ async def chat():
     async def reply():
         yield {"event": "message_patch", "data": {"chunk": "Half a reply"}}
         try:
+            mark("replying")
             await asyncio.sleep(600)
         finally:
             mark("told")
@@ -322,6 +323,8 @@ class _Deploy:
         reading = threading.Event()
         threading.Thread(target=_read_endless, args=(self.port, reading, "/chat"), daemon=True).start()
         assert reading.wait(10)
+        # The chat's first event goes out before its reply starts, and a stop between the two has nothing to store.
+        self.wait_for("replying")
 
     def signal(self) -> float:
         """Send SIGTERM.
