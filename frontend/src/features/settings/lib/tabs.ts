@@ -166,7 +166,9 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: BookOpenText,
     labelKey: "settings.tab.skills",
     keywordsKey: "app.shell.search.kw.skills",
-    rowKeys: ["settings.skills.title"],
+    rowKeys: [],
+    webRowKeys: ["settings.skills.title"],
+    macRowKeys: ["settings.skills.sync.label", "settings.skills.sync.copies"],
     group: "workflows",
   },
   mods: {

@@ -1211,6 +1211,54 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** One side of the skills sync. */
+type SkillsSyncSide = "mac" | "web";
+
+/** The skills sync of this Mac (SKY-1407), as the local API reports it without a hosted call. */
+export type LocalSkillsSync =
+  | { on: false }
+  | {
+      on: true;
+      syncing: boolean;
+      synced_at: string | null;
+      error: "offline" | "failed" | "folder" | null;
+      /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
+      waiting: Array<{ name: string; digest: string; side: SkillsSyncSide }>;
+      skipped: Array<{ name: string; reason: string }>;
+      copies: Array<{ id: string; name: string; side: SkillsSyncSide; kept_at: string }>;
+    };
+
+/** Read the state of the skills sync. */
+export function getLocalSkillsSync() {
+  return request<LocalSkillsSync>("/local/skills-sync");
+}
+
+/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
+export function previewLocalSkillsSync() {
+  return request<{ send: Array<{ name: string; digest: string; secret: boolean }> }>(
+    "/local/skills-sync/preview",
+  );
+}
+
+/** Turn the skills sync on or off, or approve the exact versions that wait. */
+export function updateLocalSkillsSync(
+  on: boolean,
+  approved: Array<{ name: string; digest: string }> = [],
+) {
+  return request<LocalSkillsSync>("/local/skills-sync", {
+    method: "PUT",
+    body: JSON.stringify({ on, approved }),
+  });
+}
+
+/** Put a kept copy of a skill back. */
+export function restoreLocalSkillCopy(id: string) {
+  return request<LocalSkillsSync>(
+    `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
+    { method: "POST" },
+  );
+}
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
