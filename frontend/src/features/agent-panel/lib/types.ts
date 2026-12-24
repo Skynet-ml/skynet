@@ -1,5 +1,6 @@
 import type { WorkflowSpec } from "@/shared/types/api";
 import type { DataMode, OptimizerChoice } from "@/shared/types/unified-run";
+import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ProviderNotice, TodoList } from "@/shared/ui/agent/types";
 
 import type { ChatSchedule } from "./chat-schedules";
@@ -22,6 +23,8 @@ export interface ChatTurn {
   id?: number;
   /** User turns only: the files the turn attached, so the model knows they existed. */
   media?: Array<{ name: string; kind: string }>;
+  /** User turns only: the places in `content` that the user did not write, in code points (`partsToWire`). */
+  model_parts?: ModelParts;
 }
 
 /**
@@ -157,6 +160,8 @@ export interface ToolEndPayload {
   outcome?: object;
   /** False when no stop reaches that work alone: its CLI ends it with the reply. */
   stoppable?: false;
+  /** Why a model that the user tagged got no subagent; the row stands for that model. */
+  startFailure?: string;
 }
 
 /** One choice of a local CLI question. */

@@ -30,7 +30,6 @@ const {
   menuModelGroup,
   modelMentions,
   otherSidePick,
-  HOST_CLI_PROVIDERS,
   hostCliCapabilityMap,
   hostCliCatalog,
   hostCliProvider,
@@ -49,6 +48,7 @@ const {
   webMenuModels,
 } = await import("./local-models.ts");
 const {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,
@@ -732,7 +732,7 @@ test("the @ menu lists every local row with its source, under the id a request s
     { value: "claude-code/claude-opus-5-5", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
     { value: "copilot/claude-opus-5-5", name: "Opus 5.5", source: "GitHub Copilot", label: "Opus 5.5 · GitHub Copilot" },
     { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
-    { value: "vendor/one", name: "One", source: "Credits", label: "One" },
+    { value: "vendor/one", name: "One", source: "Credits", label: "One · Credits" },
   ]);
 });
 
@@ -748,7 +748,7 @@ test("the @ menu has no Antigravity model until Antigravity listed its own", () 
   assert.deepEqual(offered(["antigravity/default", "antigravity/pro"]), ["antigravity/default", "antigravity/pro"]);
 });
 
-test("the @ menu gives a signed-out CLI one row of its own in place of its models", () => {
+test("the @ menu leaves out a signed-out CLI and its models", () => {
   const rows = hostCliCatalog([
     { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },
     { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: [] },
@@ -758,12 +758,8 @@ test("the @ menu gives a signed-out CLI one row of its own in place of its model
     { provider: "opencode", provider_label: "OpenCode" },
   ];
   assert.deepEqual(
-    modelMentions(rows, null, false, "Credits", out).map((m) => [m.value, m.name, m.signedOut ?? false]),
-    [
-      ["codex-cli/gpt-6", "GPT-6", false],
-      ["claude-code/", "Work Claude", true],
-      ["opencode/", "OpenCode", true],
-    ],
+    modelMentions(rows, null, false, "Credits", out).map((m) => m.value),
+    ["codex-cli/gpt-6"],
   );
   assert.deepEqual(modelMentions([], null, true, "Credits", out), []);
 });
@@ -777,4 +773,46 @@ test("the @ menu of a chat on the server lists credit rows only, and none for a 
     [["vendor/one", ""]],
   );
   assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
+});
+
+test("the @ menu gives a CLI or a key no guessed default, and only levels that a request accepts", () => {
+  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const cli = hostCliCatalog([
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: levels },
+  ]);
+  const key = { value: "openrouter::v/one", label: "One", provider: "v", byok_provider: "openrouter", available: true, supports_thinking: true, reasoning_efforts: ["low", "high"] };
+  const known = { ...key, value: "openrouter::v/two", reasoning_default_enabled: true, default_reasoning_effort: "high" };
+  const rows = [...cli, key, known] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits").map((m) => [m.efforts, m.defaultEffort]),
+    [
+      [["low", "medium", "high", "xhigh", "max"], null],
+      [["low", "high"], null],
+      [["low", "high"], "high"],
+    ],
+  );
+});
+
+test("the @ menu gives a model the effort levels and default of the model picker, and none without levels", () => {
+  const row = (value: string, extra: object) => ({ value, label: value, provider: "v", available: true, ...extra });
+  const rows = [
+    row("v/on", {
+      supports_thinking: true,
+      reasoning_efforts: ["none", "low", "medium", "high"],
+      reasoning_default_enabled: true,
+      default_reasoning_effort: "medium",
+    }),
+    row("v/opt", { supports_thinking: true, reasoning_efforts: ["low", "high"] }),
+    row("v/plain", { supports_thinking: false, reasoning_efforts: ["low", "high"] }),
+    row("v/off", { supports_thinking: true, reasoning_efforts: ["none"] }),
+  ] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, true, "Credits").map((m) => [m.value, m.efforts, m.defaultEffort]),
+    [
+      ["v/on", ["low", "medium", "high"], "medium"],
+      ["v/opt", ["low", "high"], "low"],
+      ["v/plain", undefined, undefined],
+      ["v/off", undefined, undefined],
+    ],
+  );
 });

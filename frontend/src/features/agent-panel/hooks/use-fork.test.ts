@@ -24,13 +24,13 @@ registerHooks({
     if (specifier === "../lib/fork") {
       return { shortCircuit: true, url: new URL("../lib/fork.ts", import.meta.url).href };
     }
-    if (
-      specifier === "@/shared/ui/agent/line-comments" ||
-      specifier === "@/shared/ui/agent/pasted-text"
-    ) {
-      const file = `../../../shared/ui/agent/${specifier.split("/").pop()}.ts`;
-      return { shortCircuit: true, url: new URL(file, import.meta.url).href };
-    }
+    const base = specifier.startsWith("@/")
+      ? new URL(`../../../${specifier.slice(2)}`, import.meta.url)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (base && !/\.[a-z]+$/.test(base.pathname))
+      return { shortCircuit: true, url: `${base.href}.ts` };
     return nextResolve(specifier, context);
   },
 });
@@ -41,6 +41,8 @@ const { createRoot } = await import("react-dom/client");
 interface Harness {
   forks: Array<{ id: string; turns: number; resolve: (v: unknown) => void }>;
   calls: string[];
+  /** The chats whose drafts the fork filled; null is the new chat. */
+  filled: Array<string | null>;
   toasts: string[];
   fork: () => ReturnType<typeof useFork>;
   draft: () => string;
@@ -54,7 +56,7 @@ const chat = [
   { role: "user" as const, content: "two" },
 ];
 
-// Mounts useFork on `messages`, with `typed` already in the composer.
+// Mounts useFork on `messages`, with `typed` already in the draft of the chat that the fork opens.
 async function mountFork(typed: string, messages: unknown[] = chat): Promise<Harness> {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   const forks: Harness["forks"] = [];
@@ -67,6 +69,7 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
     forkTestToasts: toasts,
   });
   const calls: string[] = [];
+  const filled: Array<string | null> = [];
   const agent = {
     conversationId: "src",
     messages,
@@ -84,20 +87,23 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
   };
   const state: { fork: ReturnType<typeof useFork> | null; draft: string } = {
     fork: null,
-    draft: "",
+    draft: typed,
   };
   function Probe() {
-    const [draft, setDraft] = React.useState(typed);
-    state.draft = draft;
     state.fork = useFork({
       agent,
       store,
       liveChatRef,
-      draft,
-      setDraft,
-      restoreMedia: (media) => void calls.push(`media:${media.map((m) => m.id).join(",")}`),
-      restoreModelTags: (tags) => {
-        if (tags.length) calls.push(`tags:${tags.map((tag) => tag.value).join(",")}`);
+      fillChat: (chat, { text, modelTags }) => {
+        filled.push(chat);
+        if (state.draft.trim()) return null;
+        state.draft = text;
+        if (modelTags.length) calls.push(`tags:${text}:${JSON.stringify(modelTags)}`);
+        return `draft of ${chat}`;
+      },
+      restoreMedia: (media, draftId) => {
+        assert.equal(draftId, `draft of ${filled.at(-1)}`);
+        calls.push(`media:${media.map((m) => m.id).join(",")}`);
       },
     });
     return null;
@@ -107,6 +113,7 @@ async function mountFork(typed: string, messages: unknown[] = chat): Promise<Har
   return {
     forks,
     calls,
+    filled,
     toasts,
     fork: () => state.fork!,
     draft: () => state.draft,
@@ -123,6 +130,18 @@ async function forkAt(h: Harness, index: number, result: unknown) {
     await done;
   });
 }
+
+test("a forked message's tags keep the host and the place they were sent with", async () => {
+  const modelTags = [{ value: "claude-code/opus", label: "Opus 5.5 · Claude Code", at: [[4, 13]] }];
+  const h = await mountFork("", [{ role: "user", content: "ask @Opus 5.5", modelTags }]);
+  try {
+    await React.act(() => h.fork().handleFork(0));
+    assert.equal(h.draft(), "ask @Opus 5.5");
+    assert.ok(h.calls.includes(`tags:ask @Opus 5.5:${JSON.stringify(modelTags)}`));
+  } finally {
+    await h.unmount();
+  }
+});
 
 test("a fork that ends after a chat switch keeps the panel on the other chat and lists the fork", async () => {
   const h = await mountFork("");
@@ -153,6 +172,7 @@ test("a fork at the first message opens a new chat with that message in the comp
     await forkAt(h, 0, null);
     assert.equal(h.forks.length, 0);
     assert.deepEqual(h.calls, ["newSession", "active:null", "media:"]);
+    assert.deepEqual(h.filled, [null]);
     assert.equal(h.draft(), "one");
   } finally {
     await h.unmount();
@@ -203,6 +223,7 @@ test("a fork opens the saved copy and restores the forked message into an empty 
       "media:",
     ]);
     assert.equal(h.draft(), "two");
+    assert.deepEqual(h.filled, ["forked"], "the text goes to the fork, not to the source chat");
     assert.equal(h.fork().forking, false);
   } finally {
     await h.unmount();
@@ -239,19 +260,31 @@ test("a fork at a message with media puts its media back into the composer", asy
   }
 });
 
-test("a fork at a tagged message puts its models back into the composer, unless the user typed", async () => {
+test("a fork at a tagged message puts its tags back into the text, unless the user typed", async () => {
+  const text = "ask @GPT\u00a0High";
+  const modelTags = [
+    { value: "codex-cli/gpt", label: "GPT · Codex", effort: "high", at: [[4, 13]] },
+  ];
   const tagged = [
     ...chat.slice(0, 2),
-    { ...chat[2], modelTags: [{ value: "codex-cli/gpt", label: "GPT" }] },
+    {
+      ...chat[2],
+      content: text,
+      modelTags,
+    },
   ];
-  for (const [typed, last] of [
-    ["", "tags:codex-cli/gpt"],
-    ["my own words", "seen:forked"],
+  for (const [typed, draft] of [
+    ["", text],
+    ["my own words", "my own words"],
   ] as const) {
     const h = await mountFork(typed, tagged);
     try {
       await forkAt(h, 2, { id: "forked", title: "Fork" });
-      assert.equal(h.calls.at(-1), last);
+      assert.equal(h.draft(), draft);
+      assert.deepEqual(
+        h.calls.filter((call) => call.startsWith("tags:")),
+        typed ? [] : [`tags:${text}:${JSON.stringify(modelTags)}`],
+      );
     } finally {
       await h.unmount();
     }

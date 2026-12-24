@@ -929,8 +929,8 @@ async def test_question_round_trip_and_steer(fake_opencode: Path, tmp_path: Path
             events.append(event)
             if isinstance(event, UserInputRequested):
                 assert await session.steer("steer")
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, {"question-0-db-choice": ["pg", "lite"]})
+                assert not await session.respond_input("unknown", {})
+                assert await session.respond_input(event.request_id, {"question-0-db-choice": ["pg", "lite"]})
     finally:
         await session.close()
     assert [e for e in events if isinstance(e, UserInputRequested)] == [

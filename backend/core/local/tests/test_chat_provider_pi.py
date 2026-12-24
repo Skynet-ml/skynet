@@ -675,9 +675,9 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
         async for event in session.run_turn(_config(tmp_path, "dialog"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested) and event.request_id == "s1":
-                await session.respond_input("s1", {"s1": ["Empty value"]})
+                assert await session.respond_input("s1", {"s1": ["Empty value"]})
             elif isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
+                assert not await session.respond_input("unknown", {})
                 await session.respond_input(event.request_id, {})
     finally:
         await session.close()
@@ -1942,8 +1942,8 @@ async def test_a_plain_subagent_on_a_model_with_no_effort_control_runs(tmp_path:
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["medium"]
 
 
-async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, fake_pi: Path) -> None:
-    """``subagent(task)`` on the parent's model keeps thinking off when the parent runs with it off.
+async def test_a_plain_subagent_runs_at_the_default_level(tmp_path: Path, fake_pi: Path) -> None:
+    """``subagent(task)`` on the parent's model copies no level from the parent, also not thinking off.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1959,7 +1959,7 @@ async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, f
         await session.close()
     finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
     assert [is_error for _, is_error in finished] == [False]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off", "off"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off"]
 
 
 class _FakeChild:
@@ -1995,14 +1995,18 @@ class _FakeChild:
         """
         self.approvals.append((request_id, decision))
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Record an input answer.
 
         Args:
             request_id: The request id.
             answers: The answers.
+
+        Returns:
+            ``True``.
         """
         self.inputs.append((request_id, answers))
+        return True
 
     async def close(self) -> None:
         """Record the close."""
@@ -2110,7 +2114,7 @@ async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Pa
     assert len(_starts(tmp_path)) == 2
     tiers = [m["message"] for m in _commands(tmp_path, "prompt") if m["message"].startswith("/skynet-service-tier")]
     assert tiers == [f"/{pi.SERVICE_TIER_COMMAND} fast"]
-    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high", "high"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high"]
 
 
 # Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.

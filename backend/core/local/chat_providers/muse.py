@@ -1266,7 +1266,7 @@ class MuseChatSession:
             },
         )
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event with ``userInput/answer``.
 
         An empty or invalid answer, which Muse would reject, cancels the question instead.
@@ -1274,18 +1274,25 @@ class MuseChatSession:
         Args:
             request_id: The event's request id, the ``userInputId``.
             answers: The picked labels or typed text per question id.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         questions = self._questions.pop(request_id, None)
         if questions is None:
-            return
+            return False
         entries = [answer(raw, answers.get(str(raw.get("id"))) or []) for raw in questions]
-        with contextlib.suppress(MuseRpcError):
-            if all(entry is not None for entry in entries):
+        valid = all(entry is not None for entry in entries)
+        try:
+            if valid:
                 await self._command("userInput/answer", {"userInputId": request_id, "answers": entries})
             else:
                 await self._command(
                     "userInput/cancel", {"userInputId": request_id, "reason": "The user did not answer."}
                 )
+        except MuseRpcError:
+            return False
+        return valid
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with ``turn/steer`` (T3 ``steerTurn``).

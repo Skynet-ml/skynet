@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import anyio
+import anyio.to_thread
 import dspy
 import litellm
 from dspy.adapters.base import _tool_result_content
@@ -80,7 +81,7 @@ from .pi_bridge import (
 from .read_only_tools import READ_ONLY_TOOLS
 from .repo_browser import script_reads
 from .speculative_calls import EarlyCalls
-from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .steering import SteerInbox, claim_delivery, steer_applied
 from .tool_images import model_takes_images, result_images
 
 logger = logging.getLogger(__name__)
@@ -855,6 +856,8 @@ class ReactOnPi:
         # forced submit (SKY-1165).
         self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
+        # The messages of the turn's earlier Pi runs, which a later run does not send back.
+        self._earlier: list[dict[str, Any]] = []
         # The inline thinking of each reply of this turn, in order; "" for none.
         self._inline_thoughts: list[str] = []
         # Turned off for the rest of the turn when the host refuses the
@@ -1082,11 +1085,10 @@ class ReactOnPi:
                 await asyncio.to_thread(inbox.on_taken, text)
             except Exception:
                 logger.exception("Failed to store a steered user message")
-        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: text})
+        event = steer_applied(taken)
+        content = self._adapter.format_user_message_content(self._signature, {inbox.input_field: event["data"]["text"]})
         self._steers.append((anchor, {"role": "user", "content": content}))
-        inbox.emit(
-            {"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}}
-        )
+        inbox.emit(event)
 
     def _messages(self, tail: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Assemble the prompt: the rendered prefix, Pi's tail, and steers at their places.
@@ -1152,7 +1154,7 @@ class ReactOnPi:
             self.code_mode.new_reply()
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
-        tail = []
+        tail = list(self._earlier)
         replies = 0
         for message in raw[first_user + 1 :]:
             thought = ""
@@ -1171,6 +1173,10 @@ class ReactOnPi:
             self._inline_thoughts.append("")
             yield stop_chunk()
             return
+        if self._calls == self._react.max_iters + 1 and (more := self._owed()):
+            # The forced submit is never refused, so the missing work gets its own step before it.
+            self._react.max_iters += 1
+            self._steers.append((len(tail), {"role": "user", "content": more}))
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
         messages = self._messages(tail)
@@ -1235,6 +1241,32 @@ class ReactOnPi:
         if self._forcing and streamed:
             self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
 
+    def _owed(self) -> str | None:
+        """Ask the program for work that this turn must still do.
+
+        Returns:
+            The text for the model, or ``None``.
+        """
+        return self._react.owed(True) if self._react.owed is not None else None
+
+    def go_on(self, final_text: str) -> str | None:
+        """Prepare one more Pi run when the model ended in text and its turn still has work.
+
+        Args:
+            final_text: The text of the model's final message.
+
+        Returns:
+            The first message of the next run, or ``None`` when the turn can end.
+        """
+        if self.outputs is not None or (more := self._owed()) is None:
+            return None
+        said = [{"role": "assistant", "content": final_text}] if final_text else []
+        self._earlier = [*self._tail, *said, {"role": "user", "content": more}]
+        self._inline_thoughts = []
+        self.dropped_call = False
+        self._react.max_iters = max(self._react.max_iters, self._calls + 1)
+        return more
+
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
 
@@ -1255,7 +1287,8 @@ class ReactOnPi:
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         while True:
             try:
-                outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                call = functools.partial(self._lm, messages=self._messages(tail), **self._call_kwargs())
+                outputs = await anyio.to_thread.run_sync(call, abandon_on_cancel=True, limiter=anyio.CapacityLimiter(1))
             except litellm.ContextWindowExceededError as error:
                 logger.warning("Forced submit failed: %s", error)
                 return
@@ -1360,7 +1393,9 @@ class ReactOnPi:
                 The LM's outputs.
             """
             async with send:
-                return await anyio.to_thread.run_sync(call)
+                # The wait for a model can take minutes. In the shared pool, one chat with many subagents
+                # would leave no thread for the API routes of other users.
+                return await anyio.to_thread.run_sync(call, limiter=anyio.CapacityLimiter(1))
 
         task = asyncio.ensure_future(run())
         # A turn that stops mid-stream closes the receive end, so the LM
@@ -1505,15 +1540,32 @@ async def _run_program(
         steer_inbox=steer_inbox,
         code_mode=code_mode,
     )
+    prompt: str | None = str(inputs.get(input_field) or "")
+    finished = ""
     try:
-        await run_pi_turn(
-            binary=binary,
-            handlers=handlers,
-            translator=translator,
-            prompt=str(inputs.get(input_field) or ""),
-            extensions=(TOOL_BRIDGE_EXTENSION, *((CODE_MODE_EXTENSION,) if code_mode else ())),
-            image_input=handlers.image_input,
-        )
+        while prompt is not None:
+            try:
+                await run_pi_turn(
+                    binary=binary,
+                    handlers=handlers,
+                    translator=translator,
+                    prompt=prompt,
+                    extensions=(TOOL_BRIDGE_EXTENSION, *((CODE_MODE_EXTENSION,) if code_mode else ())),
+                    image_input=handlers.image_input,
+                )
+            except Exception:
+                # A run for a missing tagged model fails after a finished reply, so that reply is the turn's reply.
+                if not finished.strip() or react.owed is None or turn_stopped():
+                    raise
+                logger.warning("A follow-up run failed; the earlier reply stays", exc_info=True)
+                react.owed(False)
+                if handlers.outputs is None:
+                    translator.keep(finished)
+                break
+            finished = "" if handlers.dropped_call else translator.text_reply
+            prompt = handlers.go_on(translator.text_reply)
+            if prompt is not None:
+                translator.reopen()
     finally:
         try:
             if code_mode is not None:

@@ -161,6 +161,7 @@ class AgentProgram:
         max_iters: int = 20,
         *,
         submit_guard: Callable[[dict[str, Any]], str | None] | None = None,
+        owed: Callable[[bool], str | None] | None = None,
     ) -> None:
         """Build the program definition.
 
@@ -172,12 +173,16 @@ class AgentProgram:
                 turn may not end yet, or ``None`` to let it end. A refusal is
                 the submit's tool result, so the model reads it and goes on.
                 The forced submit at the loop budget is never refused.
+            owed: Returns the work that the turn must still do before any end, also one at the loop
+                budget, one in plain text and one of a host CLI, or ``None``. It gets whether the agent can
+                still work, and it must stop asking after some calls.
         """
         definition = dspy.ReActV2(signature, tools, max_iters=max_iters)
         self.signature = definition.signature
         self.tools = definition.tools
         self.react = definition.react
         self.max_iters = max_iters
+        self.owed = owed
         self._forcing = False
         if submit_guard is not None:
             self._guard_submit(submit_guard)

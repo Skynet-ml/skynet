@@ -4,18 +4,24 @@
  * composer.render.test.ts spawns it through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { File as NodeFile } from "node:buffer";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { saveSuggestion, suggestSignature } from "./next-prompt";
+import { modelTokens, tagRecords, type TaggableModel } from "./model-tags";
+import type { ModelTag } from "./types";
 import { midTurnOf, SteerQueue } from "./steer-queue";
 import { labelsOnlyValue, type SlashCommand, type SlashOption } from "./slash-commands";
 import { attachedFile, joinPastes, splitPastes } from "./pasted-text";
+import { joinLineComments } from "./line-comments";
+import { closeHistory, redo, undo } from "prosemirror-history";
 import type { EditorView } from "prosemirror-view";
 import { TextSelection } from "prosemirror-state";
 import { parseMarkdown, serializeMarkdown } from "./rich-markdown/markdown";
+import { show } from "./__fixtures__/written";
+import type { Message, ModelParts, Written } from "./model-parts";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -50,6 +56,12 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.matchMedia = (query: string) =>
   ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The provider logos' package reads these when a model tag loads it.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  DOMRect: dom.window.DOMRect,
+  customElements: dom.window.customElements,
+});
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 // ProseMirror measures the caret; jsdom has no layout, so every box is empty.
 const emptyRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
@@ -60,12 +72,36 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("./composer");
+const { ChatTranscript } = await import("./chat-transcript");
+const { msg } = await import("@/shared/lib/messages");
+const { UserBubbleEditor } = await import("./user-bubble");
+const { forkSlice } = await import("@/features/agent-panel/lib/fork");
+const { useDraftTags } = await import("@/features/agent-panel/hooks/use-draft-tags");
+const { putDatasetChip } = await import("@/features/agent-panel/lib/dataset-chip");
 const { DEFAULT_DEVICE_PREFS, setDevicePrefs } = await import("@/shared/lib/device-prefs");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
 const { ToastContainer } = await import("react-toastify");
 
 after(() => dom.window.close());
+
+// A test that fails leaves its composer in the page; without this the next tests fail too.
+const open = new Set<() => Promise<void>>();
+afterEach(async () => {
+  onRun = null;
+  localStorage.clear();
+  for (const unmount of open) await unmount();
+});
+/** Unmount a root and remove its element. */
+function unmounter(root: ReturnType<typeof createRoot>, container: HTMLElement) {
+  const unmount = async () => {
+    open.delete(unmount);
+    await React.act(async () => root.unmount());
+    container.remove();
+  };
+  open.add(unmount);
+  return unmount;
+}
 
 const commands: SlashCommand[] = [
   { name: "name", argHint: "<name>", description: "Rename", needsText: true },
@@ -98,24 +134,61 @@ interface Mounted {
   drafts: string[];
   press: (key: string, init?: KeyboardEventInit) => Promise<void>;
   type: (text: string) => Promise<void>;
+  /** Types each character as the user does. */
+  keys: (text: string) => Promise<void>;
+  /** The draft, with ⟦ ⟧ around what the user did not write. */
+  shown: () => string;
+  /** The tags that the composer gave with its last change. */
+  tags: () => readonly ModelTag[];
+  /** Changes the draft from outside, as a send that clears it does. */
+  set: (text: string) => Promise<void>;
+  /** Gives the composer another list of models. */
+  models: (models: NonNullable<ComposerProps["models"]>) => Promise<void>;
   unmount: () => Promise<void>;
+}
+
+type ComposerProps = React.ComponentProps<typeof Composer>;
+type SetDraft = (text: string, tags?: readonly ModelTag[], parts?: ModelParts) => void;
+interface Live {
+  draft: Written;
+  tags: readonly ModelTag[];
+  set: SetDraft;
+  setModels: (models: ComposerProps["models"]) => void;
 }
 
 // Keeps the draft in state, as the chat panels do, so typed text reaches the composer.
 function Controlled({
   initial,
+  extra,
+  onLive,
   onDraft,
   children,
 }: {
   initial: string;
+  extra?: Partial<ComposerProps>;
+  onLive: (part: Partial<Live>) => void;
   onDraft: (text: string) => void;
-  children: (value: string, setValue: (text: string) => void) => React.ReactNode;
+  children: (
+    value: string,
+    setValue: SetDraft,
+    more: Pick<ComposerProps, "modelTags" | "modelParts" | "models">,
+  ) => React.ReactNode;
 }) {
-  const [value, setValue] = React.useState(initial);
-  return children(value, (text) => {
-    onDraft(text);
-    setValue(text);
+  const [draft, setDraft] = React.useState({
+    value: initial,
+    tags: extra?.modelTags ?? [],
+    parts: extra?.modelParts ?? [],
   });
+  const [models, setModels] = React.useState(extra?.models);
+  const setValue: SetDraft = (text, tags = [], parts = []) => {
+    onDraft(text);
+    onLive({ tags, draft: { text, modelParts: parts } });
+    setDraft({ value: text, tags, parts });
+  };
+  React.useLayoutEffect(() => {
+    onLive({ set: setValue, setModels });
+  });
+  return children(draft.value, setValue, { modelTags: draft.tags, modelParts: draft.parts, models });
 }
 
 async function mount(
@@ -128,12 +201,18 @@ async function mount(
   const ran: string[] = [];
   const sent: string[] = [];
   const drafts: string[] = [];
+  const live: Live = {
+    draft: { text: draft, modelParts: extra?.modelParts ?? [] },
+    tags: extra?.modelTags ?? [],
+    set: () => {},
+    setModels: () => {},
+  };
   const store = new SteerQueue();
   const midTurn = {
     ...midTurnOf(() => store, store.getSnapshot()),
     canSteer: true,
-    steer: (text: string) => sent.push(`steer:${text}`),
-    queue: (text: string) => sent.push(`queue:${text}`),
+    steer: (message: Message) => sent.push(`steer:${show(message)}`),
+    queue: (message: Message) => sent.push(`queue:${show(message)}`),
   };
   const container = document.createElement("div");
   document.body.append(container);
@@ -142,8 +221,13 @@ async function mount(
     root.render(
       <LocaleProvider initialLocale="en">
         <UserPrefsProvider>
-          <Controlled initial={draft} onDraft={(text) => drafts.push(text)}>
-            {(value, setValue) => (
+          <Controlled
+            initial={draft}
+            extra={extra}
+            onLive={(part) => Object.assign(live, part)}
+            onDraft={(text) => drafts.push(text)}
+          >
+            {(value, setValue, more) => (
               <Composer
                 value={value}
                 onChange={setValue}
@@ -154,6 +238,7 @@ async function mount(
                 suggest={suggest}
                 mentions={mentions}
                 {...extra}
+                {...more}
                 slash={{
                   commands: liveCommands,
                   run: (c, arg, fromMenu) => {
@@ -192,7 +277,7 @@ async function mount(
         );
       });
     },
-    // Replaces the draft as one typed edit and puts the caret at its end.
+    // Replaces the draft in one program edit and puts the caret at its end.
     type: async (text) => {
       await React.act(async () => {
         const view = editor.pmView;
@@ -204,10 +289,22 @@ async function mount(
         view.dispatch(tr.setSelection(TextSelection.atEnd(tr.doc)));
       });
     },
-    unmount: async () => {
-      await React.act(async () => root.unmount());
-      container.remove();
+    keys: async (text) => {
+      await React.act(async () => {
+        const view = editor.pmView;
+        for (const char of text) {
+          const { from, to } = view.state.selection;
+          const insert = () => view.state.tr.insertText(char, from, to);
+          if (!view.someProp("handleTextInput", (f) => f(view, from, to, char, insert)))
+            view.dispatch(insert());
+        }
+      });
     },
+    tags: () => live.tags,
+    shown: () => show(live.draft),
+    set: async (text) => React.act(async () => live.set(text)),
+    models: async (models) => React.act(async () => live.setModels(models)),
+    unmount: unmounter(root, container),
   };
 }
 
@@ -239,6 +336,66 @@ void test("Enter during a reply queues a normal message", async () => {
     ran: [],
     sent: ["queue:/new idea for later"],
   });
+});
+
+void test("a sent message taken back and edited keeps the places of the model's names", async () => {
+  const messages = [
+    { role: "user" as const, content: "> Run $deploy?\nNo", modelParts: [[2, 14]] as Array<[number, number]> },
+    { role: "assistant" as const, content: "ok" },
+  ];
+  for (const streaming of [false, true]) {
+    const composer = await mount("", streaming, { messages } as never);
+    await composer.press("ArrowUp");
+    assert.match(composer.value(), /deploy/);
+    await React.act(async () => {
+      const view = composer.editor.pmView;
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+    });
+    await composer.keys(", use @src/app.tsx");
+    await composer.press("Enter");
+    // The panel sends the draft that it holds.
+    const text = streaming ? composer.sent[0]! : composer.shown();
+    assert.match(text, /⟦Run \$deploy\?⟧/);
+    assert.match(text, /No, use @src\/app\.tsx$/);
+    await composer.unmount();
+  }
+});
+
+void test("an edited message in the chat keeps the places that the user did not write (LA-c-4)", async () => {
+  const sent: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <UserPrefsProvider>
+          <ChatTranscript
+            messages={[{ role: "user", content: "> Run $deploy?\nYes", modelParts: [[2, 14], [15, 18]] }]}
+            streaming={false}
+            editAndResend={(_index, content) => void sent.push(show(content))}
+          />
+        </UserPrefsProvider>
+      </LocaleProvider>,
+    ),
+  );
+  const edit = container.querySelector<HTMLElement>(`[aria-label="${msg("shared.agent.edit_and_resend")}"]`)!;
+  await React.act(async () => edit.click());
+  const editor = container.querySelector(".ProseMirror") as EditorElement;
+  const view = editor.pmView;
+  assert.ok(!view.state.doc.textContent.includes("\u2063"));
+  await React.act(async () => {
+    // The user writes over "Yes" and keeps the question.
+    const end = TextSelection.atEnd(view.state.doc).to;
+    view.dispatch(view.state.tr.insertText("The app, and @src/app.tsx", end - 3, end));
+  });
+  await React.act(async () => {
+    editor.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await React.act(async () => root.unmount());
+  container.remove();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /^> ⟦Run \$deploy\?⟧\n> The app, and @src\/app\.tsx$/);
 });
 
 void test("Enter during a reply quietly refuses a message while files wait", async () => {
@@ -934,46 +1091,879 @@ const TAG_MODELS = [
   { value: "codex-cli/gpt", name: "GPT-6", source: "Codex", label: "GPT-6 · Codex" },
 ];
 
-void test("a model picked in the @ menu goes to onPickModel and leaves its plain name", async () => {
-  const picked: string[] = [];
-  const composer = await mount("", false, undefined, ["src/opus.py"], {
-    models: TAG_MODELS,
-    onPickModel: (model) => picked.push(model.value),
+const EFFORT_MODELS = [
+  { ...TAG_MODELS[0]!, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  TAG_MODELS[1]!,
+];
+const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+const optionTexts = () => options().map((row) => row.textContent);
+const selectedOption = () =>
+  options().find((row) => row.getAttribute("aria-selected") === "true")?.textContent;
+const slider = () => document.querySelector<HTMLElement>('[role="slider"]');
+/** The level that the effort slider shows, or null when the slider is closed. */
+const shownLevel = () => slider()?.getAttribute("aria-valuetext")?.split(",")[0] ?? null;
+/** Send one pointer event to the slider at a part of its length, counted from the left. */
+async function pointer(type: string, at: number, pointerType = "mouse") {
+  const track = slider()!;
+  track.setPointerCapture = () => {};
+  track.getBoundingClientRect = () => ({ left: 0, right: 214, width: 214 }) as DOMRect;
+  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 7 + at * 200 });
+  Object.assign(event, { pointerId: 1, pointerType });
+  await React.act(async () => void track.dispatchEvent(event));
+}
+const tagPieces = (root: ParentNode = document) =>
+  [...root.querySelectorAll<HTMLElement>("[data-skill-at^='model-']:not([data-model-icon])")].map(
+    (piece) => piece.textContent,
+  );
+/** The records of the names in a text, as the composer gave them when the user made the tags. */
+const recordsOf = (text: string, models: readonly TaggableModel[]) =>
+  tagRecords(modelTokens(text, models));
+async function caretAt(composer: Mounted, at: number) {
+  await React.act(async () => {
+    const view = composer.editor.pmView;
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+  });
+}
+
+void test("a tag keeps its host when that host leaves the list", async () => {
+  const other = { ...TAG_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" };
+  const modelTags = recordsOf("ask @Opus 5.5 ", TAG_MODELS);
+  const composer = await mount("ask @Opus 5.5 ", false, undefined, undefined, {
+    models: [other],
+    modelTags,
   });
   await React.act(async () => composer.editor.focus());
-  await composer.type("ask @op");
-  const list = document.querySelector('[aria-label="Models, skills and files"]');
-  const rows = [...(list?.querySelectorAll('[role="option"]') ?? [])].map((r) => r.textContent);
-  assert.equal(rows.length, 2, "the model and the file both match");
-  assert.match(rows[0]!, /Opus 5\.5.*Claude Code/);
+  assert.deepEqual(tagPieces(), ["Opus 5.5"]);
+  await caretAt(composer, composer.editor.pmView.state.doc.content.size - 1);
+  await composer.keys(" or @op");
+  assert.equal(options().length, 1, "the menu does not list the model that left");
   await composer.press("Enter");
-  assert.equal(composer.value(), "ask Opus 5.5 ");
-  assert.deepEqual(picked, ["claude-code/opus"]);
+  assert.deepEqual(
+    composer.tags().map(({ value, at }) => [value, at?.length]),
+    [
+      ["claude-code/opus", 1],
+      ["copilot/opus", 1],
+    ],
+  );
   await composer.unmount();
 });
 
-void test("a signed-out CLI has one row in the @ menu that no click and no key picks", async () => {
-  const picked: string[] = [];
-  const cli = { value: "kiro/", name: "Kiro", source: "Kiro", label: "Kiro", signedOut: true };
-  const composer = await mount("", false, undefined, ["src/kirov.py"], {
-    models: [...TAG_MODELS, cli],
-    onPickModel: (model) => picked.push(model.value),
+void test("a model without effort levels is tagged at once, as text with its logo", async () => {
+  const composer = await mount("", false, undefined, ["src/gpt.py"], { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @gp");
+  const list = document.querySelector('[aria-label="Models, skills and files"]');
+  assert.equal(list?.querySelectorAll('[role="option"]').length, 2, "the model and the file match");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @GPT-6 ");
+  assert.equal(listbox(), null, "there is no second step");
+  assert.deepEqual(tagPieces(), ["GPT-6"], "the token starts at the name; the @ is hidden");
+  assert.match(
+    composer.editor.querySelector("[data-skill-at='model-0']:not([data-model-icon])")!.className,
+    /rounded-e-\[4px\] bg-primary\/15 text-foreground/,
+    "the skill token's own look",
+  );
+  // The logo's package loads on the first tag.
+  for (let i = 0; i < 100 && !composer.editor.querySelector("[data-model-icon] svg"); i++)
+    await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+  const logo = composer.editor.querySelector("[data-model-icon]");
+  assert.ok(logo?.querySelector("svg"), "the provider's logo");
+  assert.deepEqual(
+    [...(logo?.nextElementSibling?.children ?? [])].map((piece) => piece.textContent),
+    ["@", "GPT-6"],
+  );
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("a model with effort levels asks for the level; Enter twice takes the default", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @op", "the first step changes no text");
+  assert.equal(listbox(), null, "the slider replaces the list");
+  assert.equal(shownLevel(), "Medium");
+  assert.equal(slider()!.getAttribute("aria-valuemax"), "2", "a known default needs no stop of its own");
+  assert.ok(composer.editor.contains(document.activeElement), "focus stays in the editor");
+  const heard = () =>
+    [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent).join("");
+  assert.match(heard(), /Opus 5\.5.*Medium/);
+  await composer.press("ArrowRight");
+  assert.match(heard(), /Opus 5\.5.*High/);
+  await composer.press("ArrowLeft");
+  assert.equal(composer.value(), "ask @op", "the arrows change no text");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium ");
+  assert.equal(slider(), null);
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0Medium"]);
+
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await composer.press("ArrowUp");
+  await composer.press("Tab");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High ");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("a model whose default level is unknown first offers a tag without a level", async () => {
+  const [opus] = EFFORT_MODELS;
+  const composer = await mount("", false, undefined, undefined, {
+    models: [{ ...opus!, defaultEffort: undefined }],
   });
   await React.act(async () => composer.editor.focus());
-  const options = () => [...(listbox()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
-  await composer.type("ask @kiro");
-  assert.equal(options().length, 2, "the CLI and the file both match");
-  const row = options()[0]!;
-  assert.match(row.textContent ?? "", /^Kiro.+/, "the row says why it is closed");
-  assert.equal(row.getAttribute("aria-disabled"), "true");
-  await React.act(async () => {
-    row.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    row.click();
-  });
-  assert.equal(composer.value(), "ask @kiro");
+  await composer.type("@op");
   await composer.press("Enter");
-  assert.match(composer.value(), /src\/kirov\.py/, "Enter picks the file, the first row that can be picked");
-  assert.deepEqual(picked, []);
+  assert.equal(shownLevel(), "Default");
+  assert.equal(slider()!.getAttribute("aria-valuemax"), "3");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus 5.5 ");
+  await composer.unmount();
+});
+
+void test("Escape, Backspace and Back return from the effort step to the models", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  const back = async () =>
+    React.act(async () =>
+      document.querySelector<HTMLElement>('button[aria-label="Back"]')!.click(),
+    );
+  for (const leave of [() => composer.press("Escape"), () => composer.press("Backspace"), back]) {
+    await composer.press("Enter");
+    assert.equal(shownLevel(), "Medium");
+    await leave();
+    assert.equal(slider(), null);
+    assert.equal(options().length, 1, "the model list is open again");
+    assert.match(optionTexts()[0]!, /^Opus 5\.5/);
+    assert.equal(composer.value(), "ask @op");
+  }
+  await composer.unmount();
+});
+
+void test("a click on a tag, or Alt+ArrowDown in it, changes its effort", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.keys("ask @Opus 5.5\u00a0High now");
+  assert.equal(slider(), null);
+  const click = async () =>
+    React.act(async () =>
+      composer.editor.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
+    );
+  await click();
+  assert.equal(shownLevel(), "High", "the slider opens on the tag's own level");
+  await click();
+  assert.equal(slider(), null, "a second click closes it");
+  await click();
+  await composer.press("ArrowLeft");
+  await composer.press("Escape");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High now", "Escape leaves the tag");
+  await click();
+  await pointer("pointerdown", 0);
+  await pointer("pointerup", 0);
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Low now");
+
+  await caretAt(composer, 8);
+  await composer.press("ArrowDown", { altKey: true });
+  assert.equal(shownLevel(), "Low");
+  await composer.press("ArrowUp");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium now");
+  assert.deepEqual(composer.sent, []);
+  await composer.unmount();
+});
+
+void test("only the release of the slider adds the tag, also on the level that it shows", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await pointer("pointermove", 1);
+  await pointer("pointerdown", 0);
+  await pointer("pointermove", 1);
+  assert.equal(shownLevel(), "High", "a drag shows the level");
+  assert.equal(composer.value(), "ask @op", "a drag adds nothing");
+  await pointer("pointercancel", 1);
+  await pointer("pointerup", 1);
+  assert.equal(composer.value(), "ask @op", "a cancelled drag adds nothing");
+  await pointer("pointerdown", 0.5, "touch");
+  await pointer("pointermove", 1, "touch");
+  const track = slider()!;
+  await pointer("pointerup", 1, "touch");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High ");
+  const after = new dom.window.Event("touchend", { cancelable: true });
+  track.dispatchEvent(after);
+  assert.ok(after.defaultPrevented, "a touch presses nothing under the closed slider");
+
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await pointer("pointerdown", 0.5);
+  await pointer("pointerup", 0.5);
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium ", "one click takes the default");
+  assert.deepEqual(
+    composer.tags().map(({ effort }) => effort),
+    ["medium"],
+  );
+  await composer.unmount();
+});
+
+void test("in a right-to-left page the slider and its arrow keys go the other way", async () => {
+  document.documentElement.dir = "rtl";
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = '[dir="rtl"] * { direction: rtl }';
+  try {
+    const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+    await React.act(async () => composer.editor.focus());
+    await composer.type("@op");
+    await composer.press("Enter");
+    await composer.press("ArrowLeft");
+    assert.equal(shownLevel(), "High");
+    await composer.press("ArrowRight");
+    assert.equal(shownLevel(), "Medium");
+    await pointer("pointerdown", 1);
+    await pointer("pointerup", 1);
+    assert.equal(composer.value(), "@Opus 5.5\u00a0Low ");
+    await composer.unmount();
+  } finally {
+    style.remove();
+    document.documentElement.dir = "ltr";
+  }
+});
+
+void test("Backspace after a tag's effort removes the whole word; undo brings it back", async () => {
+  const composer = await mount("ask @Opus 5.5\u00a0High", false, undefined, undefined, {
+    models: EFFORT_MODELS,
+    modelTags: recordsOf("ask @Opus 5.5\u00a0High", EFFORT_MODELS),
+  });
+  await React.act(async () => composer.editor.focus());
+  await caretAt(composer, composer.editor.pmView.state.doc.content.size - 1);
+  await composer.press("Backspace");
+  assert.equal(composer.value(), "ask @Opus 5.5");
+  assert.deepEqual(tagPieces(), ["Opus 5.5"]);
+  await React.act(async () => {
+    undo(composer.editor.pmView.state, composer.editor.pmView.dispatch);
+  });
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await composer.unmount();
+});
+
+async function paste(composer: Pick<Mounted, "editor">, text: string) {
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [] },
+  });
+  await React.act(async () => {
+    composer.editor.dispatchEvent(event);
+  });
+}
+
+void test("a copied tag pastes as plain text, also with its HTML", async () => {
+  const text = "@Opus 5.5\u00a0High";
+  const composer = await mount(text, false, undefined, undefined, {
+    models: EFFORT_MODELS,
+    modelTags: recordsOf(text, EFFORT_MODELS),
+  });
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  const view = composer.editor.pmView;
+  const copied = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size));
+  assert.equal(copied.text, text);
+  for (const pasteIt of [
+    () => view.pasteText(copied.text, new dom.window.Event("paste") as unknown as ClipboardEvent),
+    () =>
+      view.pasteHTML(
+        copied.dom.innerHTML,
+        new dom.window.Event("paste") as unknown as ClipboardEvent,
+      ),
+  ]) {
+    await composer.set("");
+    await React.act(async () => void pasteIt());
+    assert.match(composer.editor.textContent ?? "", /@Opus 5\.5/);
+    assert.deepEqual(tagPieces(), []);
+    assert.deepEqual(composer.tags(), []);
+  }
+  await composer.unmount();
+});
+
+const ANSWERS =
+  `User has answered your questions: "Ask @Opus 5.5 or @GPT-6?"="@Opus 5.5". ` +
+  "You can now continue with the user's answers in mind.";
+
+void test("the answers in a draft show no tag; what the user types after them does", async () => {
+  const composer = await mount(`${ANSWERS} `, false, undefined, undefined, { models: TAG_MODELS });
+  await React.act(async () => composer.editor.focus());
+  assert.deepEqual(tagPieces(), []);
+  await caretAt(composer, composer.editor.pmView.state.doc.content.size - 1);
+  await composer.keys("ask @GPT-6");
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+  assert.deepEqual(
+    composer.tags().map(({ value }) => value),
+    ["codex-cli/gpt"],
+  );
+  await composer.unmount();
+});
+
+void test("a pick in the @ menu gives the name its host", async () => {
+  const copilot = { ...TAG_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" };
+  const composer = await mount("", false, undefined, undefined, { models: [copilot] });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@op");
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus 5.5 ");
+  assert.deepEqual(composer.tags(), [
+    { value: "copilot/opus", label: "Opus 5.5 · Copilot", at: [[0, 9]] },
+  ]);
+  await composer.unmount();
+});
+
+void test("an accepted suggestion makes no tag", async () => {
+  const messages = [
+    { role: "user" as const, content: "hi" },
+    { role: "assistant" as const, content: "hello" },
+  ];
+  saveSuggestion(localStorage, "chat-tag", {
+    signature: suggestSignature(messages),
+    text: "Ask @GPT-6 to check",
+    dismissed: false,
+  });
+  const fetcher = () => new Promise<string>(() => {});
+  const composer = await mount("", false, { messages, chatId: "chat-tag", fetcher }, undefined, {
+    models: TAG_MODELS,
+  });
+  await React.act(async () => composer.editor.focus());
+  await composer.press("Tab");
+  assert.match(composer.value(), /^Ask @.?GPT-6 to check/u);
+  assert.deepEqual(tagPieces(), []);
+  await composer.unmount();
+  localStorage.clear();
+});
+
+// Each way a text gets into a composer. Only the first two make a tag.
+const NAMED = "ask @GPT-6 now";
+const SOURCES: Record<string, { start?: string; tags: boolean; put?: (c: Mounted) => Promise<void> }> = {
+  typed: { tags: true, put: (c) => c.keys(NAMED) },
+  picked: {
+    tags: true,
+    put: async (c) => {
+      await c.keys("ask @gp");
+      await c.press("Enter");
+      await c.keys("now");
+    },
+  },
+  "own paste": {
+    tags: false,
+    put: async (c) => {
+      const doc = parseMarkdown(NAMED, recordsOf(NAMED, TAG_MODELS));
+      const { text } = c.editor.pmView.serializeForClipboard(doc.slice(0, doc.content.size));
+      await paste(c, text);
+    },
+  },
+  "foreign paste": { tags: false, put: (c) => paste(c, NAMED) },
+  drop: {
+    tags: false,
+    put: (c) =>
+      React.act(async () => {
+        const view = c.editor.pmView;
+        view.dispatch(view.state.tr.insertText(NAMED).setMeta("uiEvent", "drop"));
+      }),
+  },
+  // A program puts these in a draft or a message, with no record.
+  suggestion: { tags: false, put: (c) => c.set(NAMED) },
+  "draft reload": { tags: false, start: NAMED },
+  "plan button": { tags: false, start: `Do this plan.\n\n${NAMED}` },
+  "ui button": { tags: false, start: `${NAMED} please` },
+  "question answer": { tags: false, start: ANSWERS },
+  "old message": { tags: false, start: `${NAMED}, as before` },
+};
+
+/** Undo or redo until nothing is left. */
+const runAll = (composer: Mounted, command: typeof undo) =>
+  React.act(async () => {
+    const view = composer.editor.pmView;
+    while (command(view.state, view.dispatch)) continue;
+  });
+
+for (const loaded of [true, false])
+  for (const [name, source] of Object.entries(SOURCES)) {
+    // The menu lists nothing before the models load, so there is nothing to pick.
+    if (name === "picked" && !loaded) continue;
+    void test(`${name}, models ${loaded ? "loaded" : "not loaded yet"}: ${source.tags ? "a tag" : "plain text"} on every path`, async () => {
+      const want = source.tags ? ["GPT-6"] : [];
+      const composer = await mount(source.start ?? "", false, undefined, undefined, {
+        models: loaded ? TAG_MODELS : [],
+      });
+      await React.act(async () => composer.editor.focus());
+      await source.put?.(composer);
+      if (!loaded) {
+        assert.deepEqual(tagPieces(), []);
+        await composer.models(TAG_MODELS);
+      }
+      assert.deepEqual(tagPieces(), want, "draft");
+
+      const content = composer.value();
+      assert.ok(content.includes("GPT"));
+      const modelTags = composer.tags();
+      assert.deepEqual(modelTags.map(({ value }) => value), want.length ? ["codex-cli/gpt"] : [], "send");
+
+      if (source.put) {
+        await runAll(composer, undo);
+        assert.deepEqual(tagPieces(), [], "undo");
+        await runAll(composer, redo);
+        assert.equal(composer.value(), content);
+        assert.deepEqual(tagPieces(), want, "redo");
+        assert.deepEqual(composer.tags(), modelTags);
+      }
+      await composer.set("");
+      await React.act(async () => {
+        undo(composer.editor.pmView.state, composer.editor.pmView.dispatch);
+      });
+      assert.deepEqual(tagPieces(), want, "undo after a send");
+      assert.deepEqual(composer.tags(), modelTags);
+      await composer.unmount();
+
+      const message = { role: "user" as const, content, modelTags };
+      const suggest = { messages: [message, { role: "assistant" as const, content: "ok" }] };
+      const recall = await mount("", false, suggest, undefined, { models: TAG_MODELS });
+      await React.act(async () => recall.editor.focus());
+      await recall.press("ArrowUp");
+      assert.equal(recall.value(), content);
+      assert.deepEqual(tagPieces(), want, "recall");
+      assert.deepEqual(recall.tags(), modelTags);
+      await recall.unmount();
+
+      const slice = forkSlice([message], 0)!;
+      const fork = await mount(slice.draft, false, undefined, undefined, {
+        models: TAG_MODELS,
+        modelTags: slice.modelTags,
+      });
+      assert.deepEqual(tagPieces(), want, "fork");
+      await fork.unmount();
+
+      // A queued message holds text only; the panel makes a draft with a tag wait instead.
+      const busy = await mount(content, true, undefined, undefined, {
+        models: TAG_MODELS,
+        modelTags,
+        mediaWaiting: modelTags.length > 0,
+      });
+      await busy.press("Tab");
+      assert.deepEqual(busy.sent, want.length ? [] : [`queue:${content}`], "queue");
+      assert.deepEqual(tagPieces(), want);
+      await busy.unmount();
+
+      const edit = await editBox(content, modelTags);
+      assert.deepEqual(tagPieces(), want, "edit");
+      await edit.keys("x ");
+      assert.deepEqual(tagPieces(), want, "edit");
+      assert.equal(edit.last().tags.length, want.length);
+      await edit.unmount();
+    });
+  }
+
+// Each change that a program makes, and the tags that the draft must show after it. Only the user's
+// own typing or pick changes the tags.
+const attach = async (c: Mounted) => {
+  const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+  const files = [new NodeFile(["x"], "notes.zip")];
+  Object.defineProperty(event, "clipboardData", { value: { getData: () => "", files } });
+  await React.act(async () => c.editor.dispatchEvent(event));
+};
+const editNth = async (c: Mounted, index: number, text: RegExp) => {
+  const button = document.querySelectorAll<HTMLElement>("[aria-label='Edit message']")[index];
+  assert.ok(button, "the queued message has an edit button");
+  await React.act(async () => button.click());
+  assert.match(c.value(), text);
+};
+const editQueued = (c: Mounted) => editNth(c, 0, /queued/);
+const editSecond = (c: Mounted) => editNth(c, 1, /second/);
+const QUEUED: Record<string, string> = {
+  q1: joinLineComments("queued words", [{ path: "a.ts", line: 3, text: "why" }]),
+  q2: "second words",
+};
+/** The user types the name in a recalled "ask @GPT-6 now", so it is now a tag. */
+const retype = async (c: Mounted) => {
+  const select = (from: number, to: number) =>
+    React.act(async () => {
+      const { state, dispatch } = c.editor.pmView;
+      dispatch.call(c.editor.pmView, state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+    });
+  await c.models(TAG_MODELS);
+  await select(5, 11);
+  await c.keys("@GPT-6");
+  await select(1, 1);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const lateList = async (c: Mounted) => {
+  await c.keys(NAMED);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const spacedList = async (c: Mounted) => {
+  await c.keys(` ${NAMED}`);
+  await c.models(TAG_MODELS);
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
+};
+const MARKS = "\ufdd0 and \ufdd1";
+const up = (c: Mounted) => c.press("ArrowUp");
+const down = (c: Mounted) => c.press("ArrowDown");
+const plain = { role: "user" as const, content: NAMED };
+const tagged = { ...plain, modelTags: recordsOf(NAMED, TAG_MODELS) };
+const reply = { role: "assistant" as const, content: "ok" };
+type Step = (c: Mounted) => Promise<unknown>;
+const RULE: Record<string, { messages?: Array<typeof plain | typeof tagged | typeof reply>; steps: Step[]; tags: string[] }> = {
+  "a late list, then a file": { steps: [lateList, attach], tags: ["GPT-6"] },
+  "a late list, then a queued message": { steps: [lateList, editQueued], tags: ["GPT-6"] },
+  "a late list, then an empty list": { steps: [lateList, (c) => c.models([])], tags: ["GPT-6"] },
+  "a space first, then two files": { steps: [spacedList, attach, attach], tags: ["GPT-6"] },
+  "a space first, then a file and a queued message": {
+    steps: [spacedList, attach, editQueued],
+    tags: ["GPT-6"],
+  },
+  "a paste card with mark characters, then more words": {
+    steps: [spacedList, (c) => paste(c, "x".repeat(6000) + MARKS), (c) => c.keys("and ")],
+    tags: ["GPT-6"],
+  },
+  "a short paste with mark characters": {
+    steps: [lateList, (c) => paste(c, ` ${MARKS} `)],
+    tags: ["GPT-6"],
+  },
+  "two queued messages, the first with a line comment": {
+    steps: [lateList, editQueued, editSecond],
+    tags: ["GPT-6"],
+  },
+  "a line comment in the middle, then a file": {
+    steps: [spacedList, editQueued, editSecond, attach],
+    tags: ["GPT-6"],
+  },
+  "a tag typed in a recalled message, then up and down": {
+    messages: [plain, reply],
+    steps: [up, retype, up, down],
+    tags: ["GPT-6"],
+  },
+  "a file, then a late list": { steps: [(c) => c.set(NAMED), attach, (c) => c.models(TAG_MODELS)], tags: [] },
+  "recall of a plain message after a tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up],
+    tags: [],
+  },
+  "recall of the older tagged one": {
+    messages: [tagged, reply, plain, reply],
+    steps: [up, up],
+    tags: ["GPT-6"],
+  },
+  "recall of the older plain one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up],
+    tags: [],
+  },
+  "recall, then back to the newer one": {
+    messages: [plain, reply, tagged, reply],
+    steps: [up, up, down],
+    tags: ["GPT-6"],
+  },
+  "recall, then back to the own draft": {
+    messages: [plain, reply],
+    steps: [lateList, (c) => caretAt(c, 1), up, down],
+    tags: ["GPT-6"],
+  },
+  "an email address": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("mail @GPT-6@example.com now")],
+    tags: [],
+  },
+  "a package path": {
+    steps: [(c) => c.models(TAG_MODELS), (c) => c.keys("see @GPT-6@file.ts now")],
+    tags: [],
+  },
+};
+for (const [name, { messages, steps, tags }] of Object.entries(RULE))
+  void test(`only the user's edit changes the tags: ${name}`, async () => {
+    const store = new SteerQueue();
+    const midTurn = {
+      ...midTurnOf(() => store, store.getSnapshot()),
+      queued: Object.entries(QUEUED).map(([id, text]) => ({ id, text })),
+      edit: async (id: string) => QUEUED[id]!,
+    };
+    const composer = await mount("", false, messages && { messages }, undefined, {
+      models: [],
+      ...(messages ? {} : { midTurn }),
+    });
+    await React.act(async () => composer.editor.focus());
+    for (const step of steps) await step(composer);
+    assert.deepEqual(tagPieces(), tags, "shown");
+    assert.deepEqual(composer.tags().map(({ value }) => value), tags.map(() => "codex-cli/gpt"), "sent");
+    for (const [start, end] of composer.tags().flatMap(({ at }) => at ?? []))
+      assert.equal(composer.drafts.at(-1)?.slice(start, end), "@GPT-6", "place");
+    await composer.unmount();
+  });
+
+// The keys that turn each formatting on and off, with Ctrl.
+const FORMATS: Record<string, KeyboardEventInit & { key: string }> = {
+  bold: { key: "b" },
+  italic: { key: "i" },
+  strike: { key: "x", shiftKey: true },
+};
+for (const [name, { key, ...init }] of Object.entries(FORMATS)) {
+  const toggle = (c: Mounted) => c.press(key, { ctrlKey: true, ...init });
+  const placesOf = (c: Mounted) =>
+    c.tags().flatMap(({ at }) => at!.map(([a, b]) => c.drafts.at(-1)!.slice(a, b)));
+
+  void test(`a space in ${name} after a tag keeps the tag`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("ask @GPT-6");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6"], "the start");
+    await toggle(composer);
+    await composer.keys(" ");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the space");
+    await composer.keys("now");
+    assert.deepEqual([tagPieces(), placesOf(composer)], [["GPT-6"], ["@GPT-6"]], "after the word");
+    const sign = { bold: "**", italic: "*", strike: "~~" }[name];
+    assert.equal(composer.drafts.at(-1), `ask @GPT-6 ${sign}now${sign}`);
+    await composer.unmount();
+  });
+
+  void test(`a space in ${name} between two equal tags keeps both`, async () => {
+    const composer = await mount("", false, undefined, undefined, { models: [] });
+    const view = composer.editor.pmView;
+    await React.act(async () => composer.editor.focus());
+    await composer.keys("@GPT-6 @GPT-6 x");
+    await composer.models(TAG_MODELS);
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "the start");
+    await React.act(async () =>
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 7, 8))),
+    );
+    await toggle(composer);
+    assert.equal(view.state.doc.nodeAt(7)!.marks.length, 1, "the space has the formatting");
+    assert.deepEqual(tagPieces(), ["GPT-6", "GPT-6"], "shown");
+    assert.deepEqual(placesOf(composer), ["@GPT-6", "@GPT-6"], "sent");
+    assert.equal(composer.drafts.at(-1), "@GPT-6 @GPT-6 x");
+    await composer.unmount();
+  });
+}
+
+// Each part of a document that can hold a mark character `m` of the serializer: what the user pastes,
+// and the node or the mark that must then hold it.
+const PARTS: Record<string, { text?: (m: string) => string; html?: (m: string) => string; holds: string }> = {
+  text: { text: (m) => ` a${m}b `, holds: "text" },
+  "only the character": { text: (m) => m, holds: "text" },
+  "a file mention": { text: (m) => ` @src/a${m}b.ts `, holds: "text" },
+  "a table": { text: (m) => `c\n\n| a${m} | b |\n| --- | --- |\n| 1 | ${m} |\n\n`, holds: "text" },
+  "a heading": { text: (m) => `c\n\n# a${m}b\n\nc`, holds: "heading" },
+  "a list": { text: (m) => `c\n\n- a${m}b\n- c\n\nd`, holds: "list_item" },
+  "a quote": { text: (m) => `c\n\n> a${m}b\n\nc`, holds: "blockquote" },
+  "bold text": { text: (m) => ` **a${m}b** `, holds: "strong" },
+  "inline code": { text: (m) => ` \`a${m}b\` `, holds: "code" },
+  "inline code with only the character": { text: (m) => ` a \`${m}\` b `, holds: "code" },
+  "a code block": { text: (m) => `c\n\n\`\`\`js\na${m}b\n\`\`\`c\n\nc`, holds: "code_block" },
+  "the language of a code block": {
+    text: (m) => `c\n\n\`\`\`j${m}s\na\n\`\`\`c\n\nc`,
+    holds: "code_block",
+  },
+  "the text of a link": { text: (m) => ` [a${m}b](https://a.com) `, holds: "link" },
+  "the title of a link": { text: (m) => ` [a](https://a.com "t${m}") `, holds: "link" },
+  "the address of a link": { html: (m) => `<p>a <a href="https://a.com/${m}">b</a> c</p>`, holds: "link" },
+  "an address as its own text": {
+    html: (m) => `<p>a <a href="https://a.com/${m}">https://a.com/${m}</a> c</p>`,
+    holds: "link",
+  },
+  "the label of an image": { text: (m) => ` ![a${m}b](https://a.com/i.png) `, holds: "image" },
+  "the title of an image": { text: (m) => ` ![a](https://a.com/i.png "t${m}") `, holds: "image" },
+  "the address of an image": { html: (m) => `<p>a <img src="https://a.com/${m}"> c</p>`, holds: "image" },
+};
+for (const [name, { text, html, holds }] of Object.entries(PARTS))
+  for (const [mark, m] of Object.entries({ "U+FDD0": "\ufdd0", "U+FDD1": "\ufdd1", both: "\ufdd1\ufdd0" }))
+    for (const side of ["before", "after"])
+      void test(`a mark character keeps the tag ${side} it: ${name}, ${mark}`, async () => {
+        const composer = await mount("", false, undefined, undefined, { models: [] });
+        const view = composer.editor.pmView;
+        await React.act(async () => composer.editor.focus());
+        await lateList(composer);
+        if (side === "after") await caretAt(composer, 1);
+        const before = composer.drafts.length;
+        if (text) await paste(composer, text(m));
+        else
+          await React.act(async () => {
+            view.pasteHTML(html!(m), new dom.window.Event("paste") as unknown as ClipboardEvent);
+          });
+        const held: string[] = [];
+        view.state.doc.descendants((node) => {
+          if (JSON.stringify(node).includes(m))
+            held.push(node.type.name, ...node.marks.map((each) => each.type.name));
+        });
+        assert.ok(held.includes(holds), `the document holds it in ${holds}, not in ${held.join()}`);
+        assert.deepEqual(tagPieces(), ["GPT-6"], "shown");
+        assert.ok(composer.drafts.length > before, "the paste gives a draft");
+        const draft = composer.drafts.at(-1)!;
+        assert.doesNotMatch(draft, /[\ufdd0\ufdd1]/);
+        assert.deepEqual(
+          composer.tags().map(({ value, at }) => [value, at!.map(([a, b]) => draft.slice(a, b))]),
+          [["codex-cli/gpt", ["@GPT-6"]]],
+          "sent",
+        );
+        await composer.unmount();
+      });
+
+const card = (name: string) => attachedFile(name, "a,b");
+const CARDS: Record<string, { text: string; change: (draft: string) => string; kept: boolean }> = {
+  "a dataset card joins": { text: NAMED, change: (d) => putDatasetChip(d, card("r.csv"), null), kept: true },
+  "a dataset card joins after a space": {
+    text: ` \n${NAMED} `,
+    change: (d) => putDatasetChip(d, card("r.csv"), null),
+    kept: true,
+  },
+  "a card joins a draft with a card in the middle": {
+    text: ` ${NAMED}\n\n${joinPastes({ text: "", files: [card("r.csv")], pastes: [] })}\n\nplease`,
+    change: (d) => `${joinPastes({ text: "", files: [card("s.csv")], pastes: [] })}\n\n${d}`,
+    kept: true,
+  },
+  "the last card leaves": {
+    text: ` ${joinPastes({ text: NAMED, files: [card("r.csv")], pastes: [] })}`,
+    change: (d) => splitPastes(d).text,
+    kept: true,
+  },
+  "a program changes the words": { text: ` ${NAMED}`, change: (d) => `${d} please`, kept: false },
+};
+for (const [name, { text, change, kept }] of Object.entries(CARDS))
+  void test(`a draft's tags and its cards: ${name}`, async () => {
+    const live = {} as ReturnType<typeof useDraftTags> & {
+      draft: string;
+      setDraft: (text: string) => void;
+    };
+    function Probe() {
+      const [draft, setDraft] = React.useState("");
+      const tags = useDraftTags(draft);
+      React.useLayoutEffect(() => void Object.assign(live, { draft, setDraft, ...tags }));
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await React.act(async () => root.render(<Probe />));
+    await React.act(async () => {
+      live.setDraft(text);
+      live.setModelTags(text, recordsOf(text, TAG_MODELS));
+    });
+    assert.equal(live.modelTags.length, 1);
+    await React.act(async () => live.setDraft(change(live.draft)));
+    const shown = live.modelTags.flatMap(({ at }) => at ?? []);
+    assert.deepEqual(shown.map(([start, end]) => live.draft.slice(start, end)), kept ? ["@GPT-6"] : []);
+    await React.act(async () => root.unmount());
+  });
+
+/** Mount the edit box of a sent message, with the caret at the start of its text. */
+async function editBox(content: string, modelTags: readonly ModelTag[]) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let last = { text: content, tags: modelTags };
+  function Box() {
+    const [now, setNow] = React.useState(last);
+    return (
+      <UserBubbleEditor
+        value={now.text}
+        tags={now.tags}
+        onChange={(text, tags) => {
+          last = { text, tags };
+          setNow(last);
+        }}
+        onSubmit={() => {}}
+        onCancel={() => {}}
+      />
+    );
+  }
+  await React.act(async () =>
+    root.render(
+      <LocaleProvider initialLocale="en">
+        <Box />
+      </LocaleProvider>,
+    ),
+  );
+  const editor = container.querySelector(".ProseMirror") as EditorElement;
+  const view = editor.pmView;
+  await React.act(async () =>
+    view.dispatch(view.state.tr.setSelection(TextSelection.atStart(view.state.doc))),
+  );
+  return {
+    editor,
+    last: () => last,
+    keys: (text: string) =>
+      React.act(async () => {
+        for (const char of text) {
+          const { from, to } = view.state.selection;
+          const insert = () => view.state.tr.insertText(char, from, to);
+          if (!view.someProp("handleTextInput", (f) => f(view, from, to, char, insert)))
+            view.dispatch(insert());
+        }
+      }),
+    unmount: unmounter(root, container),
+  };
+}
+
+void test("the edit box moves a stored tag with its text, and a paste there tags nothing", async () => {
+  const text = "ask @Opus 5.5\u00a0High now";
+  const box = await editBox(text, recordsOf(text, EFFORT_MODELS));
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await box.keys("please ");
+  await paste(box, "@GPT-6 said ");
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  const { text: edited, tags } = box.last();
+  assert.match(edited, /@GPT-6 said/);
+  assert.deepEqual(
+    tags.map(({ value, effort, at }) => [value, effort, at!.map(([a, b]) => edited.slice(a, b))]),
+    [["claude-code/opus", "high", ["@Opus 5.5\u00a0High"]]],
+  );
+  // A change inside the name ends the record.
+  await React.act(async () => {
+    const view = box.editor.pmView;
+    const at = view.state.doc.textContent.indexOf("Opus") + 2;
+    view.dispatch(view.state.tr.insertText("x", at));
+  });
+  assert.deepEqual(box.last().tags, []);
+  await box.unmount();
+});
+
+void test("undo after a send brings the tag back on its own host and effort", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.keys("ask @Opus 5.5\u00a0High now");
+  const sent = composer.tags();
+  assert.deepEqual(sent.map(({ value, effort }) => [value, effort]), [["claude-code/opus", "high"]]);
+  // A send right after the last key is one undo step with the typing; this one comes later.
+  await React.act(async () => {
+    const view = composer.editor.pmView;
+    view.dispatch(closeHistory(view.state.tr));
+  });
+  await composer.set("");
+  await composer.models([
+    { ...EFFORT_MODELS[0]!, value: "copilot/opus", source: "Copilot", label: "Opus 5.5 · Copilot" },
+  ]);
+  await React.act(async () => {
+    undo(composer.editor.pmView.state, composer.editor.pmView.dispatch);
+  });
+  assert.deepEqual(composer.tags(), sent);
+  assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0High"]);
+  await composer.unmount();
+});
+
+void test("a name pasted while its CLI is signed out stays plain text after the sign-in", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: [] });
+  await React.act(async () => composer.editor.focus());
+  await paste(composer, NAMED);
+  await composer.models(TAG_MODELS);
+  await composer.keys(" and more");
+  assert.deepEqual(tagPieces(), []);
+  assert.deepEqual(composer.tags(), []);
+  await composer.unmount();
+});
+
+void test("a tag's hover card names the source and the effort", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await composer.keys("ask @Opus 5.5\u00a0High");
+  const piece = composer.editor.querySelector("[data-skill-at='model-0']")!;
+  await React.act(async () => {
+    piece.dispatchEvent(new dom.window.MouseEvent("pointerover", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  });
+  assert.match(document.body.textContent ?? "", /Opus 5\.5 · Claude Code · Effort: High/i);
   await composer.unmount();
 });
 
@@ -991,17 +1981,13 @@ void test("Escape keeps the @ menu closed while the same @query grows", async ()
   await composer.unmount();
 });
 
-void test("typed text that looks like a tag tags nothing", async () => {
-  const picked: string[] = [];
-  const composer = await mount("", false, undefined, undefined, {
-    models: TAG_MODELS,
-    onPickModel: (model) => picked.push(model.value),
-  });
+void test("a typed @name is a tag, as a typed $skill is; inline code is not", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: TAG_MODELS });
   await React.act(async () => composer.editor.focus());
-  await composer.type("ask @GPT-6 now");
+  await composer.keys("ask @GPT-6 now, not `@GPT-6` or @GPT-6x");
+  assert.deepEqual(tagPieces(), ["GPT-6"]);
   await composer.press("Enter");
   assert.deepEqual(composer.sent, ["submit"]);
-  assert.deepEqual(picked, []);
   await composer.unmount();
 });
 
@@ -1116,4 +2102,40 @@ void test("with suggestions off, no suggestion shows and none is asked for", asy
     setDevicePrefs(DEFAULT_DEVICE_PREFS);
     localStorage.clear();
   }
+});
+
+void test("in an edit the composer takes focus, and Escape closes its menu first and the edit next", async () => {
+  let cancelled = 0;
+  let reached = 0;
+  const outside = () => (reached += 1);
+  document.addEventListener("keydown", outside);
+  const composer = await mount("/", false, undefined, undefined, { onCancel: () => (cancelled += 1) });
+  try {
+    const form = composer.editor.closest("form")!;
+    assert.ok(document.activeElement === composer.editor, "the message is ready to edit");
+    const menu = form.querySelector(".bui-menu")!;
+    assert.ok(menu.classList.contains("top-full"), "the menu opens under the message");
+    await composer.press("Escape");
+    assert.equal(form.querySelector(".bui-menu"), null);
+    assert.equal(cancelled, 0, "the first Escape is the menu's");
+    await composer.press("Escape");
+    assert.equal(cancelled, 1);
+    assert.equal(reached, 0, "no other handler of the page sees these keys");
+    const cancel = [...form.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!;
+    await React.act(async () => cancel.click());
+    assert.equal(cancelled, 2);
+    assert.deepEqual(composer.sent, []);
+  } finally {
+    document.removeEventListener("keydown", outside);
+    await composer.unmount();
+  }
+});
+
+void test("the normal composer has no Cancel, and its menu opens above it", async () => {
+  const composer = await mount("/", false);
+  await React.act(async () => composer.editor.focus());
+  const form = composer.editor.closest("form")!;
+  assert.ok(form.querySelector(".bui-menu")!.classList.contains("bottom-full"));
+  assert.ok(![...form.querySelectorAll("button")].some((b) => b.textContent === "Cancel"));
+  await composer.unmount();
 });

@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.late_helpers import stop_late_turns
 from ...storage.models import (
     AgentCodeStateModel,
     AgentConversationModel,
@@ -399,6 +400,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             grant.role = req.role
             session.commit()
+            if req.role != ShareRole.editor.value:
+                stop_late_turns(conversation_id, grantee)
             return _sharing_state(session, conversation_id, owner)
 
     @router.delete(
@@ -431,6 +434,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             session.delete(grant)
             session.commit()
+            stop_late_turns(conversation_id, grantee)
             return _sharing_state(session, conversation_id, owner)
 
     @router.post(
@@ -520,6 +524,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # A new owner's turn that runs before this stop closes the old box
             # and caches its own, which this stop leaves running.
             stop_chat_runner(conversation_id, previous_owner)
+            # Another API task stops its own ones at their next store, which reads the owner again.
+            stop_late_turns(conversation_id, previous_owner)
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:

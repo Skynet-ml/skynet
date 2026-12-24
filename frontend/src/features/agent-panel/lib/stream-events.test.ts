@@ -26,6 +26,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
       onBackgroundEnd: record("backgroundEnd"),
+      onSubagentWaiting: record("subagentWaiting"),
       onPendingApproval: record("pendingApproval"),
       onApprovalResolved: record("approvalResolved"),
       onMessagePatch: record("message"),
@@ -42,6 +43,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onMediaNotice: record("mediaNotice"),
       onUserInputRequest: record("userInputRequest"),
       onUserInputResolved: record("userInputResolved"),
+      onUserInputUndelivered: record("userInputUndelivered"),
       onTodoUpdate: record("todoUpdate"),
       onContextUsage: record("contextUsage"),
       onCliCompaction: record("cliCompaction"),
@@ -241,10 +243,12 @@ test("a steer passes its saved row id only when the server sends a number", () =
     dispatch([
       ["steer_applied", { ids: ["s1"], text: "less", message_id: 12 }],
       ["steer_applied", { ids: ["s2"], text: "more", message_id: "12" }],
+      ["steer_applied", { ids: ["s3"], text: "> 🙂ich? No", model_parts: [[2, 7]] }],
     ]),
     [
-      ["steerApplied", { ids: ["s1"], text: "less", message_id: 12 }],
-      ["steerApplied", { ids: ["s2"], text: "more" }],
+      ["steerApplied", { ids: ["s1"], text: "less", modelParts: undefined, message_id: 12 }],
+      ["steerApplied", { ids: ["s2"], text: "more", modelParts: undefined }],
+      ["steerApplied", { ids: ["s3"], text: "> 🙂ich? No", modelParts: [[2, 8]] }],
     ],
   );
 });
@@ -402,6 +406,18 @@ test("tool_end says when work that goes on has no stop of its own", () => {
   );
 });
 
+test("tool_end says why a tagged model got no subagent", () => {
+  const end = { tool: "subagent", status: "error" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", startFailure: "credit" }],
+    ["tool_end", { ...end, id: "c2" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { startFailure?: string }).startFailure),
+    ["credit", undefined],
+  );
+});
+
 test("tool_start says whether a stop reaches the subagent", () => {
   const start = { tool: "Agent", kind: "subagent" };
   const calls = dispatch([
@@ -539,6 +555,8 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
     ],
     ["user_input_request", { request_id: "r2", questions: [] }],
     ["user_input_resolved", { request_id: "r1" }],
+    ["user_input_resolved", { request_id: "r3", expired: true }],
+    ["user_input_undelivered", { questions: [{ id: "q1", question: "Which?" }], answers: { q1: ["Go", 3], q2: "x" } }],
     ["user_input_resolved", {}],
   ]);
   assert.deepEqual(calls, [
@@ -557,7 +575,15 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         ],
       },
     ],
-    ["userInputResolved", "r1"],
+    ["userInputResolved", "r1", false],
+    ["userInputResolved", "r3", true],
+    [
+      "userInputUndelivered",
+      {
+        questions: [{ id: "q1", question: "Which?", header: "", options: [], multiSelect: false }],
+        answers: { q1: ["Go"], q2: [] },
+      },
+    ],
   ]);
 });
 
@@ -665,6 +691,8 @@ test("a CLI compaction goes to its own handler", () => {
   ]);
 });
 
+const NOTICE_WORDS = { compaction: "Compacted", wakes_paused: "Paused" };
+
 test("a reload reads the stored notices with their arrival time, as the stream gave them", () => {
   const stored = [
     { level: "warning", kind: "retry", message: "Retrying", retry_in_s: 5, at: 100 },
@@ -672,15 +700,22 @@ test("a reload reads the stored notices with their arrival time, as the stream g
     { level: "info", message: "" },
     "junk",
   ];
-  assert.deepEqual(storedNotices(stored, "Compacted"), [
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
     { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
     { level: "info", kind: "", message: "Late", retryInS: null },
   ]);
-  assert.equal(storedNotices(null, "Compacted"), undefined);
+  assert.equal(storedNotices(null, NOTICE_WORDS), undefined);
+});
+
+test("a reload words the notice that the automatic replies are paused", () => {
+  const stored = [{ level: "warning", kind: "wakes_paused", message: "", at: 5 }];
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
+    { level: "warning", kind: "wakes_paused", message: "Paused", retryInS: null, at: 5 },
+  ]);
 });
 
 test("a reload words a stored CLI compaction in the viewer's language and keeps the last to-do list", () => {
-  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], "Compacted"), [
+  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], NOTICE_WORDS), [
     { level: "info", kind: "compaction", message: "Compacted", retryInS: null, at: 5 },
   ]);
   assert.deepEqual(storedTodos({ explanation: "Done", steps: [{ step: "a", status: "completed" }, {}] }), {
@@ -697,4 +732,18 @@ test("a report that comes while the turn works says so", () => {
     [string, { usedTokens: number }, boolean],
   ];
   assert.deepEqual([name, report.usedTokens, live], ["contextUsage", 5, true]);
+});
+
+test("a subagent's wait for memory reaches its handler, one with no call never", () => {
+  assert.deepEqual(
+    dispatch([
+      ["subagent_waiting", { id: "a1", waiting: true }],
+      ["subagent_waiting", { waiting: true }],
+      ["subagent_waiting", { id: "a1", waiting: false }],
+    ]),
+    [
+      ["subagentWaiting", { id: "a1", waiting: true }],
+      ["subagentWaiting", { id: "a1", waiting: false }],
+    ],
+  );
 });

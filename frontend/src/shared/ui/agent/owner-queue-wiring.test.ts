@@ -8,8 +8,10 @@ import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../
 import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
 import { visibleSuggestion } from "./next-prompt.ts";
+import { asWritten, changed, partsToWire } from "./model-parts.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
 import { editMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { carriesPicks } from "../../../features/agent-panel/lib/user-input.ts";
 import { closeThinking } from "../../lib/thinking-segments.ts";
 
 const docs = "src/features/docs/components/docs-agent-panel.tsx";
@@ -255,9 +257,10 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     queue.enqueue("keep after replacement");
     const messages = [{ role: "user", content: "previous" }];
     const callback = expression(file, "editAndResend", {
+      moveTags: () => [],
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode,
-      steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {},
+      runtimesRef: { current: new Map() }, getRuntime: () => ({}), editMode, carriesPicks, asWritten, changed,
+      steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
       hostCliTurnModel: (pick: string | null) => pick, webPicked: () => false, parseSourceKey: () => null,
@@ -272,6 +275,7 @@ for (const name of ["postAgentSteer", "withdrawAgentSteers"]) {
     const controller = new AbortController();
     let signal: AbortSignal | undefined;
     const callback = expression("src/shared/lib/api.ts", name, {
+      asWritten, partsToWire,
       AbortSignal: { timeout: () => controller.signal },
       request: (_path: string, init: RequestInit) => {
         signal = init.signal ?? undefined;
@@ -300,8 +304,8 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(text, turn\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
-  const send = new Function("sessionsRef", "sendTurn", "key", `return (text, turn) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
+  const callbackBody = /queue\.setSend\(\(message, turn\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
+  const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
 });
 
@@ -345,7 +349,7 @@ for (const owner of ["generalist"] as const) {
 
 test("R2 docs refuses an over-length queued question without losing it", () => {
   const callback = expression(docs, "sendQueued", {
-    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong,
+    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong, asWritten,
   });
   assert.equal(callback("x".repeat(8001)), false);
 });

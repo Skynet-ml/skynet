@@ -332,6 +332,21 @@ void test("a subagent's row marks a follow-up, and a first task has no mark", as
   await next.unmount();
 });
 
+void test("a tagged model that got no subagent looks failed, with its name, its logo and the reason", async () => {
+  for (const reason of ["credit", "not_started", "plan", "start"] as const) {
+    const payload = { kind: "subagent", arguments: { model: "openai/gpt-6", task: "Look" }, startFailure: reason };
+    const row = await mount(<ToolCallRow call={call("subagent", payload, "error")} />);
+    const text = row.container.textContent ?? "";
+    assert.ok(text.includes(msg(`agent.subagent.start_failure.${reason}`)), text);
+    assert.match(text, /gpt-6/i);
+    const failed = msg("auto.features.agent.panel.components.toolcallrow.literal.7");
+    assert.ok(row.container.querySelector(`[role="img"][aria-label="${failed}"]`), row.container.innerHTML);
+    // The first child of the model's chip holds its logo.
+    assert.ok(row.container.querySelector("[data-model] > span.inline-flex"));
+    await row.unmount();
+  }
+});
+
 void test("a subagent without a report says so", async () => {
   const running = await open(backgroundAgent({ backgroundEnd: undefined, transcript: [] }));
   assert.match(running.container.textContent ?? "", /WorkingTask.*ResultNo result yet/);
@@ -408,6 +423,20 @@ const mark = (el: Element) => [
   el.querySelector("[data-state-label]")?.textContent ?? null,
   el.querySelector("[data-reason]")?.textContent ?? null,
 ];
+
+void test("a subagent that waits for memory says so in place of its state, and never after its end", async () => {
+  const label = async (over: Record<string, unknown>, top: Partial<AgentToolCall> = {}) => {
+    const row = await mount(<ToolCallRow call={{ ...backgroundAgent({ waiting: true, ...over }), ...top }} />);
+    const labels = [...row.container.querySelectorAll("[data-state-label]")].map((el) => el.textContent);
+    await row.unmount();
+    return labels;
+  };
+  const waiting = [msg("agent.subagent.waiting_memory")];
+  assert.deepEqual(await label({ backgroundEnd: undefined, backgroundEndedAt: undefined }), waiting, "after a reload");
+  assert.deepEqual(await label({ background: false, backgroundEnd: undefined }, { status: "running", endedAt: null }), waiting);
+  assert.deepEqual(await label({}), [msg("agent.subagents.status.done")]);
+  assert.deepEqual(await label({ backgroundEnd: "lost" }, { status: "error" }), [msg("agent.subagents.status.lost")]);
+});
 
 void test("a command that its CLI left says so on the closed row, and keeps its last output", async () => {
   const left = call("commandExecution", {

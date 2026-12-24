@@ -47,7 +47,8 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -131,6 +132,7 @@ from .cli_turn import (
     helper_session_file,
     mark_helper_done,
     run_host_cli_turn,
+    typed_text,
 )
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .code_mode import EVERYTHING, RUN_CODE_TOOL, CallJournal, CodeMode, observe_calls, one_decision
@@ -158,8 +160,10 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .late_helpers import LateTurn, TurnEvents
 from .local_command_runner import chat_deleted
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
+from .model_text import mark_model_text
 from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -213,6 +217,7 @@ from .skills import (
     skills_prompt,
 )
 from .speculative_calls import early_events, fails_only_early, guessing, shown_row
+from .start_line import get_start_line
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
 from .subagent_runs import (
     SUBAGENT_NOTICES_EVENT,
@@ -227,11 +232,13 @@ from .subagents import (
     PlanLimits,
     SubagentRouting,
     get_subagent_stops,
+    helper_call,
     helpers_note,
     subagent_instructions,
     subagent_tool,
     tag_parent,
 )
+from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
@@ -526,6 +533,7 @@ CHAT_RULES_MAX_TOOLS = 64
 # stream hangs forever with a spinning tool pill. Long enough for a human who
 # stepped away; on expiry the tool is treated as declined.
 APPROVAL_TIMEOUT_SECONDS = 900.0
+_ANSWERED_INPUTS_KEPT = 100
 # The MCP client waits forever for a tool reply by default, so one call that
 # never answers holds the whole turn open and it is never saved. A failed call
 # reaches the agent as a tool error it can work around.
@@ -1005,6 +1013,8 @@ class UserInputRegistry:
         self._pending: dict[
             str, tuple[str | None, asyncio.AbstractEventLoop, asyncio.Future[dict[str, list[str]]]]
         ] = {}
+        # A retry whose first response got lost must not read as an answer that came too late.
+        self._answered: OrderedDict[str, tuple[str, dict[str, list[str]]]] = OrderedDict()
 
     def register(self, call_id: str, owner: str | None) -> asyncio.Future[dict[str, list[str]]]:
         """Register a question that waits on the running event loop.
@@ -1033,28 +1043,37 @@ class UserInputRegistry:
             answers: Question id to the picked labels or the typed text.
 
         Returns:
-            ``resolved``, ``unknown`` when no question waits under the id, or
-            ``forbidden`` when another user's turn asked it.
+            ``resolved``, also for a repeat of the same answers, ``unknown`` when
+            no question waits under the id, or ``forbidden`` when another user's
+            turn asked it.
         """
         with self._lock:
             entry = self._pending.get(call_id)
             if entry is None:
-                return "unknown"
+                return "resolved" if self._answered.get(call_id) == (owner, answers) else "unknown"
             if entry[0] != owner:
                 return "forbidden"
             del self._pending[call_id]
+            self._answered[call_id] = (owner, answers)
+            if len(self._answered) > _ANSWERED_INPUTS_KEPT:
+                self._answered.popitem(last=False)
         _owner, loop, fut = entry
         loop.call_soon_threadsafe(_settle, fut, answers)
         return "resolved"
 
-    def cancel(self, call_id: str) -> None:
+    def cancel(self, call_id: str) -> dict[str, list[str]] | None:
         """Forget a question the turn no longer waits for.
 
         Args:
             call_id: The question's id.
+
+        Returns:
+            The answers that :meth:`resolve` already took, or ``None`` when nobody answered.
         """
         with self._lock:
             self._pending.pop(call_id, None)
+            taken = self._answered.get(call_id)
+        return taken[1] if taken else None
 
 
 _input_registry = UserInputRegistry()
@@ -1084,21 +1103,28 @@ async def _ask_user_input(
 
     Returns:
         Question id to the picked labels or the typed text; none when no answer
-        comes within ``APPROVAL_TIMEOUT_SECONDS``, as an approval then expires.
+        comes within ``APPROVAL_TIMEOUT_SECONDS``. The card then learns that it
+        expired, so a late answer goes to the agent as the next message.
     """
     call_id = uuid.uuid4().hex[:12]
     fut = registry.register(call_id, owner)
     emit({"event": "user_input_request", "data": {"request_id": call_id, "questions": questions}})
     try:
-        answers = await asyncio.wait_for(fut, APPROVAL_TIMEOUT_SECONDS)
-    except TimeoutError:
-        # A lost answer must not hold the CLI turn and its chat for good.
-        answers = {}
-    finally:
-        registry.cancel(call_id)
-        # A stopped turn closes its question card too, as an approval gets approval_expired.
-        emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
-    return answers
+        # A missing answer must not hold the CLI turn and its chat for good.
+        await asyncio.wait({fut}, timeout=APPROVAL_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        answers = registry.cancel(call_id)
+        # A crashed or ended turn takes no answer either, so the card must not close as if one went.
+        expired = {"expired": True} if answers is None else {}
+        emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
+        if answers:
+            emit({"event": "user_input_undelivered", "data": {"questions": questions, "answers": answers}})
+        raise
+    # The user saw an accepted answer go, so it counts even when the limit ended in the same moment.
+    answers = registry.cancel(call_id)
+    expired = {"expired": True} if answers is None else {}
+    emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
+    return answers or {}
 
 
 def cli_scratch_folder(conversation_id: str) -> Path:
@@ -3860,8 +3886,8 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None, turn_id: s
 
 
 # A job's title comes from an agent or an artifact frame, so a notice escapes
-# the marks that could close its block; its output stays out (job_output reads it).
-_JOB_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+# the marks that could close its block, load a skill or attach a file; its output stays out (job_output reads it).
+_JOB_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 
 
 def job_notices_block(target: FeedbackTarget | None) -> str:
@@ -5074,7 +5100,9 @@ async def _mcp_session(
         yield session
 
 
-def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asyncio.Queue[dict], ev: dict) -> None:
+def _emit_to_queue_threadsafe(
+    loop: asyncio.AbstractEventLoop, out_queue: asyncio.Queue[dict] | TurnEvents, ev: dict
+) -> None:
     """Hand ``ev`` to ``out_queue`` from any thread by scheduling ``put_nowait`` on ``loop``.
 
     The ReAct loop runs tool wrappers on worker threads; SSE events must
@@ -5092,6 +5120,8 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 
 
 SHARE_PLAN_TOOL = "share_plan"
+# How often a turn looks whether its last subagent ended after the reply.
+_LATE_POLL_SECONDS = 0.25
 # Tools that get no pending row: the reply's ``submit``, the plan, the to-do list and the tool search, which
 # sends no ``tool_start`` to replace the row.
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL, TODO_WRITE_TOOL, SEARCH_TOOL})
@@ -6271,10 +6301,15 @@ async def _drive_generalist_agent(
     context_state: dict[str, Any] | None = None,
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
+    late: LateTurn | None = None,
+    hand_over: Callable[[str, Iterable[str]], None] | None = None,
+    asks_user: Callable[[], bool] = lambda: False,
+    away: bool = False,
     byok: bool = False,
     code_mode: bool = False,
     code_journal: CallJournal | None = None,
     model_tags: list[dict[str, str]] | None = None,
+    model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
@@ -6331,6 +6366,10 @@ async def _drive_generalist_agent(
         subagents: The chat's subagent catalogue and model routing; ``None``
             leaves the ``subagent`` tool out.
         subagent_lm: Builds a subagent's metered LM from its routed config.
+        late: Lets the subagents work on after the reply, or ``None``.
+        hand_over: Sends the reply while the given subagent calls still work.
+        asks_user: Tells whether a subagent waits for the user.
+        away: Whether nobody watches the turn, so nothing waits for an approval or an answer.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
         code_mode: Whether the model may call its tools from a script. A
@@ -6338,7 +6377,9 @@ async def _drive_generalist_agent(
             how; its subagents on other models follow the value.
         code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
-            ``value`` and ``label``.
+            ``value`` and ``label``, and its ``effort`` when the user chose one.
+        model_parts: The ``[start, end]`` places in ``user_message`` that the user did not write.
+            Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat; a wizard
             screen's turn ignores it.
 
@@ -6365,12 +6406,24 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
-        authoring_flag.away = (cli_settings is not None and cli_settings.wake) or (
-            schedule is not None and schedule.run is not None
+        authoring_flag.away = (
+            away
+            or (cli_settings is not None and cli_settings.wake)
+            or (schedule is not None and schedule.run is not None)
         )
-        cli_approve = (
-            _decline_away if authoring_flag.away else partial(_ask_native_approval, registry, emit, approval_owner)
-        )
+        ask_approval = partial(_ask_native_approval, registry, emit, approval_owner)
+
+        async def cli_approve(pending: dict[str, Any]) -> tuple[bool, str]:
+            """Ask the user about a CLI's own call, or refuse it when no user can answer.
+
+            Args:
+                pending: The call.
+
+            Returns:
+                Whether it may run, and the reason.
+            """
+            return await (_decline_away if authoring_flag.away else ask_approval)(pending)
+
         authoring_flag.chat_allowed = chat_rules(chat_allowed_tools)
         authoring_flag.auto_review = auto_review
         screen = wizard_state.get("wizard_screen") if "wizard_screen" in wizard_state else None
@@ -6717,9 +6770,20 @@ async def _drive_generalist_agent(
                     cli_place.append((cwd, state_file))
             return cli_place[0]
 
-        ask_input = (
-            None if authoring_flag.away else partial(_ask_user_input, get_user_input_registry(), emit, approval_owner)
-        )
+        async def ask_user(questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+            """Ask the user a CLI's questions, while the turn's stream can still show them.
+
+            Args:
+                questions: The questions.
+
+            Returns:
+                The answers; none after the reply, when only a subagent still works.
+            """
+            if authoring_flag.away:
+                return {}
+            return await _ask_user_input(get_user_input_registry(), emit, approval_owner, questions)
+
+        ask_input = None if authoring_flag.away else ask_user
 
         # Only a host CLI turn has settings: a managed or BYOK chat has no plan mode, so it has no such limit.
         planning = cli_settings is not None and cli_settings.interaction_mode == "plan"
@@ -6894,8 +6958,38 @@ async def _drive_generalist_agent(
             )
 
         has_subagents = subagents is not None and subagent_lm is not None and screen is None
-        runs = SubagentRuns(emit)
+        runs = SubagentRuns(emit, late.earlier if late is not None else (), outlive=late is not None)
+        if late is not None:
+            late.runs = runs
+        tagged: TaggedModels | None = None
+
+        def checked(text: str) -> str:
+            """Check that the turn gave a reply.
+
+            Args:
+                text: The reply.
+
+            Returns:
+                The reply, or a note for a CLI command that ran without the tagged models.
+            """
+            if not slash:
+                # A CLI slash command such as /compact can work and still stream no text.
+                _require_answer(None, text, next_step="Send your message again or pick a different model.")
+            elif model_tags and not text.strip() and not runs.all():
+                # The CLI can run such a command with no model turn, and then nobody read the tags.
+                names = ", ".join(
+                    (tag.get("label") or tag["value"]) + (f" ({tag['effort']})" if tag.get("effort") else "")
+                    for tag in model_tags
+                )
+                text = (
+                    f"The command gave no reply, and no tagged model started: {names}. "
+                    "To use a tagged model, send the request without the command."
+                )
+                emit({"event": "message_patch", "data": {"chunk": text}})
+            return text
+
         if subagents is not None and subagent_lm is not None and has_subagents:
+            tagged = TaggedModels(model_tags or (), subagents.catalog.efforts, runs, emit)
             dspy_tools += [
                 subagent_tasks_tool(
                     runs, models=partial(subagents.models_now, outer_loop), earlier=subagents.report_of
@@ -6914,6 +7008,10 @@ async def _drive_generalist_agent(
                     runs=runs,
                     plan=PlanLimits(can_plan, plan_reads) if planning else None,
                     code_mode=script_tool if code_mode else None,
+                    tags=model_tags or (),
+                    tagged=tagged,
+                    # On the Mac the user's own computer runs the subagents.
+                    line=None if settings.local_mode else get_start_line(),
                 ),
             ]
         # The Mac app's built-in browser; it is there only while the desktop app serves it.
@@ -6990,7 +7088,8 @@ async def _drive_generalist_agent(
             if not own_skills:
                 signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
-        picked = mentioned_skills(user_message, found_skills)
+        marked_message = mark_model_text(user_message, model_parts)
+        picked = mentioned_skills(typed_text(marked_message), found_skills)
         if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
@@ -7015,7 +7114,7 @@ async def _drive_generalist_agent(
         )
         # A CLI slash command must start the text the CLI gets, and a screen turn must keep the automatic
         # message's prefix, so nothing goes in front of them. A CLI never gets the text of a turn it began itself.
-        slash = bool(cli_model) and user_message.startswith("/")
+        slash = bool(cli_model) and marked_message.startswith("/")
         wake = cli_settings is not None and cli_settings.wake
         bare = slash or wake or screen is not None
         if helpers and bare and not wake:
@@ -7023,7 +7122,7 @@ async def _drive_generalist_agent(
         screen_guard = screen_turn_guard(wizard_state, authoring_flag, user_message, emit)
 
         def reply_guard(outputs: dict[str, Any]) -> str | None:
-            """Keep the turn open for the screen, or for the results of subagents that still work.
+            """Keep the turn open for the screen, or for a tagged model that did not start.
 
             Args:
                 outputs: The submit call's outputs.
@@ -7032,13 +7131,14 @@ async def _drive_generalist_agent(
                 The refusal for the agent, or ``None``.
             """
             refusal = screen_guard(outputs) if screen_guard is not None else None
-            return refusal or runs.late_results()
+            return refusal or (tagged.refuse() if tagged is not None else None) or runs.late_results()
 
         react = AgentProgram(
             signature,
             tools=dspy_tools,
             max_iters=_METRIC_MAX_ITERS if screen == "metric" else 12,
             submit_guard=reply_guard if has_subagents else screen_guard,
+            owed=tagged.refuse if tagged is not None else None,
         )
         inbox = (
             SteerInbox(
@@ -7062,10 +7162,11 @@ async def _drive_generalist_agent(
             notices += await asyncio.to_thread(job_notices_block, feedback_target)
             notices += command_notices_block(feedback_target.conversation_id if feedback_target else None)
         ended = subagent_notices(subagents.notices) if subagents is not None and has_subagents else ""
+        lead = notices + ("" if bare else ended + helpers)
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,
-            "user_message": notices + ("" if bare else ended + helpers) + user_message,
+            "user_message": lead + user_message,
             "history": _history_from_chat(chat_history),
         }
         if images:
@@ -7079,7 +7180,12 @@ async def _drive_generalist_agent(
                     mode=ChatMode(trust_mode),
                     system_prompt=signature.instructions,
                     history=chat_history,
-                    fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
+                    # The notices in front of the message hold text of jobs and subagents, not of the user.
+                    fields={
+                        "wizard_state": inputs["wizard_state"],
+                        "reply_language": reply_language,
+                        "user_message": mark_model_text(lead, [[0, len(lead)]]) + marked_message,
+                    },
                     state_file=state_file,
                     conversation_id=feedback_target.conversation_id if feedback_target else None,
                     emit=emit,
@@ -7145,12 +7251,27 @@ async def _drive_generalist_agent(
                             emit({"event": "context_state", "data": report[1]})
                     except Exception:
                         logger.exception("Could not report the turn's context usage")
-            if ended and not bare and subagents is not None:
-                # Only a turn that ran to its end surely read them; after a stop they come again.
-                emit({"event": SUBAGENT_NOTICES_EVENT, "data": {"ids": [n.call_id for n in subagents.notices]}})
-            if runs.working():
-                # The turn pays for its subagents, so it stays open, with its Stop, until they end.
-                await asyncio.to_thread(runs.settle)
+            # Only a turn that ran to its end surely read them; after a stop they come again.
+            read = [n.call_id for n in subagents.notices] if ended and not bare and subagents is not None else []
+            if read := list(dict.fromkeys([*read, *runs.taken])):
+                emit({"event": SUBAGENT_NOTICES_EVENT, "data": {"ids": read}})
+            reply_text = checked(reply_text)
+            if late is None or hand_over is None:
+                if runs.working():
+                    # Nobody stores this turn, or it is a scheduled run, which ends with its subagents.
+                    await asyncio.to_thread(runs.settle)
+            elif runs.working():
+                # The user can still answer a subagent on this turn's stream. After the reply nobody can.
+                while asks_user() and runs.working():  # noqa: ASYNC110
+                    await asyncio.sleep(_LATE_POLL_SECONDS)
+                # One round of the loop, so that each event sent before now is on the stream.
+                await asyncio.sleep(0)
+                authoring_flag.away = True
+                hand_over(reply_text, [run.call_id for run in runs.all()])
+                # The tools of the subagents need this turn's MCP session.
+                while runs.working() and not runs.closing.is_set():  # noqa: ASYNC110
+                    await asyncio.sleep(_LATE_POLL_SECONDS)
+            return reply_text
         except asyncio.CancelledError:
             # Stop ends the turn; a command that still runs in the folder copy must end with it.
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):
@@ -7164,18 +7285,6 @@ async def _drive_generalist_agent(
             runs.closing.set()
             if runs.working():
                 await asyncio.to_thread(runs.close)
-        if not slash:
-            # A CLI slash command such as /compact can work and still stream no text.
-            _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
-        elif model_tags and not reply_text.strip() and not runs.all():
-            # The CLI can run such a command with no model turn, and then nobody read the tags.
-            names = ", ".join(tag.get("label") or tag["value"] for tag in model_tags)
-            reply_text = (
-                f"The command gave no reply, and no tagged model started: {names}. "
-                "To use a tagged model, send the request without the command."
-            )
-            emit({"event": "message_patch", "data": {"chunk": reply_text}})
-        return reply_text
 
 
 # SKY-705: the chat retries these by itself after a countdown. 529 is
@@ -7355,6 +7464,37 @@ class TurnContext:
             self.task.cancel()
 
 
+async def _reply_or_end(drive_task: asyncio.Task[str], late: LateTurn | None) -> str:
+    """Wait for the turn's reply, which can come before the turn's task ends.
+
+    Args:
+        drive_task: The turn's task.
+        late: The turn's late part, or ``None``.
+
+    Returns:
+        The reply.
+    """
+    if late is not None:
+        await asyncio.wait({drive_task, late.reply}, return_when=asyncio.FIRST_COMPLETED)
+        if late.handed_over:
+            return late.reply.result()
+    else:
+        await asyncio.wait({drive_task})
+    return await drive_task
+
+
+def _end_late_events(late: LateTurn, task: asyncio.Task[str]) -> None:
+    """Say on the late queue that no subagent of the turn works any more.
+
+    Args:
+        late: The turn's late part.
+        task: The turn's ended task.
+    """
+    if late.handed_over:
+        log_failure(task)
+        late.events.put_nowait(None)
+
+
 def _keep_context_state(turn_context: TurnContext, emit: Callable[[dict], None], ev: dict) -> None:
     """Keep a ``context_state`` event's data in ``turn_context``, then emit the event.
 
@@ -7396,10 +7536,13 @@ async def run_generalist_agent(
     max_output_tokens: int | None = None,
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
+    late: LateTurn | None = None,
+    away: bool = False,
     subagents: SubagentRouting | None = None,
     code_mode: bool = False,
     code_journal: CallJournal | None = None,
     model_tags: list[dict[str, str]] | None = None,
+    model_parts: Sequence[Sequence[int]] | None = None,
     custom_instructions: str = "",
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
@@ -7483,6 +7626,9 @@ async def run_generalist_agent(
         max_output_tokens: The model's output limit, or ``None`` when unknown.
         context_state: The context state the chat stored after its last turn,
             or ``None`` to measure the system prompt and tools again.
+        late: Lets the turn's subagents work on after its reply, or ``None``
+            for a turn that nobody stores: it stays open until they end.
+        away: Whether nobody watches the turn, because Skynet started it by itself.
         turn_context: Gets the turn's task and its last ``context_state``, so
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
@@ -7493,7 +7639,9 @@ async def run_generalist_agent(
             leads the chat. A setup screen ignores it.
         code_journal: Keeps each change that a script makes until the turn is stored.
         model_tags: The models the user tagged in this message, each with its
-            ``value`` and ``label``.
+            ``value`` and ``label``, and its ``effort`` when the user chose one.
+        model_parts: The ``[start, end]`` places in ``user_message`` that the user did not write.
+            Such text starts no command and loads no file or skill.
         custom_instructions: What the user wrote for every chat, or ``""``.
 
     Yields:
@@ -7521,9 +7669,10 @@ async def run_generalist_agent(
     # need a thread-safe hop back to this coroutine's event loop to emit
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
+    events = TurnEvents(out_queue, late)
     loop = asyncio.get_running_loop()
     emit: Callable[[dict], None] = early_events(
-        observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue)))
+        observe_calls(tag_parent(partial(_emit_to_queue_threadsafe, loop, events)))
     )
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
@@ -7543,9 +7692,26 @@ async def run_generalist_agent(
         child.side_call = True
         # A Mac app subagent may bill another way than its parent, so the turn meters it under its own source.
         child.token_source = config.token_source
-        if usage_sink is not None:
+        # A subagent can outlive the turn, and then its use has its own bill.
+        child.helper_call = helper_call()
+        if late is not None and late.handed_over:
+            # The turn's bill is closed, so a subagent that starts its work now has its own.
+            late.lms.append(child)
+        elif usage_sink is not None:
             usage_sink.append(child)
         return child
+
+    def hand_over(reply: str, calls: Iterable[str]) -> None:
+        """Send the reply now, while subagents still work, and free the turn's task from the stream.
+
+        Args:
+            reply: The turn's reply.
+            calls: The turn's subagent calls.
+        """
+        if late is not None:
+            late.hand_over(reply, out_queue, events.open_calls(calls), usage_sink)
+            if turn_context is not None:
+                turn_context.task = None
 
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
@@ -7585,29 +7751,38 @@ async def run_generalist_agent(
             context_state=context_state,
             subagents=subagents,
             model_tags=model_tags,
+            model_parts=model_parts,
             subagent_lm=subagent_lm,
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             code_mode=code_mode,
             code_journal=code_journal,
             custom_instructions=custom_instructions,
+            late=late,
+            away=away,
+            hand_over=hand_over,
+            asks_user=events.asks_user,
         )
     )
     if turn_context is not None:
         turn_context.task = drive_task
+    if late is not None:
+        late.task = drive_task
+        drive_task.add_done_callback(partial(_end_late_events, late))
+    replied = asyncio.create_task(_reply_or_end(drive_task, late))
     getter: asyncio.Task[dict] | None = None
     try:
-        while not drive_task.done() or not out_queue.empty():
+        while not replied.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())
-            done, _pending = await asyncio.wait({drive_task, getter}, return_when=asyncio.FIRST_COMPLETED)
+            done, _pending = await asyncio.wait({replied, getter}, return_when=asyncio.FIRST_COMPLETED)
             if getter in done:
                 ev = getter.result()
                 summaries.observe(ev)
                 yield ev
             else:
                 getter.cancel()
-            if drive_task in done and out_queue.empty():
+            if replied in done and out_queue.empty():
                 break
-        reply = await drive_task
+        reply = await replied
         summaries.close()
         while not out_queue.empty():
             yield out_queue.get_nowait()
@@ -7645,10 +7820,13 @@ async def run_generalist_agent(
         # A closed stream arrives as GeneratorExit, a cancelled request as
         # CancelledError; either way the loop must not outlive the stream.
         # A second cancel would cut short the loop's stop cleanup (SKY-1334).
-        if turn_context is not None:
-            turn_context.stop()
-        else:
-            drive_task.cancel()
+        # A turn that gave its reply while subagents work goes on for them.
+        if late is None or not late.handed_over:
+            if turn_context is not None:
+                turn_context.stop()
+            else:
+                drive_task.cancel()
+        replied.cancel()
         if getter is not None:
             getter.cancel()
         summaries.cancel()

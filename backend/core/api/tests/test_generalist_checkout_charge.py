@@ -64,7 +64,7 @@ def turn(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     seen: dict[str, list[Any]] = {"opened": [], "charged": []}
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, conversation_id: (None, None))
 
     def chat_runner(engine: Engine, username: str, conversation_id: str) -> object:

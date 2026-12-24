@@ -1,11 +1,13 @@
 // The chat history a turn sends, and the compaction entries that shorten it.
-// Only type imports and `.ts` paths here, so `node --test` loads the file as it is.
+// `node --test` loads the file as it is, so a runtime import here names a real .ts path.
 //
 // The backend condenses older messages into a summary when a chat nears the
 // model's context window (Pi's compaction rules). The summary is stored on
 // the first message it kept; every later turn sends the history from that
 // message on, plus the summary.
 
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { partsToWire } from "../../../shared/ui/agent/model-parts.ts";
 import type { AgentMessage, AgentToolCall, ChatCompaction } from "@/shared/ui/agent/types";
 import type { ChatTurn } from "./types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
@@ -116,6 +118,7 @@ export function chatWindow(history: readonly AgentMessage[]): ChatWindow {
       content: m.content,
       ...(toolCalls ? { tool_calls: toolCalls } : {}),
       ...(m.id !== undefined ? { id: m.id } : {}),
+      ...(m.role === "user" && m.modelParts?.length ? { model_parts: partsToWire({ text: m.content, modelParts: m.modelParts }) } : {}),
       ...(media.length ? { media: media.map(({ name, kind }) => ({ name, kind })) } : {}),
     });
     indices.push(i);

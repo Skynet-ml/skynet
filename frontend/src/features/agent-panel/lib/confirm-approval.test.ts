@@ -11,6 +11,10 @@ const stubs: Record<string, string> = {
     "export const apiUrl = (path) => path;" +
     "export const fetchWithAuthRetry = async (url, init) => {" +
     "  globalThis.confirmTestBodies.push(JSON.parse(init.body));" +
+    "  globalThis.confirmTestKeepalive = init.keepalive;" +
+    "  const step = globalThis.confirmTestSteps?.shift();" +
+    "  if (step === 'lost') throw new TypeError('Failed to fetch');" +
+    "  if (step) return new Response('{}', { status: step });" +
     "  const body = globalThis.confirmTestResponse ?? { resolved: true };" +
     "  return new Response(JSON.stringify(body), { status: globalThis.confirmTestStatus ?? 200 });" +
     "};",
@@ -74,14 +78,40 @@ void test("a turn's stop names the turn, and a failed stop does not throw", asyn
   g.confirmTestStatus = undefined;
 });
 
-void test("an answer to a question the CLI no longer waits for does not bring the card back", async () => {
+void test("an answer to a question the CLI no longer waits for is not reported as sent", async () => {
   const answer = async (status: number) => {
     (globalThis as { confirmTestStatus?: number }).confirmTestStatus = status;
     return submitUserInput("q1", { a: ["yes"] });
   };
-  assert.equal(await answer(200), true);
-  // The question timed out or another window answered it: the card stays closed.
-  assert.equal(await answer(404), true);
-  assert.equal(await answer(500), false);
+  assert.equal(await answer(200), "sent");
+  // The question timed out or another window answered it, so the chat must send the answer as a message.
+  assert.equal(await answer(404), "gone");
+  assert.equal(await answer(500), "failed");
   (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
+});
+
+void test("an answer whose response got lost asks the server again before it counts as failed", async () => {
+  const g = globalThis as { confirmTestSteps?: unknown[]; confirmTestKeepalive?: boolean };
+  const answer = async (...steps: unknown[]) => {
+    g.confirmTestSteps = steps;
+    bodies.length = 0;
+    const outcome = await submitUserInput("q1", { a: ["yes"] });
+    return [outcome, bodies.length];
+  };
+  // The server answers a repeat of the same answers with "resolved", so nothing goes twice.
+  assert.deepEqual(await answer("lost", 200), ["sent", 2]);
+  assert.deepEqual(await answer(502, 200), ["sent", 2]);
+  assert.deepEqual(await answer("lost", 404), ["gone", 2]);
+  assert.deepEqual(await answer("lost", "lost"), ["failed", 2]);
+  // A refusal is a known result.
+  assert.deepEqual(await answer(403), ["failed", 1]);
+  delete g.confirmTestSteps;
+});
+
+void test("an answer outlives a closed tab, unless its body is too big for that", async () => {
+  const g = globalThis as { confirmTestKeepalive?: boolean };
+  await submitUserInput("q1", { a: ["yes"] });
+  assert.equal(g.confirmTestKeepalive, true);
+  await submitUserInput("q1", { a: ["y".repeat(70_000)] });
+  assert.equal(g.confirmTestKeepalive, false);
 });

@@ -27,9 +27,10 @@ from ...config import settings
 from ...local.chat_providers.base import BackgroundEnded
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
-from .cli_turn import _CODEX_MENTION, running_cli_calls, runs_in_background
+from .cli_turn import running_cli_calls, runs_in_background
 from .command_groups import crash_records
 from .host_shell import held_host_runner
+from .late_helpers import late_calls
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
 
 logger = logging.getLogger(__name__)
@@ -37,8 +38,8 @@ logger = logging.getLogger(__name__)
 # How ``exec_command`` says that its command still runs.
 RUNNING_COMMAND = re.compile(r"Process running with session ID (\d+)")
 
-# A command and its output are untrusted text, so they cannot close the notice block.
-_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+# A command and its output are untrusted text, so they cannot close the notice block, load a skill or attach a file.
+_NOTICE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 _NOTICE_COMMAND_CHARS = 300
 _NOTICE_OUTPUT_CHARS = 500
 
@@ -296,13 +297,13 @@ def running_background_count(conversation_id: str) -> int:
         conversation_id: The chat.
 
     Returns:
-        The running commands and the running tasks of the chat's kept CLI.
+        The running commands, the running tasks of the chat's kept CLI, and the subagents that outlived their reply.
     """
     if not settings.local_mode:
         return 0
     commands = [session for table in command_tables(conversation_id) for session in table.held()]
     running = sum(session.left_running and not session.done for session in commands)
-    return running + len(running_cli_calls(conversation_id))
+    return running + len(running_cli_calls(conversation_id)) + len(late_calls(conversation_id))
 
 
 def save_command_ends(conversation_id: str) -> None:
@@ -372,6 +373,4 @@ def command_notices_block(conversation_id: str | None) -> str:
     if not notices:
         return ""
     lines = [json.dumps(notice, ensure_ascii=False).translate(_NOTICE_ESCAPES) for notice in notices]
-    # A model wrote the commands, so a name in them must load no Codex skill or plugin. JSON reads the escapes back.
-    lines = [_CODEX_MENTION.sub(lambda mark: f"\\u{ord(mark[0]):04x}", line) for line in lines]
     return "<command_notices>\n" + "\n".join(lines) + "\n</command_notices>\n\n"

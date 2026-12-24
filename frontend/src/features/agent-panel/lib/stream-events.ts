@@ -1,3 +1,5 @@
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStoredModelParts } from "./stored-model-tags.ts";
 import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
   ApprovalKind,
@@ -224,14 +226,14 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
 
 /**
  * A stored turn's notices, with the arrival time `at` that places each among the turn's calls.
- * A CLI compaction is stored with no text: `compacted` words it in the viewer's language.
+ * Skynet's own notices are stored with no text: `words` gives it in the viewer's language, by kind.
  */
-export function storedNotices(raw: unknown, compacted: string): ProviderNotice[] | undefined {
+export function storedNotices(raw: unknown, words: Record<string, string>): ProviderNotice[] | undefined {
   const notices = list(raw).flatMap((item) => {
     const data = record(item);
     const notice = providerNotice(data);
     const at = num(data.at);
-    const message = notice.message || (notice.kind === "compaction" ? compacted : "");
+    const message = notice.message || words[notice.kind] || "";
     return message || notice.limit ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
@@ -331,6 +333,7 @@ export function dispatchGeneralistEvent(
         ...(data.background === true ? { background: true } : {}),
         ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
         ...(data.stoppable === false ? { stoppable: false } : {}),
+        ...(text(data.startFailure) ? { startFailure: text(data.startFailure) } : {}),
       });
       break;
     }
@@ -405,7 +408,18 @@ export function dispatchGeneralistEvent(
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId);
+      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      break;
+    }
+    case "user_input_undelivered": {
+      const questions = inputQuestions(data.questions);
+      const answers = Object.fromEntries(
+        Object.entries(record(data.answers)).map(([id, values]) => [
+          id,
+          list(values).filter((v): v is string => typeof v === "string"),
+        ]),
+      );
+      if (questions.length) handlers.onUserInputUndelivered?.({ questions, answers });
       break;
     }
     case "todo_update":
@@ -437,6 +451,9 @@ export function dispatchGeneralistEvent(
       if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
+    case "subagent_waiting":
+      if (data.id) handlers.onSubagentWaiting?.({ id: String(data.id), waiting: data.waiting === true });
+      break;
     case "background_end":
       if (data.id && data.backgroundEnd) {
         handlers.onBackgroundEnd?.({
@@ -462,6 +479,7 @@ export function dispatchGeneralistEvent(
       handlers.onSteerApplied?.({
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
+        modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;

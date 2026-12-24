@@ -994,14 +994,18 @@ async def test_a_decline_in_a_wake_turn_says_that_the_user_is_away(
     session._inputs["q"] = {"input": {"questions": []}, "tool_use_id": "toolu_q"}
     replies: list[dict[str, Any]] = []
 
-    async def reply(request_id: str, response: dict[str, Any]) -> None:
+    async def reply(request_id: str, response: dict[str, Any]) -> bool:
         """Record an answer.
 
         Args:
             request_id: The request.
             response: The answer.
+
+        Returns:
+            ``True``.
         """
         replies.append(response)
+        return True
 
     session._reply = reply
     await session.respond_input("q", {})
@@ -1100,15 +1104,18 @@ async def test_a_steer_waits_for_the_prompt_and_ends_with_a_stop(fake_cli: Path,
     send = session._send
     took: list[bool] = []
 
-    async def steer_at_start(message: dict[str, Any]) -> None:
+    async def steer_at_start(message: dict[str, Any]) -> bool:
         """Try a steer when the CLI starts, before the prompt goes out.
 
         Args:
             message: The line to write.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
         if message.get("request", {}).get("subtype") == "initialize":
             took.append(await session.steer("early"))
-        await send(message)
+        return await send(message)
 
     session._send = steer_at_start  # type: ignore[method-assign]
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
@@ -1468,6 +1475,13 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     assert events[-1] == TurnCompleted(resume_id="sess-1")
 
 
+async def test_an_answer_for_an_ended_cli_reports_that_it_did_not_arrive() -> None:
+    """The write to an ended CLI fails without an error, so the result must tell that the answer got lost."""
+    session = claude.PROVIDER.create()
+    session._inputs["q"] = {"input": {"questions": []}, "tool_use_id": "toolu_q"}
+    assert not await session.respond_input("q", {"Which db?": ["Postgres"]})
+
+
 async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
     """AskUserQuestion becomes a user-input request, and the answers go back as T3 sends them.
 
@@ -1480,8 +1494,9 @@ async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
     async for event in session.run_turn(_config(tmp_path, "ask"), "hi"):
         events.append(event)
         if isinstance(event, UserInputRequested):
-            await session.respond_input("unknown", {"x": ["y"]})
-            await session.respond_input(event.request_id, {"Which db?": ["Postgres"], "Extras?": ["a", "b"]})
+            assert not await session.respond_input("unknown", {"x": ["y"]})
+            answers = {"Which db?": ["Postgres"], "Extras?": ["a", "b"]}
+            assert await session.respond_input(event.request_id, answers)
     await session.close()
     request = next(event for event in events if isinstance(event, UserInputRequested))
     assert request.request_id == "req-toolu_q"

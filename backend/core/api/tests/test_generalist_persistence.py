@@ -40,6 +40,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
+from core.api.routers import late_subagents
+
 from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
@@ -408,11 +410,14 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
 
     async def catalogue(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
         """List one model a subagent may use."""
-        return SubagentCatalog({"openai/gpt-test": ()}, "openai/gpt-test", None)
+        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test")
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
-    tags = [{"value": "openai/gpt-test", "label": "GPT Test"}]
+    tags = [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high", "at": [[4, 13], [20, 29]]},
+    ]
     body = {
         "user_message": "ask it again",
         "chat_history": [],
@@ -425,7 +430,10 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
     resp = client.post("/optimizations/generalist-agent", json=body, headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 200
-    assert seen["model_tags"] == tags
+    assert seen["model_tags"] == [
+        {"value": "openai/gpt-test", "label": "GPT Test"},
+        {"value": "openai/gpt-test", "label": "GPT Test", "effort": "high"},
+    ]
     assert seen["subagents"].earlier == (HelperTask("a" * 12, "openai/gpt-test", None, "look", "looked"),)
     with Session(engine) as session:
         users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
@@ -472,7 +480,7 @@ def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) ->
                 )
             )
         session.commit()
-    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
     assert [(task.helper, task.end) for task in earlier] == [
         ("a" * 12, "failed"),
         ("c" * 12, "done"),
@@ -593,7 +601,7 @@ async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine
     during = _user_meta(wrapper_engine, user_id)["helpers"]
     assert [call["payload"].get("not_started") for call in during] == [None, True]
     await wrapped.aclose()
-    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
     assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
 
 
@@ -733,8 +741,8 @@ def test_a_reply_to_a_deleted_message_is_not_stored(wrapper_engine: Engine) -> N
     assert _rows(wrapper_engine) == ["edited"]
 
 
-def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
-    """Each tag can start a paid helper, so the list has a limit."""
+def test_a_message_takes_any_number_of_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
+    """The user can tag every model they have. The wallet, not the list, limits the paid helpers."""
     client, engine = persistence_client
     _fund(engine)
     body = {
@@ -742,10 +750,10 @@ def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[Test
         "chat_history": [],
         "wizard_state": {},
         "trust_mode": "ask",
-        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(9)],
+        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(40)],
     }
     headers = {"Authorization": f"Bearer {_session_token()}"}
-    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 422
+    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 200
 
 
 def test_turn_rejects_unknown_model(
@@ -772,6 +780,24 @@ def test_turn_rejects_unknown_model(
         headers={"Authorization": f"Bearer {_session_token()}"},
     )
     assert resp.status_code == 422
+
+
+def test_a_model_tag_with_a_place_before_the_message_is_refused(persistence_client: tuple[TestClient, Any]) -> None:
+    """The place of a tag counts from the start of the message."""
+    client, _ = persistence_client
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "ask @GPT",
+            "chat_history": [],
+            "wizard_state": {},
+            "trust_mode": "ask",
+            "model_tags": [{"value": "openai/gpt-test", "label": "GPT", "at": [[-1, 4]]}],
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+    assert resp.status_code == 422
+    assert "model_tags" in resp.text
 
 
 def test_unauthenticated_turn_is_rejected(
@@ -2548,9 +2574,63 @@ def test_steer_is_stored_before_the_agent_reads_it_and_feedback_keys_on_it(
     assert resp.status_code == 200
     assert _stored_contents(engine) == ["hi", "also the score is wrong", "ok"]
     with Session(engine) as session:
-        ids = {m.content: m.id for m in session.query(AgentMessageModel).all()}
+        rows = session.query(AgentMessageModel).all()
+        ids = {m.content: m.id for m in rows}
+        authors = [(m.router_metadata or {}).get(late_subagents.AUTHOR_KEY) for m in rows if m.role == "user"]
+    # Both name their sender, so a turn that Skynet starts knows whose results it may read.
+    assert authors == [late_subagents.author_mark("alice@example.com")] * 2
     assert seen["first_id"] == ids["hi"]
     assert seen["feedback_target"].user_message_id == ids["also the score is wrong"]
+
+
+def test_the_places_that_the_user_did_not_write_are_stored_and_reach_the_agent(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The message, the history and a steer keep clean text, with the places of the model's text beside it."""
+    client, engine = persistence_client
+    _fund(engine)
+    seen: dict[str, Any] = {}
+
+    async def steer_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Take one steer with marks, then finish the turn.
+
+        Args:
+            **kwargs: The router's arguments for the turn.
+
+        Yields:
+            The terminal ``done`` event.
+        """
+        seen.update(kwargs)
+        await asyncio.to_thread(kwargs["on_steer"], "\u2063/deploy\u2064 now")
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steer_stream)
+    resp = client.post(
+        "/optimizations/generalist-agent",
+        json={
+            "user_message": "> $deploy?\nYes",
+            "model_parts": [[2, 10]],
+            "chat_history": [
+                {"role": "user", "content": "Go", "model_parts": [[0, 2]]},
+                {"role": "assistant", "content": "ok"},
+            ],
+            "wizard_state": {},
+            "trust_mode": "ask",
+        },
+        headers={"Authorization": f"Bearer {_session_token()}"},
+    )
+
+    assert resp.status_code == 200
+    assert seen["user_message"] == "> $deploy?\nYes"
+    assert [list(part) for part in seen["model_parts"]] == [[2, 10]]
+    assert [list(part) for part in seen["chat_history"][0]["model_parts"]] == [[0, 2]]
+    with Session(engine) as session:
+        users = session.query(AgentMessageModel).filter_by(role="user").order_by(AgentMessageModel.id).all()
+        assert [(row.content, (row.router_metadata or {}).get("model_parts")) for row in users] == [
+            ("> $deploy?\nYes", [[2, 10]]),
+            ("/deploy now", [[0, 7]]),
+        ]
 
 
 def test_failed_steer_store_gives_feedback_not_sent(
@@ -2953,6 +3033,92 @@ def test_edit_deletes_the_files_that_only_the_old_turn_named(
     with Session(engine) as session:
         owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
     assert owners == {"img-2": cid}
+
+
+def _edit_with_kept_file(client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Store a chat whose first turn holds two files and whose second turn holds one.
+
+    Args:
+        client: Bound test client.
+        engine: The SQLite engine.
+        monkeypatch: Pytest fixture used to stub the agent.
+
+    Returns:
+        The chat's id.
+    """
+    _fund(engine)
+    for media_id in ("img-1", "img-2", "img-3", "img-4"):
+        _add_media(engine, media_id, "image")
+    _media_turn(client, monkeypatch, ["img-1", "img-2"], vision=True, persist=True)
+    with Session(engine) as session:
+        cid = session.query(AgentConversationModel).one().id
+    later, _ = _media_turn(
+        client, monkeypatch, ["img-3"], vision=True, persist=True, conversation_id=cid, user_message="later"
+    )
+    assert later.status_code == 200
+    return cid
+
+
+def test_edit_that_sends_a_kept_file_by_its_id_does_not_delete_it(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit names a file of the old turn again: it stays, with no copy, and the dropped files go."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", "img-4"],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 200
+    with Session(engine) as session:
+        turn = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").one()
+        assert turn.router_metadata is not None
+        assert [item["id"] for item in turn.router_metadata["media"]] == ["img-1", "img-4"]
+        assert {row.id: row.conversation_id for row in session.query(ChatMediaModel)} == {"img-1": cid, "img-4": cid}
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_failed_edit_with_a_kept_file_keeps_the_old_turns_and_files(
+    persistence_client: tuple[TestClient, Engine],
+    monkeypatch: pytest.MonkeyPatch,
+    foreign: bool,
+) -> None:
+    """A file that goes away, or that another user owns, fails the edit; the old turns and files stay."""
+    client, engine = persistence_client
+    cid = _edit_with_kept_file(client, engine, monkeypatch)
+    added = "img-4"
+    if foreign:
+        added = "bob-1"
+        _add_media(engine, added, "image", owner="bob@example.com")
+    else:
+        _delete_before_attach(monkeypatch, added)
+
+    resp, _ = _media_turn(
+        client,
+        monkeypatch,
+        ["img-1", added],
+        vision=True,
+        persist=True,
+        conversation_id=cid,
+        user_message="edited",
+        edit_user_text="look",
+    )
+
+    assert resp.status_code == 404
+    with Session(engine) as session:
+        turns = session.query(AgentMessageModel).filter(AgentMessageModel.role == "user").order_by(AgentMessageModel.id)
+        assert [turn.content for turn in turns] == ["look", "later"]
+        owners = {row.id: row.conversation_id for row in session.query(ChatMediaModel)}
+    assert owners == {"img-1": cid, "img-2": cid, "img-3": cid, "img-4": None} | ({"bob-1": None} if foreign else {})
 
 
 def test_send_refuses_a_file_copy_over_the_storage_quota(
@@ -4179,3 +4345,32 @@ async def test_a_delete_that_fails_leaves_the_turn_and_the_chat_working(
     assert "re: slow" in (await _finished(turn)).text
     assert "re: next" in (await chat.send("next")).text
     assert chat.stored() == (1, ["hi", "re: hi", "slow", "re: slow", "next", "re: next"])
+
+
+async def test_a_wait_for_memory_is_stored_and_sent_while_the_turn_runs(wrapper_engine: Engine) -> None:
+    """A reload in the middle of the turn shows the wait, and the start or the end of the subagent clears it."""
+    starts, ends = "a" * 12, "b" * 12
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Two subagents wait; one starts and one ends in the line."""
+        for call_id in (starts, ends):
+            yield _helper_start(call_id)
+            yield {"event": "subagent_waiting", "data": {"id": call_id, "waiting": True}}
+        yield {"event": "message_patch", "data": {"chunk": "1"}}
+        yield {"event": "subagent_waiting", "data": {"id": starts, "waiting": False}}
+        yield {"event": "tool_end", "data": {"id": ends, "tool": "subagent", "status": "stopped", "result": "x"}}
+        yield {"event": "message_patch", "data": {"chunk": "2"}}
+        yield {"event": "done", "data": {"assistant_message": "12", "model": "m"}}
+
+    wrapped, user_id = await _helper_turn(wrapper_engine, turn())
+    sent, during = [], []
+    async for event in wrapped:
+        if event["event"] == "subagent_waiting":
+            sent.append((event["data"]["id"], event["data"]["waiting"]))
+        if event["event"] == "message_patch":
+            during.append([call["payload"].get("waiting") for call in _user_meta(wrapper_engine, user_id)["helpers"]])
+    assert sent == [(starts, True), (ends, True), (starts, False)]
+    assert during[0] == [True, True]
+    assert during[1][0] is None
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert ["waiting" in call["payload"] for call in calls] == [False, False]

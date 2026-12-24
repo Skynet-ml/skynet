@@ -328,7 +328,7 @@ class _Chat:
                 self.rows[data["id"]]["payload"].update(end)
 
         submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-        program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit})
+        program: Any = SimpleNamespace(tools={SUBMIT_TOOL: submit}, owed=None)
         await cli_turn.run_host_cli_turn(
             program,
             model=f"{self.provider_id}/{self.cli.model}",

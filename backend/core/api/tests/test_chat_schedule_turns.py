@@ -1509,7 +1509,7 @@ def _helper_world(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         Returns:
             The list.
         """
-        return SubagentCatalog({"fake/m1": ()}, "fake/m1", None, cli_models=frozenset({"fake/m1"}))
+        return SubagentCatalog({"fake/m1": ()}, "fake/m1", cli_models=frozenset({"fake/m1"}))
 
     config = ModelConfig(name="openai/m1", token_source=TOKEN_SOURCE_BYOK)
     # The Mac app has no hosted model without a linked account, so the turn runs on the user's own key.
@@ -1540,7 +1540,7 @@ async def test_a_scheduled_turn_goes_on_when_its_cli_helper_updates(
     world.now = _next(world)
     assert cli_busy.begin_update("fake")
     try:
-        await world.sweep(("subagent", {"task": "look", "model": "fake/m1"}), "I looked myself.")
+        await world.sweep(("subagent", {"task": "look", "model": "fake/m1", "wait": True}), "I looked myself.")
     finally:
         cli_busy.end_update("fake")
     assert factory.sessions == []

@@ -251,7 +251,7 @@ def install_waiting_turn(
             translator: Any = _Translator(send)
             await pi_bridge.run_pi_turn(binary="pi", handlers=handlers, translator=translator, prompt="hi")
             return "reply"
-        signature: Any = SimpleNamespace(tools={})
+        signature: Any = SimpleNamespace(tools={}, owed=None)
         approve: Any = None
         return await run_host_cli_turn(
             signature,

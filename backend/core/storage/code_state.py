@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import zlib
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
@@ -567,7 +567,9 @@ def _lost_rows(run: str, calls: list[AgentCodeCallModel]) -> list[dict[str, Any]
     return rows
 
 
-def restore_lost_calls(session: Session, conversation_id: str) -> bool:
+def restore_lost_calls(
+    session: Session, conversation_id: str, work_runs: Callable[[], bool] = lambda: False
+) -> bool:
     """Put the changes of a turn that was never stored into the chat's history.
 
     An app or a worker can stop in the middle of a turn. The caller holds the
@@ -576,6 +578,8 @@ def restore_lost_calls(session: Session, conversation_id: str) -> bool:
     Args:
         session: The open session. The caller commits.
         conversation_id: The chat's id.
+        work_runs: Tells whether a subagent of an earlier turn still works. Its scripts are not lost, and
+            a later call restores the others.
 
     Returns:
         Whether there was something to restore.
@@ -583,7 +587,7 @@ def restore_lost_calls(session: Session, conversation_id: str) -> bool:
     last = session.scalar(
         select(func.max(AgentCodeCallModel.created_at)).where(AgentCodeCallModel.conversation_id == conversation_id)
     )
-    if last is None:
+    if last is None or work_runs():
         return False
     rows = [row for run, calls in _take_calls(session, conversation_id).items() for row in _lost_rows(run, calls)]
     # Another reader can restore them first.

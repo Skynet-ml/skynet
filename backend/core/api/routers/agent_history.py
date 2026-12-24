@@ -22,6 +22,7 @@ import logging
 import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
@@ -63,6 +64,7 @@ from ...service_gateway.agents.cli_turn import (
 )
 from ...service_gateway.agents.command_groups import crashed_calls
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
+from ...service_gateway.agents.late_helpers import open_late_calls
 from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
 from ...service_gateway.agents.subagents import lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
@@ -84,6 +86,7 @@ from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
+from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +236,8 @@ class ConversationMessage(BaseModel):
     media: list[dict[str, Any]] | None = None
     # The models tagged in a user turn (value, label), from router_metadata.
     model_tags: list[dict[str, Any]] | None = None
+    # The [start, end] places in a user turn's content that the user did not write, from router_metadata.
+    model_parts: list[list[int]] | None = None
     # The row id; a compaction names the user message it starts at by this id.
     id: int | None = None
     created_at: datetime
@@ -559,7 +564,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            if not turn_may_run(row) and restore_lost_calls(session, conversation_id):
+            if not turn_may_run(row) and restore_lost_calls(
+                session, conversation_id, partial(late_work_runs, session, conversation_id)
+            ):
                 session.commit()
             detail = conversation_detail(session, row)
             _end_lost_work(detail.id, detail.messages)
@@ -961,6 +968,8 @@ def _end_lost_background_calls(conversation_id: str, messages: Sequence[Conversa
                     },
                 }
                 if runs_in_background(call)
+                # Skynet's own subagents are not the CLI's: ``with_lost_ends`` decides on them.
+                and not (call.get("payload") or {}).get("late")
                 and not (call.get("payload") or {}).get("backgroundEnd")
                 and call.get("id") not in still_open
                 else call
@@ -1044,6 +1053,8 @@ def conversation_detail(
     Returns:
         The ``ConversationDetail`` with messages ordered ``created_at`` ascending.
     """
+    # Read before the rows: a subagent leaves this list only after its end is stored.
+    live = open_late_calls(row.id)
     msgs = (
         session.query(AgentMessageModel)
         .filter(AgentMessageModel.conversation_id == row.id)
@@ -1064,7 +1075,7 @@ def conversation_detail(
             ConversationMessage(
                 role=cast(str, m.role),
                 content=cast(str, m.content),
-                tool_calls=_without_records(m.tool_calls),
+                tool_calls=_without_records(with_lost_ends(m.tool_calls, meta, live)),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
                 stats=meta.get("stats"),
@@ -1076,10 +1087,11 @@ def conversation_detail(
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
-                compaction=meta.get("compaction"),
+                compaction=without_author(meta.get("compaction")),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
+                model_parts=meta.get("model_parts"),
                 id=cast(int, m.id),
                 created_at=cast(datetime, m.created_at),
             )
@@ -1322,9 +1334,10 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers")}
+    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", AUTHOR_KEY)}
     if isinstance(copy.get("compaction"), dict):
-        copy["compaction"] = {**copy["compaction"], "cents": None}
+        # As for the rows: the marks name the source chat's writers.
+        copy["compaction"] = {**without_author(copy["compaction"]), "cents": None}
     if isinstance(copy.get("media"), list):
         copy["media"] = [
             {**item, "id": held.get(item.get("id"), item.get("id"))} if isinstance(item, dict) else item

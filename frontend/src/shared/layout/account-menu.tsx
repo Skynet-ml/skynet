@@ -2,8 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { endSession } from "@/shared/lib/end-session";
 import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -272,11 +273,7 @@ export function AccountMenu({
               type="button"
               onClick={() => {
                 close();
-                if (!local) {
-                  void signOut({ callbackUrl: "/login" });
-                  return;
-                }
-                unlinkHostedAccount().catch(() =>
+                (local ? unlinkHostedAccount() : endSession("/login")).catch(() =>
                   toast.error(msg("local_identity.sign_out_failed")),
                 );
               }}

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
-import { withBackgroundEnd } from "./background-end.ts";
+import { withBackgroundEnd, withSubagentWaiting } from "./background-end.ts";
 
 const end = { id: "a", backgroundEnd: "completed", backgroundEndedAt: 9, backgroundReport: "The answer." };
 const early = { kind: "text", text: "I look.", at: 1, end: 2, tools: 0 };
@@ -31,4 +31,15 @@ test("a report that the transcript already ends with shows once, and an unknown 
   const payload = withBackgroundEnd(messages, end)[0]!.toolCalls![0]!.payload;
   assert.equal((payload!.transcript as unknown[]).length, 1);
   assert.equal(withBackgroundEnd(messages, { ...end, id: "z" }), messages);
+});
+
+test("a subagent's wait for memory goes on its call only, and off when it starts", () => {
+  const messages = chat([]);
+  const waits = withSubagentWaiting(messages, "a", true);
+  assert.equal(waits[0]!.toolCalls![0]!.payload!.waiting, true);
+  assert.equal(waits[0]!.toolCalls![0]!.payload!.kind, "subagent", "the rest of the call stays");
+  assert.equal(waits[0]!.toolCalls![1], messages[0]!.toolCalls![1]);
+  assert.equal(waits[1], messages[1]);
+  assert.equal(withSubagentWaiting(waits, "a", false)[0]!.toolCalls![0]!.payload!.waiting, false);
+  assert.equal(withSubagentWaiting(messages, "z", true), messages);
 });

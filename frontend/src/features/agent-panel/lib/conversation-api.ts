@@ -10,6 +10,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import type { NarrationPart } from "@/shared/lib/narration";
+import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -18,11 +19,12 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { hideKickoffs } from "./screen-agent";
 import { parseStoredMedia } from "./stored-media";
-import { parseStoredModelTags } from "./stored-model-tags";
+import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -94,6 +96,7 @@ interface RawMessage {
   media?: unknown;
   model_tags?: unknown;
   scheduled?: { title?: unknown } | null;
+  model_parts?: unknown;
   id?: number | null;
   created_at: string;
 }
@@ -132,8 +135,13 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
-  const modelTags = role === "user" ? parseStoredModelTags(raw.model_tags) : undefined;
-  const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
+  const modelTags =
+    role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
+  const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
+  const notices = storedNotices(raw.notices, {
+    compaction: msg("agent.cli.compacted"),
+    wakes_paused: msg("agent.subagent.wakes_paused"),
+  });
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(
@@ -158,7 +166,8 @@ function toMessage(raw: RawMessage): AgentMessage {
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
-    ...(modelTags ? { modelTags } : {}),
+    ...(modelTags.length ? { modelTags } : {}),
+    ...(modelParts ? { modelParts } : {}),
     ...(role === "user" && typeof raw.scheduled?.title === "string"
       ? { scheduled: { title: raw.scheduled.title } }
       : {}),
@@ -366,7 +375,10 @@ export async function deleteConversation(conversationId: string): Promise<boolea
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
-    if (res.ok) endComputerChat(conversationId);
+    if (res.ok) {
+      endComputerChat(conversationId);
+      forgetChatDraft(conversationId);
+    }
     return res.ok;
   } catch {
     return false;

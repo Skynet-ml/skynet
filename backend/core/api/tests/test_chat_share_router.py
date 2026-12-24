@@ -689,7 +689,7 @@ def agent_turns(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda *a, **k: 0)
     monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, cid: ("runner", ["exec_command"]))
     monkeypatch.setattr(agent_mod, "chat_runner", lambda engine, username, cid: pytest.fail("checkout box opened"))

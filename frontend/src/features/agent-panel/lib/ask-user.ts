@@ -7,6 +7,8 @@ import type {
 } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asMessage, byModel, joinWritten, type Message } from "../../../shared/ui/agent/model-parts.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -93,22 +95,22 @@ export function askedQuestions(messages: readonly AgentMessage[]): AskedSet | nu
  * The message the agent gets, in Claude Code's format. Unanswered questions
  * are left out; with no answer at all the user declined.
  */
-export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): string {
+export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): Message {
   const pairs = questions.flatMap((q, i) => {
-    const values = answerValues(q, answers[i]);
-    return values.length ? [`"${q.question}"="${values.join(", ")}"`] : [];
+    const values = answerValues(q, answers[i]).map((v) => (q.options.some((o) => o.label === v) ? byModel(v) : v));
+    return values.length ? [joinWritten(['"', byModel(q.question), '"="', joinWritten(values, ", "), '"'])] : [];
   });
-  return pairs.length ? `${ANSWERS_HEAD}${pairs.join(", ")}${ANSWERS_TAIL}` : DECLINED_ANSWER;
+  return pairs.length ? asMessage(joinWritten([ANSWERS_HEAD, joinWritten(pairs, ", "), ANSWERS_TAIL])) : DECLINED_ANSWER;
 }
 
 /** A message typed in the composer while questions show: the answers so far, then the text. */
 export function withAnswersSoFar(
   questions: readonly AskedQuestion[],
   answers: readonly AskAnswer[],
-  typed: string,
-): string {
+  typed: Message,
+): Message {
   if (unansweredCount(questions, answers) === questions.length) return typed;
-  return `${answersMessage(questions, answers)}\n\n${typed}`;
+  return asMessage(joinWritten([answersMessage(questions, answers), typed], "\n\n"));
 }
 
 /**

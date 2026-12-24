@@ -1034,8 +1034,9 @@ async def test_elicitation_round_trip(
         async for event in session.run_turn(_config(tmp_path, "elicit"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, answers)
+                assert not await session.respond_input("unknown", {})
+                taken = await session.respond_input(event.request_id, answers)
+                assert taken == (response["action"] == "accept")
     finally:
         await session.close()
     assert events[0] == UserInputRequested("elicitation-el-1", _QUESTIONS)

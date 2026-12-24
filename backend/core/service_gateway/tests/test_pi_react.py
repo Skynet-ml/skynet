@@ -16,8 +16,11 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any, cast
 
+import anyio
+import anyio.to_thread
 import dspy
 import httpx
 import litellm
@@ -1968,3 +1971,28 @@ async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.Mon
 
     assert not unknown
     assert _NOT_TOOLS.isdisjoint(generalist_module._TURN_TOOL_RULES | tools)
+
+
+async def test_model_waits_leave_the_shared_threads_free() -> None:
+    """Many subagents that wait for their models do not block the API routes of other users."""
+    both_wait = threading.Barrier(3, timeout=5)
+
+    def lm(**_: Any) -> list[str]:
+        """Answer after both calls and the route thread run at the same time."""
+        both_wait.wait()
+        return ["ok"]
+
+    async def ask() -> list[Any]:
+        """Make one streamed call."""
+        result: list[Any] = []
+        async for _ in ReactOnPi._streamed_call(cast(Any, SimpleNamespace(_lm=lm)), [], {}, result):
+            pass
+        return result
+
+    shared = anyio.to_thread.current_default_thread_limiter()
+    before, shared.total_tokens = shared.total_tokens, 1
+    try:
+        answers = await asyncio.gather(ask(), ask(), anyio.to_thread.run_sync(both_wait.wait))
+    finally:
+        shared.total_tokens = before
+    assert answers[:2] == [[["ok"]], [["ok"]]]

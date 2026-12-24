@@ -250,6 +250,35 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes("<code") && html.includes("$review</code>"), html);
   });
 
+  void it("shows a sent model tag as a token with its effort, like a sent skill", () => {
+    const html = renderToStaticMarkup(
+      <MessageMarkdown
+        content={"ask @Opus 5.5\u00a0High and @GPT-6, not `@GPT-6` or @GPT-6x"}
+        tone="user-message"
+        modelTags={[
+          {
+            value: "claude-code/opus",
+            label: "Opus 5.5 · Claude Code",
+            effort: "high",
+            at: [[4, 18]],
+          },
+          { value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[23, 29]] },
+        ]}
+      />,
+    );
+    assert.equal(count(html, 'data-model-tag=""'), 2, html);
+    // The hover card finds the token by its model and effort.
+    assert.equal(count(html, 'data-skill-name="model:claude-code/opus:high"'), 1, html);
+    assert.equal(count(html, 'data-skill-name="model:codex-cli/gpt:"'), 1, html);
+    assert.ok(html.includes('<span class="text-[length:0px]">@</span>Opus 5.5<span'), html);
+    assert.ok(html.includes("\u00a0High</span>"), html);
+    assert.ok(html.includes("@GPT-6</code>") && html.includes("@GPT-6x"), html);
+  });
+
+  void it("leaves a typed model name as text when the message stores no tag", () => {
+    assert.equal(count(render("ask @GPT-6", "user-message"), "data-model-tag"), 0);
+  });
+
   void it("leaves skill mentions as text in an agent reply", () => {
     const html = renderToStaticMarkup(
       <SkillsContext.Provider value={REVIEW_SKILL}>

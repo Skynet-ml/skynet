@@ -2317,22 +2317,24 @@ class ClaudeCodeSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``).
 
         Args:
             request_id: The ``UserInputRequested.request_id``.
             answers: Question id (its text) to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
         tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
         if self._away and not answers:
             # An empty answer reads as if the user saw the questions.
-            await self._reply(request_id, {"behavior": "deny", "message": USER_AWAY, **tool_use})
-            return
-        await self._reply(
+            return await self._reply(request_id, {"behavior": "deny", "message": USER_AWAY, **tool_use})
+        return await self._reply(
             request_id,
             {
                 "behavior": "allow",
@@ -2936,29 +2938,36 @@ class ClaudeCodeSession:
             **({"priority": priority} if priority else {}),
         }
 
-    async def _send(self, message: dict[str, Any]) -> None:
+    async def _send(self, message: dict[str, Any]) -> bool:
         """Write one stream-json line to the CLI.
 
         Args:
             message: The message.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
         proc = self._proc
         if proc is None or proc.stdin is None or proc.returncode is not None or proc.stdin.is_closing():
-            return
+            return False
         try:
             proc.stdin.write(json.dumps(message).encode() + b"\n")
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return False
+        return True
 
-    async def _reply(self, request_id: str, response: dict[str, Any]) -> None:
+    async def _reply(self, request_id: str, response: dict[str, Any]) -> bool:
         """Answer a control request from the CLI.
 
         Args:
             request_id: The CLI's request id.
             response: The success body.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
-        await self._send(
+        return await self._send(
             {
                 "type": "control_response",
                 "response": {"subtype": "success", "request_id": request_id, "response": response},

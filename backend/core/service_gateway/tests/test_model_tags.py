@@ -22,14 +22,14 @@ import pytest
 from core.config import settings
 from core.local import cli_busy
 from core.local.chat_providers.base import ChatMode, ProviderEvent, SessionConfig, TextDelta, TurnCompleted
-from core.service_gateway.agents import cli_turn, local_command_runner, subagents
+from core.service_gateway.agents import cli_turn, local_command_runner, model_text, subagents
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.agents.start_line import StartLine
 from core.service_gateway.agents.subagent_runs import SubagentNotice, SubagentRuns
 from core.service_gateway.agents.subagents import (
-    SUBAGENT_MAX_RUNNING,
     SUBAGENT_TOOL,
     HelperTask,
     HelperThread,
@@ -41,9 +41,10 @@ from core.service_gateway.agents.subagents import (
     helpers_note,
     stored_helpers,
     stored_notices,
-    subagent_tool,
     tag_parent,
 )
+from core.service_gateway.agents.tagged_models import TaggedModels
+from core.service_gateway.tests.helper_tools import waiting_subagent_tool
 from core.service_gateway.tests.test_cli_turn_features import _events, _install, _program, _Provider
 from core.service_gateway.tests.test_generalist_agent import _make_fake_tool
 from core.service_gateway.tests.test_subagents import _ENTRIES, _report, _Turn
@@ -117,6 +118,27 @@ def test_the_note_names_the_tagged_models_and_the_ones_that_cannot_run() -> None
     assert note.endswith("</subagent_note>\n\n")
 
 
+def test_the_note_gives_each_tag_its_effort() -> None:
+    """Two efforts of one model are two parts, and a tag without an effort runs at the model's default."""
+    note = helpers_note([{**_WIDE, "effort": "high"}, {**_WIDE, "effort": "low"}], (), _CATALOG)
+    assert '- "Wide": model "openrouter/b/wide", effort "high"\n' in note
+    assert '- "Wide": model "openrouter/b/wide", effort "low"\n' in note
+    assert "set `effort`" in note
+    plain = helpers_note([_WIDE], (), _CATALOG)
+    assert '- "Wide": model "openrouter/b/wide"\n' in plain
+    assert "leave `effort` out" in plain
+    assert "leave `effort` out" not in note
+
+
+def test_a_tag_with_an_effort_that_its_model_does_not_accept_cannot_run() -> None:
+    """The model's levels can change after the message was written; the user hears it, and no other level runs."""
+    tag = {"value": "openrouter/a/parent", "label": "Parent", "effort": "max"}
+    note = helpers_note([tag], (), _CATALOG)
+    assert "cannot run in this chat now" in note
+    assert 'effort "max"' in note
+    assert "low, medium, high" in note
+
+
 def test_every_tag_is_missing_when_the_turn_has_no_subagent_tool() -> None:
     """Without the tool the model must say so, not act as the tagged model."""
     note = helpers_note([_WIDE], (_FIRST,), None)
@@ -149,7 +171,15 @@ class _Helpers:
     """The ``subagent`` tool over a fake nested Pi turn and a fake child CLI turn."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, earlier: tuple[HelperTask, ...] = (), plan: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        earlier: tuple[HelperTask, ...] = (),
+        plan: bool = False,
+        tags: tuple[dict[str, str], ...] = (),
+        hold: Any = None,
+        route: Any = None,
+        can_plan: bool = True,
+        line: StartLine | None = None,
     ) -> None:
         """Build the tool.
 
@@ -157,8 +187,14 @@ class _Helpers:
             monkeypatch: Replaces the nested Pi turn.
             earlier: The stored chat's finished tasks.
             plan: Whether the chat is in plan mode.
+            tags: The tagged models of the message.
+            hold: Reserves the credit of a subagent, or ``None`` for no reserve.
+            route: Routes a pick, or ``None`` for the fake turn's route.
+            can_plan: Whether each CLI has a plan mode.
+            line: Where a new subagent waits for free memory, or ``None`` for no wait.
         """
         self.turn = _Turn()
+        self.cli_efforts: list[str | None] = []
         self.marks: list[dict[str, Any]] = []
         self.runs = SubagentRuns(self.marks.append)
         self.inputs: list[dict[str, Any]] = []
@@ -174,11 +210,13 @@ class _Helpers:
         catalog = SubagentCatalog(
             {**_CATALOG.efforts, "codex-cli/gpt": ("low", "high")},
             _CATALOG.parent_model,
-            _CATALOG.parent_effort,
             cli_models=frozenset({"codex-cli/gpt"}),
         )
-        self.tool = subagent_tool(
-            routing=SubagentRouting(catalog, route=self.turn.route, earlier=earlier),
+        self.tagged = TaggedModels(tags, catalog.efforts, self.runs, self.turn.events.append)
+        self.tool = waiting_subagent_tool(
+            routing=SubagentRouting(
+                catalog, route=route or self.turn.route, earlier=earlier, **({"hold": hold} if hold is not None else {})
+            ),
             tools=[],
             build_lm=self.turn.build_lm,
             emit=tag_parent(self.turn.events.append),
@@ -187,7 +225,10 @@ class _Helpers:
             run_cli=self._cli,
             runs=self.runs,
             owner="ada",
-            plan=PlanLimits(lambda model: True, frozenset()) if plan else None,
+            plan=PlanLimits(lambda model: can_plan, frozenset()) if plan else None,
+            tags=tags,
+            tagged=self.tagged,
+            line=line,
         )
 
     async def _work(self, emit: Any) -> None:
@@ -237,13 +278,14 @@ class _Helpers:
             program: The child's program, unused.
             task: The task.
             model: The model, unused.
-            effort: The effort, unused.
+            effort: The effort, recorded.
             emit: The transcript emitter.
             thread: The helper's thread.
 
         Returns:
             The report.
         """
+        self.cli_efforts.append(effort)
         self.threads.append(thread)
         if thread.earlier and not self.resumes:
             thread.on_restart()
@@ -263,13 +305,14 @@ class _Helpers:
         return await asyncio.to_thread(self.tool, task=task, **pick)
 
 
-async def test_at_most_four_helpers_run_at_once_and_the_rest_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every call ends with its report, but no more than the limit run together."""
+async def test_any_number_of_helpers_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No helper waits for another one: all of them are at work before the first one ends."""
     helpers = _Helpers(monkeypatch)
-    count = SUBAGENT_MAX_RUNNING + 2
-    replies = await asyncio.gather(*(helpers.run(f"t{index}") for index in range(count)))
-    assert [_report(reply) for reply in replies] == [f"did t{index}" for index in range(count)]
-    assert helpers.most == SUBAGENT_MAX_RUNNING
+    helpers.release.clear()
+    calls = [asyncio.create_task(helpers.run(f"t{index}")) for index in range(10)]
+    await _until_true(lambda: helpers.running == 10)
+    helpers.release.set()
+    assert [_report(reply) for reply in await asyncio.gather(*calls)] == [f"did t{index}" for index in range(10)]
 
 
 async def test_a_stored_helper_continues_with_its_model_and_its_earlier_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,6 +339,80 @@ async def test_a_cli_helper_of_this_turn_continues_in_the_same_turn(monkeypatch:
         HelperThread(helper),
         HelperThread(helper, (HelperTask(helper, "codex-cli/gpt", "high", "look", "cli did look"),)),
     ]
+
+
+@pytest.mark.parametrize("model", ["codex-cli/gpt", "openrouter/b/wide"])
+async def test_a_tagged_effort_runs_when_the_call_leaves_it_out(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """The user chose the level, so it holds on a host CLI and on the chat's own route."""
+    helpers = _Helpers(monkeypatch, tags=({"value": model, "label": "M", "effort": "high"},))
+    await helpers.run("look", model=model)
+    assert helpers.cli_efforts + [effort for _, effort in helpers.turn.routed] == ["high"]
+
+
+async def test_a_call_cannot_change_the_tagged_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main agent gets the tagged level back and starts nothing."""
+    helpers = _Helpers(monkeypatch, tags=({"value": "codex-cli/gpt", "label": "GPT", "effort": "high"},))
+    with pytest.raises(SubagentPickError, match="'high'"):
+        await helpers.run("look", model="codex-cli/gpt", effort="low")
+    assert helpers.cli_efforts == []
+
+
+async def test_a_call_without_a_model_keeps_the_tagged_effort_of_the_chats_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No model means the chat's own model, so a tag on it sets the level there too."""
+    parent = _CATALOG.parent_model
+    helpers = _Helpers(monkeypatch, tags=({"value": parent, "label": "P", "effort": "high"},))
+    await helpers.run("look")
+    assert [effort for _, effort in helpers.turn.routed] == ["high"]
+    with pytest.raises(SubagentPickError, match="'high'"):
+        await helpers.run("look", effort="low")
+    assert len(helpers.turn.routed) == 1
+
+
+async def test_one_model_tagged_at_two_efforts_is_two_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each call names its level, and each gets its own helper."""
+    tags = tuple({"value": "codex-cli/gpt", "label": "GPT", "effort": effort} for effort in ("low", "high"))
+    helpers = _Helpers(monkeypatch, tags=tags)
+    with pytest.raises(SubagentPickError, match="'low', 'high'"):
+        await helpers.run("look", model="codex-cli/gpt")
+    low = await helpers.run("look", model="codex-cli/gpt", effort="low")
+    high = await helpers.run("look", model="codex-cli/gpt", effort="high")
+    assert helpers.cli_efforts == ["low", "high"]
+    assert low.rsplit(" ", 1)[1] != high.rsplit(" ", 1)[1]
+
+
+async def test_a_follow_up_keeps_the_helpers_effort_until_a_tag_names_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new tag on the same model sets the level of the next task of the same helper."""
+    done = HelperTask("b" * 12, "codex-cli/gpt", "low", "look", "looked")
+    for tags, expected in (
+        ((), "low"),
+        (({"value": "codex-cli/gpt", "label": "GPT"},), None),
+        (({"value": "codex-cli/gpt", "label": "GPT", "effort": "high"},), "high"),
+    ):
+        helpers = _Helpers(monkeypatch, (done,), tags=tags)
+        await helpers.run("go on", helper=done.helper)
+        assert helpers.cli_efforts == [expected]
+
+
+@pytest.mark.parametrize("model", ["codex-cli/gpt", _CATALOG.parent_model])
+async def test_a_tag_without_an_effort_runs_at_the_models_default(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """The main agent never picks the level, also when the tag is its own model."""
+    helpers = _Helpers(monkeypatch, tags=({"value": model, "label": "M"},))
+    await helpers.run("look", model=model)
+    await helpers.run("look", model=model, effort="low")
+    assert helpers.cli_efforts + [effort for _, effort in helpers.turn.routed] == [None, None]
+
+
+async def test_a_model_tagged_with_and_without_an_effort_runs_at_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each of the two tags is reachable, and no third level is."""
+    tags = ({"value": "codex-cli/gpt", "label": "GPT"}, {"value": "codex-cli/gpt", "label": "GPT", "effort": "high"})
+    helpers = _Helpers(monkeypatch, tags=tags)
+    await helpers.run("look", model="codex-cli/gpt")
+    await helpers.run("look", model="codex-cli/gpt", effort="high")
+    with pytest.raises(SubagentPickError, match="leave it out"):
+        await helpers.run("look", model="codex-cli/gpt", effort="low")
+    assert helpers.cli_efforts == [None, "high"]
 
 
 async def _until_true(check: Any) -> None:
@@ -366,19 +483,19 @@ async def test_a_stopped_follow_up_that_never_started_leaves_the_helpers_session
     text = await helpers.run("one", model="codex-cli/gpt")
     helper = text.rsplit(" ", 1)[1].rstrip(")")
     helpers.release.clear()
-    others = [asyncio.create_task(helpers.run(f"busy {index}")) for index in range(SUBAGENT_MAX_RUNNING)]
-    await _until_true(lambda: helpers.running == SUBAGENT_MAX_RUNNING)
+    busy = asyncio.create_task(helpers.run("busy", helper=helper))
+    await _until_true(lambda: len(helpers.threads) == 2)
     queued = asyncio.create_task(helpers.run("two", helper=helper))
-    await _until_true(lambda: len(helpers.runs.all()) == SUBAGENT_MAX_RUNNING + 2)
+    await _until_true(lambda: len(helpers.runs.all()) == 3)
     run = helpers.runs.all()[-1]
     assert subagents.get_subagent_stops().stop(run.call_id, "ada") == "stopped"
     assert "work there" not in await queued
     assert not run.began
     helpers.release.set()
-    await asyncio.gather(*others)
+    await busy
     assert (await helpers.run("three", helper=helper)).startswith("cli did three")
-    assert [task.task for task in helpers.threads[-1].earlier] == ["one"]
-    assert len(helpers.threads) == 2
+    assert [task.task for task in helpers.threads[-1].earlier] == ["one", "busy"]
+    assert len(helpers.threads) == 3
 
 
 async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
@@ -391,7 +508,7 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
     first = HelperTask("a" * 12, "codex-cli/gpt", None, "one", "did one")
 
     async def child(_react: Any, **kwargs: Any) -> str:
-        """Record the session of the task, and hold the tasks that keep every place.
+        """Record the session of the task, and hold the task that keeps the helper busy.
 
         Args:
             _react: Unused.
@@ -403,13 +520,15 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
         nonlocal working
         task = kwargs["fields"]["task"]
         seen.append((task, kwargs["state_file"].exists(), len(kwargs["history"])))
-        if task.startswith("busy"):
+        if task == "busy":
+            # Each CLI turn writes the session file again, without the count of its tasks.
+            _write_state(kwargs["state_file"], provider="codex-cli", cwd=str(tmp_path), resume_id="s2")
             working += 1
             await asyncio.sleep(3600)
         return "looked"
 
     async def busy(react: Any) -> str:
-        """Fill every place, queue the follow-up, then work on.
+        """Keep the helper busy, queue the follow-up, then work on.
 
         Args:
             react: The main turn's program.
@@ -418,9 +537,8 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
             Nothing.
         """
         tool = react.tools[SUBAGENT_TOOL]
-        for index in range(SUBAGENT_MAX_RUNNING):
-            await asyncio.to_thread(tool, task=f"busy {index}", model="codex-cli/gpt", wait=False)
-        await _until_true(lambda: working == SUBAGENT_MAX_RUNNING)
+        await asyncio.to_thread(tool, task="busy", helper=first.helper, wait=False)
+        await _until_true(lambda: working == 1)
         await asyncio.to_thread(tool, task="two", helper=first.helper, wait=False)
         await asyncio.sleep(3600)
         return ""
@@ -434,7 +552,7 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
         Returns:
             The tool's text.
         """
-        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="three", helper=first.helper)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="three", helper=first.helper, wait=True)
 
     chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
     session = cli_turn.helper_session_file(chat_file, first.helper, 0)
@@ -453,11 +571,13 @@ async def test_stop_of_the_turn_keeps_the_session_of_a_queued_follow_up(
     assert queued["id"] not in [event["data"]["id"] for event in events if event["event"] == "subagent_began"]
     stored = _stored(queued["id"], "codex-cli/gpt", status="error", helper=first.helper, task="two")
     stored["payload"]["not_started"] = True
-    earlier = (first, *stored_helpers([stored]))
+    busy_id = next(data["id"] for data in starts() if data["arguments"].get("task") == "busy")
+    worked = _stored(busy_id, "codex-cli/gpt", status="error", helper=first.helper, task="busy")
+    earlier = (first, *stored_helpers([worked, stored]))
     text = await _tagged_turn(monkeypatch, tmp_path, "go on", follow_up, child, earlier)
     assert "looked" in text["reply"]
     assert "two" not in [task for task, *_ in seen]
-    assert seen[-1] == ("three", True, 2)
+    assert seen[-1] == ("three", True, 4)
 
 
 async def test_an_update_of_the_cli_refuses_a_follow_up_and_keeps_the_helpers_session(
@@ -496,10 +616,10 @@ async def test_an_update_of_the_cli_refuses_a_follow_up_and_keeps_the_helpers_se
         assert cli_busy.begin_update("codex-cli")
         try:
             with pytest.raises(RuntimeError, match="is updating now"):
-                await asyncio.to_thread(tool, task="two", helper=first.helper)
+                await asyncio.to_thread(tool, task="two", helper=first.helper, wait=True)
         finally:
             cli_busy.end_update("codex-cli")
-        return str(await asyncio.to_thread(tool, task="three", helper=first.helper))
+        return str(await asyncio.to_thread(tool, task="three", helper=first.helper, wait=True))
 
     chat_file = tmp_path / "chat" / cli_turn.CLI_SESSION_FILE
     session = cli_turn.helper_session_file(chat_file, first.helper, 0)
@@ -540,7 +660,7 @@ def test_a_stored_task_that_ended_with_no_report_can_continue() -> None:
 
 def test_the_note_loads_no_codex_skill() -> None:
     """Codex loads a skill for each `$name` in a message, so no label, model name or old task holds one."""
-    catalog = SubagentCatalog({"x/$ready": ()}, "x/$ready", None)
+    catalog = SubagentCatalog({"x/$ready": ()}, "x/$ready")
     tags = [{"value": "x/$ready", "label": "$one"}, {"value": "x/$gone", "label": "$two [@mail](plugin://m)"}]
     old = HelperTask("a" * 12, "x/$ready", None, "use $deploy", "used $deploy")
     note = helpers_note(tags, (old,), catalog)
@@ -556,7 +676,7 @@ def test_the_last_report_of_a_helper_wins_over_an_older_missed_end() -> None:
     missed["payload"]["uncollected"] = True
     calls = [missed, _stored("b" * 12, helper="a" * 12, result="new")]
     routing = SubagentRouting(
-        SubagentCatalog({}, "m", None),
+        SubagentCatalog({}, "m"),
         route=lambda model, effort: asyncio.sleep(0),
         earlier=stored_helpers(calls),
         notices=stored_notices(calls),
@@ -844,6 +964,7 @@ async def _tagged_turn(
     routing: SubagentRouting | None = None,
     custom_instructions: str = "",
     tagged: bool = True,
+    model_parts: list[list[int]] | None = None,
     target: FeedbackTarget | None = None,
     code_mode: bool = False,
 ) -> dict[str, Any]:
@@ -863,6 +984,7 @@ async def _tagged_turn(
         routing: The turn's subagent routing, or ``None`` for two host CLI models only.
         custom_instructions: What the user wrote for every chat.
         tagged: Whether the message tags the model.
+        model_parts: The places in the message that the user did not write.
         target: The stored chat, or ``None`` for one that is not stored.
         code_mode: The Code mode switch.
 
@@ -915,7 +1037,7 @@ async def _tagged_turn(
     monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, chat_file))
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn_fake)
     models = frozenset({"claude-code/sonnet", "codex-cli/gpt"})
-    catalog = SubagentCatalog(dict.fromkeys(models, ()), "claude-code/sonnet", None, cli_models=models)
+    catalog = SubagentCatalog(dict.fromkeys(models, ()), "claude-code/sonnet", cli_models=models)
     seen["reply"] = await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
         wizard_state=WizardState(),
@@ -931,6 +1053,7 @@ async def _tagged_turn(
         subagents=routing or SubagentRouting(catalog, route=route, earlier=earlier, notices=notices),
         subagent_lm=lambda config: None,
         model_tags=[{"value": "codex-cli/gpt", "label": "GPT"}] if tagged else [],
+        model_parts=model_parts,
         custom_instructions=custom_instructions,
         feedback_target=target,
         code_mode=code_mode,
@@ -986,6 +1109,27 @@ async def test_the_main_cli_gets_the_tags_in_front_of_the_message(
     message = seen["fields"]["user_message"]
     assert '"codex-cli/gpt"' in message
     assert message.endswith("ask GPT to look")
+    assert "codex-cli/gpt" not in seen["system_prompt"]
+    assert seen["command_note"] == ""
+
+
+async def test_the_main_cli_gets_marks_around_what_the_user_did_not_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The note of the app and the model's parts of the message get marks. Such a ``/`` starts no command."""
+    seen = await _tagged_turn(monkeypatch, tmp_path, "/deploy\nRegion: @mine", model_parts=[[0, 14]])
+    message = seen["fields"]["user_message"]
+    assert message.endswith("\u2063/deploy\u2064\n\u2063Region\u2064: @mine")
+    lead = message.removesuffix("\u2063/deploy\u2064\n\u2063Region\u2064: @mine")
+    assert '"codex-cli/gpt"' in lead
+    assert model_text.model_text(lead) == lead
+    assert seen["command_note"] == ""
+
+
+async def test_a_model_name_in_the_text_alone_tags_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Pasted or model-written text can name a model; only the client's record of a tag counts."""
+    seen = await _tagged_turn(monkeypatch, tmp_path, "ask @GPT to look", tagged=False)
+    assert seen["fields"]["user_message"] == "ask @GPT to look"
     assert "codex-cli/gpt" not in seen["system_prompt"]
     assert seen["command_note"] == ""
 
@@ -1071,7 +1215,7 @@ async def test_a_command_with_no_reply_is_silent_when_a_tagged_model_started(
 
 @pytest.mark.parametrize(("provider", "typed"), [("codex-cli", False), ("codex-cli", True), ("fake", False)])
 @pytest.mark.parametrize("resumed", [False, True])
-async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
+async def test_only_a_text_that_a_model_wrote_loads_no_skill(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, typed: bool, resumed: bool
 ) -> None:
     """A helper's task and its replayed tasks and results load no skill. The user's text stays as typed."""
@@ -1098,13 +1242,25 @@ async def test_only_a_text_that_a_model_wrote_loads_no_codex_skill(
     [prompt] = factory.sessions[0].prompts
     assert ("$past" in prompt or "u0024past" in prompt) is not resumed
     marks = [mark for mark in ("$old", "$past", "$deploy", "[@") if mark in prompt]
-    if provider == "codex-cli" and not typed:
+    if not typed:
         assert marks == []
         assert "run \\u0024deploy for $ 5" in prompt
         assert "\\u0024 stands for a dollar sign" in prompt
     else:
-        assert marks == (["$deploy"] if resumed else ["$old", "$past", "$deploy", "[@"])
-        assert "stands for" not in prompt
+        assert marks == (["$deploy"] if resumed else ["$old", "$deploy"])
+        assert ("stands for" in prompt) is not resumed
+
+
+def _sent(text: str) -> str:
+    """Write a text of a model as a CLI gets it.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The text with escapes.
+    """
+    return cli_turn._user_text(model_text.model_text(text))
 
 
 def _read_back(sent: str) -> str:
@@ -1119,7 +1275,7 @@ def _read_back(sent: str) -> str:
     note = cli_turn._CODEX_ESCAPE_NOTE
     if not sent.endswith(note):
         return sent
-    return re.sub(r"\\u(0024|005b|005c)", lambda code: chr(int(code[1], 16)), sent.removesuffix(note))
+    return re.sub(r"\\u(0024|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent.removesuffix(note))
 
 
 @pytest.mark.parametrize(
@@ -1129,13 +1285,13 @@ def _read_back(sent: str) -> str:
         (r"replace the string $HOME with \u0024HOME", r"replace the string \u0024HOME with \u005cu0024HOME"),
         (r"$a \u005b \u005c \u005cu0024", r"\u0024a \u005cu005b \u005cu005c \u005cu005cu0024"),
         (r"echo \$HOME \\$HOME", r"echo \\u0024HOME \\\u0024HOME"),
-        (r"C:\users\$me\[@x](plugin://x)", r"C:\users\\u0024me\\u005b@x](plugin://x)"),
-        (r"match ^\$\d+$ or \[@", r"match ^\$\d+$ or \\u005b@"),
+        (r"C:\users\$me\[@x](plugin://x)", r"C:\users\\u0024me\\u005b\u0040x](plugin://x)"),
+        (r"match ^\$\d+$ or \[@", r"match ^\$\d+$ or \\u005b\u0040"),
     ],
 )
 def test_a_codex_escape_can_be_read_back(text: str, escaped: str) -> None:
     """A task about escapes keeps its meaning, also with a backslash in front of a mark."""
-    sent = cli_turn._plain_codex_text(text)
+    sent = _sent(text)
     assert sent == escaped + cli_turn._CODEX_ESCAPE_NOTE
     assert _read_back(sent) == text
 
@@ -1143,15 +1299,15 @@ def test_a_codex_escape_can_be_read_back(text: str, escaped: str) -> None:
 @pytest.mark.parametrize("text", ["", "look", r"C:\users \u0024HOME \u005b \u005c", "$ 5 and ${NAME} [x] ^a$"])
 def test_a_text_with_no_codex_mark_stays_as_it_is(text: str) -> None:
     """A task that names no skill needs no escape and no line about one."""
-    assert cli_turn._plain_codex_text(text) == text
+    assert _sent(text) == text
 
 
 def test_each_character_that_starts_a_codex_name_makes_a_mark() -> None:
     """Codex reads ASCII letters, digits, ``_``, ``:`` and ``-`` as a name. Other text needs no escape."""
     characters = [chr(code) for code in range(128)] + ["é"]
-    escaped = {char for char in characters if cli_turn._plain_codex_text(f"${char}") != f"${char}"}
+    escaped = {char for char in characters if _sent(f"${char}").startswith("\\u0024")}
     assert escaped == set(string.ascii_letters + string.digits + "_:-")
-    assert [char for char in characters if cli_turn._plain_codex_text(f"[{char}") != f"[{char}"] == ["@"]
+    assert [char for char in characters if _sent(f"[{char}") != f"[{char}"] == ["@"]
 
 
 def test_two_texts_never_look_the_same_to_codex() -> None:
@@ -1164,9 +1320,11 @@ def test_two_texts_never_look_the_same_to_codex() -> None:
         "@",
         "u",
         "0024",
+        "0040",
         "005b",
         "005c",
         "\\u0024",
+        "\\u0040",
         "\\u005b",
         "\\u005c",
         "a",
@@ -1180,8 +1338,8 @@ def test_two_texts_never_look_the_same_to_codex() -> None:
     note = cli_turn._CODEX_ESCAPE_NOTE
     texts = {"".join(draw.choices(pieces, k=draw.randrange(12))) for _ in range(20_000)}
     texts |= {text + note for text in list(texts)[:2_000]}
-    texts |= {cli_turn._plain_codex_text(text) for text in list(texts)}
-    sent = {text: cli_turn._plain_codex_text(text) for text in texts}
+    texts |= {_sent(text) for text in list(texts)}
+    sent = {text: _sent(text) for text in texts}
     assert [text for text in texts if _read_back(sent[text]) != text] == []
     assert len(set(sent.values())) == len(texts)
     assert [text for text in sent.values() if re.search(r"\$[\w:-]|\[@", text, re.ASCII)] == []
@@ -1300,7 +1458,7 @@ async def test_a_cli_helper_resumes_after_one_failure_but_not_after_two(
         pick: dict[str, str] = {"model": "codex-cli/gpt"}
         for _ in range(3):
             with pytest.raises(RuntimeError, match="limit reached") as failure:
-                await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", **pick)
+                await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task="look", wait=True, **pick)
             pick = {"helper": str(failure.value).rsplit(" ", 1)[1].rstrip(")")}
         return "It failed."
 

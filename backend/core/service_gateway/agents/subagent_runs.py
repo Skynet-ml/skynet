@@ -4,15 +4,16 @@ The ``subagent`` tool can start a subagent without waiting for it. Then the
 main agent needs a second tool to see, wait for and stop its subagents:
 :func:`subagent_tasks_tool`. Both tools share one :class:`SubagentRuns`.
 
-A subagent never works past its turn, because the turn pays for it and holds
-its wallet headroom. A turn that ends while subagents work stays open until
-they end (:meth:`SubagentRuns.settle`). Skynet starts no paid turn by itself,
-so a result that the main agent did not get comes with the chat's next
-message, as a notice (:func:`subagent_notices`).
+A subagent works in the background. In a saved chat it goes on after the
+reply (``late_helpers``), and its end starts the chat's next turn, which gets
+the result as a notice (:func:`subagent_notices`). A turn that is not saved has
+no next turn, so it stays open until its subagents end
+(:meth:`SubagentRuns.settle`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -32,6 +33,8 @@ SUBAGENT_COLLECTED_EVENT = "subagent_collected"
 SUBAGENT_NOTICES_EVENT = "subagent_notices"
 # The stream event that says a queued subagent task began. Also not streamed.
 SUBAGENT_BEGAN_EVENT = "subagent_began"
+# The stream event that says a new subagent waits for free memory on the server, or that its wait ended.
+SUBAGENT_WAITING_EVENT = "subagent_waiting"
 # A CLI's own limit for one tool call can be a minute, so one wait stays under it.
 MAX_WAIT_SECONDS = 45
 _POLL_SECONDS = 0.25
@@ -41,8 +44,9 @@ _STOP_GRACE_SECONDS = 10.0
 _RESULTS_CHARS = 30_000
 _NOTICE_CHARS = 16_000
 _TASK_LINE_CHARS = 200
-# Text from a model could close the block it stands in, and Codex loads a skill for each ``$name`` in a message.
-_QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024"})
+# Text from a model could close the block it stands in. Codex loads a skill for each ``$name`` in a message and a
+# plugin for each ``[@name](plugin://id)``, and the Claude CLI attaches the file of an ``@path``.
+_QUOTE_ESCAPES = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "$": "\\u0024", "@": "\\u0040"})
 AGENT_STOPPED_REPORT = "You stopped this subagent before it finished."
 LOST_REPORT = "Skynet closed before this subagent finished, so its result is lost."
 LOST_CONNECTION_REPORT = "The connection to Skynet was lost before this subagent finished, so its result is lost."
@@ -93,11 +97,13 @@ class SubagentRun:
         writes: Whether it can change files in the chat's folder.
         beside: The tasks of other subagents that can change files there and did not end before this one was asked for.
         began: Whether its model started. A task that only waited for its place changed nothing.
+        waiting: Whether it waits for free memory on the server.
         end_note: The folder note of its end, or an empty string.
         state: What it does now.
         report: Its report, or the reason it has none.
         collected: Whether the main agent got the end.
         agent_stopped: Whether the main agent stopped it, not the user.
+        question: What it asks the user now, or an empty string.
         started: When it started, on the monotonic clock.
         ended_at: When it ended, on the same clock.
         ended: Set at its end.
@@ -112,11 +118,13 @@ class SubagentRun:
     writes: bool = False
     beside: list[SubagentRun] = field(default_factory=list, repr=False)
     began: bool = False
+    waiting: bool = False
     end_note: str = ""
     state: RunState = "working"
     report: str = ""
     collected: bool = False
     agent_stopped: bool = False
+    question: str = ""
     started: float = field(default_factory=time.monotonic)
     ended_at: float | None = None
     ended: threading.Event = field(default_factory=threading.Event)
@@ -169,15 +177,34 @@ class SubagentRun:
 
 
 class SubagentRuns:
-    """The subagents that one turn started, safe from any thread."""
+    """The subagents that one turn started, safe from any thread.
 
-    def __init__(self, emit: Callable[[dict[str, Any]], None]) -> None:
+    It also reaches the subagents of earlier turns that still worked when this turn began.
+    """
+
+    def __init__(
+        self,
+        emit: Callable[[dict[str, Any]], None],
+        earlier: Sequence[SubagentRuns] = (),
+        *,
+        outlive: bool = False,
+    ) -> None:
         """Start with no subagent.
 
         Args:
             emit: The turn's emitter.
+            earlier: The subagents of earlier turns that still work, oldest turn first.
+            outlive: Whether the subagents can go on after the turn's reply. Then a reply never waits for them.
         """
         self._emit = emit
+        self._earlier = tuple(earlier)
+        self.outlive = outlive
+        # The ended tasks of each subagent that this turn gave a task, with the ones before this turn.
+        self.threads: dict[str, tuple[Any, ...]] = {}
+        # Used only on the turn's loop. A waiting task already shows its row, so its Stop works.
+        self._one_task_each: dict[str, asyncio.Lock] = {}
+        # The rows of earlier turns whose end this turn's main agent got.
+        self.taken: list[str] = []
         self._lock = threading.Lock()
         self._runs: list[SubagentRun] = []
         # Set when the turn is over. It stops the subagents that no tool call waits for.
@@ -196,6 +223,43 @@ class SubagentRuns:
                     other.beside.append(run)
             self._runs.append(run)
 
+    def one_task(self, helper: str) -> asyncio.Lock:
+        """Return the lock that keeps a subagent on one task at a time, also across turns.
+
+        Args:
+            helper: The subagent's id.
+
+        Returns:
+            The lock.
+        """
+        for table in self._earlier:
+            if table.of(helper) is not None:
+                return table.one_task(helper)
+        return self._one_task_each.setdefault(helper, asyncio.Lock())
+
+    def thread(self, helper: str) -> tuple[Any, ...] | None:
+        """Return the ended tasks of a subagent that this turn or a still open earlier turn knows.
+
+        Args:
+            helper: The subagent's id.
+
+        Returns:
+            The tasks, oldest first, or ``None``.
+        """
+        for table in (self, *reversed(self._earlier)):
+            if (tasks := table.threads.get(helper) if table is self else table.thread(helper)) is not None:
+                return tasks
+        return None
+
+    def reachable(self) -> list[SubagentRun]:
+        """Return the turn's tasks and the tasks of earlier turns that the main agent can still act on.
+
+        Returns:
+            The tasks, oldest first. An earlier task that the main agent knows the end of is left out.
+        """
+        before = [run for table in self._earlier for run in table.all() if not run.collected]
+        return [*before, *self.all()]
+
     def all(self) -> list[SubagentRun]:
         """Return every task of the turn.
 
@@ -212,9 +276,12 @@ class SubagentRuns:
             helper: The subagent's id.
 
         Returns:
-            The task, or ``None`` when this turn gave the subagent none.
+            The task, or ``None`` when neither this turn nor a still open earlier turn gave the subagent one.
         """
-        return next((run for run in reversed(self.all()) if run.helper == helper), None)
+        own = next((run for run in reversed(self.all()) if run.helper == helper), None)
+        if own is not None:
+            return own
+        return next((run for table in reversed(self._earlier) if (run := table.of(helper)) is not None), None)
 
     def working(self) -> list[SubagentRun]:
         """Return the tasks that did not end.
@@ -231,7 +298,19 @@ class SubagentRuns:
             run: The task.
         """
         run.began = True
+        if run.waiting:
+            run.waiting = False
+            self._emit({"event": SUBAGENT_WAITING_EVENT, "data": {"id": run.call_id, "waiting": False}})
         self._emit({"event": SUBAGENT_BEGAN_EVENT, "data": {"id": run.call_id}})
+
+    def queue(self, run: SubagentRun) -> None:
+        """Record that a task waits for free memory on the server before its model can start.
+
+        Args:
+            run: The task.
+        """
+        run.waiting = True
+        self._emit({"event": SUBAGENT_WAITING_EVENT, "data": {"id": run.call_id, "waiting": True}})
 
     def collect(self, runs: Iterable[SubagentRun]) -> None:
         """Mark ended tasks as known to the main agent.
@@ -239,11 +318,16 @@ class SubagentRuns:
         Args:
             runs: The tasks whose end goes to the main agent now.
         """
+        own = {run.call_id for run in self.all()}
         for run in runs:
             with self._lock:
                 if run.collected or not run.ended.is_set():
                     continue
                 run.collected = True
+                if run.call_id not in own:
+                    # Its row is in an earlier reply, so this turn records at its end that it read it.
+                    self.taken.append(run.call_id)
+                    continue
             self._emit({"event": SUBAGENT_COLLECTED_EVENT, "data": {"id": run.call_id}})
 
     def deliver(self, runs: Sequence[SubagentRun]) -> None:
@@ -275,23 +359,25 @@ class SubagentRuns:
                     return
 
     def late_results(self) -> str | None:
-        """Wait for the subagents that still work, and give the results the main agent does not have.
+        """Give the results that ended and that the main agent does not have.
 
-        The main agent calls this by trying to end its turn, so the results reach it in the same turn.
+        The main agent calls this by trying to end its turn, so the results reach it in the same turn. Only a
+        turn whose subagents cannot outlive it waits for the ones that still work.
 
         Returns:
             The text that keeps the turn open, or ``None`` when the main agent has every result.
         """
-        self.wait(self.working(), None)
+        if not self.outlive:
+            self.wait(self.working(), None)
         if turn_stopped():
             return None
-        waiting = [run for run in self.all() if run.ended.is_set() and not run.collected]
+        waiting = [run for run in self.reachable() if run.ended.is_set() and not run.collected]
         if not waiting:
             return None
         text = results_text(waiting)
         self.collect(waiting)
         return (
-            "Your reply is not sent yet, because these subagents ended after you wrote it. Use their results, "
+            "Your reply is not sent yet, because these subagents ended before it. Use their results, "
             f"then submit the reply again.\n{text}"
         )
 
@@ -330,6 +416,10 @@ def run_state(run: SubagentRun, room: int | None = None) -> dict[str, Any]:
     }
     if run.ended.is_set():
         state |= cut_result(run.report, room)
+    elif run.waiting:
+        state["waits_for"] = "free memory on the server. It starts by itself."
+    elif run.question:
+        state["asks_the_user"] = run.question
     if note := run.folder_note():
         state["shared_folder"] = note
     return state
@@ -408,10 +498,9 @@ def quoted(value: Any) -> str:
         value: The value.
 
     Returns:
-        The JSON. It closes no block and names no Codex skill or plugin.
+        The JSON. It closes no block, and names no Codex skill or plugin and no file.
     """
-    # Codex reads ``[@name](plugin://id)`` as a request for a plugin.
-    return json.dumps(value, ensure_ascii=False).translate(_QUOTE_ESCAPES).replace("[@", "\\u005b@")
+    return json.dumps(value, ensure_ascii=False).translate(_QUOTE_ESCAPES)
 
 
 def subagent_notices(notices: Sequence[SubagentNotice]) -> str:
@@ -453,19 +542,19 @@ def _asked(runs: SubagentRuns, helpers: Sequence[str]) -> list[SubagentRun]:
 
     Args:
         runs: The turn's subagents.
-        helpers: The subagent ids; empty for all of the turn.
+        helpers: The subagent ids; empty for all that the main agent can still act on.
 
     Returns:
         The newest task of each subagent.
 
     Raises:
-        ValueError: When this turn has no subagent under an id.
+        ValueError: When no subagent under an id works.
     """
     if not helpers:
-        return runs.all()
+        return runs.reachable()
     found = {helper: runs.of(helper) for helper in dict.fromkeys(helpers)}
     if unknown := [helper for helper, run in found.items() if run is None]:
-        raise ValueError(f"No subagent {', '.join(unknown)} works in this turn. Use the ids that `subagent` gave you.")
+        raise ValueError(f"No subagent {', '.join(unknown)} works now. Use the ids that `subagent` gave you.")
     return [run for run in found.values() if run is not None]
 
 
@@ -475,7 +564,7 @@ def subagent_tasks_tool(
     models: Callable[[], str],
     earlier: Callable[[str], str | None] = lambda _helper: None,
 ) -> dspy.Tool:
-    """Build the tool that shows, waits for and stops the turn's subagents.
+    """Build the tool that shows, waits for and stops the chat's subagents.
 
     Args:
         runs: The turn's subagents.
@@ -501,8 +590,8 @@ def subagent_tasks_tool(
             ValueError: For an unknown action or id, or a stop with no id.
         """
         if action == "list":
-            lines = [json.dumps(run_state(run, _TASK_LINE_CHARS), ensure_ascii=False) for run in runs.all()]
-            return "\n".join([*(lines or ["No subagent works in this turn."]), f"Models you can use now: {models()}."])
+            lines = [json.dumps(run_state(run, _TASK_LINE_CHARS), ensure_ascii=False) for run in runs.reachable()]
+            return "\n".join([*(lines or ["No subagent works now."]), f"Models you can use now: {models()}."])
         if action not in ("wait", "stop"):
             raise ValueError("Set action to list, wait or stop.")
         if action == "wait" and helpers and len(helpers) == 1 and runs.of(helpers[0]) is None:
@@ -513,6 +602,8 @@ def subagent_tasks_tool(
         if action == "stop":
             if not helpers:
                 raise ValueError("Name the helpers to stop.")
+            # A subagent's waiting tasks end with the one that works.
+            asked = [run for run in runs.reachable() if run.helper in helpers]
             for run in asked:
                 if not run.ended.is_set():
                     run.agent_stopped = True
@@ -533,11 +624,11 @@ def subagent_tasks_tool(
         subagent_tasks,
         name=SUBAGENT_TASKS_TOOL,
         desc=(
-            "See, wait for or stop the subagents that you started in this turn with `subagent`. "
-            f"`wait` returns when they end, or after at most {MAX_WAIT_SECONDS} seconds; a subagent that still "
-            "works then goes on, so do other work or wait again. Do not call `list` again and again to look for "
-            "progress. `list` also gives the models that you can use now. Before you finish your reply, collect "
-            "the results you need, and stop the subagents that nobody needs."
+            "See, wait for or stop the subagents that you started with `subagent`, also in an earlier reply. "
+            "You get each result by itself when a subagent ends, so do not wait for one and do not look for progress. "
+            "Use `wait` only when you cannot take your next step without a result. It returns when they end, or after "
+            f"at most {MAX_WAIT_SECONDS} seconds; a subagent that still works then goes on. `list` also gives the "
+            "models that you can use now. `stop` ends a subagent that nobody needs, with the tasks that wait for it."
         ),
         args={
             "action": {"type": "string", "enum": ["list", "wait", "stop"], "description": "What to do."},
@@ -564,6 +655,7 @@ __all__ = [
     "SUBAGENT_COLLECTED_EVENT",
     "SUBAGENT_NOTICES_EVENT",
     "SUBAGENT_TASKS_TOOL",
+    "SUBAGENT_WAITING_EVENT",
     "SubagentNotice",
     "SubagentRun",
     "SubagentRuns",

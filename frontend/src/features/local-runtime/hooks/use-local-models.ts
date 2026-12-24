@@ -10,6 +10,7 @@ import {
   getHostedModelCatalog,
   onByokModelCatalogChange,
 } from "@/shared/lib/model-catalog";
+import { HOST_CLI_PROVIDERS } from "@/shared/lib/cli-providers";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { CatalogModel } from "@/shared/types/api";
@@ -17,7 +18,6 @@ import {
   customEndpointCatalog,
   ANTIGRAVITY,
   ANTIGRAVITY_DEFAULT,
-  HOST_CLI_PROVIDERS,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,

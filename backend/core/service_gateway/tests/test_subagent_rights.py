@@ -60,9 +60,7 @@ class _Rights:
         self.cli: list[dict[str, Any]] = []
         monkeypatch.setattr(subagents, "run_react_program_on_pi", self._nested)
         models = (*_ROUTED.values(), *_CLI.values())
-        catalog = SubagentCatalog(
-            dict.fromkeys(models, ()), _CLI["claude-code"], None, cli_models=frozenset(_CLI.values())
-        )
+        catalog = SubagentCatalog(dict.fromkeys(models, ()), _CLI["claude-code"], cli_models=frozenset(_CLI.values()))
         self.routing = SubagentRouting(catalog, route=self._route, earlier=earlier)
 
     async def _route(self, model: str | None, effort: str | None) -> ModelConfig:

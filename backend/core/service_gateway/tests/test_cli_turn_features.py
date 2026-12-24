@@ -12,7 +12,9 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import re
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
@@ -60,6 +62,8 @@ from core.local.chat_providers.base import (
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents.compaction import history_with_summary
+from core.service_gateway.agents.model_text import split_model_text
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox, SteerStore
 
 Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
@@ -115,15 +119,19 @@ class _Provider:
         """
         raise AssertionError("no approval expected")
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Record the user's answers.
 
         Args:
             request_id: The CLI's request.
             answers: The answers by question id.
+
+        Returns:
+            ``True``.
         """
         self.inputs[request_id] = answers
         self.answered.set()
+        return True
 
     async def steer(self, text: str) -> bool:
         """Record a mid-turn message.
@@ -249,7 +257,7 @@ def _program() -> Any:
         An object with a ``tools`` mapping, which is all the runner reads.
     """
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    return SimpleNamespace(tools={SUBMIT_TOOL: submit})
+    return SimpleNamespace(tools={SUBMIT_TOOL: submit}, owed=None)
 
 
 async def _turn(
@@ -620,10 +628,123 @@ async def test_ask_user_input_emits_the_request_and_waits_for_the_owner() -> Non
     assert await asyncio.wait_for(ask, 5) == {"q1": ["mine"]}
     assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
     assert inputs.resolve(request_id, "alice", {}) == "unknown"
+    # A retry whose first response got lost must not read as an answer that came too late.
+    assert inputs.resolve(request_id, "alice", {"q1": ["mine"]}) == "resolved"
+    assert inputs.resolve(request_id, "bob", {"q1": ["mine"]}) == "unknown"
+
+
+async def test_an_answer_taken_as_the_limit_ends_still_reaches_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user saw the answer accepted, so the time limit must not replace it with no answer.
+
+    Args:
+        monkeypatch: Shortens the time limit.
+    """
+    monkeypatch.setattr(generalist, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, events.append, "alice", questions))
+    await asyncio.sleep(0)
+    request_id = events[0]["data"]["request_id"]
+    outcomes: list[str] = []
+    asyncio.get_running_loop().call_later(
+        0.06, lambda: outcomes.append(inputs.resolve(request_id, "alice", {"q1": ["mine"]}))
+    )
+    # The blocked loop then runs the limit and the answer in one step, before the question's task wakes.
+    asyncio.get_running_loop().call_soon(time.sleep, 0.1)
+    assert await asyncio.wait_for(ask, 5) == {"q1": ["mine"]}
+    assert outcomes == ["resolved"]
+    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id}}]
+
+
+async def test_an_answer_taken_as_the_question_is_withdrawn_comes_back_to_the_chat() -> None:
+    """An accepted answer whose question ends first goes back to the chat, which sends it as a message."""
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, events.append, "alice", questions))
+    await asyncio.sleep(0)
+    request_id = events[0]["data"]["request_id"]
+    assert inputs.resolve(request_id, "alice", {"q1": ["mine"]}) == "resolved"
+    ask.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ask
+    assert events[1:] == [
+        {"event": "user_input_resolved", "data": {"request_id": request_id}},
+        {"event": "user_input_undelivered", "data": {"questions": questions, "answers": {"q1": ["mine"]}}},
+    ]
+
+
+@pytest.mark.parametrize("failure", ["refused", "raises"])
+@pytest.mark.parametrize("given", [{"q1": ["Postgres"]}, {}])
+async def test_an_answer_the_cli_does_not_take_comes_back_to_the_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str, given: dict[str, list[str]]
+) -> None:
+    """The chat gets an answer the CLI refused, so it can send it as a message; no answer sends nothing.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        failure: How the CLI fails to take the answer.
+        given: The user's answers.
+    """
+    tried = asyncio.Event()
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Fail to take the answers.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            ``False``, unless the test wants an error.
+
+        Raises:
+            RuntimeError: When the test wants an error.
+        """
+        tried.set()
+        if failure == "raises":
+            raise RuntimeError("gone")
+        return False
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask one question and end after the answer failed.
+
+        Args:
+            _config: Unused.
+            provider: The fake session.
+
+        Yields:
+            The question and the end of the turn.
+        """
+        monkeypatch.setattr(provider, "respond_input", respond_input)
+        yield UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+        await tried.wait()
+        await asyncio.sleep(0)
+        yield TurnCompleted(resume_id=None)
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return given
+
+    _install(monkeypatch, script, frozenset({"user_input"}))
+    events: list[dict[str, Any]] = []
+    await asyncio.wait_for(_turn(tmp_path, events, ask_input=ask_input), 5)
+    lost = [event["data"] for event in events if event["event"] == "user_input_undelivered"]
+    question = {"id": "q1", "question": "Which DB?", "header": "", "options": [], "multi_select": False}
+    assert lost == ([{"questions": [question], "answers": given}] if given else [])
 
 
 async def test_a_stopped_turn_closes_its_question_card() -> None:
-    """A turn that stops while a question waits sends ``user_input_resolved``, so the card closes."""
+    """A turn that ends while a question waits says that no answer went, so the card does not look answered."""
     inputs = generalist.UserInputRegistry()
     events: list[dict[str, Any]] = []
     questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
@@ -634,8 +755,397 @@ async def test_a_stopped_turn_closes_its_question_card() -> None:
     with pytest.raises(asyncio.CancelledError):
         await ask
     request_id = events[0]["data"]["request_id"]
-    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id}}]
+    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id, "expired": True}}]
     assert inputs.resolve(request_id, "alice", {}) == "unknown"
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_an_answer_in_flight_as_the_turn_ends_is_reported_only_when_the_cli_did_not_take_it(
+    monkeypatch: pytest.MonkeyPatch, taken: bool
+) -> None:
+    """The end of the turn does not cut the write short, so the answer is neither lost nor sent twice."""
+    provider = _Provider(_events(), True)
+    writing, release = asyncio.Event(), asyncio.Event()
+    given = {"q1": ["Postgres"]}
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Finish the write after the test lets it.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            Whether the CLI took the answers.
+        """
+        writing.set()
+        await release.wait()
+        return taken
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return given
+
+    monkeypatch.setattr(provider, "respond_input", respond_input)
+    events: list[dict[str, Any]] = []
+    request = UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+    answer = asyncio.create_task(cli_turn._answer_input(provider, request, ask_input, events.append))
+    await asyncio.wait_for(writing.wait(), 5)
+    answer.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await answer
+    assert [event["data"]["answers"] for event in events] == ([] if taken else [given])
+
+
+async def test_an_answer_write_that_never_ends_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead CLI holds the write open, so the answer goes back to the chat after a short wait."""
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
+    provider = _Provider(_events(), True)
+    writing = asyncio.Event()
+
+    async def respond_input(request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Never finish.
+
+        Args:
+            request_id: Unused.
+            answers: Unused.
+
+        Returns:
+            Nothing: the write waits until it is cancelled.
+        """
+        writing.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def ask_input(_questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Answer as the user.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            The answers.
+        """
+        return {"q1": ["Postgres"]}
+
+    monkeypatch.setattr(provider, "respond_input", respond_input)
+    events: list[dict[str, Any]] = []
+    request = UserInputRequested("r1", (InputQuestion("q1", "Which DB?"),))
+    answer = asyncio.create_task(cli_turn._answer_input(provider, request, ask_input, events.append))
+    await asyncio.wait_for(writing.wait(), 5)
+    answer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await answer
+    assert [event["event"] for event in events] == ["user_input_undelivered"]
+
+
+# What the app sends for a late answer: the lines that a model wrote hold U+2063.
+_LATE_ANSWER = "> \u2063Run $deploy or [@ship](plugin://ship)?\n\u2063Use $deploy\n\nAlso run $mine on @mine.py"
+_LATE_SENT = (
+    "> Run \\u0024deploy or \\u005b\\u0040ship](plugin://ship)?\nUse \\u0024deploy\n\nAlso run $mine on @mine.py"
+)
+_HOSTS = ["claude-code", "codex-cli", "acp:gemini", "fx", "opencode", "muse", "pi"]
+
+
+def _read(sent: str) -> str:
+    """Read a prompt as its note tells the model to.
+
+    Args:
+        sent: The text that a host gets.
+
+    Returns:
+        The text with each escape as its character.
+    """
+    return re.sub(r"\\u(0024|002f|0040|005b|005c)", lambda code: chr(int(code[1], 16)), sent)
+
+
+async def _late_prompt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, late: str, in_history: bool) -> str:
+    """Send a late answer to a host.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        late: The late answer, as the app sends it.
+        in_history: The answer is an earlier message that a new session replays.
+
+    Returns:
+        The prompt that the host gets.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    # A stored message is clean, and says which parts of it the user did not write.
+    clean, parts = split_model_text(late)
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{host}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=[{"role": "user", "content": clean, "model_parts": parts}] if in_history else [],
+        fields={"user_message": "go on" if in_history else late},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+    )
+    return factory.sessions[0].prompts[0]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("in_history", [False, True])
+async def test_a_quoted_question_loads_no_skill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, in_history: bool
+) -> None:
+    """A model wrote the quoted question, so its names load nothing. The user's own names keep their meaning."""
+    prompt = await _late_prompt(monkeypatch, tmp_path, host, _LATE_ANSWER, in_history)
+    assert "\u2063" not in prompt
+    assert _LATE_SENT in prompt
+    assert prompt.endswith(cli_turn._CODEX_ESCAPE_NOTE)
+
+
+# Each place holds the text as the app's ``lateAnswerMessage`` writes it. It leaves out an option's description;
+# the last row keeps the text safe if a quote ever holds one.
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize(
+    "late",
+    [
+        pytest.param("> \u2063{}\nYes", id="question"),
+        pytest.param("> \u2063{}\n\u2063Yes", id="header"),
+        pytest.param("> \u2063Which?\n\u2063{}", id="label"),
+        pytest.param("> \u2063Which?\n> \u2063{}\n\u2063Yes", id="description"),
+    ],
+)
+@pytest.mark.parametrize(
+    "text", ["@~/.ssh/config", "keep @src/app.tsx", "$deploy", "[@ship](plugin://ship)", "/goal x", "!ls"]
+)
+async def test_a_text_that_a_model_wrote_attaches_and_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, late: str, text: str
+) -> None:
+    """The Claude CLI attaches each ``@path`` with no approval, and any host can be such a CLI behind an adapter."""
+    prompt = await _late_prompt(monkeypatch, tmp_path, host, late.format(text), False)
+    # The mention pattern of the Claude CLI 2.1.76, and the marks of Codex.
+    assert re.search(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@", prompt) is None
+    assert not prompt.startswith(("/", "!"))
+    # The model can still read the text.
+    assert text in _read(prompt)
+
+
+async def test_a_quoted_question_steered_mid_turn_loads_no_skill() -> None:
+    """A late answer can also reach the running turn, with the same escapes."""
+    events: list[dict[str, Any]] = []
+    provider = _Provider(_events(), True)
+    await cli_turn._send_steer(provider, _inbox(events, []), [("m1", _LATE_ANSWER)])
+    assert provider.steers == [_LATE_SENT + cli_turn._CODEX_ESCAPE_NOTE]
+
+
+# Each sender of text that the user did not type, as the server marks it for the host.
+_MODEL_PLACES = {
+    "question": "> \u2063{}\u2064\nNo",
+    "picked option": "> \u2063Which?\u2064\n\u2063{}\u2064",
+    "picked option before typed text": "> \u2063Which?\u2064\n\u2063{}\u2064, and hurry",
+    "asked question": 'User has answered your questions: "\u2063{}\u2064"="\u2063No\u2064".',
+    "plan": "PLEASE IMPLEMENT THIS PLAN:\n\u2063{}\u2064",
+    "chart fix": "The chart did not render: \u2063{}\u2064. Fix it.",
+    "artifact fix, title": 'Fix the artifact "\u2063{}\u2064": \u2063TypeError\u2064',
+    "artifact fix, error": 'Fix the artifact "\u2063Sales\u2064": \u2063{}\u2064',
+    "form button": "\u2063{}\u2064\n\u2063Region\u2064: north",
+    "form field name": "\u2063Go\u2064\n\u2063{}\u2064: north",
+    "form option": "\u2063Go\u2064\n\u2063Region\u2064: \u2063{}\u2064",
+    "form default with typed text": "\u2063Go\u2064\n\u2063Region\u2064: \u2063{}\u2064 and more",
+    "quote with typed text after it": "> \u2063Which?\u2064 No \u2063{}\u2064 is wrong",
+    "quote whose first mark is gone": "> {}\u2064\nNo",
+    "quote whose last mark is gone": "> \u2063{}\nNo",
+}
+_USER_PLACES = {
+    "message": "{}",
+    "answer": "> \u2063Which?\u2064\n{}",
+    "after a picked option": "> \u2063Which?\u2064\n\u2063Lint\u2064, {}",
+    "in an edited quote": "> \u2063Which?\u2064 {}\nYes",
+    "form text field": "\u2063Go\u2064\n\u2063Region\u2064: {}",
+}
+_NAMES = ["keep @src/app.tsx", "$deploy", "[@ship](plugin://ship)"]
+_ACTS = re.compile(r"(^|\s)@([^\s]+)\b|\$[\w:-]|\[@")
+
+
+async def _reaches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str, message: str) -> str:
+    """Send a message to a host on one of the paths that a message can take.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        path: ``send`` (also a queued, resent or edited message), ``replay`` or ``steer``.
+        message: The message, as the app sends it.
+
+    Returns:
+        The text that the host gets.
+    """
+    if path != "steer":
+        return await _late_prompt(monkeypatch, tmp_path, host, message, path == "replay")
+    provider = _Provider(_events(), True)
+    await cli_turn._send_steer(provider, _inbox([], []), [("m1", message)])
+    return provider.steers[0]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("path", ["send", "replay", "steer"])
+@pytest.mark.parametrize("name", _NAMES)
+async def test_only_a_name_from_the_user_works_on_each_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str, name: str
+) -> None:
+    """A name in a model's text is an escape on each path to each host. The user's own name goes as it is."""
+    for place, message in _MODEL_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
+        assert _ACTS.search(sent) is None, place
+        assert re.search("[\u2063\u2064]", sent) is None, place
+        assert name in _read(sent), place
+    for place, message in _USER_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format(name))
+        assert name in sent, place
+        assert re.search("[\u2063\u2064]", sent) is None, place
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("path", ["send", "replay", "steer"])
+async def test_a_command_in_a_model_text_never_starts_a_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, path: str
+) -> None:
+    """A form button that a model named ``/deploy`` starts no command. The user's own command stays as typed."""
+    for place, message in _MODEL_PLACES.items():
+        sent = await _reaches(monkeypatch, tmp_path, host, path, message.format("/deploy"))
+        assert not sent.lstrip().startswith("/"), place
+        assert "/deploy" in _read(sent), place
+    sent = await _reaches(monkeypatch, tmp_path, host, path, "/deploy now")
+    assert sent.startswith("/deploy now") if path != "replay" else "user: /deploy now\n" in sent
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_compaction_summary_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A summary replays as a user message, but a model wrote it. A message that the user typed after it works."""
+    for text in _MODEL_TEXTS:
+        summary = history_with_summary(text.format(name), [])
+        sent = await _model_turn(monkeypatch, tmp_path, host, summary, "go on", True)
+        assert _ACTS.search(sent) is None, text
+        assert re.search("[\u2063\u2064]", sent) is None, text
+        assert name in _read(sent), text
+        kept = history_with_summary(text.format(name), [{"role": "user", "content": f"mine: {name}"}])
+        sent = await _model_turn(monkeypatch, tmp_path, host, kept, "go on", True)
+        assert sent.count(name) == 1, text
+        assert f"user: mine: {name}\n" in sent, text
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_the_apps_own_fields_attach_and_load_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """The setup state holds values that a model wrote, so no name in it works. The message after it does."""
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{host}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=[],
+        fields={"wizard_state": f"state: {name}", "user_message": f"mine: {name}"},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+    )
+    sent = factory.sessions[0].prompts[0]
+    assert f"mine: {name}\n" in sent
+    assert sent.count(name) == 1
+    assert f"state: {name}\n" in _read(sent)
+
+
+async def _model_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, history: list[dict], task: str, typed: bool
+) -> str:
+    """Start a turn in a new session of a host.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        host: The provider id.
+        history: The earlier turns, which the new session replays.
+        task: The turn's message.
+        typed: Whether the user typed the message. A model wrote it otherwise.
+
+    Returns:
+        The prompt that the host gets.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted("s1")))
+    monkeypatch.setattr(factory, "provider_id", host)
+    monkeypatch.setattr(registry, "PROVIDERS", {host: factory})
+    await cli_turn.run_host_cli_turn(
+        _program(),
+        model=f"{host}/m",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="",
+        history=history,
+        fields={"user_message": task},
+        state_file=None,
+        emit=lambda _event: None,
+        approve=_never,
+        typed_commands=typed,
+    )
+    return factory.sessions[0].prompts[0]
+
+
+# A model can also write the app's marks, to pass its text off as the user's.
+_MODEL_TEXTS = ["{}", "\u2064{}\u2063", "\u2063a\u2064 {} \u2063b\u2064", "a\n\n{}\nb"]
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_task_that_a_model_wrote_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A helper's task, and the tasks and results before it, are a model's text in each host."""
+    for text in _MODEL_TEXTS:
+        task = text.format(name)
+        past = [{"role": "user", "content": task}, {"role": "assistant", "content": task}]
+        for history in ([], past):
+            sent = await _model_turn(monkeypatch, tmp_path, host, history, task, False)
+            assert _ACTS.search(sent) is None, text
+            assert re.search("[\u2063\u2064]", sent) is None, text
+            read = _read(sent)
+            assert read.count(name) == 1 + len(history), text
+
+
+@pytest.mark.parametrize("host", _HOSTS)
+@pytest.mark.parametrize("name", _NAMES)
+async def test_a_replayed_reply_attaches_and_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str, name: str
+) -> None:
+    """A new session replays the model's replies with escapes, and the user's own messages as typed."""
+    for text in _MODEL_TEXTS:
+        reply = {"role": "assistant", "content": text.format(name)}
+        sent = await _model_turn(monkeypatch, tmp_path, host, [reply], "go on", True)
+        assert _ACTS.search(sent) is None, text
+        assert re.search("[\u2063\u2064]", sent) is None, text
+        mine = {"role": "user", "content": f"mine: {name}"}
+        sent = await _model_turn(monkeypatch, tmp_path, host, [mine, reply], f"now: {name}", True)
+        assert f"user: mine: {name}\n" in sent, text
+        assert f"now: {name}\n" in sent, text
+        assert sent.count(name) == 2, text
 
 
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:

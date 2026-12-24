@@ -897,3 +897,59 @@ void test("the limit card offers an account when another screen reads it after t
   assert.equal(view.container.querySelectorAll("button").length, 2);
   await view.unmount();
 });
+
+void test("a late CLI question says that its answer goes as the next message", async () => {
+  const view = await mount(
+    <UserInputCard
+      request={request}
+      late
+      answers={[{ picks: [], other: "" }]}
+      step={0}
+      onChange={() => {}}
+      onSubmit={() => {}}
+    />,
+  );
+  assert.match(view.container.textContent ?? "", /The agent no longer waits for your answer/);
+  await view.unmount();
+});
+
+void test("a late multi-select question still says to press Enter", async () => {
+  const view = await mount(
+    <UserInputCard request={request} late answers={[]} step={1} onChange={() => {}} onSubmit={() => {}} />,
+  );
+  const text = view.container.textContent ?? "";
+  assert.match(text, /The agent no longer waits for your answer/);
+  assert.match(text, /Select all that apply, then press Enter/);
+  await view.unmount();
+});
+
+void test("a pick that shows as chosen is sent once, also when the card goes or the tab closes within its wait", async () => {
+  const one: UserInputRequestPayload = { requestId: "q3", questions: [request.questions[0]!] };
+  for (const way of ["leaves the chat", "closes the tab", "waits"]) {
+    const sent: AskAnswer[][] = [];
+    function Harness() {
+      const [answers, setAnswers] = React.useState<AskAnswer[]>([]);
+      return (
+        <UserInputCard
+          request={one}
+          answers={answers}
+          step={0}
+          onChange={(all) => setAnswers(all)}
+          onSubmit={(all) => sent.push(all)}
+        />
+      );
+    }
+    const view = await mount(<Harness />);
+    await click(button(view.container, "Go"));
+    assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(sent, []);
+    if (way === "closes the tab") {
+      await React.act(async () => void dom.window.dispatchEvent(new dom.window.Event("pagehide")));
+      assert.equal(sent.length, 1, way);
+    }
+    if (way !== "leaves the chat") await pause(250);
+    await view.unmount();
+    await pause(250);
+    assert.deepEqual(sent, [[{ picks: ["Go"], other: "" }]], way);
+  }
+});

@@ -10,11 +10,14 @@ import type {
   TodoList,
   ToolEndPayload,
   ToolStartPayload,
+  UserInputQuestion,
   UserInputRequestPayload,
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
+import type { ModelTag } from "@/shared/ui/agent/types";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
@@ -74,11 +77,21 @@ export interface GeneralistAgentRequest {
   /** For each sent document original, the id of its file card (SKY-782). */
   media_cards?: Record<string, string>;
   /** The models this message tags; the chat's agent gives each one its part as a subagent. */
-  model_tags?: Array<{ value: string; label: string }>;
+  model_tags?: ModelTag[];
+  /** The places in `user_message` that the user did not write, in code points (`partsToWire`). */
+  model_parts?: ModelParts;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
+}
+
+/** Steered messages that the agent read: their ids and joined text, and the places the user did not write. */
+export interface SteerApplied {
+  ids: string[];
+  text: string;
+  modelParts?: ModelParts;
+  message_id?: number;
 }
 
 /** One write of the chat by this turn, so the tab knows which saved state it shows. */
@@ -131,6 +144,8 @@ export interface GeneralistAgentHandlers {
   onToolEnd?: (ev: ToolEndPayload) => void;
   /** Work that a call of this or an earlier turn left in the background ended. */
   onBackgroundEnd?: (ev: BackgroundEndPayload) => void;
+  /** A subagent waits for free memory on the server, or its wait ended and it starts. */
+  onSubagentWaiting?: (ev: { id: string; waiting: boolean }) => void;
   /** New output of a running shell command, for display only; `skipped` marks lost text before `chunk`. */
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
@@ -147,8 +162,13 @@ export interface GeneralistAgentHandlers {
   ) => void;
   /** A local CLI waits for the user's answers. */
   onUserInputRequest?: (ev: UserInputRequestPayload) => void;
-  /** The user-input request `requestId` got its answers or ended. */
-  onUserInputResolved?: (requestId: string) => void;
+  /** The user-input request `requestId` got its answers or ended; `expired` when it ended with no answer. */
+  onUserInputResolved?: (requestId: string, expired: boolean) => void;
+  /** The user answered these questions, but the CLI could no longer take the answers. */
+  onUserInputUndelivered?: (ev: {
+    questions: UserInputQuestion[];
+    answers: Record<string, string[]>;
+  }) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
   /** A turn's `context_usage` report: token use, context window and rows. A `live` one comes mid-turn, with no cost or rows. */
@@ -167,7 +187,7 @@ export interface GeneralistAgentHandlers {
   /** A model title for a new chat; apply it only while its row still shows `cut_title`. */
   onConversationTitle?: (ev: ConversationMetaPayload & { cut_title: string }) => void;
   /** The agent read these steered messages at a step boundary; `text` joins them. */
-  onSteerApplied?: (ev: { ids: string[]; text: string; message_id?: number }) => void;
+  onSteerApplied?: (ev: SteerApplied) => void;
   /** The model cannot view these attached files, so they go to it only as references. */
   onMediaNotice?: (referenceIds: string[]) => void;
   onDone: (result: {
@@ -487,24 +507,35 @@ export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
   }
 }
 
-/** Send the user's answers to a local CLI's questions; false only when the answer may not have arrived. */
+/**
+ * Send the user's answers to a local CLI's questions. `gone`: the CLI no longer
+ * waits for them. `failed`: the answers may not have arrived. A lost response asks
+ * once more: the server takes the same answers for one request id only once.
+ */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
   source: ApiSource = "local",
-): Promise<boolean> {
-  try {
-    const res = await fetchWithAuthRetry(
-      agentUrl("/optimizations/generalist-agent/input", source),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ call_id: requestId, answers }),
-      },
-    );
-    // 404: the CLI no longer waits for the answer, so the card must not come back.
-    return res.ok || res.status === 404;
-  } catch {
-    return false;
+): Promise<"sent" | "gone" | "failed"> {
+  const body = JSON.stringify({ call_id: requestId, answers });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithAuthRetry(
+        agentUrl("/optimizations/generalist-agent/input", source),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+          // Outlives a closed tab. A browser refuses it for a body over 64 KB.
+          keepalive: body.length < 16_000,
+        },
+      );
+      if (res.ok) return "sent";
+      if (res.status === 404) return "gone";
+      if (res.status < 500) return "failed";
+    } catch {
+      // The answers may have arrived all the same.
+    }
   }
+  return "failed";
 }

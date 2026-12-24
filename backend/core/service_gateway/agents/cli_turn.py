@@ -107,7 +107,6 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
-from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.chat_providers.kept_clis import (
     LOST_CHAT_REWOUND,
     LOST_CLI_CLOSED,
@@ -136,10 +135,11 @@ from .deferred_tools import (
     search_text,
 )
 from .local_command_runner import END_OUTPUT_CHARS, chat_deleted, mark_chat_deleted
+from .model_text import mark_model_text, model_text, read_marks
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
-from .steering import STEER_APPLIED_EVENT, SteerInbox
+from .steering import SteerInbox, steer_applied
 from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
@@ -203,11 +203,15 @@ _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 # The start of a Codex ``$skill`` or ``[@plugin](plugin://id)`` mark. A ``${NAME}`` starts none.
 _CODEX_MENTION = re.compile(r"\$(?=[A-Za-z0-9_:-])|\[(?=@)")
 # A text can already hold one of the escapes. Its backslash is then an escape too, so each text can be read back.
-_CODEX_ESCAPED = re.compile(_CODEX_MENTION.pattern + r"|\\(?=u0024|u005b|u005c)")
+_CODEX_ESCAPE = re.compile(r"\\(?=u0024|u002f|u0040|u005b|u005c)")
+# What a CLI can act on in a text that a model wrote. The Claude CLI attaches the file of an ``@path`` and asks nobody.
+_MODEL_MENTION = re.compile(f"{_CODEX_MENTION.pattern}|@")
+_MODEL_ESCAPED = re.compile(f"{_MODEL_MENTION.pattern}|/|{_CODEX_ESCAPE.pattern}")
 _CODEX_ESCAPE_NOTE = (
-    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u005b for an opening square bracket and "
-    "\\u005c for a backslash. Read each of them once, from left to right, also after another backslash. So "
-    "\\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. All other text means what it says."
+    "\n\nThis message holds escapes: \\u0024 stands for a dollar sign, \\u002f for a slash, \\u0040 for an at sign, "
+    "\\u005b for an opening square bracket and \\u005c for a backslash. Read each of them once, from left to right, "
+    "also after another backslash. So \\u005cu0024 is not a dollar sign: it is a backslash and then the text u0024. "
+    "All other text means what it says."
 )
 _LIVE_USAGE_SECONDS = 5.0
 
@@ -592,7 +596,8 @@ async def _serve(tools: _ToolServer) -> AsyncGenerator[str]:
 def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     """Write the turn's user message: the earlier turns, then the turn's input fields.
 
-    A turn with no CLI session to resume carries the conversation so far.
+    A turn with no CLI session to resume carries the conversation so far. Marks tell the user's own text from
+    the earlier replies, the summary of a compaction and the app's own fields, which hold text that a model wrote.
 
     Args:
         history: Earlier ``{role, content}`` turns, oldest first.
@@ -604,28 +609,74 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     parts = []
     # A stopped reply can hold only tool calls, which no CLI gets.
     spoken = [turn for turn in history if turn.get("content") or turn["role"] != "assistant"]
-    if turns := "\n\n".join(f"{turn['role']}: {turn.get('content') or ''}" for turn in spoken):
+    if turns := "\n\n".join(f"{turn['role']}: {_replayed(turn)}" for turn in spoken):
         parts.append(f"<conversation>\n{turns}\n</conversation>")
-    parts += [f"<{name}>\n{value}\n</{name}>" for name, value in fields.items()]
+    *context, message = fields.items()
+    parts += [f"<{name}>\n{model_text(str(value))}\n</{name}>" for name, value in context]
+    parts.append("<{0}>\n{1}\n</{0}>".format(*message))
     return "\n\n".join(parts)
 
 
-def _plain_codex_text(prompt: str) -> str:
-    """Keep the names in a text that a model wrote from loading Codex skills and plugins.
-
-    Codex loads a skill for each ``$name`` in a message, and a plugin for each ``[@name](plugin://id)``.
+def _replayed(turn: dict) -> str:
+    """Write an earlier turn for a session that does not hold it.
 
     Args:
-        prompt: The message.
+        turn: The ``{role, content}`` turn, with the ``model_parts`` of a user turn.
 
     Returns:
-        The message with those marks as escapes, and a line that tells how to read them. A message with no
-        mark stays as it is. Two different messages never give the same text.
+        The turn's text. Only the user's own text has no marks.
     """
+    text = turn.get("content") or ""
+    return mark_model_text(text, turn.get("model_parts")) if turn["role"] == "user" else model_text(text)
+
+
+def typed_text(message: str) -> str:
+    """Take the ``$skill`` names that a model wrote out of the user's message.
+
+    Args:
+        message: The user's message, with the app's marks.
+
+    Returns:
+        The message with no marks, where only the user's own ``$`` signs stay.
+    """
+    clean, written = read_marks(message)
+    return "".join(" " if model and char == "$" else char for char, model in zip(clean, written, strict=True))
+
+
+def _user_text(text: str) -> str:
+    """Take the marks off a message, and keep the text that a model wrote from a command, a file or a skill.
+
+    Every CLI gets the same escapes: an ACP agent can be Claude or Codex behind an adapter. A ``/`` command
+    works only at the start of a message, so only that slash is an escape.
+
+    Args:
+        text: A message, or a prompt that holds messages.
+
+    Returns:
+        The text with no marks. The names that a model wrote are escapes; the user's own ``@path`` or ``$skill`` works.
+    """
+    clean, written = read_marks(text)
+    first = len(clean) - len(clean.lstrip())
+    command = clean.startswith("/", first) and written[first]
+    named = command or any(written[part.start()] for part in _MODEL_MENTION.finditer(clean))
     # A message that itself ends with the line would otherwise look like an escaped one.
-    if not _CODEX_MENTION.search(prompt) and not prompt.endswith(_CODEX_ESCAPE_NOTE):
-        return prompt
-    return _CODEX_ESCAPED.sub(lambda part: f"\\u{ord(part[0]):04x}", prompt) + _CODEX_ESCAPE_NOTE
+    if not named and not clean.endswith(_CODEX_ESCAPE_NOTE):
+        return clean
+
+    def escaped(part: re.Match[str]) -> str:
+        """Write one matched character as an escape when it must be one.
+
+        Args:
+            part: The match.
+
+        Returns:
+            The escape, or the character itself.
+        """
+        at = part.start()
+        acts = written[at] and (part[0] != "/" or at == first)
+        return f"\\u{ord(part[0]):04x}" if part[0] == "\\" or acts else part[0]
+
+    return _MODEL_ESCAPED.sub(escaped, clean) + _CODEX_ESCAPE_NOTE
 
 
 def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> bool:
@@ -1255,20 +1306,38 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
     ]
 
 
-async def _answer_input(provider: ChatProvider, event: UserInputRequested, ask_input: AskInput | None) -> None:
+async def _answer_input(
+    provider: ChatProvider, event: UserInputRequested, ask_input: AskInput | None, emit: Callable[[dict], None]
+) -> None:
     """Ask the user the CLI's questions and send the answers to the CLI.
+
+    Answers that the CLI does not take go back to the chat, which sends them as the next message.
 
     Args:
         provider: The turn's provider session.
         event: The CLI's request.
         ask_input: Asks the user; ``None`` answers with no answers, so the CLI does not wait.
+        emit: The SSE emitter.
     """
     # A request with no question shows no card, so it gets no answers at once instead of waiting.
     answers = await ask_input(_questions(event)) if ask_input is not None and event.questions else {}
+    send = asyncio.ensure_future(provider.respond_input(event.request_id, answers))
+    ended: asyncio.CancelledError | None = None
     try:
-        await provider.respond_input(event.request_id, answers)
+        await asyncio.shield(send)
+    except asyncio.CancelledError as error:
+        # The turn ended during the write. The CLI may still take the answers, and they must not go twice.
+        ended = error
+        if answers:
+            await asyncio.wait({send}, timeout=_INTERRUPT_GRACE_SECONDS)
+        send.cancel()
     except Exception:
         logger.warning("The CLI did not take the user's answers", exc_info=True)
+    taken = send.done() and not send.cancelled() and send.exception() is None and send.result()
+    if not taken and answers:
+        emit({"event": "user_input_undelivered", "data": {"questions": _questions(event), "answers": answers}})
+    if ended is not None:
+        raise ended
 
 
 class _TextCoalescer:
@@ -1479,7 +1548,7 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
     text = "\n\n".join(message for _, message in taken)
     delivered = False
     try:
-        delivered = await provider.steer(text)
+        delivered = await provider.steer(_user_text(text))
     except Exception:
         logger.warning("The CLI did not take a steer message", exc_info=True)
     if not delivered:
@@ -1498,7 +1567,7 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
             await asyncio.to_thread(inbox.on_taken, text)
         except Exception:
             logger.exception("Failed to store a steered user message")
-    inbox.emit({"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}})
+    inbox.emit(steer_applied(taken))
 
 
 async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, str]]]) -> None:
@@ -1880,7 +1949,7 @@ async def _stream_turn(
             elif isinstance(event, ApprovalRequested):
                 ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
             elif isinstance(event, UserInputRequested):
-                ask(event.request_id, _answer_input(provider, event, ask_input))
+                ask(event.request_id, _answer_input(provider, event, ask_input, emit))
             elif isinstance(event, RequestWithdrawn):
                 # The turn goes on, so the card closes now, as the turn's end closes it: a cancelled
                 # question closes its own card, and an approval gets approval_expired.
@@ -2298,7 +2367,7 @@ async def run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
+        typed_commands: Whether the user typed the message, so a ``/`` command, an ``@path`` or a ``$skill`` in it works.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2521,6 +2590,77 @@ def _fork_source(state_file: Path | None) -> Path | None:
     return Path(source) if isinstance(source, str) else None
 
 
+class _TurnResult:
+    """The one result of a turn's prompts. A turn has more than one when a tagged model did not start."""
+
+    def __init__(self, emit: Callable[[dict], None]) -> None:
+        """Start with no prompt.
+
+        Args:
+            emit: Sends one stream event.
+        """
+        self._emit = emit
+        self._shown = self._written = False
+        self._cost: float | None = 0.0
+        self._prompt_cost: float | None = None
+        self.reply = ""
+        self.ended: TurnCompleted | None = None
+        self.prompts = 0
+        self.joined = False
+
+    def _total_cost(self) -> float | None:
+        """Return the cost of all prompts, or ``None`` when one of them is unknown."""
+        return None if self._cost is None or self._prompt_cost is None else self._cost + self._prompt_cost
+
+    def send(self, event: dict) -> None:
+        """Send an event of the running prompt.
+
+        The earlier reply stays on screen until new text begins, and a cost covers the turn's earlier prompts.
+
+        Args:
+            event: The stream event.
+        """
+        if event["event"] == "message_reset":
+            self._shown = self._written = False
+        elif event["event"] == "message_patch":
+            if self._shown:
+                self._shown = False
+                self._emit({"event": "message_reset", "data": {}})
+            self._written = True
+        elif event["event"] == "context_usage":
+            self._prompt_cost = event["data"]["cost_usd"]
+            event = {**event, "data": {**event["data"], "cost_usd": self._total_cost()}}
+        self._emit(event)
+
+    def add(self, reply: str, ended: TurnCompleted | None) -> bool:
+        """Add one prompt that ended.
+
+        Args:
+            reply: Its reply.
+            ended: How it ended, or ``None`` when the CLI broke off.
+
+        Returns:
+            Whether it did not fail. A prompt that fails after a finished reply leaves that reply and its session
+            as the turn's result.
+        """
+        self.prompts += 1
+        self._cost, self._prompt_cost = self._total_cost(), None
+        failed = ended is None or ended.stop_reason == "error"
+        # The session can hold a part of a failed prompt, so its count is not known.
+        self.joined = self.joined or ended is None or failed or ended.joined
+        if not failed and reply.strip():
+            self.reply, self._shown = reply, True
+        elif self.reply and not self._shown:
+            if self._written:
+                self._emit({"event": "message_reset", "data": {}})
+            self._emit({"event": "message_patch", "data": {"chunk": self.reply}})
+            self._shown = True
+        if not failed or not self.reply:
+            self.ended = ended
+        self._written = False
+        return not failed
+
+
 async def _run_host_cli_turn(
     react: AgentProgram,
     factory: ProviderFactory,
@@ -2576,7 +2716,7 @@ async def _run_host_cli_turn(
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
         command_note: What the CLI must know beside a message that starts with ``/``.
-        typed_commands: Whether the CLI's own marks in the message work: a ``/`` command, or a Codex ``$skill``.
+        typed_commands: Whether the user typed the message, so a ``/`` command, an ``@path`` or a ``$skill`` in it works.
         keep_alive: Whether the CLI of a stored chat may stay up after the turn.
         keep_session: Whether the next turn resumes the CLI's session also after a stop or an error, when
             the session holds this turn's prompt.
@@ -2636,17 +2776,20 @@ async def _run_host_cli_turn(
         Args:
             stopped: Whether the user stopped the turn; else it failed.
         """
+        # A follow-up prompt resumes the session of the turn's first prompt, which can be a new one.
+        new = not resumed if result.prompts else resume is None
         if keep_session:
             # A session that the turn leaves does not hold this turn's prompt, so a helper forgets it.
-            left = leaves and resume is not None
-            store(None if left else trace.session, code_mode=code_mode if resume is None else start.code_mode)
+            left = leaves and not new
+            store(None if left else trace.session, code_mode=code_mode if new else start.code_mode)
         elif leaves and not new_works:
             # The left session is still the chat's only good one. A pending fork stays pending; its source did
             # not change. The left CLI may have added a turn of its own, so the old count is not trusted.
             if start.fork_rollback is None or own_rollback:
                 _write_stopped_turn(store, start, resume_id, own_rollback or 0)
         elif stopped:
-            _write_stopped_turn(store, start, resume, rollback or 0)
+            held = dataclasses.replace(start, code_mode=code_mode) if new else start
+            _write_stopped_turn(store, held, resume, rollback or 0)
         else:
             # The CLI may hold part of the turn, and a failed resume would fail every later turn the same way,
             # so the next turn replays the chat in a new session.
@@ -2675,10 +2818,12 @@ async def _run_host_cli_turn(
         steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
     server = _ToolServer(react, token, subagent_excluded, tool_search="tool_search" in capabilities)
+    result = _TurnResult(emit)
     completed: TurnCompleted | None = None
     deleted = False
     resumed = False
     typed = False
+    provider: ChatProvider | None = None
     trace = _SessionTrace()
     store = partial(
         _write_resume_id,
@@ -2689,6 +2834,73 @@ async def _run_host_cli_turn(
         account=account.id,
     )
 
+    async def run_session(config: SessionConfig, text: str) -> tuple[str, TurnCompleted | None]:
+        """Send one prompt to the CLI and stream its turn.
+
+        Args:
+            config: The session.
+            text: The prompt.
+
+        Returns:
+            The reply and how the turn ended; no end when the chat was deleted before the prompt.
+        """
+        nonlocal trace, deleted, provider
+        # A CLI whose start can ask for a sign-in opens the new session in the process that runs.
+        provider = provider or factory.create()
+        trace = _SessionTrace()
+        running = _RunningCli(
+            asyncio.get_running_loop(),
+            provider,
+            background_work="background_work" in capabilities,
+        )
+        if conversation_id is not None and not _add_running_cli(conversation_id, running):
+            deleted = True
+            await provider.close()
+            return "", None
+        ended: TurnCompleted | None = None
+        reopen = False
+        try:
+            said, ended = await _stream_turn(
+                provider,
+                config,
+                text,
+                set(server.names),
+                result.send,
+                approve,
+                ask_input=ask_input,
+                steer_inbox=steer_inbox if "steer" in capabilities else None,
+                stop_owner=owner if "stop_subagent" in capabilities else None,
+                on_event=on_event,
+                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
+                if state_file
+                else None,
+                on_title=turn.on_title,
+                limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
+                trace=trace,
+                lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
+                shown=shown if config.resume_id is None else "",
+                on_output=on_output if config.resume_id is None else None,
+            )
+            # Only the first prompt gets another session; a follow-up prompt that fails ends the CLI.
+            failed = ended is not None and ended.resume_failed and not turn.wake and not result.prompts
+            reopen = failed and getattr(provider, "reopens", False)
+            return said, ended
+        except asyncio.CancelledError:
+            await asyncio.shield(asyncio.to_thread(store_unfinished, True))
+            raise
+        except Exception:
+            await asyncio.to_thread(store_unfinished, False)
+            raise
+        finally:
+            if conversation_id is not None:
+                _remove_running_cli(conversation_id, running)
+            # A stop must still end the CLI's process group.
+            if ended is not None and ended.resume_id:
+                kept.append(ended.resume_id)
+            if not reopen:
+                await asyncio.shield(_close_cli(provider, conversation_id, kept))
+                provider = None
+
     with tempfile.TemporaryDirectory(prefix="skynet-cli-files-") as folder:
         attachments = await asyncio.to_thread(_write_files, Path(folder), turn.files)
         note = "" if "attachments" in capabilities else _files_note(attachments)
@@ -2697,19 +2909,18 @@ async def _run_host_cli_turn(
         async with _serve(server) as url:
             # A session that cannot be resumed gives way to a new one; it gets the whole history.
             # A wake turn only streams the kept CLI's own turn; a new session has nothing to stream.
-            provider: ChatProvider | None = None
             for resume in (resume_id,) if turn.wake else (resume_id, None) if resume_id else (None,):
                 # A resumed session already holds the earlier turns.
                 prompt = turn_prompt([] if resume else history, fields)
                 if history and not resume and on_restart is not None:
                     on_restart()
                 message = str(list(fields.values())[-1]) if fields else ""
-                if not typed_commands and factory.provider_id == CODEX_PROVIDER_ID:
-                    prompt = _plain_codex_text(prompt)
                 typed = typed_commands and message.startswith("/") and bool(resume or not history)
                 if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
+                # A model wrote each part of a helper's task.
+                prompt = _user_text(prompt if typed_commands else model_text(prompt))
                 config = SessionConfig(
                     model=local_model,
                     cwd=cwd,
@@ -2737,58 +2948,9 @@ async def _run_host_cli_turn(
                     on_wake=turn.on_wake if state_file is not None else None,
                     on_background_end=turn.on_background_end if state_file is not None else None,
                 )
-                # A CLI whose start can ask for a sign-in opens the new session in the process that runs.
-                provider = provider or factory.create()
-                trace = _SessionTrace()
-                running = _RunningCli(
-                    asyncio.get_running_loop(),
-                    provider,
-                    background_work="background_work" in capabilities,
-                )
-                if conversation_id is not None and not _add_running_cli(conversation_id, running):
-                    deleted = True
-                    await provider.close()
+                reply, completed = await run_session(config, f"{prompt}\n\n{note}" if note else prompt)
+                if deleted:
                     break
-                reopen = False
-                try:
-                    reply, completed = await _stream_turn(
-                        provider,
-                        config,
-                        f"{prompt}\n\n{note}" if note else prompt,
-                        set(server.names),
-                        emit,
-                        approve,
-                        ask_input=ask_input,
-                        steer_inbox=steer_inbox if "steer" in capabilities else None,
-                        stop_owner=owner if "stop_subagent" in capabilities else None,
-                        on_event=on_event,
-                        allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
-                        if state_file
-                        else None,
-                        on_title=turn.on_title,
-                        limit_offer=None if turn.subagent else partial(_limit_offer, factory, account),
-                        trace=trace,
-                        lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
-                        shown=shown,
-                        on_output=on_output if resume is None else None,
-                    )
-                    failed = completed is not None and completed.resume_failed and not turn.wake
-                    reopen = failed and getattr(provider, "reopens", False)
-                except asyncio.CancelledError:
-                    await asyncio.shield(asyncio.to_thread(store_unfinished, True))
-                    raise
-                except Exception:
-                    await asyncio.to_thread(store_unfinished, False)
-                    raise
-                finally:
-                    if conversation_id is not None:
-                        _remove_running_cli(conversation_id, running)
-                    # A stop must still end the CLI's process group.
-                    if completed is not None and completed.resume_id:
-                        kept.append(completed.resume_id)
-                    if not reopen:
-                        await asyncio.shield(_close_cli(provider, conversation_id, kept))
-                        provider = None
                 resumed = resume is not None
                 if completed is None or not completed.resume_failed or turn.wake:
                     break
@@ -2803,9 +2965,48 @@ async def _run_host_cli_turn(
                     name, message = list(fields.items())[-1]
                     fields = {**fields, name: "\n\n".join([str(message), *taken])}
                     took_steer = False
+            # A tagged model that did not start keeps the turn open: the same session gets one more prompt. No CLI
+            # has a hook that all of them share, so this works the same for each one.
+            going = not deleted and result.add(reply, completed)
+            # A first prompt that ended well in the new session settles that the old one is left.
+            leaves = leaves and not (going and completed is not None and completed.stop_reason == "end_turn")
+            while (
+                going
+                and react.owed is not None
+                and not turn.wake
+                and result.ended is not None
+                and result.ended.stop_reason == "end_turn"
+                and (more := react.owed(bool(result.ended.resume_id))) is not None
+            ):
+                resume = result.ended.resume_id
+                config = dataclasses.replace(
+                    config,
+                    resume_id=resume,
+                    fork=False,
+                    rollback_turns=0,
+                    attachments=(),
+                    title_message="",
+                    command_note="",
+                    leave_session=False,
+                )
+                try:
+                    reply, completed = await run_session(config, _user_text(model_text(more)))
+                except Exception:
+                    if not result.reply:
+                        react.owed(False)
+                        raise
+                    logger.warning("%s broke off in a follow-up prompt", factory.label, exc_info=True)
+                    reply, completed = "", None
+                if deleted:
+                    break
+                going = result.add(reply, completed)
+                if not going:
+                    # Nothing asks for the missing models any more, so each one gets its failed row.
+                    react.owed(False)
     if deleted:
         # The delete had no CLI to interrupt yet, so the turn ends before its prompt runs.
         raise TurnInterruptedError("")
+    reply, completed = result.reply, result.ended
     if completed is not None and completed.stop_reason == "interrupted":
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
@@ -2836,7 +3037,10 @@ async def _run_host_cli_turn(
             raise ServiceError(message, code="agent.cli.account_signed_out", params=ids)
         raise ServiceError(message)
     session, turns = _session_count(start, resumed, own_rollback)
-    if lost_steer or typed or turn.wake or completed.joined:
+    if turns is not None:
+        # Each prompt about a missing tagged model is one more turn of the CLI's session.
+        turns += result.prompts - 1
+    if lost_steer or typed or turn.wake or result.joined:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
         # few, and a slash command may start no CLI turn. A turn that the CLI began by itself holds one prompt
         # for each background task that ended, and the stream does not say how many. With no count, a rewind

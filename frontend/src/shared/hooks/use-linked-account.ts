@@ -8,6 +8,7 @@ import {
   HOSTED_LINK_CHANGED_EVENT,
   unlinkLocalHostedLink,
 } from "@/shared/lib/api";
+import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -130,6 +131,7 @@ export function linkedUsername(account: LinkedAccount | undefined): string {
 /** Unlink the Mac app from hosted and forget the cached identity. */
 export async function unlinkHostedAccount(unlink = unlinkLocalHostedLink): Promise<void> {
   await unlink();
+  clearAllDrafts();
   const linkedBefore = wasLinked();
   writeCache(null);
   // An offline link may never have been known as linked, so announce the log out anyway.

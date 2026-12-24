@@ -61,7 +61,7 @@ def charges(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         The recorded charge calls.
     """
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, conversation_id: (_RUNNER, ["tool"]))
     calls: list[dict[str, Any]] = []
 

@@ -72,7 +72,7 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
         >
           <FileTypeIcon name={c.path} className="size-3.5 shrink-0" />
           <span className="truncate">{fileName(c)}</span>
-          <span className="shrink-0 text-muted-foreground/70">:{c.line}</span>
+          {!c.lost && <span className="shrink-0 text-muted-foreground/70">:{c.line}</span>}
         </button>
       </TooltipButton>
       {editing ? (

@@ -83,7 +83,7 @@ async def _main_cli(helpers: _Helpers) -> AsyncGenerator[_MainCli]:
         The CLI's client.
     """
     tasks = subagent_tasks_tool(helpers.runs, models=str)
-    react: Any = SimpleNamespace(tools={SUBAGENT_TOOL: helpers.tool, SUBAGENT_TASKS_TOOL: tasks})
+    react: Any = SimpleNamespace(tools={SUBAGENT_TOOL: helpers.tool, SUBAGENT_TASKS_TOOL: tasks}, owed=None)
     async with (
         cli_turn._serve(cli_turn._ToolServer(react, "tok")) as url,
         httpx.AsyncClient(headers=_HEADERS, timeout=20) as http,
@@ -188,11 +188,11 @@ async def test_a_long_helper_gives_the_main_cli_its_id_and_state(monkeypatch: py
     helpers = _Helpers(monkeypatch)
     helpers.release.clear()
     async with _main_cli(helpers) as cli:
-        text = await asyncio.wait_for(cli.text(SUBAGENT_TOOL, task="one"), 4)
+        text = await asyncio.wait_for(cli.text(SUBAGENT_TOOL, task="one", wait=True), 4)
         run = helpers.runs.all()[0]
         assert run.helper in text
         assert "still works" in text
-        assert SUBAGENT_TASKS_TOOL in text
+        assert "by itself" in text
         assert (run.state, run.collected) == ("working", False)
         helpers.release.set()
         assert "did one" in await cli.text(SUBAGENT_TASKS_TOOL, action="wait", helpers=[run.helper])

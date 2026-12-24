@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from core.api.model_catalog import REASONING_EFFORTS
 from core.config import settings
 from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
@@ -196,7 +197,8 @@ async def _rows(
             "label": model.label,
             "provider": provider.provider_id,
             "provider_label": label or provider.label,
-            "reasoning_efforts": list(model.efforts),
+            # A CLI can name a level that no request accepts, as Codex's `persistent`.
+            "reasoning_efforts": [level for level in model.efforts if level in REASONING_EFFORTS],
             "capabilities": capabilities,
         }
         for model in models

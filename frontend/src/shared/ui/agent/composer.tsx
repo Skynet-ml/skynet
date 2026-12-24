@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   ArrowUp,
+  CaretLeft,
   CaretRight,
   Check,
   Microphone,
@@ -14,19 +15,35 @@ import {
 import { Spinner } from "@/shared/ui/spinner";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { sliderStops, stepEffort } from "@/shared/lib/effort-slider";
+import { effortLabel } from "@/shared/lib/model-efforts";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
+import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
+import { TextSelection, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 
 import { ComposerLoader } from "./composer-loader";
 import { handleComposerEscape } from "./composer-keys";
 import { MAX_ATTACHMENT_MB, describeAttachments, splitClaimed } from "./file-attachments";
 import { isUnsupportedImage, type MediaAttachment, mediaKind, TileRow } from "./media-attachments";
+import {
+  NO_PARTS,
+  asMessage,
+  asWritten,
+  carriedParts,
+  changed,
+  movedParts,
+  typedCommand,
+  updatedParts,
+  type Message,
+  type ModelParts,
+} from "./model-parts";
 import { HISTORY_IDLE, historyKeyDirection, sentHistory, stepHistory } from "./input-history";
 import { PastedTextCard } from "./pasted-text-card";
 import { DraftAttachments } from "./file-tiles";
@@ -41,6 +58,7 @@ import { PendingMessages } from "./pending-messages";
 import { suggestKeyAction } from "./next-prompt";
 import { appendToDraft, midTurnKeyAction, type MidTurnQueue } from "./steer-queue";
 import { SuggestionGhost } from "./suggestion-ghost";
+import { standingTags } from "./tagged-content";
 import {
   completeSlash,
   optionsMenu,
@@ -51,7 +69,7 @@ import {
   stepSlashMenu,
   type SlashCommand,
 } from "./slash-commands";
-import type { AgentMessage } from "./types";
+import type { AgentMessage, ModelTag } from "./types";
 import { DictationDraft } from "./dictation-draft";
 import { DictationWave } from "./dictation-wave";
 import {
@@ -62,13 +80,29 @@ import {
   type ModelMention,
   type SkillMention,
 } from "./file-mentions";
-import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
+import { modelTagCards, modelTokenText, moveTags } from "./model-tags";
+import {
+  RichMarkdownEditor,
+  type KeptDocument,
+  type RichEditorHandle,
+} from "./rich-markdown/editor";
+import { tagMarkOf } from "./rich-markdown/markdown";
+import { docModelTokens, insertTag, type DocModelToken } from "./rich-markdown/tag-records";
 import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
 import { useDictation } from "./use-dictation";
 import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 
 const NO_SKILLS: readonly SkillMention[] = [];
+const NO_MODELS: readonly ModelMention[] = [];
+const NO_TAGS: readonly ModelTag[] = [];
+/** The part of a draft that the editor shows; the rest are cards. */
+const typedPart = (draft: string) => splitPastes(draft).text;
+/** A change of the typed text only; the cards stay after it. */
+const inTypedText = (change: (typed: string) => Message) => (draft: string) => {
+  const parts = splitPastes(draft);
+  return changed(change(parts.text), (text) => joinPastes({ ...parts, text }));
+};
 
 // Plus, mic, Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px
 // rounded square with a 20px icon, no press scale, and only the focus ring animates (60ms).
@@ -76,11 +110,35 @@ const NO_SKILLS: readonly SkillMention[] = [];
 const COMPOSER_ACTION =
   "size-7 [@media(hover:none)_and_(pointer:coarse)]:size-11 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
 
+const NO_CURSOR: CursorBlock = { text: "", offset: 0, base: 1, inTag: false };
+
 interface ComposerProps {
-  /** The chat this draft belongs to. A change drops a send that waits for a take's words. */
+  /**
+   * The chat this draft belongs to. A change gives the editor that chat's Undo
+   * history, closes its menus, and drops a send that waits for a take's words.
+   */
   chatKey?: string | number;
+  /** The editor state of each chat that was on screen, by `chatKey`. The composer fills it. */
+  editorDocs?: Map<string | number, KeptDocument>;
   value: string;
-  onChange: (v: string) => void;
+  /**
+   * The new draft with the models that it tags and the places in it that the user did not write.
+   * Without them, the whole draft is plain text of the user.
+   */
+  onChange: (v: string, tags?: readonly ModelTag[], parts?: ModelParts) => void;
+  /** The models that `value` tags, with their places in it: the ones from the last `onChange`. */
+  modelTags?: readonly ModelTag[];
+  /** The places in `value` that the user did not write: the ones from the last `onChange`. */
+  modelParts?: ModelParts;
+  /**
+   * Changes the draft from its latest text. Text that comes in brings its own places that the user did
+   * not write, and what stays of the draft keeps them. The composer keeps the function it
+   * had when a take or a queued message's edit started, so a host with one per
+   * chat gets the words in that chat after a chat change.
+   */
+  onUpdate?: (update: (text: string) => Message) => void;
+  /** A take or a queued message's edit will add to this draft. Returns the call that ends the work. */
+  onHold?: () => () => void;
   onSubmit: () => void;
   onStop?: () => void;
   placeholder?: string;
@@ -105,7 +163,7 @@ interface ComposerProps {
   midTurn?: MidTurnQueue;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
-  acceptsMidTurn?: (text: string) => boolean;
+  acceptsMidTurn?: (message: Message) => boolean;
   /** Whether the host handles a picked or pasted file itself instead of the
    *  composer making it a file card (the generalist sends datasets to its
    *  column-mapping card this way). The host takes only the first such file;
@@ -151,6 +209,12 @@ interface ComposerProps {
   slash?: {
     commands: readonly SlashCommand[];
     run: (command: SlashCommand, arg: string, fromMenu: boolean) => void;
+    /** The text a command leaves in the draft; empty without it. */
+    rest?: string;
+    /** The models that `rest` tags. */
+    restTags?: readonly ModelTag[];
+    /** The places in `rest` that the user did not write. */
+    restParts?: ModelParts;
   };
   /** Items that go with the next message, such as line comments, shown above the draft. */
   chips?: React.ReactNode;
@@ -162,9 +226,60 @@ interface ComposerProps {
   mentions?: readonly string[];
   /** Installed skills that "@" lists above the files, as in Codex; a pick puts "$name " in the draft. */
   skills?: readonly SkillMention[];
-  /** Models that "@" lists first; a pick puts the plain name in the draft and calls `onPickModel`. */
+  /** Models that "@" lists first; a pick puts "@name " in the draft, or "@name effort " for a model
+   *  with effort levels. A full name that the user types is a tag too. `onChange` gives the tags.
+   *  Keep one array while the list is the same. */
   models?: readonly ModelMention[];
-  onPickModel?: (model: ModelMention) => void;
+  /** Set while this composer edits a sent message in the transcript: it takes focus, shows
+   *  Cancel, and Escape cancels. Its menus open down, as the message can sit at the top. */
+  onCancel?: () => void;
+}
+
+/** A menu that opens under an edited message can start below the fold. */
+function revealMenu(menu: HTMLElement | null) {
+  menu?.scrollIntoView?.({ block: "nearest" });
+}
+
+/** The "@" menu's second step: a slider for the effort of one model tag. The positions are in the document. */
+interface EffortStep {
+  model: ModelMention;
+  /** The "@query" that the tag replaces, or the tag whose effort changes. */
+  from: number;
+  to: number;
+  text: string;
+  /** Set for a tag that is in the draft already: its level, or null when it names none. */
+  edit?: { effort: string | null };
+}
+
+/** Put a tag in the draft with the cursor after it, and with one space when the tag is new. */
+function pickTag(
+  tr: Transaction,
+  tag: ModelTag,
+  text: string,
+  from: number,
+  to: number,
+  isNew: boolean,
+): Transaction {
+  insertTag(tr, tag, text, from, to);
+  const end = from + text.length;
+  if (isNew) tr.insertText(" ", end);
+  return tr.setSelection(TextSelection.create(tr.doc, isNew ? end + 1 : end)).scrollIntoView();
+}
+
+/** Whether the cursor and the text still are where the step opened. */
+function holdsStep(step: EffortStep, cursor: CursorBlock): boolean {
+  const caret = cursor.base + cursor.offset;
+  return (
+    cursor.text.slice(step.from - cursor.base, step.to - cursor.base) === step.text &&
+    caret <= step.to &&
+    caret >= (step.edit ? step.from : step.to)
+  );
+}
+
+/** The slider's lowest-stop rule: the model's default, or `undefined` when the list does not know it.
+ *  Then the slider has a "Default" stop, and its tag names no level. */
+function knownDefault({ efforts, defaultEffort }: ModelMention): string | undefined {
+  return defaultEffort && efforts?.includes(defaultEffort) ? defaultEffort : undefined;
 }
 
 /** One "@" menu row: a model, a skill or a repository file. */
@@ -241,13 +356,18 @@ interface CursorBlock {
   text: string;
   offset: number;
   base: number;
+  /** The cursor is between two characters of a tagged model. */
+  inTag: boolean;
 }
 
 /** Read the cursor's block from the editor, for the "@" file menu. */
 function cursorBlock(view: EditorView): CursorBlock {
   const { $head } = view.state.selection;
   const parent = $head.parent;
+  const { nodeBefore, nodeAfter } = $head;
+  const before = tagMarkOf(nodeBefore?.marks ?? []);
   return {
+    inTag: Boolean(before && $head.textOffset && before === tagMarkOf(nodeAfter?.marks ?? [])),
     text: parent.textBetween(0, parent.content.size, "\n", "\n"),
     offset: $head.parentOffset,
     base: $head.start(),
@@ -286,6 +406,9 @@ function tabIsEditing(view: EditorView): boolean {
  */
 export function Composer({
   chatKey,
+  editorDocs,
+  onUpdate,
+  onHold,
   value,
   onChange,
   onSubmit,
@@ -319,17 +442,44 @@ export function Composer({
   mentions,
   skills,
   models,
-  onPickModel,
+  onCancel,
+  modelTags = NO_TAGS,
+  modelParts = NO_PARTS,
 }: ComposerProps) {
   const inline = layout === "inline";
+  const menuSide = onCancel ? "origin-top top-full mt-2" : "origin-bottom bottom-full mb-2";
   const hasBar = Boolean(barStart || barEnd);
   const editorRef = React.useRef<RichEditorHandle | null>(null);
   const { locale } = useLocale();
 
   const valueRef = React.useRef(value);
+  const modelTagsRef = React.useRef(modelTags);
+  const modelPartsRef = React.useRef(modelParts);
   React.useEffect(() => {
     valueRef.current = value;
-  }, [value]);
+    modelTagsRef.current = modelTags;
+    modelPartsRef.current = modelParts;
+  }, [value, modelTags, modelParts]);
+  const latest = () => ({ text: valueRef.current, modelParts: modelPartsRef.current });
+  /**
+   * Every change of the draft by a program that keeps its text; `standingTags` and `carriedParts` have
+   * the rules.
+   */
+  const putDraft = (
+    next: string,
+    tags = modelTagsRef.current,
+    parts = carriedParts(latest(), next),
+  ) => onChange(next, standingTags(next, tags), parts);
+  /**
+   * The newest draft in parts, for a change that comes after a wait. The split trims the space
+   * before the typed text, so the tags have their places in that text.
+   */
+  const latestDraft = (base = valueRef.current) => {
+    return {
+      parts: splitPastes(base),
+      tags: moveTags(base, modelTagsRef.current, typedPart),
+    };
+  };
   // Send during a take: it waits for the take's words, then sends the draft with them.
   const sendAfterTake = React.useRef(false);
   // The draft with the take's words, so the send waits until the host shows it.
@@ -338,22 +488,38 @@ export function Composer({
     sendAfterTake.current = false;
     takeDraft.current = null;
   };
-  // The pending send of a take that ends after a chat change must not send in the other chat.
-  React.useEffect(dropTakeSend, [chatKey]);
+  const updateDraft =
+    onUpdate ??
+    ((update: (text: string) => Message) => {
+      const next = update(valueRef.current);
+      putDraft(asWritten(next).text, latestDraft().tags, updatedParts(latest(), next));
+    });
+  // The draft the running take started in.
+  const takeUpdate = React.useRef(updateDraft);
+  const takeHold = React.useRef(onHold);
+  const releaseTake = React.useRef<(() => void) | undefined>(undefined);
+  const endHold = () => {
+    releaseTake.current?.();
+    releaseTake.current = undefined;
+  };
   const dictation = useDictation({
     language: locale,
     onText: (text, incomplete) => {
       // The user checks cut-off words before they go out.
       if (incomplete) dropTakeSend();
-      const prev = valueRef.current;
-      const next = prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text;
-      if (sendAfterTake.current) takeDraft.current = next;
-      onChange(next);
+      const add = inTypedText((prev) =>
+        prev.trim() ? `${prev.replace(/\s+$/, "")} ${text}` : text,
+      );
+      if (sendAfterTake.current) takeDraft.current = asWritten(add(valueRef.current)).text;
+      takeUpdate.current(add);
       // The editor remounts from the live text on this same commit —
       // focus it once it's back in the tree.
       requestAnimationFrame(() => editorRef.current?.focus());
     },
     onNotice: (message) => toast.info(message),
+    onEnd: endHold,
+    // The chat page mounts a new composer on a chat change.
+    outlives: Boolean(onUpdate),
   });
   const dictating = dictation.state.kind !== "idle";
   const recording = dictation.state.kind === "rec";
@@ -379,7 +545,10 @@ export function Composer({
       : null;
   // A command whose options the menu lists after a pick: the draft is then
   // the options' filter, not "/name value" typed out.
-  const [picking, setPicking] = React.useState<string | null>(null);
+  // It belongs to one chat, so a chat change never clears the next chat's draft as its filter.
+  const [picker, setPicker] = React.useState<{ name: string; chat: typeof chatKey } | null>(null);
+  const picking = picker && picker.chat === chatKey ? picker.name : null;
+  const setPicking = (name: string | null) => setPicker(name ? { name, chat: chatKey } : null);
   const { suggestion, dismiss: dismissSuggestion } = useNextPrompt({
     messages: suggest?.messages,
     model: suggest?.model,
@@ -398,14 +567,36 @@ export function Composer({
   );
   // Every agent chat passes its transcript for suggestions, so the same
   // messages feed the Up/Down recall of what the user sent.
-  const history = React.useMemo(() => sentHistory(suggest?.messages), [suggest?.messages]);
+  // Each entry has the tags that the draft shows for it, so an edit of the tags is seen as one.
+  const history = React.useMemo(
+    () =>
+      sentHistory(suggest?.messages).map((entry) => ({
+        ...entry,
+        tags: standingTags(entry.text, entry.tags),
+      })),
+    [suggest?.messages],
+  );
   const historyNav = React.useRef(HISTORY_IDLE);
   // Long pastes live in `value` as tagged blocks; the textarea only edits
   // what was typed, and each block shows as a card above it.
   const draft = splitPastes(value);
+  // The editor shows the typed text only. The split trims the space before it when the draft has a
+  // card, so a tag's places can differ from those in the draft.
+  const draftTags = React.useMemo(
+    () => moveTags(value, modelTags, typedPart),
+    [value, modelTags],
+  );
+  const draftParts = React.useMemo(
+    () => movedParts(value, modelParts, typedPart),
+    [value, modelParts],
+  );
+  // A "/name" that the user did not write is text: it opens no menu and runs nothing.
+  const ownSlash =
+    !draftParts.length || typedCommand({ text: draft.text, modelParts: draftParts }) !== null;
   const setPastes = (pastes: string[], text = draft.text) =>
-    onChange(joinPastes({ ...draft, text, pastes }));
-  const setFiles = (files: AttachedFile[]) => onChange(joinPastes({ ...draft, files }));
+    putDraft(joinPastes({ ...draft, text, pastes }), draftTags);
+  const setFiles = (files: AttachedFile[]) =>
+    putDraft(joinPastes({ ...draft, files }), draftTags);
 
   const [slashIndex, setSlashIndex] = React.useState(0);
   // Escape hides the menu for this exact draft; typing shows it again.
@@ -417,15 +608,18 @@ export function Composer({
   const plainDraft = !draft.pastes.length && !draft.files.length;
   // A draft that runs as a command marks "/name" as a token.
   const tokenLength =
-    slash && !picking && plainDraft && !disabled && !locked
+    slash && ownSlash && !picking && plainDraft && !disabled && !locked
       ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
-  const skillHover = useSkillHover(picking || !skills ? NO_SKILLS : skills);
+  const ready = models ?? NO_MODELS;
+  const hoverCards = [...(skills ?? NO_SKILLS), ...modelTagCards(draftTags)];
+  const skillHover = useSkillHover(picking ? NO_SKILLS : hoverCards);
   const paint = {
     slashLength: tokenLength,
     mentions: Boolean(mentions?.length) && !picking,
     skills: !picking && skills ? skills.map((s) => s.name) : [],
+    models: picking ? NO_MODELS : ready,
   };
   const pickingCommand = picking
     ? slash?.commands.find((c) => c.name === picking && !c.hidden && c.options?.length)
@@ -442,31 +636,37 @@ export function Composer({
     ? null
     : pickingCommand
       ? optionsMenu(pickingCommand, draft.text)
-      : slashDismissed !== draft.text
+      : ownSlash && slashDismissed !== draft.text
         ? slashMenu(draft.text, slash.commands)
         : null;
   // The cursor decides which "@query" the file menu filters by.
-  const [cursor, setCursor] = React.useState<CursorBlock>({ text: "", offset: 0, base: 1 });
+  const [cursor, setCursor] = React.useState<CursorBlock>(NO_CURSOR);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   // Escape hides the file menu for the "@" at this position until the cursor leaves that "@query".
   const [mentionDismissed, setMentionDismissed] = React.useState<number | null>(null);
   const mentionListId = React.useId();
   const mentionTyped = mentionAt(cursor.text, cursor.offset);
+  const [effortStep, setEffortStep] = React.useState<EffortStep | null>(null);
+  // The level that the slider shows. Only a release or a key press puts it in the draft.
+  const [stepLevel, setStepLevel] = React.useState<string | null>(null);
+  const effortTrackRef = React.useRef<HTMLDivElement>(null);
+  const canPick = !menu && focused && !disabled && !locked && !dictating;
+  const step = effortStep && canPick && holdsStep(effortStep, cursor) ? effortStep : null;
+  const stepStops = step
+    ? sliderStops(step.model.efforts ?? [], knownDefault(step.model) === undefined)
+    : [];
   const mention =
     (mentions?.length || skills?.length || models?.length) &&
-    !menu &&
-    focused &&
-    !disabled &&
-    !locked &&
-    !dictating &&
+    canPick &&
+    !step &&
+    !cursor.inTag &&
     mentionTyped &&
     mentionDismissed !== cursor.base + mentionTyped.start
       ? mentionTyped
       : null;
-  const ready = models?.filter((model) => !model.signedOut);
   const mentionItems: MentionItem[] = mention
     ? [
-        ...(ready ? matchModels(ready, mention.query) : []).map(
+        ...matchModels(ready, mention.query).map(
           (model): MentionItem => ({ kind: "model", model }),
         ),
         ...(skills ? matchSkills(skills, mention.query) : []).map(
@@ -477,15 +677,6 @@ export function Composer({
         ),
       ]
     : [];
-  // These rows are no items: the keys and the pointer pick only what can run.
-  const signedOut =
-    mention && models
-      ? matchModels(
-          models.filter((model) => model.signedOut),
-          mention.query,
-        )
-      : [];
-  const mentionModels = mentionItems.filter((item) => item.kind === "model").length;
   const mentionLabel = models?.length
     ? "agent.mention.menu_models"
     : skills?.length
@@ -496,27 +687,8 @@ export function Composer({
     : skills?.length
       ? "agent.mention.no_match_all"
       : "agent.mention.no_match";
-  const signedOutRows = signedOut.length > 0 && (
-    <>
-      {mentionModels === 0 && <MentionHeading kind="model" />}
-      {signedOut.map((cli) => (
-        <div
-          key={`signed-out:${cli.value}`}
-          role="option"
-          aria-selected={false}
-          aria-disabled
-          className="flex min-h-8 w-full min-w-0 select-none items-center gap-2.5 px-2.5 py-1 text-[0.8125rem] text-muted-foreground any-pointer-coarse:min-h-11"
-        >
-          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
-            {cli.icon}
-          </span>
-          <bdi className="min-w-0 truncate">{cli.name}</bdi>
-          <span className="shrink-0 text-xs">{msg("localUsage.setup.status.signed_out")}</span>
-        </div>
-      ))}
-    </>
-  );
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
+  const popup = Boolean(menu || mention);
   const listId = mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
   const slashActiveId = menu?.items.length
@@ -545,6 +717,45 @@ export function Composer({
     setDropping(false);
   }, [canDrop]);
 
+  // Another chat's draft is on screen. What the composer holds beside the text
+  // belongs to the chat before it.
+  const leaveChat = React.useEffectEvent((updateLeft: typeof updateDraft) => {
+    // The pending send of a take that ends after a chat change must not send in the other chat.
+    dropTakeSend();
+    if (recording) dictation.finish();
+    // The microphone is not on yet, so all the words come in this chat.
+    else if (dictation.starting) {
+      takeUpdate.current = updateDraft;
+      takeHold.current = onHold;
+    }
+    // In a picker the draft is only the options' filter, not a message to keep.
+    if (picker && onUpdate) updateLeft(() => "");
+    setPicker(null);
+    setSlashIndex(0);
+    setSlashDismissed(null);
+    setMentionIndex(0);
+    setMentionDismissed(null);
+    setEffortStep(null);
+    setCursor(NO_CURSOR);
+    setLengthNotice(null);
+    historyNav.current = HISTORY_IDLE;
+    // The new editor mounts without the focus that the old one had.
+    if (focused) editorRef.current?.focus();
+  });
+  const shownChat = React.useRef({ key: chatKey, update: updateDraft });
+  React.useLayoutEffect(() => {
+    const left = shownChat.current;
+    shownChat.current = { key: chatKey, update: updateDraft };
+    if (left.key !== chatKey) leaveChat(left.update);
+  });
+  // After `leaveChat`, which can move the take to the new chat.
+  const taking = dictation.starting || recording || dictation.state.kind === "busy";
+  React.useLayoutEffect(() => {
+    if (!taking) return;
+    endHold();
+    releaseTake.current = takeHold.current?.();
+  }, [taking, chatKey]);
+
   // A paste that clears the draft passes "": `valueRef` updates only after the next render.
   const attachFiles = (picked: File[], base = valueRef.current) => {
     const {
@@ -567,9 +778,9 @@ export function Composer({
     for (const name of read.tooLarge)
       toast.error(msg("agent.composer.attach_too_large", { name, max_mb: MAX_ATTACHMENT_MB }));
     if (!read.attached.length) return;
-    const latest = splitPastes(base);
     const added = read.attached.map((file) => attachedFile(file.name, file.text));
-    onChange(joinPastes({ ...latest, files: [...latest.files, ...added] }));
+    const { parts, tags } = latestDraft(base);
+    putDraft(joinPastes({ ...parts, files: [...parts.files, ...added] }), tags);
     onOriginalFiles?.(read.attached.map((a, i) => ({ file: a.file, card: added[i]!.id })));
   };
 
@@ -609,12 +820,16 @@ export function Composer({
     }
   }, [dictationKind]);
 
+  /** Run the draft as a command, when the user wrote its name. */
+  const runDraft = () => ownSlash && runSlash(draft.text);
+
+  /** Run a command that the user typed or picked. */
   const runSlash = (text: string, fromMenu = false): boolean => {
     if (!slash || !plainDraft) return false;
     const call = parseSlashCommand(text, slash.commands);
     if (!call) return false;
     // Clear first: a command may set the draft itself (a /fork at the first message restores it).
-    onChange("");
+    onChange(slash.rest ?? "", slash.restTags, slash.restParts);
     if (call.command.hidden)
       // The isolates keep "/name" whole between right-to-left words.
       toast.error(msg("agent.slash.unavailable", { command: `\u2066/${call.command.name}\u2069` }));
@@ -641,23 +856,65 @@ export function Composer({
     refocus();
   };
 
+  const openStep = (next: EffortStep) => {
+    setStepLevel(next.edit?.effort ?? knownDefault(next.model) ?? null);
+    setEffortStep(next);
+  };
+
+  /** Open the effort step of a tag in the draft; false when its model has no levels. */
+  const editTag = (token: DocModelToken | undefined): boolean => {
+    const view = editorRef.current?.view;
+    const model = ready.find((m) => m.value === token?.tag.value);
+    if (!view || !token || !model?.efforts?.length || disabled || locked) return false;
+    const { from, to, tag } = token;
+    const { head } = view.state.selection;
+    if (head < from || head > to)
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, to)));
+    setCursor(cursorBlock(view));
+    const text = view.state.doc.textBetween(from, to);
+    openStep({ model, from, to, text, edit: { effort: tag.effort ?? null } });
+    return true;
+  };
+
+  const pickEffort = (effort: string | null) => {
+    const view = editorRef.current?.view;
+    if (!step || !view) return;
+    const token = modelTokenText(step.model, ready, effort);
+    // A new tag gets one space after it, and a space that is there merges in.
+    const spaced = !step.edit && cursor.text[step.to - cursor.base] === " ";
+    const { value: model, label } = step.model;
+    const tag = effort ? { value: model, label, effort } : { value: model, label };
+    view.dispatch(
+      pickTag(view.state.tr, tag, token, step.from, step.to + (spaced ? 1 : 0), !step.edit),
+    );
+    setEffortStep(null);
+    view.focus();
+  };
+
   const pickMention = (index: number) => {
     const item = mentionItems[index];
     const view = editorRef.current?.view;
     if (!mention || !item || !view) return;
     // As insertMention: the token replaces "@query", and one space after the cursor merges in.
     // A skill goes in as "$name", the token the server and Codex read as a picked skill.
-    // A model goes in as its plain name: the tag is the chip, never the text.
-    const token =
-      item.kind === "model"
-        ? `${item.model.name} `
-        : item.kind === "skill"
-          ? `$${item.skill.name} `
-          : `@${item.path} `;
+    // A model goes in as "@name", and one with effort levels first asks for the level.
+    if (item.kind === "model" && item.model.efforts?.length) {
+      const from = cursor.base + mention.start;
+      const to = cursor.base + cursor.offset;
+      const text = cursor.text.slice(mention.start, cursor.offset);
+      openStep({ model: item.model, from, to, text });
+      return;
+    }
     const from = cursor.base + mention.start;
     const to = cursor.base + cursor.offset + (cursor.text[cursor.offset] === " " ? 1 : 0);
-    view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
-    if (item.kind === "model") onPickModel?.(item.model);
+    if (item.kind === "model") {
+      const { value: model, label } = item.model;
+      const token = modelTokenText(item.model, ready);
+      view.dispatch(pickTag(view.state.tr, { value: model, label }, token, from, to, true));
+    } else {
+      const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
+      view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
+    }
     setMentionIndex(0);
     view.focus();
   };
@@ -672,14 +929,15 @@ export function Composer({
       setLengthNotice(value);
       return;
     }
-    if (acceptsMidTurn && !acceptsMidTurn(value)) return;
+    const message = asMessage({ text: value, modelParts });
+    if (acceptsMidTurn && !acceptsMidTurn(message)) return;
     setLengthNotice(null);
     // Steer interrupts: stop the answer, then send this message as the next turn.
     if (mode === "steer" && onStop) {
-      midTurn.interruptWith(value);
+      midTurn.interruptWith(message);
       onStop();
-    } else if (mode === "steer") midTurn.steer(value);
-    else midTurn.queue(value);
+    } else if (mode === "steer") midTurn.steer(message);
+    else midTurn.queue(message);
     onChange("");
   };
 
@@ -693,7 +951,7 @@ export function Composer({
       return;
     }
     // A command runs mid-turn too: a model or effort change applies to the next turn.
-    if (!disabled && !dictating && runSlash(draft.text)) return;
+    if (!disabled && !dictating && runDraft()) return;
     if (streaming) {
       sendMidTurn(readDevicePrefs().followUp);
       return;
@@ -731,9 +989,15 @@ export function Composer({
   }, [dictationKind, value]);
 
   const editPending = async (id: string) => {
-    const text = await midTurn?.edit(id);
-    if (text == null) return;
-    onChange(appendToDraft(valueRef.current, text));
+    const update = updateDraft;
+    const release = onHold?.();
+    try {
+      const message = await midTurn?.edit(id);
+      if (message == null) return;
+      update(inTypedText((prev) => appendToDraft(prev, message)));
+    } finally {
+      release?.();
+    }
     refocus();
   };
 
@@ -767,11 +1031,58 @@ export function Composer({
       )
     )
       return;
-    if (mention) {
-      const step = stepSlashMenu(mentionRow, mentionItems.length, e.key);
-      if (step !== undefined) {
+    const bareKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    if (step) {
+      const track = effortTrackRef.current;
+      const next = bareKey
+        ? stepEffort(
+            step.model.efforts ?? [],
+            stepLevel,
+            e.key,
+            !!track && getComputedStyle(track).direction === "rtl",
+            knownDefault(step.model) === undefined,
+          )
+        : undefined;
+      if (next !== undefined) {
         e.preventDefault();
-        setMentionIndex(step);
+        setStepLevel(next);
+        return;
+      }
+      // Without a tag yet, both keys go back to the models: the "@query" is still there.
+      if (e.key === "Escape" || (e.key === "Backspace" && bareKey && !step.edit)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEffortStep(null);
+        return;
+      }
+      if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
+        e.preventDefault();
+        pickEffort(stepLevel);
+        return;
+      }
+    }
+    if (ready.length && view.state.selection.empty) {
+      const { head } = view.state.selection;
+      const token = docModelTokens(view.state.doc).find((t) => head > t.from && head <= t.to);
+      if (token && e.key === "ArrowDown" && e.altKey && editTag(token)) {
+        e.preventDefault();
+        return;
+      }
+      // A part of an effort word names no level, so Backspace removes the word.
+      if (token && e.key === "Backspace" && bareKey && head === token.to && token.nameEnd < head) {
+        e.preventDefault();
+        const { value: model, label } = token.tag;
+        const name = view.state.doc.textBetween(token.from, token.nameEnd);
+        const tag = { value: model, label };
+        view.dispatch(pickTag(view.state.tr, tag, name, token.from, token.to, false));
+        return;
+      }
+    }
+    if (mention) {
+      const next = stepSlashMenu(mentionRow, mentionItems.length, e.key);
+      if (next !== undefined) {
+        e.preventDefault();
+        setMentionIndex(next);
         return;
       }
       if (e.key === "Escape") {
@@ -830,13 +1141,18 @@ export function Composer({
       dismissSuggestion();
       return;
     }
+    if (onCancel && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onCancel();
+      return;
+    }
     // In a list, a heading or code, Enter and Tab edit the draft instead of sending it.
-    const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
-    if (plainKey && e.key === "Enter" && enterIsEditing(view.state)) return;
-    if (plainKey && e.key === "Tab" && tabIsEditing(view)) return;
+    if (bareKey && e.key === "Enter" && enterIsEditing(view.state)) return;
+    if (bareKey && e.key === "Tab" && tabIsEditing(view)) return;
     const { sendKey, followUp } = readDevicePrefs();
     // With Cmd/Ctrl+Enter as the send key, plain Enter is the editor's new line.
-    if (plainKey && e.key === "Enter" && sendKey === "mod-enter") return;
+    if (bareKey && e.key === "Enter" && sendKey === "mod-enter") return;
     if (midTurn && !disabled) {
       const action = midTurnKeyAction(e, {
         streaming: Boolean(streaming),
@@ -846,10 +1162,11 @@ export function Composer({
         followUp,
       });
       if (action === "recall") {
-        const text = midTurn.recallLast();
-        if (text !== null) {
+        const message = midTurn.recallLast();
+        if (message !== null) {
           e.preventDefault();
-          onChange(text);
+          const { text, modelParts: parts } = asWritten(message);
+          onChange(text, undefined, parts);
           refocus();
         }
         return;
@@ -857,7 +1174,7 @@ export function Composer({
       if (action) {
         e.preventDefault();
         // Enter and Tab during a reply skip handleSubmit, so run a command here.
-        if (runSlash(draft.text)) return;
+        if (runDraft()) return;
         sendMidTurn(action);
         return;
       }
@@ -865,11 +1182,12 @@ export function Composer({
     const inCode = Boolean(view.state.selection.$from.parent.type.spec.code);
     const direction = menuOpen || inCode ? null : historyKeyDirection(e, historyField(view));
     if (direction) {
-      const step = stepHistory(history, historyNav.current, value, direction);
+      const now = { text: value, tags: modelTags, parts: modelParts };
+      const step = stepHistory(history, historyNav.current, now, direction);
       if (step) {
         e.preventDefault();
         historyNav.current = step.nav;
-        onChange(step.value);
+        putDraft(step.entry.text, step.entry.tags, step.entry.parts);
         refocus();
       }
       return;
@@ -975,11 +1293,13 @@ export function Composer({
           {menu && (
             // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               // A click on the header, padding or scrollbar must not blur the textarea and close the menu.
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1073,13 +1393,59 @@ export function Composer({
               </div>
             </div>
           )}
-          {mention && (
-            // The highlight block sits beside the listbox, so the listbox owns only its rows.
+          {step && (
             <div
+              ref={onCancel ? revealMenu : undefined}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
-                "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
+                "isolate max-w-xs border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2 px-2.5 pb-1 pt-1 text-xs text-muted-foreground">
+                {!step.edit && (
+                  <button
+                    type="button"
+                    // Focus stays in the editor, where Escape does the same.
+                    tabIndex={-1}
+                    aria-label={msg("app.nav.back")}
+                    onClick={() => setEffortStep(null)}
+                    className="-ms-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted hover:text-foreground any-pointer-coarse:size-11"
+                  >
+                    <CaretLeft aria-hidden className="size-3.5 rtl:-scale-x-100" />
+                  </button>
+                )}
+                <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+                  {step.model.icon}
+                </span>
+                <bdi dir="ltr" className="min-w-0 truncate text-foreground">
+                  {step.model.name}
+                </bdi>
+                <span className="shrink-0">{msg("agent.model_menu.effort_label")}</span>
+              </div>
+              <EffortSlider
+                ref={effortTrackRef}
+                efforts={step.model.efforts ?? []}
+                value={stepLevel}
+                onChange={setStepLevel}
+                onCommit={pickEffort}
+                hintFor={effortHint}
+                defaultLevel={knownDefault(step.model)}
+                showReset={false}
+              />
+            </div>
+          )}
+          {mention && (
+            // The highlight block sits beside the listbox, so the listbox owns only its rows.
+            <div
+              ref={onCancel ? revealMenu : undefined}
+              data-state="open"
+              onMouseDown={(e) => e.preventDefault()}
+              className={cn(
+                "bui-menu absolute inset-x-0 z-20",
+                menuSide,
                 "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
@@ -1093,10 +1459,7 @@ export function Composer({
                 {mentionItems.map((item, i) => {
                   const heading =
                     i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
-                      <>
-                        {i === mentionModels && signedOutRows}
-                        <MentionHeading kind={item.kind} />
-                      </>
+                      <MentionHeading kind={item.kind} />
                     ) : null;
                   if (item.kind === "model") {
                     return (
@@ -1119,6 +1482,12 @@ export function Composer({
                               </bdi>
                             )}
                           </span>
+                          {Boolean(item.model.efforts?.length) && (
+                            <CaretRight
+                              aria-hidden
+                              className="size-3 shrink-0 text-muted-foreground rtl:-scale-x-100"
+                            />
+                          )}
                         </SlashRow>
                       </React.Fragment>
                     );
@@ -1178,8 +1547,7 @@ export function Composer({
                     </React.Fragment>
                   );
                 })}
-                {mentionModels === mentionItems.length && signedOutRows}
-                {!mentionItems.length && !signedOut.length && (
+                {!mentionItems.length && (
                   <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {msg(mentionNoMatch)}
                   </p>
@@ -1193,10 +1561,21 @@ export function Composer({
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
               : mention && !mentionItems.length
-                ? signedOut
-                    .map((cli) => `${cli.name}: ${msg("localUsage.setup.status.signed_out")}`)
-                    .join(", ") || msg(mentionNoMatch)
+                ? msg(mentionNoMatch)
                 : ""}
+          </p>
+          {/* Focus stays in the editor, so the slider's level is read from here. */}
+          <p role="status" className="sr-only">
+            {step
+              ? `${step.model.name}, ${msg("agent.model_menu.effort_label")}: ${msg(
+                  "agent.model_menu.effort_slider_value",
+                  {
+                    level: stepLevel ? effortLabel(stepLevel) : msg("agent.model_menu.effort_default"),
+                    index: Math.max(0, stepStops.indexOf(stepLevel)) + 1,
+                    count: stepStops.length,
+                  },
+                )}`
+              : ""}
           </p>
           {/* The voice strip mounts with its text, so its state is read from here. */}
           <p role="status" className="sr-only">
@@ -1241,7 +1620,7 @@ export function Composer({
             </div>
           )}
           {!dictating ? (
-            // `contents` keeps the layout; the box only catches hovers on skill tokens.
+            // `contents` keeps the layout; the box only catches the pointer on skill and model tokens.
             <div
               data-agent-composer=""
               className="contents"
@@ -1249,20 +1628,40 @@ export function Composer({
               onPointerOut={skillHover.onPointerOut}
               onPointerDown={skillHover.onPointerDown}
               onKeyDown={skillHover.onKeyDown}
+              onClick={(e) => {
+                const at = (e.target as Element).closest<HTMLElement>("[data-skill-at^='model-']");
+                const view = editorRef.current?.view;
+                if (!at || !view || !view.state.selection.empty) return;
+                const token = docModelTokens(view.state.doc)[
+                  Number(at.dataset.skillAt!.slice("model-".length))
+                ];
+                // A second click on the tag closes its menu.
+                if (step?.edit && step.from === token?.from) setEffortStep(null);
+                else editTag(token);
+              }}
             >
               <RichMarkdownEditor
+                key={chatKey}
                 handleRef={editorRef}
+                autoFocus={Boolean(onCancel)}
                 value={draft.text}
-                onChange={(text) => {
+                tags={draftTags}
+                parts={draftParts}
+                kept={chatKey === undefined ? undefined : editorDocs?.get(chatKey)}
+                onClose={(kept) => {
+                  if (chatKey !== undefined) editorDocs?.set(chatKey, kept);
+                }}
+                onChange={(text, tags, parts) => {
                   setSlashIndex(0);
                   setSlashDismissed(null);
                   setMentionIndex(0);
-                  onChange(joinPastes({ ...draft, text }));
+                  onChange(joinPastes({ ...draft, text }), tags, parts);
                 }}
                 onSelectionChange={(view) => {
                   const next = cursorBlock(view);
                   const typed = mentionAt(next.text, next.offset);
                   setCursor(next);
+                  setEffortStep((open) => (open && holdsStep(open, next) ? open : null));
                   setMentionDismissed((at) => (typed && at === next.base + typed.start ? at : null));
                 }}
                 onPaste={inline || !attachments ? undefined : handlePaste}
@@ -1270,6 +1669,7 @@ export function Composer({
                 onFocus={() => setFocused(true)}
                 onBlur={() => {
                   setFocused(false);
+                  setEffortStep(null);
                   // In a picker the draft is only the options' filter, so it
                   // must not stay behind as a message to send.
                   if (picking) {
@@ -1282,10 +1682,10 @@ export function Composer({
                 paint={paint}
                 attributes={{
                   "aria-describedby": suggestion ? suggestionHintId : undefined,
-                  role: menu || mention ? "combobox" : undefined,
-                  "aria-autocomplete": menu || mention ? "list" : undefined,
-                  "aria-controls": menu || mention ? listId : undefined,
-                  "aria-expanded": menu || mention ? "true" : undefined,
+                  role: popup ? "combobox" : undefined,
+                  "aria-autocomplete": popup ? "list" : undefined,
+                  "aria-controls": popup ? listId : undefined,
+                  "aria-expanded": popup ? "true" : undefined,
                   "aria-activedescendant": slashActiveId,
                 }}
                 wrapperClassName={inline ? "min-w-0 flex-1" : undefined}
@@ -1395,6 +1795,11 @@ export function Composer({
               </div>
             )}
             <div className="ms-auto flex min-w-0 items-center justify-end gap-1.5">
+              {onCancel && !dictating && (
+                <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+                  {msg("shared.agent.cancel")}
+                </Button>
+              )}
               {showMic && !recording && (
                 <TooltipButton tooltip={msg("agent.composer.record")} side="top">
                   <Button
@@ -1405,6 +1810,8 @@ export function Composer({
                       keyboardStart.current = e.detail === 0;
                       // A send that never found its words must not fire after a later take.
                       dropTakeSend();
+                      takeUpdate.current = updateDraft;
+                      takeHold.current = onHold;
                       void dictation.start();
                     }}
                     disabled={

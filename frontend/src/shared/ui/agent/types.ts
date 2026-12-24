@@ -1,6 +1,7 @@
 import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
+import type { ModelParts } from "./model-parts";
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -46,6 +47,8 @@ export interface AgentMessage {
   media?: readonly MediaAttachment[];
   /** The models a user turn tags, as picked in the "@" menu. */
   modelTags?: readonly ModelTag[];
+  /** The places in a user turn's `content` that the user did not write; no name in them acts. */
+  modelParts?: ModelParts;
   /**
    * The turn's reasoning, one segment per stretch between tool calls or
    * prose, kept on the message so it streams live and earlier turns still show it.
@@ -80,8 +83,15 @@ export interface AgentMessage {
 export interface ModelTag {
   /** The model id a request sends. */
   value: string;
-  /** The name the chip shows, with its CLI or key when it has one. */
+  /** The model's name, with its CLI or key when it has one. */
   label: string;
+  /** The reasoning effort the user chose; without it the chat's agent chooses. */
+  effort?: string;
+  /**
+   * Where the tag stands in the message's Markdown text: the start and the end of each place. The
+   * user's pick or typing makes it. Without it, as in an older message, the text shows no tag.
+   */
+  at?: ReadonlyArray<readonly [number, number]>;
 }
 
 /** One step of a local CLI's to-do list. */
@@ -202,6 +212,8 @@ export interface AskAnswer {
   picks: string[];
   /** Text typed in the question's "Other" row; empty when unused. */
   other: string;
+  /** The places in `other` that the user did not write, such as text of a recalled message. */
+  otherParts?: ModelParts;
 }
 
 // The answer picker's rules: pure, so ask-user.test.ts covers them without a DOM.

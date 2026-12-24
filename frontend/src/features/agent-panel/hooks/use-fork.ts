@@ -8,9 +8,9 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import type { MediaAttachment } from "@/shared/ui/agent/media-attachments";
-import type { ModelTag } from "@/shared/ui/agent/types";
 
 import { forkConversation, loadConversation } from "../lib/conversation-api";
+import type { ComposerDraft } from "../lib/composer-drafts";
 import { forkOpening, forkSlice, type ForkSlice } from "../lib/fork";
 import type { ConversationStoreState } from "./use-conversation-store";
 import type { GeneralistAgentState } from "./use-generalist-agent";
@@ -23,40 +23,32 @@ interface UseForkArgs {
   store: Pick<ConversationStoreState, "setActiveId" | "upsertFromMeta" | "markSeen">;
   /** The chat on view now; a fork that ends after a switch or a send reads it. */
   liveChatRef: React.RefObject<{ id: string | null; messages: unknown[]; busy: boolean }>;
-  /** The composer text now; a fork fills the composer only when it is empty. */
-  draft: string;
-  setDraft: React.Dispatch<React.SetStateAction<string>>;
-  /** Puts the forked message's media into the composer when it has none. */
-  restoreMedia: (media: readonly MediaAttachment[]) => void;
-  /** Puts the forked message's tagged models into the composer. */
-  restoreModelTags: (tags: readonly ModelTag[]) => void;
+  /**
+   * Puts the forked message into the draft of the chat it opens, null for a
+   * new chat. Returns the draft's id, or null when that draft is not empty.
+   */
+  fillChat: (
+    conversationId: string | null,
+    draft: ComposerDraft,
+  ) => string | null;
+  /** Puts the forked message's media into a draft that has none. */
+  restoreMedia: (media: readonly MediaAttachment[], draftId: string) => void;
 }
 
 /** Fork the chat on view at a message index; `forking` is true while the calls run. */
-export function useFork({
-  agent,
-  store,
-  liveChatRef,
-  draft,
-  setDraft,
-  restoreMedia,
-  restoreModelTags,
-}: UseForkArgs) {
+export function useFork({ agent, store, liveChatRef, fillChat, restoreMedia }: UseForkArgs) {
   const forkingRef = React.useRef(false);
-  // A fork ends after its calls, so it reads the text typed in the meantime.
-  const draftRef = React.useRef(draft);
-  React.useEffect(() => {
-    draftRef.current = draft;
-  });
-  // Typed text stays, and then the message's media stays out with its text.
+  // A draft that is not empty stays, and then the message's media stays out with its text.
   const fillComposer = React.useCallback(
-    (slice: Omit<ForkSlice, "history">) => {
-      if (draftRef.current.trim()) return;
-      setDraft(slice.draft);
-      restoreMedia(slice.media);
-      restoreModelTags(slice.modelTags);
+    (conversationId: string | null, slice: Omit<ForkSlice, "history">) => {
+      const draftId = fillChat(conversationId, {
+        text: slice.draft,
+        modelTags: slice.modelTags,
+        modelParts: slice.modelParts,
+      });
+      if (draftId) restoreMedia(slice.media, draftId);
     },
-    [setDraft, restoreMedia, restoreModelTags],
+    [fillChat, restoreMedia],
   );
   const [forking, setForking] = React.useState(false);
   const handleFork = React.useCallback(
@@ -69,7 +61,7 @@ export function useFork({
       if (!slice.history.length) {
         agent.newSession();
         store.setActiveId(null);
-        fillComposer(slice);
+        fillComposer(null, slice);
         return;
       }
       forkingRef.current = true;
@@ -102,7 +94,7 @@ export function useFork({
         });
         store.setActiveId(forked.id);
         store.markSeen(forked.id);
-        fillComposer(slice);
+        fillComposer(forked.id, slice);
       } finally {
         forkingRef.current = false;
         setForking(false);

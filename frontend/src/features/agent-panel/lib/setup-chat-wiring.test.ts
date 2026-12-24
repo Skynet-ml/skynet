@@ -5,6 +5,9 @@ import ts from "typescript";
 
 import { registerHooks } from "node:module";
 
+import { show, written } from "../../../shared/ui/agent/__fixtures__/written.ts";
+import { asMessage, asWritten, changed, NO_PARTS, type Message } from "../../../shared/ui/agent/model-parts.ts";
+
 // screen-agent.ts imports its neighbours the way the app's bundler resolves
 // them; the plain node runner needs the file paths.
 const screenAgentUrl = new URL("./screen-agent.ts", import.meta.url).href;
@@ -17,6 +20,13 @@ registerHooks({
         : new URL(`${specifier}.ts`, screenAgentUrl);
       return { shortCircuit: true, url: url.href };
     }
+    const base = specifier.startsWith("@/")
+      ? new URL(specifier.slice(2), srcUrl)
+      : specifier.startsWith("./") && context.parentURL?.includes("/shared/")
+        ? new URL(specifier, context.parentURL)
+        : null;
+    if (base && !/\.[a-z]+$/.test(base.pathname))
+      return { shortCircuit: true, url: `${base.href}.ts` };
     return nextResolve(specifier, context);
   },
 });
@@ -45,10 +55,14 @@ const {
   reachedReturnScreen,
   setupTurnFollows,
 } = await import("./screen-agent.ts");
+const { moveTags, tagsAfter } = await import("../../../shared/ui/agent/model-tags.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
+const { carriesPicks, withLatePicks } = await import("./user-input.ts");
+type UserInputRequestPayload = import("./types").UserInputRequestPayload;
 
 const hook = "src/features/agent-panel/hooks/use-generalist-agent.ts";
 const panel = "src/features/agent-panel/components/GeneralistPanel.tsx";
+const composeTurnFile = "src/features/agent-panel/hooks/compose-turn.ts";
 const wizard = "src/features/submit/hooks/use-unified-wizard.tsx";
 const conversationApi = "src/features/agent-panel/lib/conversation-api.ts";
 
@@ -170,15 +184,19 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   const kept: (string | null)[] = [];
   const seen: string[] = [];
   const adopted: string[] = [];
+  const drafts: string[][] = [];
   const shownChatRef = { current: null as string | null };
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
     shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
+    draftOpsRef: { current: { adoptChat: (key: string, id: string) => drafts.push([key, id]) } },
   });
-  meta("c1", "Title", { isActive: true, conversationId: "c1" });
-  meta("c2", "Other", { isActive: false, conversationId: "c2" });
+  meta("c1", "Title", { isActive: true, conversationId: "c1", sessionKey: "k1" });
+  meta("c2", "Other", { isActive: false, conversationId: "c2", sessionKey: "k2" });
+  // The draft of a chat that is off screen moves to its id too.
+  assert.deepEqual(drafts, [["k1", "c1"], ["k2", "c2"]]);
   assert.deepEqual(kept, ["c1"]);
   assert.deepEqual(seen, ["c1"]);
   // Only a blank chat on screen hands its pane tabs to the new chat (SKY-1150).
@@ -205,6 +223,10 @@ function setupChat(options: {
 } = {}) {
   const log: unknown[][] = [];
   const moves: unknown[] = [];
+  const drafts: string[] = [];
+  const draftOpsRef = {
+    current: { dropSetup: () => drafts.push("drop"), restartSetup: () => drafts.push("restart") },
+  };
   const kickedScreensRef = { current: new Set(options.kicked ?? []) };
   const kickoffTurnRef = { current: null as unknown };
   const setupChatRef = { current: options.setupId === undefined ? "c1" : options.setupId };
@@ -222,18 +244,18 @@ function setupChat(options: {
     moves.push(open);
   };
   const restartSetupChat = expression(panel, "restartSetupChat", {
-    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, liveChatRef,
+    setupMessagesRef, keepSetupChat, newSetupChatId, openConversation, liveChatRef, draftOpsRef,
   });
   const retryInNewSetupChat = expression(panel, "retryInNewSetupChat", {
-    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef,
-    sendToAgent: (text: string, _wizard: unknown, send: unknown) => log.push(["send", text, send]),
+    unansweredTurn, restartSetupChat, SCREEN_KICKOFF, shownScreenRef, kickoffTurnRef, asMessage, NO_PARTS,
+    sendToAgent: (message: Message, _wizard: unknown, send: unknown) => log.push(["send", show(message), send]),
   });
   const settleSetupLoad = expression(panel, "settleSetupLoad", {
     setupChatUnchanged, hideKickoffs, keepHiddenTurns, setupChatRef, liveChatRef, openConversation, restartSetupChat,
   });
   const openSetupChat = expression(panel, "openSetupChat", {
     keepSetupChat, newSetupChatId, isSavedSetupChat, openConversation, settleSetupLoad, setupChatRef,
-    shownScreenRef, setupRunRef, kickedScreensRef,
+    shownScreenRef, setupRunRef, kickedScreensRef, draftOpsRef,
     newSession: () => log.push(["new"]),
     noteMissedReply: (id: string) => log.push(["missed", id]),
     activateConversation: (id: string) => (log.push(["activate", id]), options.active ?? false),
@@ -241,7 +263,7 @@ function setupChat(options: {
     loadConversation: (id: string) => (log.push(["load", id]), (options.load ?? (async () => ({ detail: null, missing: false })))(id)),
   });
   return {
-    log, moves, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
+    log, moves, drafts, setupChatRef, liveChatRef, setupMessagesRef, shownScreenRef, kickedScreensRef, kickoffTurnRef,
     settleSetupLoad, openSetupChat, restartSetupChat, retryInNewSetupChat,
   };
 }
@@ -261,12 +283,16 @@ test("a new setup chat starts with no server id and its kickoff, so its first tu
   assert.equal(chat.log.length, 3);
   assert.match(String(chat.log[0][1]), /^setup-/);
   assert.deepEqual(chat.log.slice(1), [["new"], ["kickoff", "brief"]]);
+  // The text of a setup that ended with no server id does not show here.
+  assert.deepEqual(chat.drafts, ["drop"]);
 });
 
 test("a tab-only setup chat from an older build opens with no server id", async () => {
   const chat = setupChat({ setupId: "setup-1" });
   await chat.openSetupChat({ id: "setup-1", messages: tab }, "brief");
   assert.deepEqual(chat.log, [["open", null, tab], ["kickoff", "brief"]]);
+  // It is the same setup, so its text stays.
+  assert.deepEqual(chat.drafts, []);
 });
 
 test("a reopened setup chat shows the tab copy, loads the server copy, then sends its kickoff", async () => {
@@ -343,6 +369,7 @@ test("a restarted setup chat takes the old chat's queued follow-ups", () => {
   const chat = setupChat({ live: { id: "c1", messages: tab, accounts } });
   chat.restartSetupChat(tab);
   assert.deepEqual(chat.moves, [{ moveQueue: true, cliAccounts: { "claude-code": "work", "codex-cli": "" } }]);
+  assert.deepEqual(chat.drafts, ["restart"]);
 });
 
 test("openConversation moves the shown chat's queued follow-ups when asked, and holds them", async () => {
@@ -363,7 +390,7 @@ test("openConversation moves the shown chat's queued follow-ups when asked, and 
   const open = expression(hook, "openConversation", {
     nextKey: () => `k${key++}`, commit: () => {}, blankSession: expression(hook, "blankSession", {}),
     pruneInactive: () => {}, setActive: (next: string) => { activeKeyRef.current = next; },
-    activeKeyRef, steerQueues: queues, steerQueueFor: queueFor,
+    activeKeyRef, steerQueues: queues, steerQueueFor: queueFor, asMessage, NO_PARTS,
   });
   open(null, tab, { moveQueue: true });
   await Promise.resolve();
@@ -488,6 +515,13 @@ test("a turn refused as not found is sent again in the new chat, hidden if it wa
   const messages = [...tab, { role: "assistant", content: "reply" }];
   answered.retryInNewSetupChat(messages);
   assert.deepEqual(answered.log.slice(1), [["open", null, messages]]);
+});
+
+test("a turn sent again in the new chat keeps the places that the user did not write", () => {
+  const failed = { role: "user", content: "> $deploy?\nYes", modelParts: [[2, 10]] };
+  const chat = setupChat({ live: { id: "c1", messages: [...tab, failed] } });
+  chat.retryInNewSetupChat([...tab, failed]);
+  assert.deepEqual(chat.log.at(-1), ["send", "> ⟦$deploy?⟧\nYes", { hidden: false }]);
 });
 
 test("the server copy replaces the tab copy only while nothing changed", () => {
@@ -647,7 +681,7 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
 });
 
 test("the panel tells the composer which chat it shows, so a waiting voice send never goes to another chat", () => {
-  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{chatView\.key\}/);
+  assert.match(source(panel), /<Composer\n(?:(?!\/>)[\s\S])*?\bchatKey=\{draftId\}/);
 });
 
 test("the wizard keeps its setup on the server only, under the chat's id", () => {
@@ -1044,13 +1078,20 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
   const submit = expression(panel, "handleSubmit", {
     draft: "see report.pdf",
     lineComments: [],
-    splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [{ name: "report.pdf", id: "c-1" }] }),
+      toast: { info: (text: string) => calls.push(`toast ${text}`) },
+      msg: (key: string) => key,
+    }),
+    datasetDraft: {},
+    modelTags: [],
+    modelParts: [],
+    asMessage,
+    compacting: false,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
     },
-    toast: { info: (text: string) => calls.push(`toast ${text}`) },
-    msg: (key: string) => key,
   });
   submit();
   assert.deepEqual(calls, ["ready c-1", "blocked c-1", "toast wait"]);
@@ -1065,8 +1106,9 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat,
       setConfirmedUploadCalls: (update: (c: ReadonlySet<string>) => ReadonlySet<string>) =>
         (uploads = update(uploads)),
+      draftId: "d-1",
       datasetDraft: { attach: (...args: unknown[]) => (calls.push(["attach", ...args]), "card-1") },
-      addOriginals: (files: unknown) => calls.push(["addOriginals", files]),
+      addOriginals: (...args: unknown[]) => calls.push(["addOriginals", ...args]),
     });
     confirm("call-1", { fileName: "qa.xlsx" }, file);
     assert.deepEqual(
@@ -1074,19 +1116,24 @@ test("a confirmed dataset card stores its file's original under the card's id (S
       webChat
         ? []
         : [
-            ["attach", { fileName: "qa.xlsx" }, "call-1"],
-            ["addOriginals", [{ file, card: "card-1" }]],
+            ["attach", { fileName: "qa.xlsx" }, "call-1", "d-1"],
+            ["addOriginals", [{ file, card: "card-1" }], "d-1"],
           ],
     );
     // The turn drops a confirmed upload card, so it does not split the steps (SKY-783).
     assert.deepEqual([...uploads], webChat ? [] : ["call-1"]);
+    // A file that another chat read goes to that chat, also while a web chat shows.
+    calls.length = 0;
+    confirm(undefined, { fileName: "qa.xlsx" }, file, "d-2");
+    assert.deepEqual(calls, [
+      ["attach", { fileName: "qa.xlsx" }, undefined, "d-2"],
+      ["addOriginals", [{ file, card: "card-1" }], "d-2"],
+    ]);
   }
   assert.match(source(panel), /if \(confirmedUploadCalls\.has\(call\.id\)\) return null;/);
-  // A switch to a hosted chat drops a composer read under way, as a chat switch does.
-  assert.match(
-    source(panel),
-    /useComposerDatasetAttach\(\s*`\$\{agent\.sessionKey\}:\$\{webChat\}`/,
-  );
+  // A read belongs to the draft it started in, and a deleted chat gets none.
+  assert.match(source(panel), /useComposerDatasetAttach\(\s*draftId,/);
+  assert.match(source(panel), /if \(hasDraft\(chat\)\) handleDatasetConfirm\(/);
   // The composer reads a dataset file itself, except in a hosted chat, where it
   // stays a plain file card (SKY-783).
   assert.match(source(panel), /claimsFile=\{webChat \? undefined : isDatasetFile\}/);
@@ -1098,49 +1145,70 @@ function datasetSubmit(options: {
   staging?: boolean;
   compacting?: boolean;
   media?: { kind: string }[];
-  modelTags?: { value: string; label: string }[];
+  draft?: string;
+  answers?: string;
+  modelTags?: { value: string; label: string; at?: [number, number][] }[];
+  modelParts?: [number, number][];
   noCard?: boolean;
   sendFails?: boolean;
   refused?: "ready" | "failed";
+  late?: UserInputRequestPayload[];
 }) {
   const calls: unknown[][] = [];
+  const shown = (message: unknown) => show(message as Message);
+  const toast = {
+    info: (text: string) => calls.push(["toast", text]),
+    error: (text: string) => calls.push(["error", text]),
+  };
   const submit = expression(panel, "handleSubmit", {
     localMenu: {
       refusal: options.refused ? new Error("no such model") : null,
       cliList: options.refused ?? "ready",
       reload: () => calls.push(["reload"]),
     },
-    draft: "use it <card>",
+    draft: options.draft ?? "use it <card>",
     modelTags: options.modelTags ?? [],
-    setModelTags: (tags: unknown[]) => tags.length && calls.push(["setModelTags", tags]),
+    modelParts: options.modelParts ?? [],
+    tagsAfter,
     lineComments: [],
-    splitPastes: () => ({ files: [] }),
     chatMedia: {
       ready: () => options.media ?? [],
       filePaths: () => [],
       blocked: () => null,
       clear: () => calls.push(["clear media"]),
     },
-    withFilePaths: (text: string) => text,
-    toast: {
-      info: (text: string) => calls.push(["toast", text]),
-      error: (text: string) => calls.push(["error", text]),
-    },
+    composeTurn: expression(composeTurnFile, "composeTurn", {
+      splitPastes: () => ({ files: [] }),
+      withFilePaths: (text: string) => text,
+      joinLineComments: (text: string) => text,
+      toast,
+      moveTags,
+      asMessage,
+      changed,
+      formatMsg: (key: string, params: { count?: number; tag?: string }) =>
+        `${key}:${params.count ?? params.tag}`,
+      msg: (key: string) => key,
+    }),
+    toast,
     msg: (key: string) => key,
-    joinLineComments: (text: string) => text,
+    commentsReady: () => true,
     compacting: options.compacting ?? false,
     datasetDraft: {
       staging: () => options.staging ?? false,
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
-    sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", ...args]),
-    agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
+    sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", shown(args[0]), ...args.slice(1)]),
+    agent: { lateInputs: options.late ?? [], pendingInputs: [], send: (...args: unknown[]) => (calls.push(["send", shown(args[0]), ...args.slice(1)]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
-    asked: null,
+    asked: options.answers ? { questions: [] } : null,
     askAnswers: [],
     streaming: false,
-    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: Message) =>
+      changed(typed, (text) => `${options.answers}\n\n${text}`),
+    inputStates: {},
+    editingTurn: false,
+    withLatePicks,
   });
   submit();
   return calls;
@@ -1164,6 +1232,100 @@ test("Send with no dataset card sends at once (SKY-780)", () => {
     ["setDraft", ""],
     ["clear media"],
   ]);
+});
+
+const late: UserInputRequestPayload = {
+  requestId: "q1",
+  questions: [
+    { id: "a", question: "Which one?", header: "", options: [{ label: "This", description: "" }], multiSelect: false },
+    { id: "b", question: "And then?", header: "", options: [], multiSelect: false },
+  ],
+};
+// The first question has a pick and the second one is on screen.
+const lateStates = { q1: { answers: [{ picks: ["This"], other: "" }], step: 1 } };
+const PICKED = "> ⟦Which one?⟧\n⟦This⟧\n\n";
+
+test("Send under a late question names the question that the text answers", () => {
+  assert.equal(datasetSubmit({ noCard: true, late: [late] })[1]![1], "> ⟦Which one?⟧\nuse it <card>");
+});
+
+test("a message sent mid-turn carries the picks of a late question, then closes its card", () => {
+  const calls: unknown[][] = [];
+  const queue = Object.fromEntries(
+    ["steer", "queue", "interruptWith"].map((name) => [name, (message: Message) => calls.push([name, show(message)])]),
+  );
+  const make = (lateInputs: unknown[]) =>
+    expression(panel, "midTurn", {
+      withLineComments: (controls: unknown) => controls,
+      agent: { midTurn: queue },
+      lineComments: [],
+      clearLineComments: () => {},
+      lateInputs,
+      inputStates: lateStates,
+      inputLate: true,
+      withLatePicks,
+      carriesPicks,
+      msg: (key: string) => key,
+      closeLateInputs: () => calls.push(["close"]),
+    })();
+  for (const name of ["steer", "queue", "interruptWith"]) {
+    for (const text of ["stop there", "/Users/me/app", "⟦/goal ship⟧ it"]) {
+      calls.length = 0;
+      make([late])[name](written(text));
+      assert.deepEqual(calls, [[name, `${PICKED}> ⟦And then?⟧\n${text}`], ["close"]]);
+    }
+    // A slash command goes alone, and the card keeps the picks for the next message.
+    calls.length = 0;
+    make([late])[name]("/goal ship it");
+    assert.deepEqual(calls, [[name, "/goal ship it"]]);
+  }
+  assert.equal(make([]), queue);
+});
+
+test("a prompt from another feature and a picked folder take the picks of a late question along", async () => {
+  const sent: string[] = [];
+  const withPicks = expression(panel, "withPicks", {
+    withLatePicks,
+    lateInputs: [late],
+    inputStates: lateStates,
+    msg: (key: string) => key,
+  });
+  const sendWithPicks = expression(panel, "sendWithPicks", {
+    agentSend: (message: Message) => sent.push(show(message)),
+    withPicks,
+  });
+  const listeners: Record<string, (event: unknown) => void> = {};
+  const scope = {
+    agentSend: (message: Message) => sent.push(show(message)),
+    sendWithPicks,
+    window: { addEventListener: (name: string, fn: (event: unknown) => void) => (listeners[name] = fn) },
+  };
+  runEffect("takeQueuedAgentPrompt", { ...scope, AGENT_PROMPT_EVENT: "prompt", takeQueuedAgentPrompt: () => "ask" });
+  runEffect("FOLDER_PICKED_EVENT", {
+    ...scope,
+    FOLDER_PICKED_EVENT: "folder",
+    agentConversationId: "c1",
+    setChatWorkspace: async () => true,
+    setWorkspaceOverride: () => {},
+    formatMsg: () => "picked",
+  });
+  listeners.folder!({ detail: { path: "/tmp/x" } });
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(sent, [`${PICKED}ask`, `${PICKED}picked`]);
+  // Retry, Edit and Regenerate add them too (LA-c-2).
+  let retried: unknown;
+  expression(panel, "retryWithPicks", {
+    agentRetry: (...args: unknown[]) => (retried = args),
+    withPicks,
+  })(true);
+  assert.deepEqual(retried, [true, withPicks]);
+  assert.match(
+    source(panel),
+    /editAndResend=\{\(index, content, tags\) => \{\s*const sent = withPicks\(content\);\s*return agent\.editAndResend\(index, sent, /,
+  );
+  assert.doesNotMatch(source(panel), /: agent\.retry\b/);
+  // Run plan and the answers to the agent's own questions go the same way.
+  assert.doesNotMatch(source(panel), /agent\.send\((answersMessage|DECLINED_ANSWER)|agentSend\(`/);
 });
 
 test("a refused Send with media and no dataset card keeps the draft (SKY-780)", () => {
@@ -1191,10 +1353,10 @@ test("a /compact with an image keeps the dataset card for a later Send (SKY-780)
 });
 
 test("Send passes the tagged models, and a /compact or a refused Send keeps them", () => {
-  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6" }];
-  assert.deepEqual(datasetSubmit({ noCard: true, modelTags })[1], [
+  const modelTags = [{ value: "codex-cli/gpt", label: "GPT-6", at: [[4, 10]] as [number, number][] }];
+  assert.deepEqual(datasetSubmit({ noCard: true, draft: "ask @GPT-6", modelTags })[1], [
     "send",
-    "use it <card>",
+    "ask @GPT-6",
     undefined,
     { modelTags },
   ]);
@@ -1207,16 +1369,49 @@ test("Send passes the tagged models, and a /compact or a refused Send keeps them
   ]);
 });
 
+test("Send moves the places that the user did not write with the text, with and without a dataset card", () => {
+  const draft = "  /name $deploy ";
+  const modelParts: [number, number][] = [[2, 15]];
+  for (const noCard of [true, false]) {
+    const calls = datasetSubmit({ noCard, draft, modelParts, late: [late] });
+    assert.equal(calls[1]![1], "> ⟦Which one?⟧\n⟦/name $deploy⟧");
+  }
+});
+
+test("Send moves each tag with its text: the space before it goes, picked answers come first", () => {
+  const tag = { value: "codex-cli/gpt", label: "GPT-6" };
+  const sent = (answers?: string) =>
+    datasetSubmit({
+      noCard: true,
+      answers,
+      draft: "  ask @GPT-6 ",
+      modelTags: [{ ...tag, at: [[6, 12]] }],
+    }).find(([name]) => name === "send");
+  for (const answers of [undefined, "Asked: @GPT-6"]) {
+    const [, message, , options] = sent(answers) as [string, string, unknown, { modelTags: { at: [number, number][] }[] }];
+    const [start, end] = options.modelTags[0]!.at[0]!;
+    assert.equal(message.slice(start, end), "@GPT-6");
+    assert.equal(start, message.lastIndexOf("@GPT-6"));
+  }
+});
+
 test("a mid-turn Send with the dataset card goes through handleSubmit, not the queue (SKY-780)", () => {
   const submitted: string[] = [];
+  let ready = true;
   const accepts = expression(panel, "acceptsMidTurn", {
+    asWritten,
+    commentsReady: () => ready,
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
     pendingInput: null,
+    inputLate: false,
   });
   assert.equal(accepts("plain text"), true);
   assert.equal(accepts("use it <card>"), false);
   assert.deepEqual(submitted, ["submit"]);
+  // Steer, queue and interrupt all ask here, so none takes a comment whose line is gone.
+  ready = false;
+  assert.equal(accepts("plain text"), false);
   assert.match(source(panel), /acceptsMidTurn=\{acceptsMidTurn\}/);
 });
 
@@ -1692,16 +1887,18 @@ test("a tool call row gets the background shell that its call started", () => {
 });
 
 // A ui block's button in an answer (SKY-1315).
-function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
+function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean; lost?: boolean } = {}) {
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
     uiBusy: options.uiBusy ?? false,
+    changed,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
+    commentsReady: () => !options.lost,
     asked: options.asked ? { questions: ["q"] } : null,
     askAnswers: ["a"],
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
-    agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
+    sendWithPicks: (text: string) => (calls.push(["send", text]), !options.refused),
     clearLineComments: () => calls.push(["clear comments"]),
     shownChatId: "conv-1",
     isLocalMode: () => false,
@@ -1721,6 +1918,8 @@ test("a ui button sends like Send: with the line comments and the answers picked
   assert.deepEqual(uiButton({ asked: true }).calls, [["send", "a | Compare them + comment"], ["clear comments"]]);
   // A refused turn keeps the comments, as Send keeps its draft.
   assert.deepEqual(uiButton({ refused: true }).calls, [["send", "Compare them + comment"]]);
+  // A comment whose line is gone holds the message.
+  assert.deepEqual(uiButton({ lost: true }).calls, []);
 });
 
 test("a ui button is off while the chat shows the agent working, also while a setup kickoff follows", () => {
@@ -1743,35 +1942,21 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
       draftFiles: [],
       modelTags: [],
       pendingInput: undefined,
+      inputLate: false,
       ...over,
     });
   const modelTags = [{ value: "codex-cli/gpt", label: "GPT" }];
   assert.equal(waits({}), false);
   assert.equal(waits({ modelTags }), true);
   assert.equal(waits({ modelTags, pendingInput: { requestId: "r" } }), false);
+  // Under a late question, typed text is a normal message.
+  assert.equal(waits({ modelTags, pendingInput: { requestId: "r" }, inputLate: true }), true);
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("a message takes eight tagged models, each one time, and says why it takes no ninth", () => {
-  const limit = Number(source(panel).match(/const MAX_MODEL_TAGS = (\d+);/)?.[1]);
-  let modelTags: { value: string; label: string }[] = [];
-  const notes: string[] = [];
-  const tag = (value: string) =>
-    expression(panel, "tagModel", {
-      MAX_MODEL_TAGS: limit,
-      modelTags,
-      setModelTags: (next: typeof modelTags) => (modelTags = next),
-      toast: { info: (text: string) => notes.push(text) },
-      formatMsg: (key: string, params: { count: number }) => `${key}:${params.count}`,
-    })({ value, label: value, group: "g" });
-  for (let i = 1; i <= 8; i += 1) tag(`m${i}`);
-  tag("m1");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(modelTags[0], { value: "m1", label: "m1" });
-  assert.deepEqual(notes, []);
-  tag("m9");
-  assert.equal(modelTags.length, 8);
-  assert.deepEqual(notes, ["agent.model_tags.limit:8"]);
+test("Send takes a message with any number of tagged models", () => {
+  const modelTags = Array.from({ length: 30 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.equal(datasetSubmit({ noCard: true, modelTags })[1]?.[0], "send");
 });
 
 test("a pick in the model menu is the user action that lists the picked CLI", () => {

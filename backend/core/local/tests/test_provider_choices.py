@@ -351,6 +351,22 @@ async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
     assert await signed_out(work) == []
 
 
+async def test_the_listing_offers_only_efforts_that_a_request_accepts(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI's own extra levels are not offered: the request schema refuses them or reads them as ``max``.
+
+    Args:
+        state: The choices file.
+        monkeypatch: Gives the fake CLI its levels.
+    """
+    levels = ("low", "medium", "max", "ultra", "persistent")
+    listed = AsyncMock(return_value=[ProviderModel("m", "Model", efforts=levels)])
+    monkeypatch.setattr(registry.PROVIDERS["claude-code"], "list_models", listed)
+    rows = {row["value"]: row["reasoning_efforts"] for row in await registry.host_cli_models()}
+    assert rows["claude-code/m"] == ["low", "medium", "max"]
+
+
 async def test_provider_list_and_registry_search(state: Path) -> None:
     """The list has every built-in CLI and only added or installed agents; the search has all.
 

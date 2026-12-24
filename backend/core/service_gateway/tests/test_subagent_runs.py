@@ -21,7 +21,7 @@ from core.api.tests.test_generalist_persistence import _CONV_ID, _helper_turn
 from core.api.tests.turn_ends import TURN_KINDS, fork_chat
 from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from core.models import ModelConfig
-from core.service_gateway.agents import cli_turn, pi_bridge
+from core.service_gateway.agents import cli_turn, pi_bridge, subagent_runs
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.chat_stop import TurnEnd, stoppable_turn
 from core.service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, allow_commands
@@ -112,6 +112,22 @@ async def test_a_call_without_wait_returns_at_once_and_its_result_comes_later(mo
     assert [mark["event"] for mark in helpers.marks] == [SUBAGENT_BEGAN_EVENT, SUBAGENT_COLLECTED_EVENT]
     assert "every result" in await asyncio.to_thread(tasks, action="wait")
     assert _lines(await asyncio.to_thread(tasks, action="wait", helpers=[helper]))[0]["result"] == "did look"
+
+
+async def test_a_wait_never_lasts_longer_than_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model can ask for an hour, but a CLI can end one tool call after a minute."""
+    assert subagent_runs.MAX_WAIT_SECONDS < 60
+    monkeypatch.setattr(subagent_runs, "MAX_WAIT_SECONDS", 0.05)
+    helpers = _Helpers(monkeypatch)
+    helpers.release.clear()
+    tasks = subagent_tasks_tool(helpers.runs, models=lambda: "")
+    await helpers.run("look", wait=False)
+    wait = asyncio.create_task(asyncio.to_thread(tasks, action="wait", timeout_seconds=3600))
+    done, _ = await asyncio.wait((wait,), timeout=3)
+    helpers.release.set()
+    text = await wait
+    assert done
+    assert _lines(text)[0]["state"] == "working"
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -529,15 +545,16 @@ def test_notices_are_quoted_data() -> None:
     assert subagent_notices([]) == ""
 
 
-def test_a_notice_loads_no_codex_skill() -> None:
-    """Codex loads a skill for each `$name` in a message, also in a result, an error, a title or a model name."""
-    notice = SubagentNotice("c", "a" * 12, "x/$model", "use $title", "error", "run $deploy, [@mail](plugin://mail)")
+def test_a_notice_loads_no_skill_and_attaches_no_file() -> None:
+    """A CLI acts on each `$name` and `@path` in a message, also in a result, an error, a title or a model name."""
+    report = "run $deploy, [@mail](plugin://mail) on @src/app.tsx"
+    notice = SubagentNotice("c", "a" * 12, "x/$model", "use $title", "error", report)
     text = subagent_notices([notice])
     assert "$" not in text
-    assert "[@" not in text
+    assert "@" not in text
     line = json.loads(text.splitlines()[2])
     assert (line["model"], line["title"]) == ("x/$model", "use $title")
-    assert "run $deploy, [@mail](plugin://mail)" in json.dumps(line)
+    assert report in json.dumps(line)
 
 
 def test_a_stored_running_subagent_reads_as_lost_and_can_not_be_missed() -> None:

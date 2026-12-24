@@ -98,6 +98,27 @@ export function backgroundReasonLabel(reason: string | null): MessageKey | null 
   return (reason && REASON_LABEL[reason]) || null;
 }
 
+const START_FAILURE_LABEL: Record<string, MessageKey> = {
+  credit: "agent.subagent.start_failure.credit",
+  not_started: "agent.subagent.start_failure.not_started",
+  plan: "agent.subagent.start_failure.plan",
+  start: "agent.subagent.start_failure.start",
+};
+
+/**
+ * Name why a model that the user tagged got no subagent.
+ *
+ * Args:
+ *   call: The subagent call.
+ *
+ * Returns:
+ *   The reason's message key; null for a call whose subagent started.
+ */
+export function startFailureLabel(call: AgentToolCall): MessageKey | null {
+  const failure = str(call.payload?.startFailure);
+  return failure ? (START_FAILURE_LABEL[failure] ?? "agent.subagent.start_failure.start") : null;
+}
+
 /**
  * Read the state of the background work that a call started.
  *
@@ -138,6 +159,19 @@ export function subagentEnd(call: AgentToolCall): { status: BackgroundState; end
   if (call.status === "error") return { status: "failed", endedAt: call.endedAt };
   if (call.payload?.background !== true) return { status: "done", endedAt: call.endedAt };
   return { status: state, endedAt };
+}
+
+/**
+ * Tell whether a subagent still waits for free memory on the server, so its model did not start.
+ *
+ * Args:
+ *   call: The subagent call.
+ *
+ * Returns:
+ *   False once the subagent started or ended.
+ */
+export function waitsForMemory(call: AgentToolCall): boolean {
+  return call.payload?.waiting === true && subagentEnd(call).status === "running";
 }
 
 /** One subagent call of the chat, with its own calls. */

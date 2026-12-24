@@ -219,6 +219,7 @@ export function AgenticIde({
   texts,
   repo,
   busy,
+  loading = false,
   readOnly = false,
   onWrite,
   deleted,
@@ -234,6 +235,8 @@ export function AgenticIde({
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
+  /** The chat's draft is still loading, so `texts` are not its files yet. */
+  loading?: boolean;
   /** Edits would not save now (the setup is locked or stale); they wait, as on a turn. */
   readOnly?: boolean;
   /** Write a draft file, or drop it with null. */
@@ -253,7 +256,7 @@ export function AgenticIde({
   const setRepoBase = agent?.setRepoBase;
   const setDraftFiles = agent?.setDraftFiles;
   const addLineComment = agent?.addLineComment;
-  const moveLineComments = agent?.moveLineComments;
+  const setCommentLine = agent?.setCommentLine;
   const removeLineComment = agent?.removeLineComment;
   const updateLineComment = agent?.updateLineComment;
   const lineComments = agent?.lineComments;
@@ -359,10 +362,11 @@ export function AgenticIde({
   );
   // A file of the tree that the draft does not hold is read when its tab opens.
   const [opened, setOpened] = React.useState<ReadonlySet<string>>(() => new Set());
-  const readPaths = React.useMemo(
-    () => [...basePaths, ...[...opened].filter((path) => !Object.hasOwn(texts, path))],
-    [basePaths, opened, texts],
-  );
+  // So is a commented file: its comments need its text to find their lines.
+  const readPaths = React.useMemo(() => {
+    const more = new Set([...opened, ...(lineComments ?? []).map((c) => c.path)]);
+    return [...basePaths, ...[...more].filter((path) => !Object.hasOwn(texts, path))];
+  }, [basePaths, opened, lineComments, texts]);
   const { reads, retry } = useRepoReads(repo, readPaths);
   const { files: treePaths, settled: treeSettled, failed: treeFailed } = useRepoTree(repo);
   // The base the draft changes: "" for a file the repository cannot give as text.
@@ -479,23 +483,30 @@ export function AgenticIde({
   }, [setChangesToggle, tabs, paneOpen]);
   React.useEffect(() => () => setChangesToggle?.(null), [setChangesToggle]);
 
-  // A write that moves lines moves the file's comments with them, so each
-  // stays on its line and the agent gets the right number. The agent's writes
-  // reach only `texts`, so the move follows `texts`, not the pane's writes. A
-  // layout effect moves them before the browser paints the old line.
-  const prevTexts = React.useRef(texts);
+  // The text of a file as the run has it now; undefined when it is deleted, unread or still loading.
+  const textNow = React.useCallback(
+    (path: string): string | undefined => {
+      if (loading || deleted?.includes(path)) return undefined;
+      if (Object.hasOwn(texts, path)) return texts[path];
+      const result = reads.get(path);
+      return result && "text" in result ? result.text : undefined;
+    },
+    [loading, deleted, texts, reads],
+  );
+  // Not from `lineComments`: the effect below changes them, so it would never settle.
+  const readFailed = React.useCallback(() => {
+    if ([...reads.values()].includes(null)) retry();
+  }, [reads, retry]);
+  // Each comment stays on its line, whoever moves it, and the agent gets the
+  // right number. A layout effect, so the browser never paints the old line.
   React.useLayoutEffect(() => {
-    const prev = prevTexts.current;
-    prevTexts.current = texts;
-    if (prev === texts || !moveLineComments) return;
-    for (const path of Object.keys(texts)) {
-      const before = prev[path];
-      const after = texts[path];
-      if (before === undefined || after === undefined || before === after) continue;
-      if (!(lineComments ?? []).some((c) => c.path === path)) continue;
-      moveLineComments(path, lineMap(before, after));
-    }
-  }, [texts, moveLineComments, lineComments]);
+    if (!setCommentLine) return;
+    setCommentLine((c) => {
+      const now = textNow(c.path);
+      return now === undefined || c.on === undefined ? null : lineMap(c.on, now)(c.line);
+    }, readFailed);
+    return () => setCommentLine(null);
+  }, [setCommentLine, textNow, readFailed]);
   // A file that was not in the draft before goes away when its change is
   // undone, and its comments go with it: no line is left for them.
   const write = React.useCallback(
@@ -673,9 +684,9 @@ export function AgenticIde({
 
   const comments = React.useMemo<PaneComment[]>(
     () =>
-      (lineComments ?? []).map((c) => {
-        return { id: lineCommentId(c), path: c.path, line: c.line, text: c.text };
-      }),
+      (lineComments ?? [])
+        .filter((c) => !c.lost)
+        .map((c) => ({ id: lineCommentId(c), path: c.path, line: c.line, text: c.text })),
     [lineComments],
   );
   const byId = React.useMemo(() => {
@@ -686,9 +697,9 @@ export function AgenticIde({
     () =>
       addLineComment
         ? (c: Omit<PaneComment, "id">) =>
-            addLineComment({ path: c.path, line: c.line, text: c.text })
+            addLineComment({ path: c.path, line: c.line, text: c.text, on: textNow(c.path) })
         : undefined,
-    [addLineComment],
+    [addLineComment, textNow],
   );
   const removeComment = React.useMemo(
     () =>

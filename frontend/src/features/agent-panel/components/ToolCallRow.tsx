@@ -7,7 +7,13 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
-import { backgroundOf, subagentEnd, type BackgroundWork } from "@/shared/lib/subagent-transcript";
+import {
+  backgroundOf,
+  startFailureLabel,
+  subagentEnd,
+  waitsForMemory,
+  type BackgroundWork,
+} from "@/shared/lib/subagent-transcript";
 import { BackgroundStateLabel } from "@/shared/ui/agent/background-state";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
@@ -162,6 +168,7 @@ export function ToolCallRow({
   // A background subagent's call is done while it works on, so the owner of `onStop` decides.
   const canStop = isSubagent && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
+  const waiting = isSubagent && waitsForMemory(call);
   // A CLI's own tool (a read, an edit, a search, a to-do list) opens to its own card.
   const view =
     customBody === undefined && !commandProps && !changes.length
@@ -192,7 +199,11 @@ export function ToolCallRow({
         : nativeView?.type === "questions"
           ? nativeView.items[0]?.question
           : "";
-  const triggerText = summary ?? (call.reason || viewDetail || null);
+  // A tagged model that got no subagent has no work to name, so the line says why.
+  const startFailure = startFailureLabel(call);
+  const triggerText = startFailure
+    ? msg(startFailure)
+    : (summary ?? (call.reason || viewDetail || null));
   const showReasonInBody = call.reason && call.reason !== triggerText;
   // The one rule for every kind of row: the details leave out what the line shows in full.
   const lineText =
@@ -312,7 +323,12 @@ export function ToolCallRow({
           )}
           {followUp && <span className="shrink-0 opacity-70">{msg("agent.subagent.follow_up")}</span>}
           {/* A failed launch started no work, and the line already says that it failed. */}
-          {work && (!isError || lostAgent) && (
+          {waiting && (
+            <span data-state-label="waiting" className="shrink-0 opacity-70">
+              {msg("agent.subagent.waiting_memory")}
+            </span>
+          )}
+          {work && !waiting && (!isError || lostAgent) && (
             <span className="inline-flex shrink-0 items-center gap-1.5 opacity-70">
               {work.state === "running" ? (
                 <span data-state-label="running">{msg("agent.subagent.background")}</span>

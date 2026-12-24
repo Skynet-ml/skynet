@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { after, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { show } from "@/shared/ui/agent/__fixtures__/written";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PaneTabs, TabProps } from "../tabs/registry";
@@ -1041,19 +1042,22 @@ void it("Send to agent sends the error and shows the chat", async () => {
         ? Response.json([])
         : Response.json({
             id: "a1",
-            title: "Page",
+            title: "Page @a.ts",
             kind: "html",
             content: "<p>x",
             latest_version: 1,
           }),
     );
   {
+    const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+      .__APP_MESSAGES__;
+    messages["artifacts.fix_prompt"] = "Fix {title}: {error}";
     const sent: string[] = [];
     let shown = 0;
     const view = await mount(
       <PaneHost
         changes={<p>{CHANGES_TEXT}</p>}
-        onSendError={(prompt) => void sent.push(prompt)}
+        onSendError={(prompt) => void sent.push(show(prompt))}
         onShowChat={() => void shown++}
       />,
     );
@@ -1068,7 +1072,7 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await act(async () => {
       window.dispatchEvent(
         new dom.window.MessageEvent("message", {
-          data: { type: FRAME_ERROR, token, message: "boom" },
+          data: { type: FRAME_ERROR, token, message: "boom $deploy" },
           source: iframe.contentWindow,
         }),
       );
@@ -1081,6 +1085,9 @@ void it("Send to agent sends the error and shows the chat", async () => {
     await flush();
     await flush();
     assert.equal(sent.length, 1, "the error goes to the agent");
+    // The user wrote neither the title nor the error, so a file or a skill in them does not load.
+    assert.equal(sent[0], "Fix ⟦Page @a.ts⟧: ⟦boom $deploy⟧");
+    delete messages["artifacts.fix_prompt"];
     assert.equal(shown, 1, "the chat comes on screen");
     opener.remove();
     await view.unmount();

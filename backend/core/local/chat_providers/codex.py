@@ -116,7 +116,7 @@ _LEGACY_DECISIONS: dict[ApprovalDecision, Any] = {
     ApprovalDecision.CANCEL: "abort",
 }
 # Codex's ``ReasoningEffort`` values; Skynet's retired ``ultra`` and ``ultracode`` levels are left out.
-_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 # T3's isProviderSendTurnSupportedImageMimeType: the images Codex takes inline.
 _NATIVE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
 # T3's MAX_THREAD_GOAL_OBJECTIVE_CHARS.
@@ -1884,23 +1884,29 @@ class CodexChatSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event (T3 ``toCodexUserInputAnswers``).
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
         native = {
             pending.native_ids[question]: {"answers": [str(value) for value in values]}
             for question, values in answers.items()
             if question in pending.native_ids
         }
-        with contextlib.suppress(CodexRpcError):
+        try:
             await self._answer(pending.rpc_id, {"answers": native})
+        except CodexRpcError:
+            return False
+        return True
 
     async def steer(self, text: str) -> bool:
         """Add a user message to the running turn with ``turn/steer`` (T3 ``steerTurn``).

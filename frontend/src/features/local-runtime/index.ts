@@ -15,7 +15,6 @@ export {
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
-  HOST_CLI_PROVIDERS,
   isHostCliModelId,
   menuModelGroup,
   modelMentions,
@@ -33,6 +32,7 @@ export {
   cliModelProposer,
 } from "./lib/local-models";
 export {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   type SubscriptionCli,

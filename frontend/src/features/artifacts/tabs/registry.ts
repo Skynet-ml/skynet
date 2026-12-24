@@ -9,6 +9,7 @@
 
 import type * as React from "react";
 
+import type { Message } from "@/shared/ui/agent/model-parts";
 import type { ConnectorProvider } from "@/shared/lib/api";
 
 import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
@@ -595,7 +596,7 @@ export interface TabContext {
   library: UiLibrary;
   onVersion: (key: string, version: number | null) => void;
   onTitle: (key: string, title: string) => void;
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   onShowChat?: () => void;
   /** The agent's queued launches that the Setup tab has not taken; 0 when none wait. */
   setupLaunch: number;

@@ -10,6 +10,7 @@ import ReactMarkdown, {
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Processor } from "unified";
 
 import {
   codePalette,
@@ -59,7 +60,18 @@ import {
   type ImageGallery,
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
+import { ModelTagToken } from "./model-tag-token";
+import {
+  TAG_LAST,
+  TAG_START,
+  hasTagMark,
+  markTags,
+  modelTagCards,
+  withoutTagMarks,
+  type ModelToken,
+} from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
+import type { ModelTag } from "./types";
 import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
@@ -470,7 +482,7 @@ function TableBlock({
       el.removeEventListener("scroll", measure);
     };
   }, []);
-  const markdown = start !== undefined && end !== undefined ? source.slice(start, end) : "";
+  const markdown = start !== undefined && end !== undefined ? withoutTagMarks(source.slice(start, end)) : "";
   return (
     <div className="group/table relative">
       <div
@@ -542,6 +554,16 @@ function remarkBreakTags() {
 const REMARK_PLUGINS: Options["remarkPlugins"] = [
   [remarkGfm, { singleTilde: false }],
   remarkBreakTags,
+];
+
+/** Read four spaces at the start of a line as spaces, as the composer does. */
+function remarkNoIndentedCode(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push({ disable: { null: ["codeIndented"] } });
+}
+const TAGGED_REMARK_PLUGINS: Options["remarkPlugins"] = [
+  ...REMARK_PLUGINS!,
+  remarkNoIndentedCode,
 ];
 
 type HastNode = {
@@ -666,6 +688,16 @@ function isImageRun(node: HastNode | undefined): boolean {
 // The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
 const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
 
+/** Replace each text node outside code and links with what `split` returns for it. */
+function splitTextNodes(node: HastNode, split: (text: HastNode) => HastNode[]) {
+  if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
+  node.children = node.children?.flatMap((child) => {
+    if (child.type === "text") return split(child);
+    splitTextNodes(child, split);
+    return [child];
+  });
+}
+
 /** Wrap each `$name` of an installed skill in a `data-skill` span, outside code and links. */
 function rehypeSkillTokens(names: ReadonlySet<string>) {
   const split = (text: HastNode): HastNode[] => {
@@ -688,15 +720,64 @@ function rehypeSkillTokens(names: ReadonlySet<string>) {
     if (last < value.length) out.push({ type: "text", value: value.slice(last) });
     return out;
   };
-  const walk = (node: HastNode) => {
-    if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
-    node.children = node.children?.flatMap((child) => {
-      if (child.type === "text") return split(child);
-      walk(child);
-      return [child];
-    });
+  return () => (tree: HastNode) => splitTextNodes(tree, split);
+}
+
+/**
+ * Wrap each tag that `markTags` marked in a `data-model-tag` span, outside code, and take the
+ * marks out of the rest.
+ */
+function rehypeModelTokens(places: readonly ModelToken[]) {
+  const marked = new RegExp(`@${TAG_START}([^${TAG_LAST}]*${TAG_LAST}.)?`, "gsu");
+  return () => (tree: HastNode) => {
+    let index = 0;
+    const clean = (value: unknown): unknown =>
+      typeof value === "string"
+        ? withoutTagMarks(value)
+        : Array.isArray(value)
+          ? value.map(clean)
+          : value;
+    const walk = (node: HastNode, plain: boolean): HastNode[] => {
+      // HTML in a message is a "raw" node, which shows as text.
+      if (node.type !== "text" && node.type !== "raw") {
+        const inside = plain || ["code", "pre"].includes(node.tagName ?? "");
+        for (const [name, value] of Object.entries(node.properties ?? {}))
+          node.properties![name] = clean(value);
+        node.children = node.children?.flatMap((child) => walk(child, inside));
+        return [node];
+      }
+      const value = node.value ?? "";
+      if (!hasTagMark(value)) return [node];
+      const out: HastNode[] = [];
+      let last = 0;
+      const push = (end: number) => {
+        if (end > last) out.push({ type: "text", value: withoutTagMarks(value.slice(last, end)) });
+      };
+      for (const m of value.matchAll(marked)) {
+        const place = places[index++];
+        if (plain || !place || !m[1]) continue;
+        push(m.index);
+        const shown = withoutTagMarks(m[0]);
+        const cut = place.tag.effort ? shown.indexOf("\u00a0") : shown.length;
+        out.push({
+          type: "element",
+          tagName: "span",
+          properties: {
+            dataModelTag: JSON.stringify({
+              tag: place.tag,
+              name: shown.slice(1, cut),
+              effort: shown.slice(cut),
+            }),
+          },
+          children: [{ type: "text", value: shown }],
+        });
+        last = m.index + m[0].length;
+      }
+      push(value.length);
+      return out;
+    };
+    walk(tree, false);
   };
-  return () => (tree: HastNode) => walk(tree);
 }
 
 /** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
@@ -930,6 +1011,8 @@ const COMPONENTS: Components = {
   span: ({ node: _node, ...props }) => {
     const skill = (props as Record<string, unknown>)["data-skill"];
     if (typeof skill === "string") return <SkillToken name={skill} />;
+    const model = (props as Record<string, unknown>)["data-model-tag"];
+    if (typeof model === "string") return <ModelTagToken {...JSON.parse(model)} />;
     const hex = (props as Record<string, unknown>)["data-hex"];
     if (typeof hex === "string")
       return (
@@ -980,6 +1063,8 @@ export interface MessageMarkdownProps {
   allowLink?: (href: string) => boolean;
   /** The user's own message: plain code fences, no paragraph margins. */
   tone?: "user-message";
+  /** The models that the user's own message tags; the content holds each one as text. */
+  modelTags?: readonly ModelTag[];
   /** The reply is still streaming, so its half-typed tail gets repaired. */
   streaming?: boolean;
   /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
@@ -1016,21 +1101,28 @@ function headingComponents(offset: number): Components {
 
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
 
+const NO_TAGS: readonly ModelTag[] = [];
+const NO_PLACES: ModelToken[] = [];
+
 export function MessageMarkdown({
   content,
   className,
   allowLink,
   tone,
+  modelTags = NO_TAGS,
   streaming,
   headingLevelOffset = 0,
   uiBlocks = false,
   visualizations = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
-  const source = React.useMemo(() => {
-    if (userTone) return content;
-    return prepareMath(streaming ? repairStreamingMarkdown(content) : content);
-  }, [content, streaming, userTone]);
+  const { source, places } = React.useMemo(() => {
+    if (userTone) return markTags(content, modelTags);
+    return {
+      source: prepareMath(streaming ? repairStreamingMarkdown(content) : content),
+      places: NO_PLACES,
+    };
+  }, [content, streaming, userTone, modelTags]);
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
@@ -1055,7 +1147,11 @@ export function MessageMarkdown({
     [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
-  const skillHover = useSkillHover(skills);
+  const hoverCards = React.useMemo(
+    () => (places.length ? [...skills, ...modelTagCards(places.map(({ tag }) => tag))] : skills),
+    [skills, places],
+  );
+  const skillHover = useSkillHover(hoverCards);
   const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
   const galleryImages = React.useMemo<ImageGallery["images"]>(() => [], []);
   const gallery = React.useMemo<ImageGallery>(
@@ -1067,11 +1163,13 @@ export function MessageMarkdown({
       ...REHYPE_PLUGINS,
       rehypeHexSwatches,
       rehypeGallery(galleryImages, allowLink),
+      // Before the skills, so that no other step cuts a marked tag in two.
+      ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
       ...(userTone && skills.length > 0
         ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
         : []),
     ],
-    [userTone, skills, galleryImages, allowLink],
+    [userTone, skills, places, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
@@ -1126,7 +1224,7 @@ export function MessageMarkdown({
           onDoubleClick={selectSnippet}
         >
           <ReactMarkdown
-            remarkPlugins={REMARK_PLUGINS}
+            remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
             rehypePlugins={rehypePlugins}
             components={components}
             urlTransform={urlTransform}
