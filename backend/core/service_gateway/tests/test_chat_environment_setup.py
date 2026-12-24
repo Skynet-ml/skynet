@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from cryptography.fernet import Fernet
@@ -582,10 +583,12 @@ def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
     assert setup.take_cents() == 0
     assert open_holds(rig.engine) == 1
 
-    _age_images(rig, 2)
+    _age_images(rig, 5)
+    now = datetime.now(UTC)
+    rig.edit(saved_copy={**(rig.row().saved_copy or {}), "created_at": (now - timedelta(days=5)).isoformat()})
     assert settle_ended_storage(rig.engine) == 0, "a copy that an environment names is still stored"
-    rig.today += COPY_LIFE
-    assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 1
+    # The sweep comes three days late, and the user pays only the two days in which a chat could use the copy.
+    assert drop_old_copies(rig.engine, rig.snapshots, now) == 1
     assert settle_ended_storage(rig.engine) == 0
     storage = snapshot_storage_cents(rig.snapshots.size, int(COPY_LIFE.total_seconds() * 1000))
     assert abs(sum(wallet_charges(rig.engine)) - sum(boxes) - storage) <= 1
@@ -602,6 +605,50 @@ def test_a_copy_that_no_environment_names_is_settled(tmp_path: Path) -> None:
 
     assert settle_ended_storage(rig.engine) == 1
     assert open_holds(rig.engine) == 0
+
+
+def test_a_copy_that_ended_before_is_never_used_and_costs_nothing_more(tmp_path: Path) -> None:
+    """An edit ends a copy, so the replacement charges it only until the edit."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size = 200_000_000_000
+    rig.setup().prepare()
+    _age_images(rig, 1)
+    now = datetime.now(UTC)
+    copy = {**(rig.row().saved_copy or {}), "created_at": (now - timedelta(days=1)).isoformat()}
+    rig.edit(saved_copy={**copy, "ended": (now - timedelta(hours=12)).isoformat()})
+    rig.today = now
+    before = sum(wallet_charges(rig.engine))
+    rig.snapshots.size = 0
+
+    assert rig.setup().prepare().ran
+
+    assert rig.snapshots.events == ["take", "take", "drop snap-1"]
+    storage = snapshot_storage_cents(200_000_000_000, 12 * 3_600_000)
+    assert abs(sum(wallet_charges(rig.engine)) - before - storage) <= 1
+
+
+@pytest.mark.parametrize("failure", ["wallet", "crash"])
+def test_a_copy_stays_named_until_its_charge_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The next sweep ends what a failed wallet or a stopped backend left, at the first end time."""
+    rig = Rig(tmp_path)
+    rig.setup().prepare()
+    rig.today += COPY_LIFE + timedelta(hours=1)
+    with monkeypatch.context() as broken:
+        if failure == "wallet":
+            broken.setattr(PaidSnapshots, "drop", lambda *_: False)
+            assert drop_old_copies(rig.engine, rig.snapshots, rig.today) == 0
+        else:
+            broken.setattr(PaidSnapshots, "drop", Mock(side_effect=KeyboardInterrupt))
+            with pytest.raises(KeyboardInterrupt):
+                drop_old_copies(rig.engine, rig.snapshots, rig.today)
+    left = rig.row().saved_copy or {}
+    assert datetime.fromisoformat(left["ended"]) == datetime.fromisoformat(left["created_at"]) + COPY_LIFE
+
+    assert drop_old_copies(rig.engine, rig.snapshots, rig.today + timedelta(hours=1)) == 1
+    assert rig.row().saved_copy is None
+    assert rig.snapshots.events == ["take", "drop snap-1"]
 
 
 def test_a_wallet_that_cannot_hold_the_storage_keeps_no_copy(tmp_path: Path) -> None:

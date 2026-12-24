@@ -105,9 +105,38 @@ def copy_is_fresh(copy: Mapping[str, Any] | None, key: str, now: datetime) -> bo
         now: The time now.
 
     Returns:
-        True for a copy of the same inputs that is younger than two days.
+        True for a copy of the same inputs that did not end and is younger than two days.
     """
-    return copy is not None and copy.get("key") == key and now - _parse(copy.get("created_at")) < COPY_LIFE
+    return copy is not None and copy.get("key") == key and "ended" not in copy and not _is_old(copy, now)
+
+
+def ended_copy(copy: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+    """Mark a copy that no chat starts from any more, because its owner pays only until then.
+
+    Args:
+        copy: The stored copy.
+        now: The time now.
+
+    Returns:
+        The copy with the first time at which it was useless.
+    """
+    times = [now, _parse(copy.get("created_at")) + COPY_LIFE]
+    if "ended" in copy:
+        times.append(_parse(copy["ended"]))
+    return {**copy, "ended": min(times).isoformat()}
+
+
+def _is_old(copy: Mapping[str, Any], now: datetime) -> bool:
+    """Tell whether a copy is too old for a new chat.
+
+    Args:
+        copy: The stored copy.
+        now: The time now.
+
+    Returns:
+        True after two days.
+    """
+    return now - _parse(copy.get("created_at")) >= COPY_LIFE
 
 
 def setup_is_running(setup: Mapping[str, Any] | None, now: datetime) -> bool:
@@ -270,16 +299,14 @@ class EnvironmentSetup:
         environment = self.load()
         with Session(self.engine) as session:
             row = session.scalars(
-                select(ChatEnvironmentModel)
-                .where(ChatEnvironmentModel.id == environment.id, ChatEnvironmentModel.username == self.username)
-                .with_for_update()
+                select(ChatEnvironmentModel).where(
+                    ChatEnvironmentModel.id == environment.id, ChatEnvironmentModel.username == self.username
+                )
             ).one_or_none()
             copy = row.saved_copy if row is not None else None
-            if row is None or copy is None or copy.get("id") != snapshot_id:
-                return
-            row.saved_copy = None
-            session.commit()
-        self.snapshots.drop(copy)
+        if copy is None or copy.get("id") != snapshot_id:
+            return
+        _drop_named(self.engine, self.snapshots, environment.id, copy, self.now())
 
     def _run(
         self, environment: ChatEnvironment, image: BoxImage, key: str, token: str, stopped: threading.Event
@@ -333,7 +360,7 @@ class EnvironmentSetup:
             self.snapshots.drop(copy)
             return None
         if old:
-            self.snapshots.drop(old)
+            self.snapshots.drop(ended_copy(old, self.now()))
         return copy
 
     def _snapshot_after_script(
@@ -640,7 +667,7 @@ def _as_root(who: list[str]) -> str:
 
 
 def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: datetime | None = None) -> int:
-    """Delete the copies that are too old for a new chat, so nobody pays to store them.
+    """Delete the copies that ended or are too old for a new chat, so nobody pays to store them.
 
     Args:
         engine: The database.
@@ -658,18 +685,41 @@ def drop_old_copies(engine: Engine, keeper: SnapshotKeeper | None = None, now: d
             )
         ).all()
         old = [
-            (row_id, owner, copy)
-            for row_id, owner, copy in stored
-            if copy and now - _parse(copy.get("created_at")) >= COPY_LIFE
+            (row_id, owner, copy) for row_id, owner, copy in stored if copy and ("ended" in copy or _is_old(copy, now))
         ]
-    dropped = 0
-    for row_id, owner, copy in old:
-        with Session(engine) as session:
-            row = session.get(ChatEnvironmentModel, row_id, with_for_update=True)
-            if row is None or row.saved_copy != copy:
-                continue
+    return sum(
+        _drop_named(engine, PaidSnapshots(engine, owner, keeper), row_id, copy, now) for row_id, owner, copy in old
+    )
+
+
+def _drop_named(
+    engine: Engine, snapshots: SnapshotKeeper, environment_id: str, copy: Mapping[str, Any], now: datetime
+) -> bool:
+    """End a copy that an environment names, delete it, and then remove its name.
+
+    The name stays until the charge ended, so the next sweep repeats what a stopped backend or a failed wallet left.
+
+    Args:
+        engine: The database.
+        snapshots: Deletes the copy and ends its charge.
+        environment_id: The environment.
+        copy: The copy as the caller read it.
+        now: The time now.
+
+    Returns:
+        Whether the copy is gone.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatEnvironmentModel, environment_id, with_for_update=True)
+        if row is None or (row.saved_copy or {}).get("id") != copy["id"]:
+            return False
+        ended = row.saved_copy = ended_copy(row.saved_copy or copy, now)
+        session.commit()
+    if not snapshots.drop(ended):
+        return False
+    with Session(engine) as session:
+        row = session.get(ChatEnvironmentModel, environment_id, with_for_update=True)
+        if row is not None and (row.saved_copy or {}).get("id") == copy["id"]:
             row.saved_copy = None
             session.commit()
-        PaidSnapshots(engine, owner, keeper).drop(copy)
-        dropped += 1
-    return dropped
+    return True

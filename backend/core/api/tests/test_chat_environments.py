@@ -422,6 +422,44 @@ def test_a_lost_backends_setup_shows_as_stopped(app: SimpleNamespace) -> None:
     assert next(item["setup"]["state"] for item in listed if item["id"] == environment_id) == "stopped"
 
 
+@pytest.mark.parametrize(
+    ("change", "ends"),
+    [
+        ({"setup_script": "echo two"}, True),
+        ({"allowed_hosts": ["a.example"]}, True),
+        ({"allowed_hosts": ["b.example", "a.example"]}, False),
+        ({"image": "python:3.14"}, True),
+        ({"dockerfile": "FROM python:3.14"}, True),
+        ({"name": "other"}, False),
+        ({"variables": "A=1"}, False),
+        ({}, False),
+    ],
+)
+def test_an_edit_that_makes_the_copy_useless_ends_its_charge(
+    app: SimpleNamespace, change: dict[str, Any], ends: bool
+) -> None:
+    """The user pays for a saved copy only while a chat can start from it."""
+    values = {"name": "one", "setup_script": "echo one", "allowed_hosts": ["a.example", "b.example"]}
+    environment_id = _create(app, **values)["id"]
+    now = datetime.now(UTC)
+    copy = {"id": "copy", "key": "k", "created_at": (now - timedelta(hours=1)).isoformat()}
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, environment_id).saved_copy = copy
+        session.commit()
+
+    for _ in range(2):
+        shown = app.client.put(f"{_PATH}/{environment_id}", json={"variables": "", **values, **change})
+        assert shown.status_code == 200, shown.text
+
+    assert (shown.json()["saved_at"] is None) == ends
+    with Session(app.engine) as session:
+        stored = session.get_one(ChatEnvironmentModel, environment_id).saved_copy
+    assert {**(stored or {}), "ended": None} == {**copy, "ended": None}
+    assert ("ended" in (stored or {})) == ends
+    if ends:
+        assert timedelta(0) <= datetime.fromisoformat((stored or {})["ended"]) - now < timedelta(minutes=1)
+
+
 def test_the_sweeper_deletes_only_copies_whose_paid_time_is_over(
     app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -438,7 +476,7 @@ def test_the_sweeper_deletes_only_copies_whose_paid_time_is_over(
         session.commit()
     dropped: list[str] = []
     monkeypatch.setattr(
-        chat_storage_hold, "VercelSnapshots", lambda: SimpleNamespace(drop=lambda c: dropped.append(c["id"]))
+        chat_storage_hold, "VercelSnapshots", lambda: SimpleNamespace(drop=lambda c: dropped.append(c["id"]) or True)
     )
     monkeypatch.setattr(observability, "settle_lost_holds", lambda *_args, **_options: 0)
     monkeypatch.setattr(observability, "VercelSessionUsageClient", lambda *_: None)

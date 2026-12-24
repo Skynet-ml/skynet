@@ -32,7 +32,7 @@ from ...service_gateway.agents.chat_environment import (
     read_variables,
     seal_variables,
 )
-from ...service_gateway.agents.chat_environment_setup import setup_is_running
+from ...service_gateway.agents.chat_environment_setup import ended_copy, setup_is_running
 from ...service_gateway.agents.chat_workspace import WorkspaceError
 from ...storage.models import ChatEnvironmentModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -168,6 +168,7 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
     if setup is not None and setup.state == "running" and not setup_is_running(row.setup, datetime.now(UTC)):
         # Its backend is gone, so nothing will ever end it.
         setup.state = "stopped"
+    copy = row.saved_copy or {}
     # ``model_construct`` keeps a stored value that a later, stricter rule would refuse.
     return ChatEnvironmentView.model_construct(
         id=row.id,
@@ -178,7 +179,7 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         allowed_hosts=list(row.allowed_hosts),
         image=row.image,
         dockerfile=row.dockerfile,
-        saved_at=(row.saved_copy or {}).get("created_at"),
+        saved_at=None if "ended" in copy else copy.get("created_at"),
         setup=setup,
     )
 
@@ -197,6 +198,7 @@ def _write(row: ChatEnvironmentModel, body: ChatEnvironmentBody) -> None:
         read_variables(body.variables)
     except VariablesError as exc:
         raise DomainError("agent.environment.variables_invalid", status=422, line=exc.line) from exc
+    before = _setup_inputs(row)
     row.name = body.name
     row.setup_script = body.setup_script
     row.variables = seal_variables(body.variables)
@@ -204,6 +206,21 @@ def _write(row: ChatEnvironmentModel, body: ChatEnvironmentBody) -> None:
     row.image = body.image
     row.dockerfile = body.dockerfile
     row.updated_at = datetime.now(UTC)
+    # No chat can start from the copy of the old inputs, so its owner stops paying now. The sweep deletes it.
+    if row.saved_copy and _setup_inputs(row) != before:
+        row.saved_copy = ended_copy(row.saved_copy, row.updated_at)
+
+
+def _setup_inputs(row: ChatEnvironmentModel) -> tuple[Any, ...]:
+    """List the values that decide what a setup leaves in the saved copy.
+
+    Args:
+        row: The environment.
+
+    Returns:
+        The script, the allowed hosts in one order, and the machine image.
+    """
+    return row.setup_script, sorted(row.allowed_hosts or []), row.image, row.dockerfile
 
 
 def usable_environment(session: Session, username: str, environment_id: str) -> ChatEnvironmentModel:
