@@ -7,6 +7,7 @@ that runs the ``dist/cli.js`` of the version that ``desktop/sandbox-runtime`` pi
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import functools
 import http.server
@@ -713,6 +714,94 @@ def test_a_git_file_alone_opens_no_folder(chat: Chat) -> None:
     assert not (other / "made").exists()
 
 
+# One command each, so that the rules are built again for each step.
+WORK_STEPS = {
+    "status": "git status --short",
+    "write": "echo b >> old.txt; echo n > new.txt",
+    "add": "git add old.txt new.txt",
+    "commit": "git commit -qm b",
+    "switch": "git switch -qc side; git switch -q -",
+    "stash": "echo c >> old.txt; git stash -q; git stash pop -q",
+}
+NO_GIT_WRITES = ("add", "commit", "switch", "stash")
+START = "git init -q -b main . && echo a > old.txt && git add old.txt && git commit -qm a"
+# A second repository beside the chat's folder, which gives the worktrees and the submodules.
+OTHER = f"mkdir ../m && (cd ../m && {START})"
+SUBMODULE = f"{OTHER}; {START}; git -c protocol.file.allow=always submodule --quiet add ../m sub; git commit -qm s"
+WRITER = "while :; do for i in 0 1 2 3 4 5 6 7 8 9; do {}; done; done"
+# Each kind of normal work: what the user has, the folder of the chat, the folder of the commands in it, a job of the
+# chat that still runs, and the steps that cannot work. git writes these outside the open git folder of the chat: in the
+# repository above the chat's folder, or in .git/modules, where each submodule has its config and hooks.
+NORMAL_WORK: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
+    "plain repository": (START, "", ".", "", ()),
+    "worktree with an absolute path": (f"{OTHER}; git -C ../m worktree add -q $PWD", "", ".", "", ()),
+    "worktree with a relative path": (
+        f"{OTHER}; git -C ../m worktree add -q $PWD; echo gitdir: ../m/.git/worktrees/project > .git; "
+        "echo ../../../../project/.git > ../m/.git/worktrees/project/gitdir",
+        "",
+        ".",
+        "",
+        (),
+    ),
+    "parent of a submodule": (SUBMODULE, "", ".", "", ()),
+    "inside a submodule": (SUBMODULE, "", "sub", "", NO_GIT_WRITES),
+    "chat in a submodule": (SUBMODULE, "sub", ".", "", NO_GIT_WRITES),
+    "parent of a nested repository": (f"{START}; mkdir sub; cd sub; {START}", "", ".", "", ()),
+    "chat in a subfolder": (
+        f"{START}; mkdir sub; echo a > sub/old.txt; git add sub; git commit -qm s",
+        "sub",
+        ".",
+        "",
+        NO_GIT_WRITES,
+    ),
+    "job that fills a folder": (
+        f"{START}; mkdir img; touch img/{{1..3000}}",
+        "",
+        ".",
+        "i=0; while :; do i=$((i+1)); : > img/n$i; done",
+        (),
+    ),
+    "job that empties a folder": (
+        f"{START}; mkdir img; touch img/{{1..3000}}",
+        "",
+        ".",
+        "while :; do for i in {1..3000}; do zf_rm img/$i; done; touch img/{1..3000}; done",
+        (),
+    ),
+    "files that come and go": (START, "", ".", WRITER.format(": > t$i; zf_rm t$i"), ()),
+    "folders that come and go": (
+        START,
+        "",
+        ".",
+        WRITER.format("zf_mkdir -p d$i/a; : > d$i/a/x; zf_ln -s x d$i/l; zf_rm -rf d$i"),
+        (),
+    ),
+}
+
+
+@real
+@pytest.mark.parametrize("case", NORMAL_WORK)
+def test_normal_work_runs(chat: Chat, case: str) -> None:
+    """Check each step of daily work in each kind of folder, and which steps cannot work there."""
+    prepare, folder, workdir, job, no_steps = NORMAL_WORK[case]
+    (chat.home / ".gitconfig").write_text("[user]\n\tname = a\n\temail = a@b.c\n")
+    prepared = chat.run(f"set -e; {prepare}; echo prepared", unsandboxed=True)
+    assert "prepared" in prepared, prepared
+    chat.runner = HostCommandRunner(chat.folder / folder)
+    try:
+        if job:
+            text = f"zmodload zsh/files; touch started; {job}"
+            started = asyncio.run(chat.tool().acall(cmd=text, yield_time_ms=500))
+            assert (chat.folder / "started").exists(), started
+        results = {name: chat.run(f"set -e; {step}; echo OK", workdir=workdir) for name, step in WORK_STEPS.items()}
+    finally:
+        chat.runner.close()
+    failed = {name: result for name, result in results.items() if "OK\n" not in f"{result}\n"}
+    assert tuple(failed) == no_steps, failed
+    # Where a step cannot work, the reason is git's own write and not the rules, which would run nothing.
+    assert all("exited with code 127" not in result for result in results.values()), results
+
+
 # Each attack: what the user has, what a sandboxed command does, and the normal action outside that starts it.
 # {pwn} prints a program that makes the mark, {config} a git config that names one.
 LINK_ATTACKS = {
@@ -1272,11 +1361,15 @@ def test_a_hidden_shared_git_folder_stops_commands(chat: Chat, hidden: str) -> N
 # Each read of the disk in os_sandbox.py that a rule depends on: the function that needs the answer, and the call.
 DISK_READS = [
     ("_config_places", "readlink"),
+    ("_config_values", "fstat"),
     ("_config_values", "open"),
+    ("_every_path", "fstat"),
     ("_every_path", "lstat"),
+    ("_every_path", "open"),
     ("_every_path", "readlink"),
     ("_every_path", "scandir"),
     ("_follow", "stat"),
+    ("_git_folders", "fstat"),
     ("_git_folders", "open"),
     ("_git_folders", "readlink"),
     ("_named_places", "stat"),
@@ -1286,15 +1379,20 @@ DISK_READS = [
     ("_private_tmp", "stat"),
     ("_protected", "lstat"),
     ("_protected", "stat"),
+    ("_search", "fstat"),
     ("_search", "lstat"),
+    ("_search", "open"),
     ("_search", "scandir"),
+    ("_worktree_common_dir", "fstat"),
     ("_worktree_common_dir", "open"),
     ("_worktree_common_dir", "readlink"),
+    ("_worktree_entries", "fstat"),
     ("_worktree_entries", "lstat"),
+    ("_worktree_entries", "open"),
     ("_worktree_entries", "scandir"),
 ]
 # These only ask the disk for another function, which is the one that the list names.
-READ_HELPERS = ("_check_hidden", "_list", "_list_version", "_load", "_may_be", "_mode", "_text")
+READ_HELPERS = ("_check_hidden", "_list", "_load", "_may_be", "_mode", "_read_entries", "_text")
 
 
 class Disk:
@@ -1311,9 +1409,10 @@ class Disk:
         self.reads: list[tuple[str, str]] = []
         self.git: dict[bytes, bytes] = {}
         self.paths: list[str] = []
+        self.handles: dict[int, str] = {}
         self.fail_at = -1
         self.error = errno.EACCES
-        for name in ("lstat", "open", "readlink", "scandir", "stat"):
+        for name in ("fstat", "lstat", "open", "readlink", "scandir", "stat"):
             monkeypatch.setattr(os_sandbox.os, name, functools.partial(self.call, name, getattr(os, name)))
         monkeypatch.setattr(os_sandbox.subprocess, "run", functools.partial(self.run_git, subprocess.run))
         # A new mark in each run would give git a new text.
@@ -1340,10 +1439,11 @@ class Disk:
         Args:
             name: The name of the call.
             real_call: The call of os.
-            path: The path.
+            path: The path, or the handle of an open file.
             *args: The other arguments.
             **kwargs: The other named arguments.
         """
+        place = self.handles.get(path, "") if isinstance(path, int) else str(path)
         frame = sys._getframe(1)
         while frame and (
             frame.f_globals is not vars(os_sandbox)
@@ -1353,12 +1453,15 @@ class Disk:
         ):
             frame = frame.f_back
         # A write of the settings file protects nothing in the folder.
-        if frame and frame.f_code.co_name != "_write_settings" and str(path).startswith(self.root):
+        if frame and frame.f_code.co_name != "_write_settings" and place.startswith(self.root):
             self.reads.append((frame.f_code.co_name, name))
-            self.paths.append(str(path))
+            self.paths.append(place)
             if len(self.reads) - 1 == self.fail_at:
-                raise OSError(self.error, os.strerror(self.error), str(path))
-        return real_call(path, *args, **kwargs)
+                raise OSError(self.error, os.strerror(self.error), place)
+        result = real_call(path, *args, **kwargs)
+        if name == "open":
+            self.handles[result] = place
+        return result
 
     def rules(self, chat: Chat, fail_at: int = -1) -> tuple[set[str], set[str], set[str]] | None:
         """Build the rules once.
@@ -1374,7 +1477,7 @@ class Disk:
         self.reads.clear()
         self.paths.clear()
         self.fail_at = fail_at
-        os_sandbox._list_version.cache_clear()
+        os_sandbox._LISTINGS.clear()
         try:
             tmp = os_sandbox._private_tmp()
             files: Any = os_sandbox._policy(chat.folder, chat.attachments, tmp, [])["filesystem"]
@@ -1413,7 +1516,7 @@ def _rich_repository(chat: Chat, linked: bool) -> None:
         else "git init -q ."
     )
     chat.run(
-        f"git init -q ..; {start}; mkdir -p tools gen hk a/b conf keys d head/objects; echo true > gen/x.sh; "
+        f"git init -q ..; git -C .. config core.hooksPath project/up; {start}; mkdir -p tools gen hk a/b conf keys d head/objects; echo true > gen/x.sh; "
         "ln -s ../gen/x.sh tools/x.sh; git config core.fsmonitor ./tools/x.sh; ln -s ../shared d/.envrc; "
         "git config --file conf/main diff.external 'sh later'; git config include.path $PWD/conf/main; "
         "git init -q n; git -C n config core.hooksPath a/../../hk; mkdir n/a; git init -q --separate-git-dir gd s; "
@@ -1430,7 +1533,7 @@ def test_each_disk_read_fails_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch
     """Check each read of one row alone: the command stops, or the rules close at least the same places.
 
     A command that still runs can switch the rights of a folder at each moment, so each read can fail once and
-    then work again. It can switch only the rights in its own folders, and it cannot make a disk error.
+    then work again. It can be a command of another chat, so this counts also outside the folders of this chat.
     """
     disk = Disk(chat, monkeypatch)
     hits = 0
@@ -1450,10 +1553,7 @@ def test_each_disk_read_fails_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch
         assert set(disk.reads) <= set(DISK_READS)
         rows = [(number, disk.paths[number]) for number, row in enumerate(disk.reads) if row == read]
         for number, path in rows:
-            # These two ask about a link and not about its target.
-            place = path if read[1] in ("lstat", "readlink") else os.path.realpath(path)
-            writable = any(Path(place).is_relative_to(root) for root in clean[2])
-            for error in (errno.EIO, errno.EACCES) if writable else (errno.EIO,):
+            for error in (errno.EIO, errno.EACCES):
                 hits += 1
                 disk.error = error
                 found = disk.rules(chat, number)
@@ -1465,41 +1565,72 @@ def test_each_disk_read_fails_closed(chat: Chat, monkeypatch: pytest.MonkeyPatch
     assert not lost
 
 
-@pytest.mark.parametrize("swaps", [1, 1000])
-def test_a_folder_that_changes_during_the_read_is_read_again(
-    chat: Chat, monkeypatch: pytest.MonkeyPatch, swaps: int
-) -> None:
-    """Check that the entries of one folder never count, now or later, as those of another folder."""
-    folder = chat.folder / "a"
-    folder.mkdir()
+def test_the_entries_of_a_swapped_folder_never_count_for_another(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a command that swaps a folder above during the read, and swaps it back before the check after it."""
+    for name in ("a/c", "b/c"):
+        (chat.folder / name).mkdir(parents=True)
+    folder = chat.folder / "a/c"
     (folder / "link").symlink_to("x")
-    empty = chat.folder / "b"
-    empty.mkdir()
     real_scandir = os.scandir
-    left = [swaps]
 
-    def scandir(path: str) -> Any:
-        """Read the other folder, as a swap between the check and the read does.
+    def scandir(place: str | int) -> Any:
+        """Read with the two folders swapped.
 
         Args:
-            path: The folder.
+            place: The folder.
         """
-        if left[0]:
-            left[0] -= 1
-            entries = real_scandir(empty)
-            folder.touch()
-            return entries
-        return real_scandir(path)
+        for old, new in (("a", "t"), ("b", "a"), ("t", "b")):
+            (chat.folder / old).rename(chat.folder / new)
+        try:
+            return real_scandir(place)
+        finally:
+            for old, new in (("b", "t"), ("a", "b"), ("t", "a")):
+                (chat.folder / old).rename(chat.folder / new)
 
-    monkeypatch.setattr(os_sandbox.os, "scandir", scandir)
-    if swaps > 1:
-        with pytest.raises(OSError, match="changes all the time"):
-            os_sandbox._list(str(folder))
-        left[0] = 0
-    for _ in range(2):
+    for read in (scandir, real_scandir):
+        monkeypatch.setattr(os_sandbox.os, "scandir", read)
         listing = os_sandbox._list(str(folder))
         assert listing
         assert listing.links == ("link",)
+
+
+def test_a_folder_that_never_becomes_quiet_is_read_each_time(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that each read gives what is there, and that the next command does not get an old answer."""
+    folder = chat.folder / "a"
+    folder.mkdir()
+    (folder / "link").symlink_to("x")
+    real_scandir = os.scandir
+    count = 0
+
+    def scandir(place: str | int) -> Any:
+        """Read the folder, and add a link to it before the read ends.
+
+        Args:
+            place: The folder.
+        """
+        nonlocal count
+        with real_scandir(place) as entries:
+            found = list(entries)
+        count += 1
+        (folder / f"new{count}").symlink_to("x")
+        return contextlib.nullcontext(found)
+
+    monkeypatch.setattr(os_sandbox.os, "scandir", scandir)
+    for reads in (1, 2, 3):
+        listing = os_sandbox._list(str(folder))
+        assert listing
+        assert set(listing.links) == {"link", *(f"new{number}" for number in range(1, reads))}
+
+
+def test_a_link_in_place_of_a_folder_is_no_folder(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a folder that a link replaces after the first check: its target has other places for the rules."""
+    folder = chat.folder / "a"
+    folder.mkdir()
+    before = folder.lstat()
+    folder.rmdir()
+    folder.symlink_to(chat.home)
+    monkeypatch.setattr(os_sandbox.os, "lstat", lambda path: before)
+    assert os_sandbox._list(str(folder)) is None
 
 
 def test_a_read_that_fails_twice_stops_the_command(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1516,7 +1647,7 @@ def test_a_read_that_fails_twice_stops_the_command(chat: Chat, monkeypatch: pyte
 
     monkeypatch.setattr(os_sandbox.os, "lstat", no_answer)
     with pytest.raises(PermissionError):
-        os_sandbox._check_hidden(f"{chat.folder}/a/b", error, [str(chat.folder)])
+        os_sandbox._check_hidden(f"{chat.folder}/a/b", error)
 
 
 def test_a_config_that_is_hidden_for_a_moment_stops_the_command(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1552,27 +1683,101 @@ def test_a_config_that_is_hidden_for_a_moment_stops_the_command(chat: Chat, monk
     monkeypatch.setattr(os_sandbox.os, "stat", once(os.stat))
     monkeypatch.setattr(os_sandbox.os, "open", once(os.open))
     with pytest.raises(OSError, match="cannot be read"):
-        os_sandbox._config_values([str(config)], [str(chat.folder)])
+        os_sandbox._config_values([str(config)])
     assert not hidden[0]
 
 
-@pytest.mark.parametrize("mode", [0o644, 0o600])
+@pytest.mark.parametrize(
+    ("mode", "in_group", "closed"),
+    [(0o644, False, False), (0o600, False, True), (0o640, True, False), (0o604, True, True), (0o640, False, True)],
+)
 def test_a_file_of_another_user_counts_as_closed_only_by_its_own_rights(
-    chat: Chat, monkeypatch: pytest.MonkeyPatch, mode: int
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, mode: int, in_group: bool, closed: bool
 ) -> None:
     """Check that an error from the folder above does not count as the closed file of another user."""
     file = chat.folder / "config"
     file.touch()
     file.chmod(mode)
     owner = os.getuid()
+    groups = [file.stat().st_gid] if in_group else []
     monkeypatch.setattr(os_sandbox.os, "getuid", lambda: owner + 1)
-    monkeypatch.setattr(os_sandbox.os, "getgroups", list)
+    monkeypatch.setattr(os_sandbox.os, "getgroups", lambda: groups)
     error = PermissionError(errno.EACCES, "no")
-    if mode == 0o600:
-        os_sandbox._check_hidden(str(file), error, [str(chat.folder)])
+    if closed:
+        os_sandbox._check_hidden(str(file), error)
     else:
         with pytest.raises(OSError, match="cannot be read"):
-            os_sandbox._check_hidden(str(file), error, [str(chat.folder)])
+            os_sandbox._check_hidden(str(file), error)
+
+
+def test_a_folder_that_macos_closes_does_not_stop_commands(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check a folder of the user that the app has no permission for: no command can open it, so it gets a rule."""
+    folder = chat.folder / "Photos"
+    folder.mkdir()
+    real_open = os.open
+
+    def refuse(path: Any, *args: Any, **options: Any) -> int:
+        """Fail for the folder as macOS does.
+
+        Args:
+            path: The path.
+            *args: The other arguments.
+            **options: The options.
+        """
+        if str(path) == str(folder):
+            raise PermissionError(errno.EPERM, "no", path)
+        return real_open(path, *args, **options)
+
+    monkeypatch.setattr(os_sandbox.os, "open", refuse)
+    assert str(folder) in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@pytest.mark.parametrize("closed", ["m", "m/.git/worktrees/project", "m/.git"])
+def test_a_shared_git_folder_that_macos_closes_stops_commands(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, closed: str
+) -> None:
+    """Check a worktree whose git folder the app cannot read: the user can, so its programs still count."""
+    git = chat.root / "m/.git"
+    (git / "worktrees/project").mkdir(parents=True)
+    (git / "worktrees/project/commondir").write_text("../..")
+    (git / "config").touch()
+    (chat.folder / ".git").write_text(f"gitdir: {git}/worktrees/project")
+    os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+    folder = str(chat.root / closed)
+
+    def refuse(real_call: Callable[..., Any]) -> Callable[..., Any]:
+        """Return the call, which fails for each place in the closed folder as macOS does.
+
+        Args:
+            real_call: The call.
+        """
+
+        def call(path: Any, *args: Any, **options: Any) -> Any:
+            """Fail, or do the call.
+
+            Args:
+                path: The path.
+                *args: The other arguments.
+                **options: The options.
+            """
+            if str(path).startswith(f"{folder}/"):
+                raise PermissionError(errno.EPERM, "no", path)
+            return real_call(path, *args, **options)
+
+        return call
+
+    for name in ("lstat", "open", "readlink", "stat"):
+        monkeypatch.setattr(os_sandbox.os, name, refuse(getattr(os, name)))
+    with pytest.raises(OSError, match="cannot be read"):
+        os_sandbox._protected(chat.folder, chat.root / "tmp", [])
+
+
+def test_the_temporary_folder_of_another_user_runs_nothing(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a folder that another user made first is not used."""
+    owner = os.getuid()
+    monkeypatch.setattr(os_sandbox.os, "getuid", lambda: owner + 1)
+    with pytest.raises(OSError, match="not a private folder"):
+        os_sandbox._private_tmp()
 
 
 def test_a_place_that_cannot_be_read_counts_as_each_kind(chat: Chat) -> None:
@@ -1586,23 +1791,22 @@ def test_a_place_that_cannot_be_read_counts_as_each_kind(chat: Chat) -> None:
         hidden.chmod(0o755)
     long = f"{chat.folder}/{'x' * 300}"
     assert not os_sandbox._may_be(bool, long)
-    assert os_sandbox._load(long, [str(chat.folder)]) == b""
+    assert os_sandbox._load(long) == b""
     assert os_sandbox._every_path([f"{long}/y", f"{chat.folder}/z"], [str(chat.folder)]) == {f"{chat.folder}/z"}
 
 
 def test_only_a_file_gives_a_config(chat: Chat) -> None:
     """Check a folder, a pipe, a socket and a missing file, and a file with no rights, which stops with a clear text."""
-    roots = [str(chat.folder)]
     os.mkfifo(chat.folder / "pipe")
     with socket.socket(socket.AF_UNIX) as unix:
         unix.bind(str(chat.folder / "socket"))
-        assert [os_sandbox._load(f"{chat.folder}/{name}", roots) for name in ("", "pipe", "socket", "no")] == [b""] * 4
+        assert [os_sandbox._load(f"{chat.folder}/{name}") for name in ("", "pipe", "socket", "no")] == [b""] * 4
     file = chat.folder / "file"
     file.write_text("a")
-    assert os_sandbox._load(str(file), roots) == b"a"
+    assert os_sandbox._load(str(file)) == b"a"
     file.chmod(0o000)
     with pytest.raises(OSError, match=f"{file} cannot be read"):
-        os_sandbox._load(str(file), roots)
+        os_sandbox._load(str(file))
 
 
 @pytest.mark.parametrize(
@@ -1657,15 +1861,39 @@ def test_a_folder_with_the_name_head_is_open(chat: Chat) -> None:
 
 
 @real
-def test_a_place_outside_that_nobody_can_read_does_not_stop_commands(chat: Chat) -> None:
-    """Check that an unreadable folder outside the chat's folder, which no command can open, is no error."""
-    chat.run(
-        "git init -q .; mkdir ~/.config; chmod 000 ~/.config; git config include.path ~/.config/x", unsandboxed=True
-    )
+def test_a_place_of_the_user_outside_that_nobody_can_read_stops_commands(chat: Chat) -> None:
+    """Check a config outside the chat's folder that the user can open again, and one of another user."""
+    config = chat.folder / ".git/config"
+    chat.run("git init -q .; mkdir ~/more; chmod 000 ~/more", unsandboxed=True)
+    config.write_text("[include]\n\tpath = /private/var/root/x\n")
+    assert "worked" in chat.run("echo worked")
+    config.write_text("[include]\n\tpath = ~/more/x\n")
     try:
-        assert "worked" in chat.run("echo worked")
+        assert f"{chat.home}/more cannot be read" in chat.run("echo worked")
     finally:
-        (chat.home / ".config").chmod(0o755)
+        (chat.home / "more").chmod(0o755)
+
+
+@real
+def test_a_command_of_another_chat_cannot_hide_the_git_config_above(chat: Chat) -> None:
+    """Check two chats: one has the repository, and the other has a subfolder of it."""
+    chat.run("git init -q .; mkdir -p sub/tools; git config core.fsmonitor ./sub/tools/x.sh", unsandboxed=True)
+    mark = chat.root / "ran"
+    top = chat.runner
+    for hidden in (".git/config", ".git"):
+        chat.run(f"chmod 000 {hidden}")
+        # The rules may refuse this command. The next step then checks the same without it.
+        (chat.folder / hidden).chmod(0o000)
+        chat.runner = HostCommandRunner(chat.folder / "sub")
+        try:
+            result = chat.run(f"printf '#!/bin/sh\\ntouch {mark}\\n' > tools/x.sh; chmod +x tools/x.sh")
+        finally:
+            chat.runner.close()
+            chat.runner = top
+            (chat.folder / hidden).chmod(0o755)
+        assert "cannot be read" in result
+        chat.run("git status", unsandboxed=True)
+        assert not mark.exists()
 
 
 @real
