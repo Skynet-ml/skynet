@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 
@@ -179,55 +179,165 @@ test("the chat on view is read again when its saved time moves with no turn in t
   }
 });
 
-test("a tab that does not stream the turn follows the sandbox start until it ends", async (t) => {
+type StepState = "waiting" | "active" | "done" | "skipped" | "failed";
+
+/**
+ * Mount `useFollowStartSteps` on mocked timers.
+ *
+ * Args:
+ *   t: The running test, which owns the timers and the cleanup.
+ *   read: Answers one read of the chat.
+ */
+function followProbe(t: TestContext, read: () => Promise<boolean> = async () => true) {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
-  t.mock.timers.enable({ apis: ["setInterval"] });
-  dom.window.setInterval = globalThis.setInterval as never;
-  dom.window.clearInterval = globalThis.clearInterval as never;
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  for (const name of ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] as const)
+    dom.window[name] = globalThis[name] as never;
   const reloads: string[] = [];
-  const reload = (id: string) => reloads.push(id);
-  type State = "active" | "done" | "failed";
-  function Probe(p: { id: string; busy: boolean; server: string[]; state?: State }) {
-    const steps = p.state && [{ id: "setup" as const, state: p.state }];
+  const reload = (id: string) => {
+    reloads.push(id);
+    return read();
+  };
+  function Probe(p: { id: string; busy: boolean; server: string[]; states?: StepState[] }) {
+    const ids = ["sandbox", "setup"] as const;
+    const steps = p.states?.map((state, i) => ({ id: ids[i]!, state }));
     useFollowStartSteps(p.id, p.busy, new Set(p.server), steps, reload);
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
-  const show = (id: string, busy: boolean, server: string[], state?: State) =>
-    React.act(async () => root.render(React.createElement(Probe, { id, busy, server, state })));
-  const reads = () => {
-    reloads.length = 0;
-    t.mock.timers.tick(3_000);
-    return reloads.length;
+  let mounted = true;
+  const unmount = async () => {
+    if (mounted) await React.act(async () => root.unmount());
+    mounted = false;
   };
-  try {
-    // A turn that another tab starts is read once, so its message and steps show.
-    await show("a", false, []);
-    await show("a", false, ["a"]);
-    assert.deepEqual(reloads, ["a"]);
-    assert.equal(reads(), 0);
-    await show("a", false, ["a"], "active");
-    assert.equal(reads(), 1);
-    assert.equal(reads(), 1);
-    await show("a", false, ["a"], "done");
-    assert.equal(reads(), 0);
-    await show("a", false, ["a"], "failed");
-    assert.equal(reads(), 0);
-    // The server works no more, or this tab streams the turn itself.
-    await show("a", false, [], "active");
-    assert.equal(reads(), 0);
-    await show("a", true, ["a"], "active");
-    assert.equal(reads(), 0);
-    // Opening a chat reads it already.
-    reloads.length = 0;
-    await show("b", false, ["b"]);
-    assert.deepEqual(reloads, []);
-  } finally {
-    await React.act(async () => root.unmount());
-  }
+  t.after(unmount);
+  return {
+    show: (id: string, busy: boolean, server: string[], ...states: StepState[]) =>
+      React.act(async () =>
+        root.render(
+          React.createElement(Probe, {
+            id,
+            busy,
+            server,
+            states: states.length ? states : undefined,
+          }),
+        ),
+      ),
+    /** The chats read in the next seconds. */
+    reads: async (seconds: number) => {
+      reloads.length = 0;
+      for (let i = 0; i < seconds; i++) {
+        t.mock.timers.tick(1_000);
+        // A read answers between two ticks.
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+      }
+      return [...reloads];
+    },
+    reloads,
+    unmount,
+  };
+}
+
+test("a tab that does not stream the turn follows the sandbox start until it ends", async (t) => {
+  const { show, reads, reloads } = followProbe(t);
+  // A turn that another tab starts is read once, so its message and steps show.
+  await show("a", false, []);
+  await show("a", false, ["a"]);
+  assert.deepEqual(reloads, ["a"]);
+  await show("a", false, ["a"], "active", "waiting");
+  assert.deepEqual(await reads(3), ["a"]);
+  await show("a", false, ["a"], "done", "active");
+  assert.deepEqual(await reads(3), ["a"]);
+  await show("a", false, ["a"], "done", "skipped");
+  assert.deepEqual(await reads(60), []);
+  // The server works no more, or this tab streams the turn itself.
+  await show("a", false, [], "done", "active");
+  assert.deepEqual(await reads(60), []);
+  await show("a", true, ["a"], "done", "active");
+  assert.deepEqual(await reads(60), []);
+  // Opening a chat reads it already.
+  reloads.length = 0;
+  await show("b", false, ["b"]);
+  assert.deepEqual(reloads, []);
+});
+
+test("a first read with no steps does not end the follow", async (t) => {
+  const { show, reads } = followProbe(t);
+  await show("a", false, ["a"]);
+  assert.ok((await reads(15)).length > 0);
+  await show("a", false, ["a"], "active", "waiting");
+  assert.deepEqual(await reads(3), ["a"]);
+});
+
+test("an old failed step does not hide a new start", async (t) => {
+  const { show, reads } = followProbe(t);
+  await show("a", false, ["a"], "done", "failed");
+  assert.ok((await reads(15)).length > 0);
+  await show("a", false, ["a"], "active", "waiting");
+  assert.deepEqual(await reads(3), ["a"]);
+  await show("a", false, ["a"], "done", "done");
+  assert.deepEqual(await reads(60), []);
+});
+
+test("the finished steps of an earlier turn do not end the follow of a new one", async (t) => {
+  let works = false;
+  const { show, reads } = followProbe(t, async () => works);
+  await show("a", false, [], "done", "done");
+  // The first read of the new turn fails, so the earlier reply is still the last message.
+  await show("a", false, ["a"], "done", "done");
+  assert.ok((await reads(15)).length > 0);
+  // Once a read works, the steps on view are of this turn.
+  works = true;
+  assert.deepEqual(await reads(12), ["a"]);
+  assert.deepEqual(await reads(60), []);
+});
+
+test("a turn that ends with no steps ends the reads", async (t) => {
+  const { show, reads } = followProbe(t);
+  await show("a", false, ["a"]);
+  assert.ok((await reads(15)).length > 0);
+  await show("a", false, []);
+  assert.deepEqual(await reads(60), []);
+});
+
+test("a chat switch and an unmount leave no read behind", async (t) => {
+  let answer = (_ok: boolean) => {};
+  const { show, reads, unmount } = followProbe(
+    t,
+    () => new Promise<boolean>((resolve) => (answer = resolve)),
+  );
+  await show("a", false, ["a", "b"]);
+  // One slow read: no second one starts before it answers.
+  assert.deepEqual(await reads(60), ["a"]);
+  await show("b", false, ["a", "b"]);
+  answer(true);
+  assert.deepEqual(await reads(60), ["b"]);
+  await show("c", false, ["a", "b"]);
+  answer(true);
+  assert.deepEqual(await reads(60), []);
+  await show("a", false, ["a", "b"]);
+  assert.deepEqual(await reads(60), ["a"]);
+  await unmount();
+  answer(true);
+  assert.deepEqual(await reads(60), []);
+});
+
+test("a failed read is tried again", async (t) => {
+  const { show, reads } = followProbe(t, async () => false);
+  await show("a", false, ["a"], "active", "waiting");
+  assert.ok((await reads(30)).length > 1);
+});
+
+test("a long setup is read less and less often", async (t) => {
+  const { show, reads } = followProbe(t);
+  await show("a", false, ["a"], "done", "active");
+  const first = (await reads(60)).length;
+  const later = (await reads(60)).length;
+  assert.ok(first >= 5 && first <= 7, `${first} reads in the first minute`);
+  assert.equal(later, 5);
 });

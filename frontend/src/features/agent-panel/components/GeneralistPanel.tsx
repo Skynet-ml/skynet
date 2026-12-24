@@ -1216,6 +1216,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         return detail && hideKickoffs(detail.messages);
       });
       if (!taken) noteMissedReply(id);
+      return taken;
     },
     [reloadLiveChat, noteMissedReply],
   );
