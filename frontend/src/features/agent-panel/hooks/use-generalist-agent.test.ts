@@ -6,7 +6,12 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import ts from "typescript";
 
-import { useReloadOnServerTurn } from "./use-seen-on-leave.ts";
+import {
+  useFollowStartSteps,
+  useOneReadAtATime,
+  useReloadOnServerTurn,
+  useResyncOnTurnEnd,
+} from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
   "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
@@ -1559,6 +1564,212 @@ test("a reload keeps a message that Stop cut off before the server saved it", as
       await agent().reloadConversation("c1", async () => [...wake, ...said("unsent")]);
     });
     assert.deepEqual(texts(agent()), ["one", "hi", BACKGROUND_WAKE, "it ended", "unsent"]);
+  } finally {
+    await unmount();
+  }
+});
+
+/** The chat of a tab with the panel's own readers: ``list`` is one list read. */
+async function followedChat() {
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const calls: Call[] = [];
+  Object.assign(globalThis, { agentTestCalls: calls });
+  const reloadWith = panelReload();
+  const server = { saved: [] as Agent["messages"], reads: 0, resyncs: 0 };
+  let agent!: Agent;
+  type Row = { id: string; activity: string; updatedAt: string; startMark: string | null };
+  function Probe({ rows }: { rows: Row[] }) {
+    agent = useGeneralistAgent({ wizardState: {} as never, trustMode: "supervised" });
+    const { conversationId: id, status, reloadConversation } = agent;
+    const busy = status === "streaming" || status === "queued";
+    const working = React.useMemo(
+      () => new Set(rows.filter((r) => r.activity === "working").map((r) => r.id)),
+      [rows],
+    );
+    const resync = React.useCallback(() => void server.resyncs++, []);
+    const reload = React.useMemo(
+      () =>
+        reloadWith({
+          reloadLiveChat: reloadConversation,
+          getConversation: async () => (server.reads++, { messages: server.saved }),
+          hideKickoffs: (m: unknown) => m,
+          noteMissedReply: () => {},
+        }) as unknown as (id: string) => Promise<boolean>,
+      [reloadConversation],
+    );
+    const read = useOneReadAtATime(reload);
+    useResyncOnTurnEnd(agent.busyConversationIds, resync);
+    useReloadOnServerTurn(id, busy, working, rows, read);
+    useFollowStartSteps(id, busy, rows, read);
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  let saves = 0;
+  const list = (activity: "idle" | "working", startMark: string | null = null) =>
+    React.act(async () => {
+      const rows = [{ id: "c1", activity, updatedAt: `${activity === "idle" ? ++saves : saves}`, startMark }];
+      root.render(React.createElement(Probe, { rows }));
+    });
+  await list("idle");
+  return {
+    agent: () => agent,
+    server,
+    list,
+    act: (fn: () => void) => React.act(async () => fn()),
+    /** Send a message, which the server saves with this id, and stream the first reply text. */
+    stream: async (text: string, id: number, reply: string) => {
+      await React.act(async () => agent.send(text));
+      server.saved = [...server.saved, { role: "user", content: text, id }, starting("one")];
+      const { handlers } = calls.at(-1)!;
+      await React.act(async () => {
+        handlers.onConversationMeta!({ conversation_id: "c1", title: "t", user_message_id: id });
+        handlers.onMessagePatch!(reply, null);
+      });
+      // The hook shows streamed text on the next frame.
+      await React.act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+    },
+    /** The server saves this reply to the newest message. */
+    save: (reply: string) => {
+      server.saved = [...server.saved.slice(0, -1), { role: "assistant", content: reply }];
+    },
+    shown: () => agent.messages.map((m) => m.content),
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+/** The reply the client shows for a saved turn that has only its sandbox start. */
+const starting = (problem: string): Agent["messages"][number] => ({
+  role: "assistant",
+  content: "",
+  startSteps: [{ id: "setup", state: "failed", problem }],
+});
+
+for (const [when, during] of [
+  ["before the first list read of the turn", null],
+  ["after a list read showed the turn", "7:a"],
+] as const) {
+  test(`Stop during a sandbox start ${when} keeps the partial reply until the server saves it`, async () => {
+    const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+    try {
+      await stream("one", 7, "I look first.");
+      if (during) await list("working", during);
+      await act(() => agent().stop());
+      assert.equal(server.resyncs, 1);
+      // A failed list read brings no rows, so nothing changes.
+      assert.deepEqual(shown(), ["one", "I look first."]);
+      for (const mark of ["7:b", "7:c"]) {
+        server.saved = [...server.saved.slice(0, -1), starting(mark)];
+        await list("working", mark);
+        assert.deepEqual(shown(), ["one", "I look first."], mark);
+        // The steps of the start still move under the kept text.
+        assert.deepEqual(agent().messages.at(-1)?.startSteps, starting(mark).startSteps);
+      }
+      save("I look first. Stopped.");
+      await list("idle");
+      assert.deepEqual(shown(), ["one", "I look first. Stopped."]);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a stopped turn that ends before the next list read keeps its reply", async () => {
+  const { agent, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "I look first.");
+    await act(() => agent().stop());
+    save("I look first.");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "I look first."]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a new turn right after a Stop streams, and a Stop of it keeps both replies", async () => {
+  const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "first");
+    await act(() => agent().stop());
+    await list("working", "7:a");
+    save("first");
+    await stream("two", 9, "second");
+    const reads = server.reads;
+    // The row can still show the turn before this one.
+    for (const mark of ["7:a", null, "9:a"]) await list("working", mark);
+    assert.equal(server.reads, reads);
+    await act(() => agent().stop());
+    await list("working", "9:b");
+    assert.deepEqual(shown(), ["one", "first", "two", "second"]);
+    save("second, saved");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "first", "two", "second, saved"]);
+  } finally {
+    await unmount();
+  }
+});
+
+for (const mark of ["9:a", null]) {
+  test(`a tab follows the turn that another tab sends after its Stop, ${mark ? "with" : "without"} a sandbox start`, async () => {
+    const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+    try {
+      await stream("one", 7, "first");
+      await act(() => agent().stop());
+      await list("working", "7:a");
+      // No list read shows the chat idle between the two turns.
+      save("first");
+      server.saved = [...server.saved, { role: "user", content: "other tab", id: 9 }, starting("box")];
+      await list("working", mark);
+      assert.deepEqual(shown(), ["one", "first", "other tab", ""]);
+      save("done");
+      await list("idle");
+      assert.deepEqual(shown(), ["one", "first", "other tab", "done"]);
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+test("a switch away and back after a Stop shows the saved chat and follows it", async () => {
+  const { agent, server, list, act, stream, save, shown, unmount } = await followedChat();
+  try {
+    await stream("one", 7, "first");
+    await act(() => agent().stop());
+    await list("working", "7:a");
+    await act(() => agent().openConversation("c2", []));
+    // The panel reads a chat whose session is gone.
+    if (!agent().activateConversation("c1")) await act(() => agent().openConversation("c1", server.saved));
+    server.saved = [...server.saved.slice(0, -1), starting("next step")];
+    await list("working", "7:b");
+    assert.deepEqual(agent().messages.at(-1)?.startSteps, starting("next step").startSteps);
+    save("first");
+    await list("idle");
+    assert.deepEqual(shown(), ["one", "first"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a reload keeps a shown reply that holds work, and takes the saved start for one that does not", async () => {
+  const { agent, act, unmount } = await mount();
+  const user = { role: "user", content: "one", id: 7 } as const;
+  const reply = { role: "assistant", content: "" } as const;
+  try {
+    for (const [shown, kept] of [
+      [[user, { ...reply, content: "text" }], true],
+      [[user, { ...reply, toolCalls: [{ id: "t", tool: "x", reason: "", status: "done", startedAt: 1, endedAt: 2 }] }], true],
+      [[user, { ...reply, thinkingSegments: [{ text: "hm" }] as never }], true],
+      [[user, { ...reply, plan: "first this" }], true],
+      [[user, reply], false],
+      [[user], false],
+    ] as [Agent["messages"], boolean][]) {
+      await act(() => agent().openConversation("c1", shown));
+      const saved = [user, starting("now")];
+      await React.act(async () => void (await agent().reloadConversation("c1", async () => saved)));
+      const last = { ...shown.at(-1)!, startSteps: saved[1]!.startSteps };
+      assert.deepEqual(agent().messages, kept ? [user, last] : saved);
+    }
   } finally {
     await unmount();
   }

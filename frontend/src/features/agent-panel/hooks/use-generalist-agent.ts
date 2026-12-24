@@ -392,6 +392,30 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
+/** Whether a reply holds work of the agent, not only the start of its sandbox. */
+function hasWork(m: AgentMessage): boolean {
+  return Boolean(m.content || m.toolCalls?.length || m.thinkingSegments?.length || m.plan);
+}
+
+/**
+ * The shown messages, when they hold a reply to the newest user message that the saved chat does
+ * not have yet; else null. The server saves the reply of a stopped turn only when the start of the
+ * sandbox ends (SKY-1406). The saved chat still gives the steps of that start.
+ */
+function withUnsavedReply(shown: AgentMessage[], saved: AgentMessage[]): AgentMessage[] | null {
+  const at = shown.findLastIndex((m) => m.role === "user");
+  const savedAt = saved.findLastIndex((m) => m.role === "user");
+  const id = shown[at]?.id;
+  // Another newest message means that the chat went on elsewhere, so the saved chat is right.
+  if (id === undefined || saved[savedAt]?.id !== id) return null;
+  const savedReply = saved.slice(savedAt + 1);
+  if (savedReply.some(hasWork) || !shown.slice(at + 1).some(hasWork)) return null;
+  const startSteps = savedReply.findLast((m) => m.startSteps)?.startSteps;
+  return startSteps
+    ? shown.map((m, i) => (i === shown.length - 1 ? { ...m, startSteps } : m))
+    : shown;
+}
+
 /**
  * The saved messages, plus the chat's last user turn when the user stopped it before the server
  * saved it. Only such a turn has no reply text and is one user turn more than the saved chat has.
@@ -2111,7 +2135,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (!now) return false;
         // A turn that began and ended during the read is not in this answer, so read again.
         if (now.messages !== before.messages) continue;
-        patchMessages(now.key, (prev) => withUnsentTurn(prev, loaded));
+        patchMessages(
+          now.key,
+          (prev) => withUnsavedReply(prev, loaded) ?? withUnsentTurn(prev, loaded),
+        );
         return true;
       }
       return false;
