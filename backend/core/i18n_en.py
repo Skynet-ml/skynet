@@ -179,6 +179,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "mcp_connection.state_invalid": "The sign-in link is not valid. Start again.",
     "mcp_connection.state_expired": "The sign-in link is too old. Start again.",
     "mcp_connection.declined": "The sign-in did not complete.",
+    "mcp_connection.request_refused": f"This MCP server did not accept the sign-in request from {APP_NAME}. Try again. If it happens again, contact the server's owner.",
     "mcp_connection.reauth_required": "Sign in to the MCP server {name} again.",
     "mcp_connection.vault_key_changed": "The saved sign-in can no longer be read. Sign in to this MCP server again.",
     "mcp_connection.not_connected": "There is no MCP server connection named {name}.",

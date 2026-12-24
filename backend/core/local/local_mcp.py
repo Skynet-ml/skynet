@@ -59,7 +59,12 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..billing.mcp_broker import McpToolsBroker, ToolCall
-from ..billing.mcp_oauth_client import NAME_PATTERN, McpOAuthError, callback_error_key
+from ..billing.mcp_oauth_client import (
+    NAME_PATTERN,
+    McpOAuthError,
+    callback_error_key,
+    serves_client_documents,
+)
 from ..config import settings
 from .keychain import SecretStore, secret_name, store_key
 
@@ -1405,10 +1410,12 @@ class LocalMcpManager:
         )
 
     def _redirect(self, config: ServerConfig, plan: _Plan) -> tuple[int, str]:
-        """Choose the listener port and the redirect URI, as Codex does.
+        """Choose the listener port and the redirect URI.
 
-        With RFC 9207 the shared ``/callback`` is safe; without it the path
-        names the server, so one server's redirect cannot finish another's.
+        The path names the server, so one server's redirect cannot finish
+        another's, and the client document lists no other redirect. The redirect
+        of a client that the user registered stays the plain one when RFC 9207
+        already tells servers apart.
 
         Args:
             config: The server.
@@ -1419,7 +1426,8 @@ class LocalMcpManager:
             in place of a port that is not known yet.
         """
         oauth = config.oauth or OAuthSettings()
-        suffix = "" if plan.iss_supported else f"/{callback_id(config.url or '')}"
+        own_client = oauth.callback_url or oauth.client_id
+        suffix = "" if plan.iss_supported and own_client else f"/{callback_id(config.url or '')}"
         if oauth.callback_url:
             parts = urlsplit(oauth.callback_url)
             path = parts.path.rstrip("/")
@@ -1453,7 +1461,7 @@ class LocalMcpManager:
             and not oauth.callback_url
             and plan.metadata.client_id_metadata_document_supported is True
             and "none" in methods
-            and bool(self.site_url)
+            and serves_client_documents(self.site_url)
         )
         port, template = self._redirect(config, plan)
         state = secrets_module.token_urlsafe(32)
@@ -1491,7 +1499,11 @@ class LocalMcpManager:
         return _Attempt(plan, client, redirect_uri, state, pkce.code_verifier, url, server, thread)
 
     def _pick_client(self, config: ServerConfig, plan: _Plan, redirect_uri: str, cimd: bool) -> _Client:
-        """Pick the OAuth client: pre-registered, then CIMD, then DCR.
+        """Pick the OAuth client: pre-registered, then DCR, then CIMD.
+
+        A server refuses a client document only on its own page in the
+        browser, with no callback, so nothing can follow it. A refused
+        registration is an answer to Skynet, so the document can still follow.
 
         Args:
             config: The server.
@@ -1503,15 +1515,31 @@ class LocalMcpManager:
             The client.
 
         Raises:
-            McpOAuthError: When no client is possible or registration fails.
+            McpOAuthError: When no client is possible.
         """
         oauth = config.oauth or OAuthSettings()
         if oauth.client_id:
             return _Client(oauth.client_id, self.secrets.load(self._client_account(config)))
-        if cimd:
-            if plan.iss_supported:
-                return _Client(f"{self.site_url}/oauth/client.json")
+        try:
+            return self._register(plan, redirect_uri)
+        except McpOAuthError:
+            if not cimd:
+                raise
             return _Client(f"{self.site_url}/oauth/{callback_id(config.url or '')}/client.json")
+
+    def _register(self, plan: _Plan, redirect_uri: str) -> _Client:
+        """Register Skynet dynamically.
+
+        Args:
+            plan: The discovery plan.
+            redirect_uri: The redirect URI.
+
+        Returns:
+            The registered client.
+
+        Raises:
+            McpOAuthError: When the server has no registration or refuses it.
+        """
         if plan.metadata.registration_endpoint is None:
             raise McpOAuthError("mcp_connection.registration_required", 400)
         body: dict[str, Any] = {

@@ -277,7 +277,7 @@ def test_directory_marks_connected_presets(
     assert after == {name: name == "tracker" for name in ready}
 
 
-@pytest.mark.parametrize("name", ["github", "bigquery", "google_drive"])
+@pytest.mark.parametrize("name", [name for name, preset in PRESETS.items() if preset.requires_client])
 def test_a_preset_without_its_required_client_is_hidden_and_refused(
     api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -309,6 +309,12 @@ def test_the_data_source_presets_use_the_vendor_servers() -> None:
         "github",
         "bigquery",
         "google_drive",
+        "asana",
+        "slack",
+        "hubspot",
+        "box",
+        "dropbox",
+        "canva",
     }
 
 
@@ -703,16 +709,16 @@ def test_a_retired_preset_row_reconnects_as_a_custom_server(
     connection_id = _connect(api, oauth_server)
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
-        row.preset = "parallel"
+        row.preset = "retired"
         session.commit()
-    assert "parallel" not in PRESETS
+    assert "retired" not in PRESETS
 
     answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
 
     assert answer.status_code == 200
     assert answer.json()["connection"]["id"] == connection_id
     assert answer.json()["authorize_url"].startswith(oauth_server.base)
-    added = api.post("/mcp/connections", json={"preset": "parallel"})
+    added = api.post("/mcp/connections", json={"preset": "retired"})
     assert (added.status_code, added.json()["code"]) == (422, "mcp_connection.invalid_preset")
 
 

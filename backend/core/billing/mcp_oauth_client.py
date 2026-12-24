@@ -37,6 +37,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -793,25 +794,61 @@ def preset_ready(preset: McpServerPreset) -> bool:
     return client is not None and bool(client[1])
 
 
+def _preset_needs_sign_in(preset: str | None) -> bool:
+    """Tell whether a connection comes from a preset whose tools need the user's account.
+
+    Args:
+        preset: Preset name, or ``None`` for a custom server.
+
+    Returns:
+        ``True`` when an answer to an anonymous probe must not count as connected.
+    """
+    entry = PRESETS.get(preset) if preset else None
+    return entry is not None and entry.sign_in
+
+
 def _cimd_client_id() -> str | None:
     """Return the URL of the Skynet client metadata document, used as the CIMD client id.
 
-    The CIMD draft requires an HTTPS client id URL with a path, so a local
-    ``http://`` app URL cannot use it.
-
     Returns:
-        The document URL, or ``None`` when the app URL is not HTTPS.
+        The document URL, or ``None`` when no authorization server can read the app URL.
     """
     base = settings.app_public_url.strip().rstrip("/")
-    if urlsplit(base).scheme != "https":
-        return None
-    return f"{base}/oauth/client.json"
+    return f"{base}/oauth/web/client.json" if serves_client_documents(base) else None
+
+
+def serves_client_documents(site: str) -> bool:
+    """Tell whether an authorization server on the internet can read a client document on a site.
+
+    The CIMD draft requires an HTTPS client id URL. A local site can have one
+    too, but only this machine or network can open it.
+
+    Args:
+        site: Origin of the site that serves the document.
+
+    Returns:
+        ``False`` for a site that is not HTTPS, or is local by its name or address.
+    """
+    parts = urlsplit(site)
+    host = parts.hostname or ""
+    if parts.scheme != "https" or not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return host != "localhost" and not host.endswith((".localhost", ".local"))
 
 
 def _pick_client(
     metadata: OAuthMetadata, redirect_uri: str, scope: str | None, preset: str | None
 ) -> tuple[dict[str, Any], str, str | None]:
-    """Choose the OAuth client in the SKY-1231 order and register it when needed.
+    """Choose the OAuth client: pre-registered, then dynamic registration, then the client document.
+
+    Registration comes before the document, although the MCP specification
+    lists them the other way. A server refuses a document only on its own
+    page in the user's browser, with no callback, so nothing can follow it.
+    Firecrawl advertises documents and refuses Skynet's this way. A refused
+    registration is an answer to Skynet, so the document can still follow.
 
     Args:
         metadata: Authorization server metadata.
@@ -838,10 +875,13 @@ def _pick_client(
                 "client_secret_post" if supported and "client_secret_basic" not in supported else "client_secret_basic"
             )
         return {"client_id": client_id, "token_endpoint_auth_method": method}, REGISTRATION_PREREGISTERED, scope
-    cimd = _cimd_client_id()
-    if cimd is not None and metadata.client_id_metadata_document_supported:
+    try:
+        client, scope = _register(metadata, redirect_uri, scope)
+    except McpOAuthError as error:
+        cimd = _cimd_client_id() if metadata.client_id_metadata_document_supported else None
+        if cimd is None or error.code != "mcp_connection.registration_required":
+            raise
         return {"client_id": cimd, "token_endpoint_auth_method": "none"}, REGISTRATION_CIMD, scope
-    client, scope = _register(metadata, redirect_uri, scope)
     return client.model_dump(mode="json", exclude_none=True), REGISTRATION_DCR, scope
 
 
@@ -1119,7 +1159,7 @@ def start_connection(
     vault_cipher()
     with Session(_db()) as session:
         existing = _row(session, username, name)
-        require_auth = existing is not None and _holds_auth(existing)
+        require_auth = _preset_needs_sign_in(preset) or (existing is not None and _holds_auth(existing))
     discovered = _discover(server_url, require_auth=require_auth)
     if discovered is None:
         _connect_without_auth(username, name, server_url, preset, title)
@@ -1683,13 +1723,22 @@ def complete_connection(username: str, connection_id: str, pending: dict[str, An
 def _status(row: McpServerConnectionModel) -> str:
     """Return the row's status, with the pre-SKY-1231 reauth status read as ``needs_auth``.
 
+    An anonymous row of a preset that needs a sign-in reads as ``needs_auth``
+    too: its server answered ``initialize`` to anyone, and serves no account.
+
     Args:
         row: The connection row.
 
     Returns:
         The status.
     """
-    return STATUS_NEEDS_AUTH if row.status == _STATUS_LEGACY_REAUTH else row.status
+    anonymous = (
+        row.kind == KIND_REMOTE
+        and row.credentials_encrypted is not None
+        and row.client_registration == REGISTRATION_NONE
+        and _preset_needs_sign_in(row.preset)
+    )
+    return STATUS_NEEDS_AUTH if anonymous or row.status == _STATUS_LEGACY_REAUTH else row.status
 
 
 def connected_server_url(username: str, name: str) -> str | None:
