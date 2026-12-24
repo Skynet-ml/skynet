@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -38,6 +42,8 @@ from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
 )
 from core.config import settings
 from core.connectors.dataset_mcp import READ_MAX_ROWS, TOO_LARGE_KEY, DatasetCredentialError, link_connection
+from core.local import keychain, local_mcp
+from core.local.tests.test_keychain import FakeSecurity
 from core.service_gateway.agents import mcp_connector_tools as module
 from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
 from core.storage.models import Base, McpServerConnectionModel
@@ -1149,7 +1155,7 @@ def test_an_unlinked_dataset_connection_asks_for_a_read_with_no_stored_mode(
 def app_db() -> Iterator[Engine]:
     """Bind an in-memory app database to the connection functions.
 
-    Yields:
+    Returns:
         The engine.
     """
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -1496,3 +1502,227 @@ def test_a_dead_dataset_credential_gives_the_connectors_page(
         asyncio.run(tools["huggingface__dataset_read"].func(ref="x"))
     assert "reauthentication_required" in str(caught.value)
     assert "https://app.example/?settings=connectors then" in str(caught.value)
+
+
+_LOCAL_SERVER = textwrap.dedent(
+    """
+    import os
+    from mcp.server.fastmcp import FastMCP
+    from mcp.types import ToolAnnotations
+
+    server = FastMCP("notes")
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def read_note(name: str) -> str:
+        return name + "|" + str(os.getpid())
+
+    @server.tool()
+    def delete_note(name: str) -> str:
+        return "deleted " + name
+
+    server.run()
+    """
+)
+
+
+@pytest.fixture
+def mac_servers(mac: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> local_mcp.LocalMcpManager:
+    """Give the Mac one real stdio server, named ``notes``, in a temporary state folder.
+
+    Args:
+        mac: The Mac setup, with an empty hosted list.
+        tmp_path: Temp folder.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The manager.
+    """
+    monkeypatch.setattr(_FakeBroker, "listing", _LISTING)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    script = tmp_path / "notes.py"
+    script.write_text(_LOCAL_SERVER)
+    manager = local_mcp.LocalMcpManager(
+        tmp_path,
+        secrets=keychain.SecretStore(tmp_path, runner=FakeSecurity()),
+        environ={},
+    )
+    manager.add_server({"name": "notes", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    manager.update_server("notes", {"tool_approvals": {"*": "auto"}})
+    monkeypatch.setattr(local_mcp, "get_manager", lambda: manager)
+    return manager
+
+
+def test_a_chat_on_the_mac_gets_the_servers_of_this_mac(
+    mac_servers: local_mcp.LocalMcpManager, mac: dict[str, Any]
+) -> None:
+    """The Mac's own servers join the account's; a tool that is not marked as safe asks, and is not refused."""
+    mac["rows"].append(_row("linear", "https://linear.example/mcp", {"*": "auto"}))
+    tools = _mac_tools()
+    toolset = tools["set"]
+    try:
+        assert {"linear__list_issues", "notes__read_note", "notes__delete_note"} <= set(tools)
+        assert not toolset.needs_approval("notes__read_note", "yolo")
+        assert toolset.needs_approval("notes__delete_note", "yolo")
+        assert asyncio.run(tools["notes__delete_note"].func(name="a")) == "deleted a"
+        assert asyncio.run(tools["notes__read_note"].func(name="a")).startswith("a|")
+    finally:
+        toolset.close()
+
+
+def test_a_server_of_this_mac_stops_with_the_turn(mac_servers: local_mcp.LocalMcpManager) -> None:
+    """``close`` stops the process, and a later call does not start it again."""
+    tools = _mac_tools()
+    pid = int(asyncio.run(tools["notes__read_note"].func(name="a")).split("|")[1])
+
+    tools["set"].close()
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and _alive(pid):
+        time.sleep(0.05)
+    assert not _alive(pid)
+    with pytest.raises(ValueError):
+        asyncio.run(tools["notes__read_note"].func(name="a"))
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process still runs.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        True while it runs.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_server_of_this_mac_that_is_off_gives_no_tools_and_stops_a_running_turn(
+    mac_servers: local_mcp.LocalMcpManager,
+) -> None:
+    """The switch works for the next turn, and for the next call of a turn that runs."""
+    tools = _mac_tools()
+    try:
+        mac_servers.update_server("notes", {"enabled": False})
+        with pytest.raises(RuntimeError, match="off or removed"):
+            asyncio.run(tools["notes__read_note"].func(name="a"))
+        assert not [name for name in _mac_tools() if name.startswith("notes__")]
+    finally:
+        tools["set"].close()
+
+
+def test_an_account_connection_wins_over_a_mac_server_with_its_name(
+    mac_servers: local_mcp.LocalMcpManager, mac: dict[str, Any]
+) -> None:
+    """One name gives one server, the account's, as in a local run; also when the user turned it off."""
+    mac["rows"].append(_row("notes", "https://notes.example/mcp", {"*": "auto"}, enabled=False))
+
+    assert not [name for name in _mac_tools() if name.startswith("notes__")]
+
+
+def test_a_hosted_chat_never_reads_the_servers_of_a_mac(
+    mac_servers: local_mcp.LocalMcpManager, hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No local command runs on a hosted deployment, whatever its state folder holds."""
+    monkeypatch.setattr(local_mcp, "get_manager", lambda: pytest.fail("hosted read the local list"))
+
+    assert _toolset([], monkeypatch).tools == []
+
+
+def test_a_mac_whose_account_cannot_be_read_still_gets_its_own_servers(
+    mac_servers: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline Mac loses only the account's connectors."""
+
+    def unreachable(engine: Any, username: str) -> list[dict[str, Any]]:
+        """Fail as a hosted account that does not answer.
+
+        Args:
+            engine: Unused.
+            username: Unused.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("hosted_link.unreachable", status=502)
+
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", unreachable)
+    tools = _mac_tools()
+    tools["set"].close()
+
+    assert "notes__read_note" in tools
+
+
+def test_a_mac_server_that_needs_a_sign_in_names_the_page_of_the_app(
+    mac_servers: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-in tool sends the user to the Mac app, not to a hosted page."""
+    monkeypatch.setattr(
+        mac_servers, "run_broker", lambda *args, **kwargs: _FailingBroker(module.McpEndpointAuthError(False))
+    )
+    tools = _mac_tools()
+
+    assert "of this Mac app" in asyncio.run(tools["notes__authenticate"].func())
+
+
+class _FailingBroker:
+    """A local broker whose listing fails."""
+
+    def __init__(self, error: Exception) -> None:
+        """Keep the error.
+
+        Args:
+            error: The error of each request.
+        """
+        self.error = error
+
+    def dispatch(self, body: dict[str, Any]) -> Any:
+        """Raise the error.
+
+        Args:
+            body: Unused.
+        """
+        raise self.error
+
+    def close(self) -> None:
+        """Do nothing."""
+
+
+def test_a_turn_that_stops_during_the_listing_stops_the_servers_of_this_mac(
+    mac_servers: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled turn never gets the toolset, so the build closes the servers itself."""
+    listing, closed = threading.Event(), threading.Event()
+
+    class Slow(_FailingBroker):
+        """A server that answers only after it is closed."""
+
+        def dispatch(self, body: dict[str, Any]) -> Any:
+            """Wait for the close, then fail.
+
+            Args:
+                body: Unused.
+            """
+            listing.set()
+            closed.wait(10)
+            raise self.error
+
+        def close(self) -> None:
+            """Record the close."""
+            closed.set()
+
+    monkeypatch.setattr(mac_servers, "run_broker", lambda *args, **kwargs: Slow(RuntimeError("closed")))
+
+    async def cancelled_turn() -> None:
+        """Cancel the build while the server lists its tools."""
+        turn = asyncio.ensure_future(module.account_connector_tools(None, "bob"))
+        assert await asyncio.to_thread(listing.wait, 10)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+
+    asyncio.run(cancelled_turn())
+    assert closed.wait(5)

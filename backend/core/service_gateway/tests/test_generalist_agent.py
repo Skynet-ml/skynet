@@ -5304,6 +5304,38 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
 
 
 @pytest.mark.asyncio
+async def test_connector_toolset_closes_when_the_turn_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn stops the servers of this Mac that it started."""
+    target = _linked_chat(monkeypatch)
+    closed: list[bool] = []
+
+    class Toolset(mcp_connector_tools.ConnectorToolset):
+        """A toolset that records its close."""
+
+        def close(self) -> None:
+            """Record the close."""
+            closed.append(True)
+
+    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return the recording toolset.
+
+        Args:
+            engine: Ignored.
+            username: Ignored.
+
+        Returns:
+            The toolset.
+        """
+        return Toolset()
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
+
+    await _linked_turn(target, [("submit", {"assistant_message": "Done."})], [])
+
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
 async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
     imported: list[str] = []

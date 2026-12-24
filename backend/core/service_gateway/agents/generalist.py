@@ -6480,6 +6480,7 @@ async def _drive_generalist_agent(
             if feedback_target is not None
             else ConnectorToolset()
         )
+        stack.callback(account_connectors.close)
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
             secret_store = SavedSecretStore(feedback_target.engine)
