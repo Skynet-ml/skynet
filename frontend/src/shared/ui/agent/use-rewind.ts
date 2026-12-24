@@ -33,6 +33,14 @@ interface Rewound {
   comments: readonly LineComment[];
 }
 
+/** A line comment that an ended rewind left in the composer, as the message has it. */
+interface LeftComment {
+  comment: LineComment;
+  /** The message's place in the chat and its content. A chat key changes on each visit. */
+  index: number;
+  message: string;
+}
+
 interface RewindHost {
   messages: readonly AgentMessage[];
   /** Which chat `messages` belong to. */
@@ -94,8 +102,7 @@ export function useRewind(host: RewindHost) {
   const [state, setState] = React.useState<Rewound | null>(null);
   const [focusKey, setFocusKey] = React.useState(0);
   const left = React.useRef<string | undefined>(undefined);
-  /** The comments that ended rewinds left in the composer, as the messages have them. */
-  const leftComments = React.useRef<readonly LineComment[]>([]);
+  const leftComments = React.useRef<readonly LeftComment[]>([]);
   const active =
     state &&
     !busy &&
@@ -105,10 +112,24 @@ export function useRewind(host: RewindHost) {
       ? state
       : null;
 
+  /** The composer's own copy: a changed or moved comment is a new object with the same id. */
+  const inComposer = (comment: LineComment) =>
+    comments?.list.find((c) => lineCommentId(c) === lineCommentId(comment));
+
+  const leaveComments = (
+    { index, message }: Pick<Rewound, "index" | "message">,
+    list: readonly LineComment[],
+  ) => {
+    leftComments.current = [
+      ...leftComments.current,
+      ...list.map((comment) => ({ comment, index, message })),
+    ];
+  };
+
   /** Keep the rewind's message in the composer, and remember which part of it is the message's. */
   const leave = (rewound: Rewound) => {
     left.current = rewound.lead;
-    leftComments.current = [...leftComments.current, ...rewound.comments];
+    leaveComments(rewound, rewound.comments);
   };
 
   /** Take the rewind's message out of the composer, but only when the user did not change it. */
@@ -120,9 +141,10 @@ export function useRewind(host: RewindHost) {
     left.current = rewound.prior.left;
     media?.release(rewound.media);
     for (const comment of rewound.comments) {
-      if (comments?.list.includes(comment)) comments.remove(comment);
+      const now = inComposer(comment);
+      if (now?.text === comment.text) comments?.remove(now);
       // The user changed it, so it stays.
-      else leftComments.current = [...leftComments.current, comment];
+      else if (now) leaveComments(rewound, [comment]);
     }
     return rewound.prior;
   };
@@ -147,15 +169,25 @@ export function useRewind(host: RewindHost) {
     const next = mergeDrafts({ text: sent.draft, tags: sent.tags }, prior);
     changeDraft(next.text, next.tags);
     media?.adopt(sent.media);
-    // A changed comment keeps its id, so it also counts as still there.
-    const ids = new Set(comments?.list.map(lineCommentId));
-    leftComments.current = leftComments.current.filter((c) => ids.has(lineCommentId(c)));
-    const added = sent.comments.filter(
-      (c) =>
-        !leftComments.current.some(
-          (l) => l.path === c.path && l.line === c.line && l.text === c.text,
-        ),
-    );
+    leftComments.current = leftComments.current.filter((l) => inComposer(l.comment));
+    // Each left comment stands for one sent comment. One that the user changed stands only for
+    // its own message's comment.
+    const used = new Set<string>();
+    const added = sent.comments.filter((c) => {
+      const same = leftComments.current.filter(
+        (l) =>
+          !used.has(lineCommentId(l.comment)) &&
+          l.comment.path === c.path &&
+          l.comment.line === c.line &&
+          l.comment.text === c.text,
+      );
+      const own = same.find((l) => l.index === index && l.message === message.content);
+      const stands = own ?? same.find((l) => inComposer(l.comment)?.text === c.text);
+      if (!stands) return true;
+      used.add(lineCommentId(stands.comment));
+      if (!own) leaveComments({ index, message: message.content }, [stands.comment]);
+      return false;
+    });
     for (const comment of added) comments?.add(comment);
     setState({
       index,

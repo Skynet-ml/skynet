@@ -122,6 +122,7 @@ const flush = () => React.act(() => new Promise<void>((resolve) => setTimeout(re
 
 type Sent = { index: number | null; content: string } & Pick<AgentMessage, "media" | "modelTags">;
 type Props = { chat: string; busy: boolean; messages: AgentMessage[] };
+type ChangeComments = (comments: LineComment[]) => LineComment[];
 type EditorElement = HTMLElement & { pmView: EditorView };
 
 /** The panel's part of a rewind: a transcript over the chat's one composer. */
@@ -129,7 +130,12 @@ async function mountChat(messages: AgentMessage[], prior = "") {
   const sent: Sent[] = [];
   let refuse = false;
   let props: Props = { chat: "one", busy: false, messages };
-  const live = { fork: () => {}, comment: (_text: string | null) => {}, tags: [] as readonly ModelTag[], draft: "" };
+  const live = {
+    fork: () => {},
+    comments: (_change: ChangeComments) => {},
+    tags: [] as readonly ModelTag[],
+    draft: "",
+  };
   function Chat({ chat, busy, messages: all }: Props) {
     const [draft, setDraft] = React.useState(prior);
     const [comments, setComments] = React.useState<LineComment[]>([]);
@@ -156,11 +162,7 @@ async function mountChat(messages: AgentMessage[], prior = "") {
     React.useLayoutEffect(() => {
       live.draft = draft;
       live.tags = modelTags;
-      // As the panel does: a changed comment is a new object with the same id.
-      live.comment = (text) =>
-        setComments((now) =>
-          text === null ? [] : now.map((c) => carryLineCommentId(c, { ...c, text })),
-        );
+      live.comments = setComments;
       live.fork = () => {
         const slice = forkSlice(all, 0)!;
         changeDraft(slice.draft, slice.modelTags);
@@ -260,8 +262,7 @@ async function mountChat(messages: AgentMessage[], prior = "") {
         .map((e) => e.textContent)
         .join(""),
     comments: () => [...form().querySelectorAll("[data-comment]")].map((e) => e.textContent),
-    /** Changes the text of the composer's line comments, or removes them with null. */
-    comment: (text: string | null) => React.act(async () => live.comment(text)),
+    changeComments: (change: ChangeComments) => React.act(async () => live.comments(change)),
     /** How many user messages the chat shows. */
     shown: () => buttons("Rewind to here").length,
     marker: () => undoButton() !== undefined,
@@ -367,7 +368,13 @@ void test("a rewind to another message and back does not repeat a changed one", 
   assert.equal(chat.text(), "second and more");
 });
 
-const noted = joinLineComments("first", [{ path: "a.ts", line: 3, text: "why?" }]);
+const why = { path: "a.ts", line: 3, text: "why?" };
+const noted = joinLineComments("first", [why]);
+// As the panel does: a changed or moved comment is a new object with the same id.
+const reword: ChangeComments = (all) =>
+  all.map((c) => carryLineCommentId(c, { ...c, text: "changed" }));
+const move: ChangeComments = (all) =>
+  all.map((c) => carryLineCommentId(c, { ...c, line: c.line + 1 }));
 
 void test("a new rewind does not repeat a line comment that is still in the composer", async () => {
   const chat = await mountChat([user(noted), reply]);
@@ -389,10 +396,10 @@ void test("a new rewind does not repeat a line comment that is still in the comp
 void test("a new rewind keeps a line comment that the user changed", async () => {
   const chat = await mountChat([user(noted), reply]);
   await chat.rewind(0);
-  await chat.comment("why not?");
+  await chat.changeComments(reword);
   await chat.undo();
   await chat.rewind(0);
-  assert.deepEqual(chat.comments(), ["why not?"]);
+  assert.deepEqual(chat.comments(), ["changed"]);
 });
 
 void test("a new rewind brings back a line comment that the user removed", async () => {
@@ -400,7 +407,7 @@ void test("a new rewind brings back a line comment that the user removed", async
   await chat.rewind(0);
   await chat.keys(" and more");
   await chat.undo();
-  await chat.comment(null);
+  await chat.changeComments(() => []);
   await chat.rewind(0);
   assert.deepEqual(chat.comments(), ["why?"]);
 });
@@ -418,6 +425,74 @@ void test("a rewind to another message and back shows a line comment once", asyn
   await chat.undo();
   await chat.rewind(1);
   assert.deepEqual(chat.comments(), ["why?"]);
+});
+
+// No comment is lost, doubled or in another chat. A comment stays after the rewind only when the
+// user changed it or the text around it.
+for (const typed of [false, true])
+  for (const [kind, change] of Object.entries({
+    kept: (all: LineComment[]) => all,
+    changed: reword,
+    moved: move,
+    removed: () => [],
+  }))
+    for (const end of ["Undo", "another chat"])
+      void test(`${typed ? "changed" : "same"} text, a ${kind} comment, then ${end}`, async () => {
+        const second = joinLineComments("second", [why]);
+        const one = [user(noted), reply, user(second), reply];
+        const stays =
+          kind === "changed" ? ["changed"] : typed && kind !== "removed" ? ["why?"] : [];
+        const again = kind === "changed" ? ["changed", "why?"] : ["why?"];
+        for (const target of [0, 1]) {
+          const chat = await mountChat(one);
+          await chat.rewind(0);
+          if (typed) await chat.keys(" and more");
+          await chat.changeComments(change);
+          if (end === "Undo") await chat.undo();
+          else await chat.render({ chat: "two", messages: [user("other"), reply, user(second)] });
+          assert.deepEqual(chat.comments(), stays);
+          if (end !== "Undo" && target === 0) await chat.render({ chat: "one again", messages: one });
+          await chat.rewind(target);
+          const expected = target === 0 && kind === "changed" ? ["changed"] : again;
+          assert.deepEqual(chat.comments(), expected);
+          await chat.send();
+          assert.equal(
+            chat.sent[0]!.content.match(/<line_comment /g)!.length,
+            expected.length,
+            "the sent message has the same comments",
+          );
+        }
+      });
+
+void test("a new rewind brings back one of two equal line comments", async () => {
+  const chat = await mountChat([user(joinLineComments("first", [why, why])), reply]);
+  await chat.rewind(0);
+  await chat.keys(" and more");
+  await chat.undo();
+  await chat.changeComments((all) => all.slice(1));
+  await chat.rewind(0);
+  assert.deepEqual(chat.comments(), ["why?", "why?"]);
+});
+
+void test("a line comment that stands for two messages comes back for neither", async () => {
+  const chat = await mountChat([
+    user(noted),
+    reply,
+    user(joinLineComments("second", [why])),
+    reply,
+  ]);
+  await chat.rewind(0);
+  await chat.keys(" and more");
+  await chat.undo();
+  await chat.rewind(1);
+  assert.deepEqual(chat.comments(), ["why?"]);
+  await chat.changeComments(reword);
+  await chat.undo();
+  for (const target of [1, 0]) {
+    await chat.rewind(target);
+    assert.deepEqual(chat.comments(), ["changed"]);
+    await chat.undo();
+  }
 });
 
 void test("a second rewind replaces the message of the first", async () => {
