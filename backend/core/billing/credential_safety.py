@@ -15,7 +15,14 @@ REDACTED_CREDENTIAL = "[REDACTED]"
 DESKTOP_LINK_TOKEN_RE = re.compile(r"skyl_(?:at|rt)_[A-Za-z0-9_-]+")
 _DESKTOP_LINK_TOKEN_BYTES_RE = re.compile(DESKTOP_LINK_TOKEN_RE.pattern.encode("ascii"))
 # A server can quote the header it got, in full or changed, so the exact fragments are not enough.
-_AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic)[\s:]+[^\s\"',;]{6,}")
+_AUTH_HEADER_RE = re.compile(r"(?i)(\bauthorization[\"'\s:=]+(?:bearer|basic))[\s:]+[^\s\"',;]+")
+# Without the header's name, "Basic" can be a plan, so an ordinary word after the scheme stays: at most 20
+# letters, with no capital after the first one. Anything else that is long enough counts as a credential.
+_AUTH_SCHEME_RE = re.compile(
+    r"(?i)\b(bearer|basic)[\s:]+"
+    r"(?![(\[{<]*(?-i:[^\W\d_][^\W\d_A-Z]{0,19})[.:!?)\]}>]*(?=$|[\s\"',;]))"
+    r"[^\s\"',;]{6,}"
+)
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 MAX_SERVER_WORDS = 300
 _SECRET_KEYS = frozenset(
@@ -224,7 +231,9 @@ def safe_server_words(text: str, fragments: Iterable[str]) -> str:
         if char.isspace() or unicodedata.category(char) not in _HIDDEN_CATEGORIES
     )
     line = redact_secret_text(" ".join(seen.split()), secrets)
-    line = _AUTH_SCHEME_RE.sub(rf"\1 {REDACTED_CREDENTIAL}", line).replace('"', "'")
+    for pattern in (_AUTH_HEADER_RE, _AUTH_SCHEME_RE):
+        line = pattern.sub(rf"\1 {REDACTED_CREDENTIAL}", line)
+    line = line.replace('"', "'")
     return line if len(line) <= MAX_SERVER_WORDS else f"{line[:MAX_SERVER_WORDS].rstrip()}…"
 
 

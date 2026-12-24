@@ -1970,6 +1970,7 @@ class ModelGateway:
                         # On the Mac every account connector goes through Skynet's
                         # hosted proxy, whose auth-failure result the Mac must read.
                         trust_codex_meta=settings.local_mode,
+                        hosted_proxy=settings.local_mode,
                         authorize_tool=gate,
                     )
                 broker: McpToolsBroker

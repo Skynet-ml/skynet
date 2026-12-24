@@ -17,12 +17,19 @@ export class ExactNumber {
 const UNSEEN =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800\u{13441}\u{13442}\u{16fe4}\u{1d159}]/gu;
 
-/** Write each character that a reader cannot see as its code; spaces, tabs and line ends stay. */
+// The backslashes before a hidden character or before text that reads as the code of one.
+const CODE_BACKSLASHES = new RegExp(
+  `\\\\+(?=u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|(?![ \\n\\t])${UNSEEN.source})`,
+  "gu",
+);
+
+/**
+ * Write each character that a reader cannot see as its code; spaces, tabs and line ends stay.
+ * A backslash that could start such a code is doubled, so the text of a code never looks like the character.
+ */
 export function visibleText(text: string): string {
-  return text.replace(UNSEEN, (char) => {
+  return text.replace(CODE_BACKSLASHES, "$&$&").replace(UNSEEN, (char) => {
     if (char === " " || char === "\n" || char === "\t") return char;
-    // Each line of a Windows file ends with one, so it gets a short sign.
-    if (char === "\r") return "\u240d";
     const code = char.codePointAt(0) ?? 0;
     return code < 0x10000
       ? `\\u${code.toString(16).padStart(4, "0")}`

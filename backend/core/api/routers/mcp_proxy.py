@@ -67,6 +67,10 @@ from ...billing.mcp_broker import (
     ALLOWED_METHODS,
     DEFAULT_TIMEOUT_SECONDS,
     MAX_REQUEST_BYTES,
+    NO_ANSWER,
+    NOT_SENT,
+    ORIGIN_KEY,
+    SERVER_ANSWERED,
     EndpointResolutionError,
     McpEndpointAuthError,
     McpNoAnswerError,
@@ -172,18 +176,21 @@ def _reply(identity: Any, result: dict[str, Any] | None = None, *, error: dict[s
     return Response(content=json.dumps(payload), media_type="application/json")
 
 
-def _error(code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Build a JSON-RPC error object.
+def _error(code: int, message: str, origin: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build a JSON-RPC error object that says where the failure comes from.
 
     Args:
         code: The JSON-RPC error code.
         message: A token-free English message.
+        origin: ``NOT_SENT`` when Skynet refused or failed before the request left,
+            ``NO_ANSWER`` when it left and got no readable answer, or
+            ``SERVER_ANSWERED`` when the message is the server's own.
         data: Optional machine-readable details.
 
     Returns:
         The error object.
     """
-    return {"code": code, "message": message, **({"data": data} if data is not None else {})}
+    return {"code": code, "message": message, "data": {**(data or {}), ORIGIN_KEY: origin}}
 
 
 def reconnect_url(connection_id: str, app_url: str | None = None) -> str:
@@ -286,6 +293,7 @@ def _auth_error(
     message: str,
     *,
     error_code: str,
+    origin: str,
     url: str | None = None,
 ) -> Response:
     """Answer an auth failure with its reason and the page where the user signs in again.
@@ -297,6 +305,7 @@ def _auth_error(
         reason: ``missing_link``, ``oauth_upgrade_required`` or ``reauthentication_required``.
         message: A token-free English message.
         error_code: A stable code for the failure.
+        origin: Where the failure comes from, as in :func:`_error`.
         url: The page where the user signs in again. The default is the
             connection's own page.
 
@@ -306,7 +315,7 @@ def _auth_error(
     """
     if method != "tools/call":
         data = {"reason": reason, "reconnect_url": url or reconnect_url(view.id)}
-        return _reply(identity, error=_error(_AUTH_REQUIRED, message, data))
+        return _reply(identity, error=_error(_AUTH_REQUIRED, message, origin, data))
     title = connector_title(view.title, view.name)
     return _reply(identity, connector_auth_failure(view.id, title, reason, message, error_code, url=url))
 
@@ -322,7 +331,7 @@ def _disabled(identity: Any, view: ConnectionView) -> Response:
         The JSON-RPC error answer.
     """
     message = t_en("mcp_connection.disabled", name=connector_title(view.title, view.name))
-    return _reply(identity, error=_error(_DISABLED, message, {"reason": "disabled"}))
+    return _reply(identity, error=_error(_DISABLED, message, NOT_SENT, {"reason": "disabled"}))
 
 
 def _policy_refusal(
@@ -471,18 +480,18 @@ def _serve(
     """
     view = get_connection(user.username, connection_id)
     if view is None:
-        raise DomainError("mcp_connection.not_found", status=404)
+        raise DomainError("mcp_connection.not_found", status=404, params={ORIGIN_KEY: NOT_SENT})
     try:
         message = json.loads(raw)
     except (ValueError, RecursionError):
-        return _reply(None, error=_error(_PARSE_ERROR, "The request body is not valid JSON."))
+        return _reply(None, error=_error(_PARSE_ERROR, "The request body is not valid JSON.", NOT_SENT))
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
-        return _reply(None, error=_error(_INVALID_REQUEST, "The request is not one MCP JSON-RPC request."))
+        return _reply(None, error=_error(_INVALID_REQUEST, "The request is not one MCP JSON-RPC request.", NOT_SENT))
     identity, method, params = message.get("id"), message["method"], message.get("params") or {}
     if method not in ALLOWED_METHODS:
-        return _reply(identity, error=_error(_METHOD_NOT_FOUND, "Method not found."))
+        return _reply(identity, error=_error(_METHOD_NOT_FOUND, "Method not found.", NOT_SENT))
     if not isinstance(params, dict):
-        return _reply(identity, error=_error(_INVALID_PARAMS, "The request params must be a JSON object."))
+        return _reply(identity, error=_error(_INVALID_PARAMS, "The request params must be a JSON object.", NOT_SENT))
     arguments = params.get("arguments")
     # An approval that does not match counts as none, so the normal checks below decide.
     approved = (
@@ -504,7 +513,9 @@ def _serve(
     provider = dataset_provider(view.kind, view.preset)
     if view.kind == KIND_DATASET:
         if provider is None:
-            return _reply(identity, error=_error(_INTERNAL_ERROR, "The dataset connection names no known provider."))
+            return _reply(
+                identity, error=_error(_INTERNAL_ERROR, "The dataset connection names no known provider.", NOT_SENT)
+            )
         broker = DatasetToolsBroker(
             connections_engine(),
             user.username,
@@ -526,15 +537,17 @@ def _serve(
             return _disabled(identity, view)
         reason = AUTH_REASONS.get(error.code)
         if reason is not None:
-            return _auth_error(identity, view, method, reason, error.message, error_code=error.code)
-        return _reply(identity, error=_error(_INTERNAL_ERROR, error.message))
+            return _auth_error(identity, view, method, reason, error.message, error_code=error.code, origin=NOT_SENT)
+        return _reply(identity, error=_error(_INTERNAL_ERROR, error.message, NOT_SENT))
     # The policy above comes from an earlier read. A sign-in to another URL, or
     # a disconnect and re-add under the same name, between the two reads would
     # run the new server's tools under the old policy, so fail closed. A policy
     # edit in that window must also apply, so check the policy again.
     current = get_connection(user.username, connection_id)
     if current is None or token_url != view.server_url or current.server_url != view.server_url:
-        return _reply(identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again."))
+        return _reply(
+            identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again.", NOT_SENT)
+        )
     refusal = _policy_refusal(identity, current, method, params, approved)
     if refusal is not None:
         return refusal
@@ -575,15 +588,19 @@ def _failed(identity: Any, view: ConnectionView, error: ValueError) -> Response:
     Returns:
         The JSON-RPC error answer.
     """
-    # The broker's own refusals are fixed, token-free sentences. A subclass,
-    # such as a pydantic validation error, can quote the server's answer.
-    known = type(error) in (ValueError, EndpointResolutionError, McpNoAnswerError)
-    text = str(error) if known else "The MCP server could not complete the request."
-    if isinstance(error, McpServerError | McpToolRefusalError) and error.words:
+    origin, text = NO_ANSWER, "The MCP server could not complete the request."
+    if isinstance(error, McpNoAnswerError | McpToolRefusalError) and not error.sent:
+        # The server's words stay out: here they would read as Skynet's own.
+        origin, text = NOT_SENT, "The MCP server failed before Skynet sent it the request."
+    elif isinstance(error, McpServerError | McpToolRefusalError) and error.words:
         # The broker already made the server's words safe. The reason stays out: only the proxy names one.
-        text = error.words
+        origin, text = SERVER_ANSWERED, error.words
+    elif type(error) in (ValueError, EndpointResolutionError):
+        # The broker's own refusals are fixed, token-free sentences, and it raises them before the request
+        # leaves. A subclass, such as a pydantic validation error, can quote the server's answer.
+        origin, text = NOT_SENT, str(error)
     logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
-    return _reply(identity, error=_error(_INTERNAL_ERROR, text))
+    return _reply(identity, error=_error(_INTERNAL_ERROR, text, origin))
 
 
 def _dispatch(
@@ -624,6 +641,7 @@ def _dispatch(
             REAUTHENTICATION_REQUIRED,
             str(error),
             error_code="dataset.credential_invalid",
+            origin=SERVER_ANSWERED,
             url=reconnect_url(""),
         )
     except McpEndpointAuthError as error:
@@ -635,6 +653,7 @@ def _dispatch(
                 OAUTH_UPGRADE_REQUIRED,
                 str(error),
                 error_code="mcp_endpoint.insufficient_scope",
+                origin=SERVER_ANSWERED,
             )
         if token is not None:
             mark_needs_auth(username, view.id, token)
@@ -645,6 +664,7 @@ def _dispatch(
             REAUTHENTICATION_REQUIRED,
             str(error),
             error_code="mcp_endpoint.unauthorized",
+            origin=SERVER_ANSWERED,
         )
     except ValueError as error:
         return _failed(identity, view, error)
@@ -693,13 +713,13 @@ def create_mcp_proxy_router() -> APIRouter:
         # The cap comes before the body read, so one user cannot make the server
         # read many large bodies at the same time.
         if active[user.username] >= PER_USER_CALLS:
-            error = _error(_BUSY, "Too many MCP requests are in progress. Try again soon.")
+            error = _error(_BUSY, "Too many MCP requests are in progress. Try again soon.", NOT_SENT)
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=429)
         active[user.username] += 1
         try:
             raw = await _read_body(request)
             if raw is None:
-                error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
+                error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.", NOT_SENT)
                 return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
             # Only the Mac app's import asks for a whole read: one provider read
             # for each import. A model's call through the same desktop token

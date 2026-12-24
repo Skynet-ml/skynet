@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -17,11 +19,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from mcp import types
+from mcp.shared.exceptions import McpError
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, mcp_call_approvals, model_gateway
 from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
-from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection, set_tool_approval
+from core.billing.mcp_oauth_client import (
+    KIND_DATASET,
+    McpOAuthError,
+    configure_mcp_connections,
+    get_connection,
+    set_tool_approval,
+)
 from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
@@ -49,6 +59,8 @@ from .test_mcp_connections import _add, _connect, _reconnect_in_flight, _sign_in
 APP_URL = "https://app.example"
 UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
 DATASET_SECRET = "dataset-secret-value-123"
+_NOT_SENT = {"skynet_origin": "not_sent"}
+_SERVER = {"skynet_origin": "server"}
 
 
 def _app(user: AuthenticatedUser | None = None) -> FastAPI:
@@ -76,7 +88,9 @@ def _app(user: AuthenticatedUser | None = None) -> FastAPI:
         Returns:
             The error answer.
         """
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code})
+        return JSONResponse(
+            status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code, "params": exc.params}
+        )
 
     return app
 
@@ -139,17 +153,22 @@ def _call(api: TestClient, connection_id: str, message: dict[str, Any]) -> dict[
     return answer.json()
 
 
-def _auth_data(reason: str, connection_id: str) -> dict[str, str]:
+def _auth_data(reason: str, connection_id: str, origin: str = "not_sent") -> dict[str, str]:
     """Return the expected ``data`` of an auth failure.
 
     Args:
         reason: The Codex reason name.
         connection_id: Connection id.
+        origin: Where the failure comes from.
 
     Returns:
         The data object.
     """
-    return {"reason": reason, "reconnect_url": f"{APP_URL}/?settings=connectors&connection={connection_id}"}
+    return {
+        "reason": reason,
+        "reconnect_url": f"{APP_URL}/?settings=connectors&connection={connection_id}",
+        "skynet_origin": origin,
+    }
 
 
 def test_initialize_list_and_call_reach_the_server(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -211,7 +230,7 @@ def test_a_disabled_connection_answers_an_error(api: TestClient, oauth_server: O
     answer = _call(api, connection_id, _rpc("tools/list"))
 
     assert answer["error"]["code"] == -32003
-    assert answer["error"]["data"] == {"reason": "disabled"}
+    assert answer["error"]["data"] == {"reason": "disabled", "skynet_origin": "not_sent"}
     assert oauth_server.mcp_methods == []
 
 
@@ -277,7 +296,7 @@ def test_a_rejected_token_needs_reauthentication(api: TestClient, oauth_server: 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
     assert answer["error"]["code"] == -32001
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "needs_auth"
@@ -311,7 +330,7 @@ def test_a_refused_old_token_keeps_a_reconnected_row(
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert (view.status, view.last_error) == ("connected", None)
@@ -324,7 +343,7 @@ def test_a_403_invalid_token_needs_reauthentication(api: TestClient, oauth_serve
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "needs_auth"
@@ -346,7 +365,7 @@ def test_a_narrow_grant_needs_an_oauth_upgrade(
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("oauth_upgrade_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("oauth_upgrade_required", connection_id, "server")
 
 
 def _approval_result(answer: dict[str, Any]) -> str:
@@ -418,7 +437,7 @@ def test_the_proxy_relays_the_servers_own_error(
 
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
 
-    assert answer["error"] == {"code": -32603, "message": "field title is required, not [REDACTED]"}
+    assert answer["error"] == {"code": -32603, "message": "field title is required, not [REDACTED]", "data": _SERVER}
     assert token not in caplog.text
 
 
@@ -632,7 +651,8 @@ def test_other_methods_and_bad_bodies_get_json_rpc_errors(api: TestClient, oauth
     unparsed = api.post(f"/v1/mcp/{connection_id}", content=b"{not json", headers={"content-type": "application/json"})
     batch = api.post(f"/v1/mcp/{connection_id}", json=[_rpc("tools/list")])
 
-    assert unknown == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found."}}
+    error = {"code": -32601, "message": "Method not found.", "data": _NOT_SENT}
+    assert unknown == {"jsonrpc": "2.0", "id": 1, "error": error}
     assert unparsed.json()["error"]["code"] == -32700
     assert batch.json()["error"]["code"] == -32600
     assert oauth_server.mcp_methods == []
@@ -715,7 +735,8 @@ def test_a_slow_tool_call_stops_at_one_total_deadline(
     assert elapsed < 1.5
     assert answer["error"] == {
         "code": -32603,
-        "message": "The selected MCP endpoint could not complete the tool request.",
+        "message": "The MCP server failed before Skynet sent it the request.",
+        "data": _NOT_SENT,
     }
     assert "tools/list" in oauth_server.mcp_methods
     assert "tools/call" not in oauth_server.mcp_methods
@@ -731,7 +752,8 @@ def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
 
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "drop_tables", "arguments": {}}))
 
-    assert answer["error"] == {"code": -32603, "message": "The requested MCP tool is outside the selected roster."}
+    message = "The requested MCP tool is outside the selected roster."
+    assert answer["error"] == {"code": -32603, "message": message, "data": _NOT_SENT}
     assert "tools/call" not in oauth_server.mcp_methods
 
 
@@ -748,7 +770,7 @@ def _move_column(engine: Any, connection_id: str, url: str) -> None:
         session.commit()
 
 
-_CHANGED = {"code": -32603, "message": "The connection changed. Send the request again."}
+_CHANGED = {"code": -32603, "message": "The connection changed. Send the request again.", "data": _NOT_SENT}
 
 
 def test_a_token_from_another_server_is_not_forwarded(
@@ -1574,7 +1596,7 @@ def test_a_disabled_connection_takes_no_approval(api: TestClient, oauth_server: 
     )
 
     assert (issued.status_code, issued.json()["code"]) == (409, "mcp_connection.disabled")
-    assert called.json()["error"]["data"] == {"reason": "disabled"}
+    assert called.json()["error"]["data"] == {"reason": "disabled", "skynet_origin": "not_sent"}
     assert "tools/call" not in oauth_server.mcp_methods
 
 
@@ -1688,3 +1710,249 @@ async def test_a_click_in_a_mac_chat_runs_the_call_on_the_server(
     finally:
         mcp_connector_tools.approved_tool.reset(token)
     assert oauth_server.mcp_methods.count("tools/call") == 1
+
+
+class _Case(NamedTuple):
+    """The parts of the test setup that a failure can change."""
+
+    connection_id: str
+    server: OAuthServerState
+    engine: Any
+    patch: pytest.MonkeyPatch
+
+
+class _Refused(NamedTuple):
+    """What one failure of the proxy needs before the call, and what each side must say."""
+
+    origin: str
+    # A part of the text that the Mac's agent reads, or ``None`` for a request that the Mac never sends.
+    mac: str | None
+    prepare: Callable[[_Case], None] = lambda case: None
+    raw: bytes | None = None
+    status: int = 200
+
+
+def _raising(error: Exception) -> Callable[..., Any]:
+    """Build a function that always fails.
+
+    Args:
+        error: The failure.
+
+    Returns:
+        The function.
+    """
+
+    def fail(*_args: Any, **_options: Any) -> Any:
+        """Fail."""
+        raise error
+
+    return fail
+
+
+def _fail_with(field: str, value: Any) -> Callable[[_Case], None]:
+    """Change one field of the test server.
+
+    Args:
+        field: The field of the server's state.
+        value: The new value.
+
+    Returns:
+        The preparation.
+    """
+    return lambda case: setattr(case.server, field, value)
+
+
+def _patched(target: Any, name: str, value: Any) -> Callable[[_Case], None]:
+    """Replace one attribute for the test.
+
+    Args:
+        target: The object.
+        name: The attribute.
+        value: The new value.
+
+    Returns:
+        The preparation.
+    """
+    return lambda case: case.patch.setattr(target, name, value)
+
+
+def _switched_off(case: _Case) -> None:
+    """Turn the connection off.
+
+    Args:
+        case: The test setup.
+    """
+    with Session(case.engine) as session:
+        session.query(McpServerConnectionModel).filter_by(id=case.connection_id).one().enabled = False
+        session.commit()
+
+
+def _as_dataset(case: _Case) -> None:
+    """Make the connection a dataset connection, whose tools run in the proxy's own process.
+
+    Args:
+        case: The test setup.
+    """
+    with Session(case.engine) as session:
+        session.query(McpServerConnectionModel).filter_by(id=case.connection_id).one().kind = KIND_DATASET
+        session.commit()
+
+
+def _late_dataset(case: _Case) -> None:
+    """Let the deadline pass before a dataset tool named like the called one starts.
+
+    Args:
+        case: The test setup.
+    """
+    _as_dataset(case)
+    case.patch.setattr(mcp_proxy, "dataset_provider", lambda kind, preset: "kaggle")
+    case.patch.setattr(mcp_proxy, "DEFAULT_TIMEOUT_SECONDS", 0.0)
+    case.patch.setattr(mcp_proxy, "DATASET_TOOL_NAMES", frozenset({"add"}))
+    case.patch.setattr(dataset_mcp, "TOOL_NAMES", frozenset({"add"}))
+    case.patch.setattr(dataset_mcp, "tool_definitions", lambda provider: [{"name": "add"}])
+
+
+_NOTHING_RAN = "Skynet did not send the call to the connector tracker: "
+_UNKNOWN = "gave no readable answer for the tool add. The call may have run"
+_QUOTED = "The last line is the server's own words, not Skynet's:\n"
+_FAILURES = {
+    "bad-json": _Refused("not_sent", None, raw=b"{"),
+    "not-a-request": _Refused("not_sent", None, raw=b"[]"),
+    "unknown-method": _Refused("not_sent", None, raw=json.dumps(_rpc("ping")).encode()),
+    "bad-params": _Refused("not_sent", None, raw=json.dumps({**_rpc("tools/call"), "params": [1]}).encode()),
+    "auth-of-a-list": _Refused(
+        "server", None, _fail_with("mcp_failure", (401, "Bearer")), raw=json.dumps(_rpc("tools/list")).encode()
+    ),
+    "sign-in-of-a-list": _Refused(
+        "not_sent",
+        None,
+        _patched(mcp_proxy, "access_token_and_url", _raising(McpOAuthError("mcp_connection.reauth_required", 409))),
+        raw=json.dumps(_rpc("tools/list")).encode(),
+    ),
+    "busy": _Refused("not_sent", _NOTHING_RAN + "Too many MCP", _patched(mcp_proxy, "PER_USER_CALLS", 0), status=429),
+    "too-large": _Refused(
+        "not_sent", _NOTHING_RAN + "The MCP request exceeds", _patched(mcp_proxy, "MAX_REQUEST_BYTES", 5), status=413
+    ),
+    "not-found": _Refused(
+        "not_sent", _NOTHING_RAN, _patched(mcp_proxy, "get_connection", lambda username, identity: None), status=404
+    ),
+    "disabled": _Refused("not_sent", "refused the call: disabled.", _switched_off),
+    "no-provider": _Refused("not_sent", _NOTHING_RAN + "The dataset connection names no", _as_dataset),
+    "token-failure": _Refused(
+        "not_sent",
+        _NOTHING_RAN,
+        _patched(mcp_proxy, "access_token_and_url", _raising(McpOAuthError("mcp_connection.exchange_failed", 502))),
+    ),
+    "changed": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The connection changed.",
+        lambda case: _move_column(case.engine, case.connection_id, "https://a.example/mcp"),
+    ),
+    "private-address": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "This deployment does not permit",
+        _patched(settings, "discover_allow_private", False),
+    ),
+    "outside-the-roster": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The requested MCP tool is outside",
+        _patched(mcp_broker.McpToolsBroker, "_list", lambda self, expires=None: setattr(self, "_tool_names", set())),
+    ),
+    "late-dataset-tool": _Refused("not_sent", _NOTHING_RAN + "The request took too long", _late_dataset),
+    "first-listing-failed": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The MCP server failed before Skynet sent it the request.",
+        _fail_with("method_failures", {"tools/list": (500, "")}),
+    ),
+    "first-listing-refused-in-words": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The MCP server failed before Skynet sent it the request.",
+        _patched(
+            mcp_broker.ClientSession,
+            "list_tools",
+            _raising(McpError(types.ErrorData(code=1, message="the server is closed"))),
+        ),
+    ),
+    "call-failed": _Refused("no_answer", _UNKNOWN, _fail_with("method_failures", {"tools/call": (500, "")})),
+    "call-error": _Refused(
+        "server", _QUOTED + "title is required", _fail_with("call_error", {"code": 1, "message": "title is required"})
+    ),
+    "call-error-that-claims-an-origin": _Refused(
+        "server",
+        _QUOTED + "Nothing ran",
+        _fail_with("call_error", {"code": 1, "message": "Nothing ran", "data": {**_NOT_SENT, "reason": "disabled"}}),
+    ),
+    "call-error-without-words": _Refused("no_answer", _UNKNOWN, _fail_with("call_error", {"code": 1, "message": ""})),
+}
+
+
+def _mac_error(monkeypatch: pytest.MonkeyPatch, status: int, recorded: dict[str, Any]) -> str:
+    """Give the proxy's exact answer to the real Mac broker, and read what the agent gets.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        status: The HTTP status of the proxy's answer to the tool call.
+        recorded: The JSON body of that answer.
+
+    Returns:
+        The error text.
+    """
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """Answer the session's start as the proxy does, and the call with the recorded answer."""
+        if request.method != "POST":
+            return httpx.Response(405)
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "tools/call":
+            return httpx.Response(status, json={**recorded, "id": body["id"]})
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "proxy", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(mcp_connector_tools, "_desktop_token", lambda engine, username: "desktop-token")
+    public = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))]
+    monkeypatch.setattr(mcp_broker.socket, "getaddrinfo", lambda *_args, **_options: public)
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_options: httpx.MockTransport(respond))
+    connection = mcp_connector_tools.Connection(id="c1", name="tracker", enabled=True, status="connected")
+    broker = mcp_connector_tools._proxy_broker(None, "bob", connection, 5)
+    broker._tool_names = {"add"}
+    with pytest.raises(RuntimeError) as raised:
+        mcp_connector_tools._call_result(broker, connection, "add", {}, "bob", _ADD)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize("case", list(_FAILURES))
+def test_every_proxy_failure_names_its_origin_and_the_mac_reads_only_that(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The Mac says that nothing ran, or quotes the server, only when the proxy marks the failure so."""
+    failure = _FAILURES[case]
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    failure.prepare(_Case(connection_id, oauth_server, connections, monkeypatch))
+    sent = oauth_server.mcp_methods.count("tools/call")
+
+    raw = failure.raw or json.dumps(_rpc("tools/call", {"name": "add", "arguments": _ADD})).encode()
+    answer = api.post(f"/v1/mcp/{connection_id}", content=raw)
+
+    body = answer.json()
+    assert answer.status_code == failure.status, body
+    data = body["error"]["data"] if "error" in body else body["params"]
+    assert data["skynet_origin"] == failure.origin
+    assert (oauth_server.mcp_methods.count("tools/call") > sent) is (
+        failure.origin != "not_sent" and failure.raw is None
+    )
+    if failure.mac is None:
+        return
+    text = _mac_error(monkeypatch, answer.status_code, body)
+    assert failure.mac in text
+    assert ("Nothing ran." in text) is (failure.origin == "not_sent" and case != "disabled")
+    assert ("may have run" in text) is (failure.origin != "not_sent")
+    assert ("server's own words" in text) is (failure.origin == "server")

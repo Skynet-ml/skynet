@@ -41,6 +41,12 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 RESPONSE_TIMEOUT_SECONDS = 120.0
 # The session DELETE runs after the deadline, so it gets its own short cap.
 _END_SESSION_SECONDS = 2.0
+# Where a failure of the hosted proxy comes from. The proxy puts it in each error's data, and only a
+# broker to the proxy reads it, so the Mac never has to guess from a status code or a text.
+ORIGIN_KEY = "skynet_origin"
+NOT_SENT = "not_sent"
+NO_ANSWER = "no_answer"
+SERVER_ANSWERED = "server"
 
 
 class EndpointResolutionError(ValueError):
@@ -63,13 +69,13 @@ class McpEndpointAuthError(ValueError):
         self.insufficient_scope = insufficient_scope
 
 
-_NO_ANSWER = "The selected MCP endpoint could not complete the tool request."
-
-
 class McpNoAnswerError(ValueError):
     """The endpoint gave no readable answer, so a tool call that left may have run."""
 
-    def __init__(self, message: str = _NO_ANSWER) -> None:
+    # False when the failure came before the request itself left, such as in the session's start.
+    sent = True
+
+    def __init__(self, message: str = "The selected MCP endpoint could not complete the tool request.") -> None:
         """Set the message, which by default holds no detail of the endpoint.
 
         Args:
@@ -87,7 +93,33 @@ class McpServerError(McpNoAnswerError):
         Args:
             words: The error message, already safe to show.
         """
-        super().__init__(f'The MCP server answered with an error: "{words}"')
+        super().__init__(f"The MCP server answered with an error. The last line is the server's own words:\n{words}")
+        self.words = words
+
+
+class McpUnknownOriginError(McpNoAnswerError):
+    """The hosted proxy answered with an error that does not say where it comes from, as an older one does."""
+
+    def __init__(self, words: str) -> None:
+        """Keep the error's text.
+
+        Args:
+            words: The error message, already safe to show.
+        """
+        super().__init__(f"The request failed. The last line is the error text:\n{words}")
+        self.words = words
+
+
+class McpNotSentError(ValueError):
+    """The hosted proxy failed before it sent the request, so nothing ran."""
+
+    def __init__(self, words: str) -> None:
+        """Keep the proxy's reason.
+
+        Args:
+            words: The proxy's own message.
+        """
+        super().__init__(f"Skynet did not send the request to the MCP server: {words}")
         self.words = words
 
 
@@ -97,6 +129,9 @@ class McpToolRefusalError(ValueError):
     The hosted MCP proxy answers this way when a connection needs a new
     sign-in or a tool needs an approval, so the caller can tell the user.
     """
+
+    # As in ``McpNoAnswerError``.
+    sent = True
 
     def __init__(self, reason: str, data: Mapping[str, Any], words: str = "") -> None:
         """Keep the reason and the error data, with a token-free message.
@@ -132,14 +167,33 @@ def server_words(error: McpError, fragments: tuple[str, ...]) -> str:
     """
     code, message = error.error.code, error.error.message
     # The SDK raises the same type for its own read timeout, a 404 answer and a closed stream.
-    if (
-        code == httpx.codes.REQUEST_TIMEOUT
-        or (code, message) in {(32600, "Session terminated"), (types.CONNECTION_CLOSED, "Connection closed")}
-        # The hosted proxy relays this sentence when the server behind it gave no answer.
-        or message == _NO_ANSWER
-    ):
+    if code == httpx.codes.REQUEST_TIMEOUT or (code, message) in {
+        (32600, "Session terminated"),
+        (types.CONNECTION_CLOSED, "Connection closed"),
+    }:
         return ""
     return safe_server_words(message, fragments)
+
+
+def _origin_mark(body: Any) -> tuple[str, str] | None:
+    """Read the origin that the hosted proxy put in an error answer.
+
+    Args:
+        body: A JSON-RPC error answer, or the app's coded error body.
+
+    Returns:
+        The origin and the error's text, or ``None`` when the answer has no mark.
+    """
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    data, words = (
+        (error.get("data"), error.get("message"))
+        if isinstance(error, dict)
+        else (body.get("params"), body.get("detail"))
+    )
+    origin = data.get(ORIGIN_KEY) if isinstance(data, dict) else None
+    return (origin, words) if isinstance(origin, str) and isinstance(words, str) else None
 
 
 async def call_tool_once(session: ClientSession, params: Mapping[str, Any]) -> types.CallToolResult:
@@ -318,6 +372,7 @@ class McpToolsBroker:
         meter: Callable[[str, Mapping[str, Any], ToolCall], dict[str, Any]] | None = None,
         token_source: Callable[[], str] | None = None,
         deadline_seconds: float | None = None,
+        hosted_proxy: bool = False,
     ) -> None:
         """Retain endpoint credentials and resolve a permitted destination outside the guest.
 
@@ -342,8 +397,11 @@ class McpToolsBroker:
                 dispatch deadline, but each answer then waits at most
                 ``RESPONSE_TIMEOUT_SECONDS`` (120 s) in total, so a run tool
                 call fails after 120 s even when it streams progress.
+            hosted_proxy: The endpoint is Skynet's own hosted proxy, so the origin marks
+                in its errors count. Any other server could forge them.
         """
         self.url = url
+        self.hosted_proxy = hosted_proxy
         self.address = _pinned_address(url, allow_private)
         merged = {**({"Authorization": auth_header} if auth_header else {}), **dict(headers or {})}
         self.headers = merged or None
@@ -402,6 +460,7 @@ class McpToolsBroker:
         expires: float | None = None,
         refusals: list[httpx.Response] | None = None,
         posted: list[str] | None = None,
+        marks: list[tuple[str, tuple[str, str]]] | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
 
@@ -413,6 +472,8 @@ class McpToolsBroker:
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
             refusals: A list that collects every 401 or 403 answer of the session.
             posted: A list that collects the MCP method of every request that leaves.
+            marks: A list that collects the MCP method and the origin mark of every
+                other HTTP error, which the SDK raises without its body.
 
         Returns:
             The redacted protocol result.
@@ -428,13 +489,18 @@ class McpToolsBroker:
         if refusals is not None:
 
             async def record(response: httpx.Response) -> None:
-                """Keep a 401 or 403 answer for the caller.
+                """Keep a 401 or 403 answer, and the origin mark of another HTTP error, for the caller.
 
                 Args:
                     response: One answer of the session.
                 """
                 if response.status_code in (401, 403):
                     refusals.append(response)
+                elif marks is not None and response.is_error:
+                    with contextlib.suppress(ValueError):
+                        mark = _origin_mark(json.loads(await response.aread()))
+                        if mark is not None:
+                            marks.append((_rpc_method(response.request), mark))
 
             # The SDK logs and drops a refused notification POST, such as a
             # 401 to ``notifications/initialized`` after an anonymous
@@ -543,14 +609,43 @@ class McpToolsBroker:
                 caller can ask the user to sign in again.
             McpToolRefusalError: When a JSON-RPC error names its reason.
             McpServerError: When the server answers with any other JSON-RPC error.
+            McpNotSentError: When the hosted proxy failed before it sent the request.
+            McpUnknownOriginError: When an error of the hosted proxy names no origin.
+        """
+        posted: list[str] = []
+        try:
+            return self._run_session(method, params, call, expires, posted)
+        except (McpNoAnswerError, McpToolRefusalError) as error:
+            error.sent = method in posted
+            raise
+
+    def _run_session(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None,
+        expires: float | None,
+        posted: list[str],
+    ) -> dict[str, Any]:
+        """Run one session for :meth:`_run_request` and turn its failure into one typed error.
+
+        Args:
+            method: Selected remote MCP operation.
+            params: Original call arguments with its already authorized tool name.
+            call: Optional metered call whose ``sent`` flag marks the remote tool request.
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+            posted: A list that collects the MCP method of every request that leaves.
+
+        Returns:
+            The actual protocol result from the selected endpoint.
         """
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
         credentials = self._credentials()
         refusals: list[httpx.Response] = []
-        posted: list[str] = []
+        marks: list[tuple[str, tuple[str, str]]] | None = [] if self.hosted_proxy else None
         try:
-            return asyncio.run(self._request(method, params, call, credentials, expires, refusals, posted))
+            return asyncio.run(self._request(method, params, call, credentials, expires, refusals, posted, marks))
         except TimeoutError as error:
             raise McpNoAnswerError from error
         except BaseExceptionGroup as error:
@@ -593,9 +688,20 @@ class McpToolsBroker:
                     or "insufficient_scope" in challenge
                 )
                 raise McpEndpointAuthError(insufficient_scope) from error
+            if self.hosted_proxy:
+                marked = [_origin_mark({"error": item.error.model_dump()}) for item in answers]
+                marked += [mark for rpc, mark in marks or [] if not left or rpc == "tools/call"]
+                origin, text = next(filter(None, marked), ("", ""))
+                text = safe_server_words(text, credentials[1])
+                if origin == NOT_SENT:
+                    raise McpNotSentError(text) from error
+                if origin == SERVER_ANSWERED and text:
+                    raise McpServerError(text) from error
+                if origin in (SERVER_ANSWERED, NO_ANSWER):
+                    raise McpNoAnswerError from error
             words = next(filter(None, (server_words(item, credentials[1]) for item in answers)), "")
             if words:
-                raise McpServerError(words) from error
+                raise (McpUnknownOriginError if self.hosted_proxy else McpServerError)(words) from error
             raise McpNoAnswerError from error
 
     def dispatch(self, body: Mapping[str, Any]) -> ModelHTTPResult:
@@ -629,7 +735,12 @@ class McpToolsBroker:
             result = self._list(expires)
         else:
             if self._tool_names is None:
-                self._list(expires)
+                try:
+                    self._list(expires)
+                except (McpNoAnswerError, McpToolRefusalError) as error:
+                    # The listing left, but the call did not.
+                    error.sent = False
+                    raise
             tool_name = str(params.get("name") or "")
             if tool_name not in (self._tool_names or set()):
                 raise ValueError("The requested MCP tool is outside the selected roster.")

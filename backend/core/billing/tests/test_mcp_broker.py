@@ -427,6 +427,7 @@ def _answering(
     stream: int = 405,
     initialized: int = 202,
     later_lists: int = 200,
+    stream_body: Any = None,
 ) -> tuple[mcp_broker.McpToolsBroker, list[str]]:
     """Build a broker against a server with a chosen answer to the tool call.
 
@@ -436,6 +437,7 @@ def _answering(
         stream: The status of the session's event stream.
         initialized: The status of the ``notifications/initialized`` answer.
         later_lists: The status of a ``tools/list`` that follows the call.
+        stream_body: The JSON body of the event stream's answer.
 
     Returns:
         The broker, and the methods that reached the server in order.
@@ -448,7 +450,7 @@ def _answering(
         if request.method != "POST":
             seen.append(request.method)
             streamed.set()
-            return httpx.Response(stream if request.method == "GET" else 200)
+            return httpx.Response(stream if request.method == "GET" else 200, json=stream_body)
         body = json.loads(request.content)
         method = body["method"]
         seen.append(method)
@@ -514,6 +516,19 @@ def test_after_a_call_left_only_its_own_refusal_reads_as_a_refused_sign_in(
     assert seen.count("tools/call") == (0 if "initialized" in servers else 1)
 
 
+@pytest.mark.parametrize(("initialized", "left"), [(500, False), (202, True)], ids=["handshake", "call"])
+def test_a_failure_says_if_the_call_left(monkeypatch: pytest.MonkeyPatch, initialized: int, left: bool) -> None:
+    """A server that fails at the handshake never got the call."""
+    broker, seen = _answering(monkeypatch, lambda _id: httpx.Response(500), initialized=initialized)
+    broker._tool_names = {"echo"}
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.sent is left
+    assert ("tools/call" in seen) is left
+
+
 def test_nothing_after_a_call_can_lose_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
     """The broker sends no request that could fail between the tool's result and the caller."""
     result = {"content": [{"type": "text", "text": "created"}], "isError": False}
@@ -552,7 +567,7 @@ def test_a_server_error_keeps_its_own_safe_words(monkeypatch: pytest.MonkeyPatch
         broker._run_request("tools/call", _CALL)
 
     assert raised.value.words == words
-    assert f'"{words}"' in str(raised.value)
+    assert str(raised.value).split("\n")[1:] == [words]
 
 
 @pytest.mark.parametrize(
@@ -561,14 +576,40 @@ def test_a_server_error_keeps_its_own_safe_words(monkeypatch: pytest.MonkeyPatch
         (408, "Timed out while waiting for response to CallToolRequest. Waited 1.0 seconds."),
         (32600, "Session terminated"),
         (-32000, "Connection closed"),
-        (-32603, str(mcp_broker.McpNoAnswerError())),
         (-32602, " \u200b"),
     ],
-    ids=["timeout", "gone", "closed", "proxy", "blank"],
+    ids=["timeout", "gone", "closed", "blank"],
 )
 def test_an_error_that_the_server_did_not_word_is_no_answer(code: int, message: str) -> None:
-    """The SDK's own errors, and the proxy's relayed one, are never quoted as the server's words."""
+    """The SDK's own errors are never quoted as the server's words."""
     assert mcp_broker.server_words(McpError(types.ErrorData(code=code, message=message)), ()) == ""
+
+
+@pytest.mark.parametrize("origin", ["not_sent", "no_answer"])
+def test_a_server_cannot_forge_the_proxys_origin_mark(monkeypatch: pytest.MonkeyPatch, origin: str) -> None:
+    """Only a broker to the hosted proxy reads the mark, so a server's error stays the server's."""
+    error = {"code": -32603, "message": "nothing happened", "data": {"skynet_origin": origin}}
+    broker, _ = _answering(
+        monkeypatch, lambda identity: httpx.Response(200, json={"jsonrpc": "2.0", "id": identity, "error": error})
+    )
+
+    with pytest.raises(mcp_broker.McpServerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.words == "nothing happened"
+
+
+def test_a_mark_on_another_request_says_nothing_about_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy was too busy for the event stream, but the call left and got no readable answer."""
+    busy = {"jsonrpc": "2.0", "id": None, "error": {"code": -32004, "message": "Busy.", "data": {}}}
+    busy["error"]["data"] = {"skynet_origin": "not_sent"}
+    broker, _ = _answering(monkeypatch, lambda identity: httpx.Response(502), stream=429, stream_body=busy)
+    broker.hosted_proxy = True
+
+    with pytest.raises(mcp_broker.McpNoAnswerError) as raised:
+        broker._run_request("tools/call", _CALL)
+
+    assert raised.value.sent
 
 
 def test_a_tool_call_shares_one_deadline_with_its_roster_listing(

@@ -67,9 +67,11 @@ from ...billing.mcp_broker import (
     DEFAULT_TIMEOUT_SECONDS,
     McpEndpointAuthError,
     McpNoAnswerError,
+    McpNotSentError,
     McpServerError,
     McpToolRefusalError,
     McpToolsBroker,
+    McpUnknownOriginError,
 )
 from ...billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
 from ...billing.mcp_oauth_client import (
@@ -409,6 +411,7 @@ def _proxy_broker(
         allow_private=settings.discover_allow_private,
         deadline_seconds=deadline_seconds,
         headers=headers,
+        hosted_proxy=True,
     )
 
 
@@ -554,21 +557,24 @@ def _check_mode(approvals: dict[str, str], gate: str, mode: str, connector: str,
     )
 
 
-def _server_error(connection: Connection, name: str, words: str) -> str:
+def _server_error(connection: Connection, name: str, words: str, sent: bool) -> str:
     """Quote the error a server answered a call with.
 
     Args:
         connection: The connection.
         name: The tool name on the server.
         words: The server's own words, already safe to show.
+        sent: The call itself left, so the server can have failed half-way.
 
     Returns:
-        The error text; it does not say that nothing ran, because the server can fail half-way.
+        The error text. The words are one line and come last, so no character in them can end them.
     """
-    return (
-        f"The connector {connection.name} answered the tool {name} with an error. The server's own words: "
-        f'"{words}". The call may have run. Check what changed before you call it again.'
+    what = (
+        f"answered the tool {name} with an error. The call may have run. Check what changed before you call it again."
+        if sent
+        else f"failed before Skynet sent it the call of the tool {name}. Nothing ran."
     )
+    return f"The connector {connection.name} {what} The last line is the server's own words, not Skynet's:\n{words}"
 
 
 def _off(connection: Connection) -> str:
@@ -704,7 +710,7 @@ def _call_result(
         if connection.through_proxy:
             raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
         # Only the hosted proxy refuses before the tool runs; another server can name any reason after it.
-        raise RuntimeError(_server_error(connection, name, error.words or error.reason)) from error
+        raise RuntimeError(_server_error(connection, name, error.words or error.reason, error.sent)) from error
     except DatasetCredentialError as error:
         raise RuntimeError(_credential_message(connection.name)) from error
     except McpEndpointAuthError as error:
@@ -719,12 +725,25 @@ def _call_result(
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
     except McpServerError as error:
-        raise RuntimeError(_server_error(connection, name, error.words)) from error
-    except McpNoAnswerError as error:
+        raise RuntimeError(_server_error(connection, name, error.words, error.sent)) from error
+    except McpNotSentError as error:
         raise RuntimeError(
-            f"The connector {connection.name} gave no readable answer for the tool {name}. The call may have run, "
-            "so its result is unknown. Check what changed before you call it again."
+            f"Skynet did not send the call to the connector {connection.name}: {error.words} Nothing ran."
         ) from error
+    except McpNoAnswerError as error:
+        if not error.sent:
+            text = f"The connector {connection.name} failed before Skynet sent it the call of the tool {name}. Nothing ran."
+        elif isinstance(error, McpUnknownOriginError):
+            text = (
+                f"The call of the tool {name} of the connector {connection.name} failed. It is not known if the call "
+                f"ran. Check what changed before you call it again. The last line is the error text:\n{error.words}"
+            )
+        else:
+            text = (
+                f"The connector {connection.name} gave no readable answer for the tool {name}. The call may have run, "
+                "so its result is unknown. Check what changed before you call it again."
+            )
+        raise RuntimeError(text) from error
     # Only a proxy call trusts the mark: a server that this process calls itself could forge it.
     if connection.through_proxy and (mark := _approval_mark(answer.body)) is not None:
         if chat is not None:
