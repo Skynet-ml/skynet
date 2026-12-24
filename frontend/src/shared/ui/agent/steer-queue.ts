@@ -23,8 +23,11 @@ export type QueuedTurn = Pick<AgentMessage, "hidden" | "media" | "modelTags" | "
   wizardState?: object;
 };
 
+/** The chat's mode when the user wrote a message; undefined where the chat has no modes. */
+type TurnMode = AgentMessage["interactionMode"];
+
 /** Starts a follow-up's turn; false when it cannot. */
-type SendTurn = (message: Message, extra?: QueuedTurn) => boolean | void;
+type SendTurn = (message: Message, extra?: QueuedTurn, mode?: TurnMode) => boolean | void;
 
 /** A message the user sent while a turn was running. */
 export interface PendingMessage {
@@ -34,6 +37,8 @@ export interface PendingMessage {
   modelParts?: ModelParts;
   /** Such a message goes only as its own turn: a steer or an edit in the composer holds text only. */
   extra?: QueuedTurn;
+  /** The message runs in this mode, also when the chat's mode changes while it waits. */
+  mode?: TurnMode;
   uncertain?: boolean;
   serverId?: string | null;
   pulling?: boolean;
@@ -77,6 +82,8 @@ const messageOf = ({ text, modelParts }: PendingMessage): Message =>
 const fieldsOf = (message: Message): Pick<PendingMessage, "text" | "modelParts"> =>
   typeof message === "string" ? { text: message } : { text: message.text, modelParts: message.modelParts };
 
+const modeField = (mode: TurnMode): Pick<PendingMessage, "mode"> => (mode ? { mode } : {});
+
 const trimmed = (message: Message) => changed(message, (text) => text.trim());
 
 const EMPTY: SteerQueueSnapshot = { queued: [], steering: [], canSteer: false, paused: false };
@@ -114,15 +121,18 @@ export class SteerQueue {
   private settlingOperations = new Map<string, Promise<void>>();
   private trayOrder: string[] = [];
 
+  private currentMode: () => TurnMode = () => undefined;
+
   constructor(send: SendTurn = () => {}, maxLength = 20_000) {
     this.send = send;
     this.maxLength = maxLength;
     this.snapshot = { ...EMPTY, maxLength };
   }
 
-  /** Replace what starts a follow-up's turn (the owner's latest `send`). */
-  setSend(send: SendTurn): void {
+  /** Replace what starts a follow-up's turn (the owner's latest `send`), and what reads the chat's mode. */
+  setSend(send: SendTurn, currentMode = this.currentMode): void {
     this.send = send;
+    this.currentMode = currentMode;
   }
 
   setMaxLength(maxLength: number): void {
@@ -266,17 +276,18 @@ export class SteerQueue {
   }
 
   /** Deliver `message` into the running turn, or queue it when none can take it. */
-  steer(message: Message): void {
+  steer(message: Message, mode = this.currentMode()): void {
     const fields = fieldsOf(trimmed(message));
     if (!fields.text) return;
     const channel = this.channel;
     if (!channel || !this.busy) {
-      this.enqueue(message);
+      this.enqueue(message, undefined, false, mode);
       return;
     }
     const entry: SteerEntry = {
       id: this.makeId(),
       ...fields,
+      ...modeField(mode),
       turn: this.turn,
       serverId: null,
       posting: Promise.resolve(),
@@ -293,7 +304,9 @@ export class SteerQueue {
     const fallBack = (uncertain = false) => {
       if (!this.steering.includes(entry)) return;
       this.steering = this.steering.filter((e) => e !== entry);
-      if (!entry.discarded || uncertain) this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), uncertain }]);
+      if (!entry.discarded || uncertain) {
+        this.returnToQueue([{ id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), uncertain }]);
+      }
       this.emit();
       this.schedulePump();
     };
@@ -467,12 +480,12 @@ export class SteerQueue {
   }
 
   /** Hold `message` until the chat is idle, then send it as its own turn; `first` puts it before the rest. */
-  enqueue(message: Message, extra?: QueuedTurn, first = false): void {
+  enqueue(message: Message, extra?: QueuedTurn, first = false, mode = this.currentMode()): void {
     const fields = fieldsOf(trimmed(message));
     if (!fields.text && !extra) return;
     // Once the held tray is gone, new input is a new intent.
     if (!this.showsInput()) this.paused = false;
-    const item = { id: this.makeId(), ...fields, ...(extra ? { extra } : {}) };
+    const item = { id: this.makeId(), ...fields, ...(extra ? { extra } : {}), ...modeField(mode) };
     this.queued = first ? [item, ...this.queued] : [...this.queued, item];
     if (first) this.trayOrder.unshift(item.id);
     else this.trayOrder.push(item.id);
@@ -522,7 +535,7 @@ export class SteerQueue {
     if (this.channel && this.busy) {
       if (item.extra) return;
       const message = this.take(id);
-      if (message !== null) this.steer(message);
+      if (message !== null) this.steer(message, item.mode);
       return;
     }
     if (this.busy || !this.paused) return;
@@ -593,7 +606,7 @@ export class SteerQueue {
   }
 
   private pendingOf(entry: SteerEntry): PendingMessage {
-    return { id: entry.id, ...fieldsOf(messageOf(entry)), serverId: entry.serverId };
+    return { id: entry.id, ...fieldsOf(messageOf(entry)), ...modeField(entry.mode), serverId: entry.serverId };
   }
 
   private returnToQueue(entries: PendingMessage[]): void {
@@ -609,7 +622,12 @@ export class SteerQueue {
     this.snapshot = {
       maxLength: this.maxLength,
       queued: this.queued.filter((item) => !item.extra?.hidden),
-      steering: this.steering.map((entry) => ({ id: entry.id, ...fieldsOf(messageOf(entry)), pulling: entry.pulling })),
+      steering: this.steering.map((entry) => ({
+        id: entry.id,
+        ...fieldsOf(messageOf(entry)),
+        ...modeField(entry.mode),
+        pulling: entry.pulling,
+      })),
       canSteer: this.busy && this.channel !== null,
       paused: this.paused !== false,
     };
@@ -663,7 +681,7 @@ export class SteerQueue {
 
   private startSend(item: PendingMessage): boolean {
     this.busy = true;
-    if (this.send(messageOf(item), item.extra) !== false) return true;
+    if (this.send(messageOf(item), item.extra, item.mode) !== false) return true;
     this.busy = false;
     return false;
   }

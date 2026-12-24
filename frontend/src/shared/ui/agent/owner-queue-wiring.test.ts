@@ -304,8 +304,8 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(message, turn\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
-  const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
+  const callbackBody = /queue\.setSend\(\(message, turn, mode\) => \{([\s\S]*?)\}, readMode\);/.exec(source)![1]!;
+  const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn, mode) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
 });
 

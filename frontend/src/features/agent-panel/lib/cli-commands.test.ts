@@ -85,6 +85,7 @@ void test("a command of the terminal is not in the menu but has its notice under
 
 // The names that the CLI's protocol can run, or that this app has a screen for.
 // `null` is a name with no control here, so its notice must not say "only in the terminal".
+// The list is by hand: the vendor command lists it comes from are not in this repository.
 const CONTROLS: Record<string, Record<string, string | null>> = {
   "claude-code": {
     diff: "changes",
@@ -122,6 +123,7 @@ const CONTROLS: Record<string, Record<string, string | null>> = {
     memories: null,
     plugins: null,
     rc: null,
+    remote: null,
   },
   opencode: {
     diff: "changes",
@@ -139,7 +141,7 @@ const CONTROLS: Record<string, Record<string, string | null>> = {
     version: null,
     workspace: null,
   },
-  kiro: { load: "resume", save: "export", theme: "theme", voice: "voice", "session-id": null },
+  kiro: { load: "resume", save: "export", theme: "theme", voice: "voice", plan: "plan", "session-id": null },
   copilot: {
     diff: "changes",
     theme: "theme",
@@ -149,6 +151,7 @@ const CONTROLS: Record<string, Record<string, string | null>> = {
     update: "providers",
     upgrade: "providers",
     user: "providers",
+    plan: "plan",
   },
   antigravity: {
     diff: "changes",
@@ -158,12 +161,14 @@ const CONTROLS: Record<string, Record<string, string | null>> = {
     agents: "background",
     tasks: "background",
     keybindings: "hotkeys",
+    plan: "plan",
   },
   muse: {
     theme: "theme",
     voice: "voice",
     subagents: "background",
     tasks: "background",
+    ts: "background",
     ps: "background",
     keymap: "hotkeys",
   },

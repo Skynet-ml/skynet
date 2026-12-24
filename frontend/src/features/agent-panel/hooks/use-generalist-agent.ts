@@ -54,7 +54,13 @@ import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
-import { midTurnOf, SteerQueue, type MidTurnQueue, type QueuedTurn } from "@/shared/ui/agent/steer-queue";
+import {
+  midTurnOf,
+  SteerQueue,
+  type MidTurnQueue,
+  type PendingMessage,
+  type QueuedTurn,
+} from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
 import {
@@ -376,6 +382,7 @@ interface PendingRun {
   userIndex: number;
   wizardState: WizardState;
   trustMode: ChatMode;
+  interactionMode: InteractionMode;
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
@@ -495,6 +502,10 @@ function queuedTurn(m: Partial<QueuedTurn>): QueuedTurn | undefined {
     ? { hidden, media, modelTags, compaction, editOf, wizardState }
     : undefined;
 }
+
+/** A message sent again stays in plan mode, or takes the chat's mode: a request for a plan must not change files. */
+const keptMode = (m: AgentMessage): InteractionMode | undefined =>
+  m.interactionMode === "plan" ? "plan" : undefined;
 
 /**
  * The saved messages, plus the user turns at the chat's end that the server did not save: the user
@@ -1222,7 +1233,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
-      const pickedMode = sessionsRef.current.get(key)?.interactionMode ?? "default";
+      const pickedMode = run.interactionMode;
       let turnLists: TurnLists | null = null;
       const listed = (lists: TurnLists) => (turnLists = lists);
       const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
@@ -1718,7 +1729,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 rt.unsavedEdit = null;
                 const editOf = run.editUserTurn ?? undefined;
                 patchMessages(key, (prev) =>
-                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf } : m)),
+                  prev.map((m, i) => (i === run.userIndex ? { ...m, unsent: true, editOf, interactionMode: pickedMode } : m)),
                 );
               }
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1859,6 +1870,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
       modelTags: AgentMessage["modelTags"] = undefined,
+      interactionMode: InteractionMode = sessionsRef.current.get(key)?.interactionMode ?? "default",
     ) => {
       const { text: userMessage, modelParts } = asWritten(message);
       // An edit may take a file out of the message; its original stays out too.
@@ -1882,6 +1894,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...(media?.length ? { media } : {}),
         ...(modelTags?.length ? { modelTags } : {}),
         ...(modelParts.length ? { modelParts } : {}),
+        ...(interactionMode === "plan" ? { interactionMode } : {}),
       };
       // The window is read with the new message, so a compaction on it sends
       // its summary and none of the turns it summarized; then the message goes.
@@ -1906,6 +1919,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         userIndex: history.length,
         wizardState: ws,
         trustMode: tm,
+        interactionMode,
         regenerate,
         editUserTurn,
         seen: rt.seen,
@@ -1961,7 +1975,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
    * first, and this one waits in the chat's queue: at its end, or before the rest with `first`.
    */
   const sendTurn = React.useCallback(
-    (key: string, message: Message, turn?: QueuedTurn, first = false) => {
+    (key: string, message: Message, turn?: QueuedTurn, first = false, mode?: InteractionMode) => {
       const session = sessionsRef.current.get(key);
       let messages = session?.messages ?? [];
       const refused = messages.at(-1);
@@ -1969,10 +1983,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       queue.release(refused?.unsent || session?.status !== "error");
       if (refused?.unsent) {
         queue.setBusy(true);
-        queue.enqueue(message, turn, first);
+        queue.enqueue(message, turn, first, mode);
         messages = messages.slice(0, -1);
         message = messageOfTurn(refused);
         turn = queuedTurn(refused);
+        mode = refused.interactionMode;
       }
       // An edit cuts the chat before the message that it replaces, as the server does.
       const target = turn?.editOf;
@@ -1993,6 +2008,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         turn?.compaction,
         turn?.media,
         turn?.modelTags,
+        mode,
       );
     },
     [requestRun, steerQueueFor],
@@ -2070,7 +2086,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         steerQueueFor(key).release(true);
         if (options?.override) keepExtras(getRuntime(key), options.override);
         const { media } = options ?? edited;
-        sendTurn(key, trimmed, queuedTurn({ ...edited, hidden: false, media, modelTags: tags, wizardState: options?.override }));
+        const turn = queuedTurn({ ...edited, hidden: false, media, modelTags: tags, wizardState: options?.override });
+        sendTurn(key, trimmed, turn, false, keptMode(edited));
         if (carriesPicks(trimmed)) dropLateInputs(key);
         return;
       }
@@ -2086,7 +2103,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // The edit cuts the chat, so the refused message waits in the queue and goes after the edit.
         queue.release(true);
         queue.setBusy(true);
-        queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true);
+        queue.enqueue(messageOfTurn(refused), queuedTurn(refused), true, refused.interactionMode);
       } else {
         queue.pause();
         queue.release(false);
@@ -2145,7 +2162,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     if (lastUser.unsent) {
       // The server has no copy of it, so it goes as a new one.
       patchMessages(key, () => truncated);
-      sendTurn(key, message, queuedTurn({ ...lastUser, modelTags }));
+      sendTurn(key, message, queuedTurn({ ...lastUser, modelTags }), false, keptMode(lastUser));
       if (carries) dropLateInputs(key);
       return;
     }
@@ -2165,6 +2182,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       lastUser.compaction,
       lastUser.media,
       modelTags,
+      // A new reply to a message that worked is a new choice, so the chat's mode decides there.
+      sessionsRef.current.get(key)?.status === "error" ? keptMode(lastUser) : undefined,
     );
     if (carries) dropLateInputs(key);
   }, [dropLateInputs, patchMessages, requestRun, sendTurn, steerQueueFor]);
@@ -2399,11 +2418,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // queue run its next follow-up.
   React.useEffect(() => {
     for (const [key, queue] of steerQueues) {
-      queue.setSend((message, turn) => {
+      const readMode = () => sessionsRef.current.get(key)?.interactionMode;
+      queue.setSend((message, turn, mode) => {
         if (!sessionsRef.current.has(key)) return false;
-        sendTurn(key, message, turn, true);
+        sendTurn(key, message, turn, true, mode);
         return true;
-      });
+      }, readMode);
       // Read from the ref: a /compact that the effect above just started holds the queue.
       const session = sessionsRef.current.get(key);
       // isBusy holds the queue during a manual /compact too; its end sends the next message.
@@ -2492,6 +2512,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           savedAt: options?.savedAt ?? null,
           messages: loaded,
           cliAccounts: options?.cliAccounts ?? {},
+          interactionMode: (options?.moveQueue && draft.get(activeKeyRef.current)?.interactionMode) || "default",
         });
         pruneInactive(draft, key);
       });
@@ -2499,8 +2520,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (moved.length === 0) return;
       // Held, as on the old chat, so no follow-up runs ahead of a resent turn.
       const queue = steerQueueFor(key);
-      for (const { extra, ...item } of moved)
-        queue.enqueue(asMessage({ text: item.text, modelParts: item.modelParts ?? NO_PARTS }), extra);
+      for (const { extra, mode, ...item } of moved)
+        queue.enqueue(asMessage({ text: item.text, modelParts: item.modelParts ?? NO_PARTS }), extra, false, mode);
       queue.pause();
     },
     [commit, nextKey, pruneInactive, setActive, steerQueues, steerQueueFor],
@@ -2583,10 +2604,23 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     activeSteerQueue.getSnapshot,
     activeSteerQueue.getSnapshot,
   );
-  const midTurn = React.useMemo(
-    () => midTurnOf(() => activeSteerQueue, steerSnapshot),
-    [activeSteerQueue, steerSnapshot],
-  );
+  const midTurn = React.useMemo((): MidTurnQueue => {
+    const bound = midTurnOf(() => activeSteerQueue, steerSnapshot);
+    // The text goes back to the composer, so its plan mode goes on again: without it, a request
+    // for a plan could change files.
+    const back = (message: Message | null, item?: PendingMessage) => {
+      if (message !== null && item?.mode === "plan") patchSession(activeKey, { interactionMode: "plan" });
+      return message;
+    };
+    return {
+      ...bound,
+      edit: async (id) => {
+        const item = [...steerSnapshot.queued, ...steerSnapshot.steering].find((entry) => entry.id === id);
+        return back(await bound.edit(id), item);
+      },
+      recallLast: () => back(bound.recallLast(), steerSnapshot.queued.at(-1)),
+    };
+  }, [activeKey, activeSteerQueue, patchSession, steerSnapshot]);
 
   /** Send an approval answer; false when it did not arrive and the card is back. */
   const sendApproval = React.useCallback(

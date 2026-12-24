@@ -394,7 +394,8 @@ _FAKE = textwrap.dedent(
                 send({"id": rpc_id, "error": {"code": -32601, "message": "unknown method"}})
             else:
                 send({"id": rpc_id, "result": {"data": [{"cwd": message["params"]["cwds"][0], "hooks": hooks,
-                                                         "warnings": [], "errors": []}]}})
+                                                         "warnings": [],
+                                                         "errors": json.loads(os.environ.get("FAKE_CODEX_HOOK_ERRORS", "[]"))}]}})
         elif method == "review/start":
             send({"id": rpc_id, "result": {"reviewThreadId": T, "turn": {"id": U, "status": "inProgress"}}})
             note("item/completed", item={"id": "v1", "type": "exitedReviewMode", "review": "Two bugs."})
@@ -1403,6 +1404,49 @@ async def test_the_hooks_are_listed_as_text_and_none_starts(tmp_path: Path, fake
     assert not ran.exists()
     with pytest.raises(codex.CodexRpcError):
         await codex.CodexChatSession(str(fake_codex)).list_hooks(project, config.env)
+
+
+async def test_a_hook_that_codex_does_not_trust_is_listed_as_not_enabled(tmp_path: Path, fake_codex: Path) -> None:
+    """Codex skips an ``untrusted`` or ``modified`` hook, also when its ``enabled`` is true.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    states = [("managed", True), ("trusted", True), ("untrusted", True), ("modified", True), ("trusted", False)]
+    row = {"eventName": "stop", "handlerType": "command"}
+    listed = [{**row, "command": trust, "enabled": enabled, "trustStatus": trust} for trust, enabled in states]
+    listed.append({**row, "command": "older Codex", "enabled": True})
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOKS": json.dumps(listed)}
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, env)
+    assert [(hook.runs, hook.enabled) for hook in hooks] == [
+        ("managed", True),
+        ("trusted", True),
+        ("untrusted", False),
+        ("modified", False),
+        ("trusted", False),
+        ("older Codex", True),
+    ]
+
+
+async def test_a_hooks_file_that_codex_cannot_read_is_not_an_empty_list(tmp_path: Path, fake_codex: Path) -> None:
+    """Errors with no hook fail the list. Errors beside valid hooks keep those hooks.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    errors = json.dumps([{"path": "/project/.codex/hooks.json", "message": "invalid JSON"}])
+    env = {**_config(tmp_path, "text").env, "FAKE_CODEX_HOOK_ERRORS": errors}
+    with pytest.raises(codex.CodexRpcError):
+        await codex.CodexChatSession(str(fake_codex)).list_hooks(project, {**env, "FAKE_CODEX_HOOKS": "[]"})
+    valid = json.dumps([{"eventName": "stop", "handlerType": "command", "command": "ok", "enabled": True}])
+    hooks = await codex.CodexChatSession(str(fake_codex)).list_hooks(project, {**env, "FAKE_CODEX_HOOKS": valid})
+    assert hooks == [CliHook("stop", "", "ok", "", True)]
 
 
 async def test_the_hooks_list_starts_codex_outside_the_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

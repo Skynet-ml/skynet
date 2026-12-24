@@ -345,11 +345,16 @@ def _hook_rows(result: Any) -> list[dict[str, Any]]:
 
     Returns:
         The rows for :func:`clean_hooks`.
+
+    Raises:
+        CodexRpcError: If Codex could not read a hooks file and lists no hook.
     """
-    entries = result.get("data") if isinstance(result, dict) else None
+    entries = [
+        entry for entry in (result.get("data") if isinstance(result, dict) else None) or [] if isinstance(entry, dict)
+    ]
     rows = []
-    for entry in entries or []:
-        for hook in (entry.get("hooks") if isinstance(entry, dict) else None) or []:
+    for entry in entries:
+        for hook in entry.get("hooks") or []:
             if not isinstance(hook, dict):
                 continue
             kind = hook.get("handlerType")
@@ -360,9 +365,14 @@ def _hook_rows(result: Any) -> list[dict[str, Any]]:
                     "matcher": hook.get("matcher"),
                     "runs": hook.get("command") if kind == "command" else runs,
                     "source": hook.get("sourcePath"),
-                    "enabled": hook.get("enabled"),
+                    # Codex skips a hook that the user did not trust yet, or that changed after that.
+                    # An older Codex has no such field.
+                    "enabled": hook.get("enabled") is not False
+                    and hook.get("trustStatus") not in ("untrusted", "modified"),
                 }
             )
+    if not rows and any(entry.get("errors") for entry in entries):
+        raise CodexRpcError("Codex could not read the hooks")
     return rows
 
 

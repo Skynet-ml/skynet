@@ -177,7 +177,7 @@ export const CLI_COMMAND_TABLES: Readonly<Record<string, CliCommandTable>> = {
   kiro: {
     mapped:
       "clear sessions model effort usage stats mcp paste copy settings/config permissions " +
-      "rewind/checkpoint help load save theme voice",
+      "rewind/checkpoint help load save theme voice plan",
     terminal:
       "changelog editor experiment feedback fullscreen guide issue kmux logdump quit/exit/q reply title " +
       "transcript",
@@ -187,7 +187,7 @@ export const CLI_COMMAND_TABLES: Readonly<Record<string, CliCommandTable>> = {
   copilot: {
     mapped:
       "clear/new/reset resume/continue model/models rename mcp usage permissions settings/config copy " +
-      "login logout undo/rewind help diff tasks theme update/upgrade user voice workflows",
+      "login logout undo/rewind help diff tasks theme update/upgrade user voice workflows plan",
     terminal:
       "app downgrade exit/quit extensions/extension feedback/bug ide restart search/find " +
       "statusline/footer streamer-mode/on-air terminal-setup vim",
@@ -197,7 +197,7 @@ export const CLI_COMMAND_TABLES: Readonly<Record<string, CliCommandTable>> = {
     mapped:
       "clear/new resume/switch/conversation rewind/undo model effort/thinking usage/quota credits copy " +
       "logout help config/settings permissions mcp skills rename agents diff keybindings tasks theme " +
-      "voice/record",
+      "voice/record plan",
     terminal:
       "artifact codesearch/cs/search credentials/creds detach exit/quit feedback hooks " +
       "migrate-agent-settings open projects remote-control statusline title",
