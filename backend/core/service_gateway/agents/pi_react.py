@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import anyio
+import anyio.to_thread
 import dspy
 import litellm
 from dspy.adapters.base import _tool_result_content

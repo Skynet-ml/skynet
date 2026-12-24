@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
+import anyio.to_thread
 import dspy
 import httpx
 import litellm
