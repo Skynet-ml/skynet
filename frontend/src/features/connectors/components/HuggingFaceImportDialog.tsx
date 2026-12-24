@@ -4,7 +4,7 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
-import { HuggingFace } from "@lobehub/icons";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,

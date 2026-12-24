@@ -1,6 +1,6 @@
 "use client";
 
-import { ClaudeCode } from "@lobehub/icons";
+import ClaudeCode from "@lobehub/icons/es/ClaudeCode";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { HarnessLogo } from "@/shared/ui/harness-logo";

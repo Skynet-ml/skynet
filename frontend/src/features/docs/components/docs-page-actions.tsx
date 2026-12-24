@@ -1,7 +1,8 @@
 "use client";
 
 import type * as React from "react";
-import { Claude, OpenAI } from "@lobehub/icons";
+import Claude from "@lobehub/icons/es/Claude";
+import OpenAI from "@lobehub/icons/es/OpenAI";
 import { FileMd } from "@/shared/ui/icons";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
