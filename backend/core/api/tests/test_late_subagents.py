@@ -10,6 +10,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -202,7 +203,9 @@ class _Chat(_Turn):
         """
         with Session(self.engine) as session:
             row = session.query(AgentMessageModel).filter_by(content=text).one()
-            row.router_metadata = {k: v for k, v in row.router_metadata.items() if k != late_subagents.AUTHOR_KEY}
+            row.router_metadata = {
+                k: v for k, v in (row.router_metadata or {}).items() if k != late_subagents.AUTHOR_KEY
+            }
             session.commit()
 
     def notices(self) -> list[dict[str, Any]]:
@@ -327,12 +330,46 @@ async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(chat
     if chat.cli:
         pytest.skip("a CLI turn needs no balance")
     chat.poor = True
+    checks = len(chat.balance)
     chat.gates["one"].set()
-    await _until(lambda: "report of one" in str(chat.helpers()) and not agent_mod._WAKE_TASKS)
+    await _until(lambda: len(chat.balance) == checks + 1 and not agent_mod._WAKE_TASKS)
+    assert "report of one" in str(chat.helpers())
     assert chat.rows() == ["Use subagents.", _REPLY]
     chat.poor = False
     await chat.send("Go on.")
     assert "report of one" in chat.prompts[-1]
+
+
+async def test_a_wake_waits_for_a_message_that_starts_after_its_check(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another API task can start the user's turn in that moment, and two turns would take one result."""
+    works = agent_mod._chat_works
+
+    def note(activity: str | None, at: datetime | None) -> None:
+        """Store the chat's activity as the other task does."""
+        with Session(chat.engine) as session:
+            row = session.get_one(AgentConversationModel, chat.conversation_id)
+            row.activity, row.activity_at = activity, at
+            session.commit()
+
+    checks: list[bool | None] = []
+
+    def check(*args: Any) -> bool | None:
+        """Start the other turn right after the first check that finds the chat free."""
+        checks.append(works(*args))
+        if checks.count(False) == 1 and checks[-1] is False:
+            note("working", datetime.now(UTC))
+        return checks[-1]
+
+    monkeypatch.setattr(agent_mod, "_chat_works", check)
+    chat.gates["one"].set()
+    await _until(lambda: len(checks) > 3 or len(chat.prompts) > 1)
+    assert len(chat.prompts) == 1
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    note(None, None)
+    await _until(lambda: "answer 2" in chat.rows())
+    assert "report of one" in chat.prompts[1]
 
 
 async def test_a_failed_wake_does_not_start_again(chat: _Chat) -> None:
@@ -406,6 +443,16 @@ async def test_later_subagents_count_the_late_ones_against_the_credit(chat: _Cha
     assert late_subagents.late_cents("bob", hold=7) == 0
 
 
+async def test_a_message_counts_the_spend_of_the_late_subagents(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The balance check of the next message knows what the late subagents cost and nothing billed yet."""
+    if chat.cli:
+        pytest.skip("a CLI turn needs no balance")
+    monkeypatch.setattr(agent_mod, "late_cents", lambda owner, **_: 5 if owner == "alice" else 0)
+    chat.balance.clear()
+    await chat.send("Go on.")
+    assert chat.balance[0] == 5
+
+
 async def test_a_result_that_comes_while_a_wake_turn_runs_gets_a_turn_of_its_own(chat: _Chat) -> None:
     """The end of the first wake turn does not drop the wake that waits behind it."""
     chat.hold = asyncio.Event()
@@ -436,7 +483,14 @@ def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
     rows: list[dict[str, Any]] = [
         {"role": "user", "content": "old"},
         {"role": "assistant", "content": "old reply"},
-        {"role": "user", "content": "new", "router_metadata": {"compaction": {"summary": "sum"}}},
+        {
+            "role": "user",
+            "content": "new",
+            "router_metadata": {
+                "compaction": {"summary": "sum"},
+                late_subagents.AUTHOR_KEY: late_subagents.author_mark("alice"),
+            },
+        },
         {"role": "assistant", "content": "new reply", "tool_calls": calls},
         {"role": "assistant", "content": " "},
     ]
@@ -454,6 +508,114 @@ def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
         ("look", "done", json.dumps({"n": 1})),
         ("look", "error", None),
     ]
+    engine.dispose()
+
+
+def _call(call_id: str, tool: str, parent: str | None = None, late: bool = False) -> dict[str, Any]:
+    """Build a stored call whose result is "result of" its id.
+
+    Args:
+        call_id: The call's id.
+        tool: The tool.
+        parent: The call that made it, if one did.
+        late: Whether it is a subagent whose end the main agent did not get.
+
+    Returns:
+        The call.
+    """
+    payload: dict[str, Any] = {"result": f"result of {call_id}", "arguments": {"model": "m", "task": call_id}}
+    if tool == SUBAGENT_TOOL:
+        payload["kind"] = "subagent"
+    if parent:
+        payload["parentId"] = parent
+    if late:
+        payload["uncollected"] = True
+    return {"id": call_id, "tool": tool, "status": "done", "payload": payload}
+
+
+_HELPER, _OWN_HELPER = "a" * 12, "f" * 12
+_KINDS: dict[str, list[dict[str, Any]]] = {
+    "subagent": [_call(_HELPER, SUBAGENT_TOOL, late=True)],
+    "call of a subagent": [_call(_HELPER, SUBAGENT_TOOL, late=True), _call("b", "look", _HELPER)],
+    "call two levels down": [
+        _call(_HELPER, SUBAGENT_TOOL, late=True),
+        _call("b", "script", _HELPER),
+        _call("c", "look", "b"),
+    ],
+    "call without its parent": [_call("b", "look", "gone")],
+    "command": [_call("b", "Bash")],
+}
+
+
+@pytest.mark.parametrize("ended", ["before", "after", "reply after"])
+@pytest.mark.parametrize("kind", list(_KINDS))
+@pytest.mark.parametrize("author", ["alice", "bob", None])
+def test_what_a_turn_by_itself_reads(tmp_path: Any, author: str | None, kind: str, ended: str) -> None:
+    """It gets the calls of the owner's own turns only, and none runs after another user's late reply.
+
+    The editor has no access any more. The owner's next message gets every end that was held back.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(engine)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    marks = {name: {late_subagents.AUTHOR_KEY: late_subagents.author_mark(name)} for name in ("alice", "bob")}
+    first = AgentMessageModel(role="user", content="1", router_metadata=marks.get(author or ""), created_at=start)
+    reply = AgentMessageModel(role="assistant", content="2", created_at=start + timedelta(seconds=1))
+    own = AgentMessageModel(role="user", content="3", router_metadata=marks["alice"])
+    own.created_at = start + timedelta(seconds=2)
+    answer = AgentMessageModel(role="assistant", content="4", created_at=start + timedelta(seconds=3))
+    answer.tool_calls = [_call(_OWN_HELPER, SUBAGENT_TOOL, late=True)]
+    calls = _KINDS[kind]
+    if ended != "after":
+        reply.tool_calls = calls
+    with Session(engine) as session:
+        session.add(UserModel(email="alice", name="Alice", password_hash="-"))
+        session.add(AgentConversationModel(id="c", username="alice", title="t"))
+        for row in (first, own, reply, answer) if ended == "reply after" else (first, reply, own, answer):
+            row.conversation_id = "c"
+            session.add(row)
+            session.flush()
+        if ended == "after":
+            reply.tool_calls = calls
+        session.commit()
+    mine = author == "alice"
+    history, _ = agent_mod._stored_history(engine, "c", "alice")
+    assert [turn.content for turn in history] == ["1", "2", "3", "4"]
+    read = [call.result for turn in history for call in turn.tool_calls]
+    assert read == [
+        json.dumps(f"result of {call['id']}") for call in (*(calls if mine else []), _call(_OWN_HELPER, ""))
+    ]
+    late = [_HELPER] if any(call["tool"] == SUBAGENT_TOOL for call in calls) else []
+    tasks, ends = agent_mod._chat_helpers(engine, "c", "alice", away=True)
+    assert [end.call_id for end in ends] == [task.helper for task in tasks] == [*(late if mine else []), _OWN_HELPER]
+    permit = late_subagents.wake_permit(engine, "c", "alice", {end.call_id for end in ends})
+    assert permit == ("refused" if ended == "reply after" and not mine else "start")
+    _, ends = agent_mod._chat_helpers(engine, "c", "alice")
+    assert [end.call_id for end in ends] == [*late, _OWN_HELPER]
+    engine.dispose()
+
+
+@pytest.mark.parametrize(("sender", "permit"), [("alice", "start"), ("bob", "refused"), (None, "refused")])
+def test_a_steer_of_another_user_after_the_message_starts_nothing(
+    tmp_path: Any, sender: str | None, permit: str
+) -> None:
+    """A steer goes into its sender's running turn, also after the owner's next message."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(UserModel(email="alice", name="Alice", password_hash="-"))
+        session.add(AgentConversationModel(id="c", username="alice", title="t"))
+        session.commit()
+    store = SimpleNamespace(engine=engine)
+    agent_mod._persist_user_turn(store, "c", "own", author="alice")
+    agent_mod._persist_user_turn(store, "c", "steer", steer=True, author=sender)
+    with Session(engine) as session:
+        calls = [_call(_OWN_HELPER, SUBAGENT_TOOL, late=True)]
+        session.add(AgentMessageModel(conversation_id="c", role="assistant", content="r", tool_calls=calls))
+        session.commit()
+    _, ends = agent_mod._chat_helpers(engine, "c", "alice", away=True)
+    assert [end.call_id for end in ends] == [_OWN_HELPER]
+    assert late_subagents.wake_permit(engine, "c", "alice", {_OWN_HELPER}) == permit
     engine.dispose()
 
 
@@ -569,7 +731,9 @@ async def test_a_result_of_another_user_after_the_check_stays_out(chat: _Chat, m
     monkeypatch.setattr(agent_mod, "wake_permit", permit)
     chat.gates["one"].set()
     await _until(lambda: "report of one" in chat.prompts[-1])
-    assert seen == ["start"]
+    # The end of Bob's subagent asks too, at any time after this check.
+    assert seen[0] == "start"
+    assert "start" not in seen[1:]
     assert f"report of {task}" in chat.stored_reports()
     assert task not in chat.prompts[-1]
     await _until(lambda: not agent_mod._WAKE_TASKS)
@@ -618,6 +782,8 @@ async def test_a_transfer_stops_the_old_owners_subagents(chat: _Chat, by_route: 
         # Another API task moved the chat, so only the store of this one can see it.
         with Session(chat.engine) as session:
             session.query(AgentConversationModel).update({"username": "bob"})
+            # As the transfer route does it: the old owner stays as an editor.
+            session.query(ChatShareGrantModel).update({"grantee_username": "alice"})
             session.commit()
         chat.gates["one"].set()
     await chat.settle()
@@ -688,6 +854,9 @@ async def test_working_subagents_hold_no_database_connection(chat: _Chat) -> Non
     assert chat.working == 3
     pool = cast(QueuePool, chat.engine.pool)
     await _until(lambda: pool.checkedout() == 0)
+    held = 0
     for _ in range(20):
-        assert pool.checkedout() == 0
+        held += bool(pool.checkedout())
         await asyncio.sleep(0.05)
+    # A beat takes a connection for a moment.
+    assert held < 10

@@ -28,7 +28,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -215,6 +215,7 @@ from .late_subagents import (
     chat_writers,
     forget_deleted_turns,
     late_cents,
+    own_turns,
     rows_while_open,
     show_paused,
     wake_permit,
@@ -1651,9 +1652,8 @@ def _chat_helpers(
         conversation_id: The chat's id.
         username: Whose turn asks. The ends of another user's subagents wait for that user's next
             message, unless that user can no longer write in the chat.
-        away: Whether Skynet starts the turn by itself. Such a turn runs with the user's rights while
-            nobody looks, so it gets only the subagents that the user's own turns started, whether or
-            not the other user can still write. A turn with an unknown author counts as another user's.
+        away: Whether Skynet starts the turn by itself. It then reads only :func:`own_turns`, whether or
+            not another user can still write.
 
     Returns:
         The tasks and the ends, oldest first; none when the chat cannot be read, so the turn still runs.
@@ -1680,30 +1680,32 @@ def _chat_helpers(
     calls: list[Any] = []
     told: set[str] = set()
     author: str | None = None
-    own = author_mark(username)
+    own = own_turns(rows, username) if away else [True] * len(rows)
 
-    def add(found: Iterable[Any]) -> None:
-        """Take the calls of the current author's turn.
+    def add(turn: int, found: list[Any]) -> None:
+        """Take the calls of a turn that this turn may read.
 
         Args:
+            turn: The index of one of that turn's rows.
             found: The calls.
         """
-        if away and author != own:
+        if not own[turn]:
             return
-        taken = list(found)
-        calls.extend(taken)
+        calls.extend(found)
         if author in others:
-            told.update(str(call.get("id")) for call in taken)
+            told.update(str(call.get("id")) for call in found)
 
     for index, row in enumerate(rows):
-        add(lost.get(index, []))
+        if index in lost:
+            add(index - 1, lost[index])
         if row.role == "assistant" and isinstance(row.tool_calls, list):
-            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
+            add(index, with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
         if row.role == "user" and not (row.router_metadata or {}).get("steer"):
             author = (row.router_metadata or {}).get(AUTHOR_KEY)
-    add(lost.get(len(rows), []))
+    if len(rows) in lost:
+        add(len(rows) - 1, lost[len(rows)])
     return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
@@ -1716,8 +1718,7 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
     Args:
         engine: The database engine.
         conversation_id: The chat.
-        username: Whose rights the turn has. The subagent calls of another user's turns stay out: their
-            results can come after this user's last message.
+        username: Whose rights the turn has. It gets the tool calls of :func:`own_turns` only.
 
     Returns:
         The turns from the latest compaction on, oldest first, and that compaction's summary.
@@ -1737,11 +1738,8 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
         )
     turns: list[ChatTurn] = []
     summary: str | None = None
-    author: str | None = None
-    for row in rows:
+    for row, own in zip(rows, own_turns(rows, username), strict=True):
         metadata = row.router_metadata or {}
-        if row.role == "user" and not metadata.get("steer"):
-            author = metadata.get(AUTHOR_KEY)
         if metadata.get("compaction"):
             turns, summary = [], metadata["compaction"].get("summary")
         user = row.role == "user"
@@ -1756,7 +1754,7 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
                 media=media,
                 model_parts=(metadata.get("model_parts") or []) if user else [],
                 tool_calls=[]
-                if user
+                if user or not own
                 else [
                     ChatToolCall(
                         tool=call["tool"],
@@ -1766,13 +1764,15 @@ def _stored_history(engine: Engine, conversation_id: str, username: str) -> tupl
                         else None,
                     )
                     for call in row.tool_calls or ()
-                    if call.get("tool") != "submit"
-                    and call.get("status") != "running"
-                    and (call.get("tool") != SUBAGENT_TOOL or author == author_mark(username))
+                    if call.get("tool") != "submit" and call.get("status") != "running"
                 ],
             )
         )
     return turns, summary
+
+
+class _ChatWorksError(Exception):
+    """Another turn of the chat started after the check of a turn that Skynet starts by itself."""
 
 
 def _chat_works(engine: Engine, conversation_id: str) -> bool | None:
@@ -1831,6 +1831,9 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
                 order.release()
                 return
             await wake.start(order)
+        except _ChatWorksError:
+            await asyncio.sleep(_RESULT_WAKE_SECONDS)
+            _wake_for_results(engine, late)
         except Exception:
             # The results stay unread, so the next message brings them.
             logger.exception("The turn for the subagents' results failed")
@@ -4627,6 +4630,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         away=True,
                         chained=permit == "chained",
                     )
+                except _ChatWorksError:
+                    raise
                 except BaseException:
                     # The start can fail after it stores the hidden row, and no stream then removes it.
                     await _finish_in_thread(_delete_unanswered_wake, job_store, conversation_id)
@@ -4799,6 +4804,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
         )
+        if away and claim.overlaps:
+            await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+            raise _ChatWorksError
         owner = claim.owner
         # The claim's ``working`` mark keeps an ownership transfer out until the
         # persistence wrapper takes it over; a turn that stops before then puts it
@@ -5042,7 +5050,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             if feedback_target is not None:
                 feedback_target.user_message_id = None
             clean, parts = split_model_text(text)
-            message_id = _persist_user_turn(job_store, conversation_id, clean, steer=True, model_parts=parts)
+            message_id = _persist_user_turn(
+                job_store,
+                cast(str, conversation_id),
+                clean,
+                steer=True,
+                model_parts=parts,
+                author=current_user.username,
+            )
             steer_ids[clean] = message_id
             if feedback_target is not None:
                 feedback_target.user_message_id = message_id

@@ -226,11 +226,40 @@ def chat_writers(session: Session, chat: AgentConversationModel) -> set[str]:
     return {chat.username, *editors}
 
 
+def own_turns(rows: Sequence[Any], username: str) -> list[bool]:
+    """Tell which rows of a chat belong to a turn that a user's message started.
+
+    A turn that Skynet starts by itself runs with one user's rights while nobody looks. It reads the
+    tool calls of these rows only. The message that started the work decides, not the call, its tool,
+    its parent or its time: a subagent and all that it does stay on the row of that message's reply.
+
+    Args:
+        rows: The chat's rows in order, each with ``role`` and ``router_metadata``. A late reply has
+            its place before the newer message.
+        username: The user.
+
+    Returns:
+        One value for each row. A turn with an unknown author is not the user's.
+    """
+    own, mark, found = False, author_mark(username), []
+    for row in rows:
+        metadata = row.router_metadata or {}
+        wrote = row.role == "user" and metadata.get(AUTHOR_KEY) == mark
+        if metadata.get("steer"):
+            # It belongs to its sender's running turn, whose place can be before the last message.
+            found.append(wrote)
+            continue
+        if row.role == "user":
+            own = wrote
+        found.append(own)
+    return found
+
+
 def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[str]) -> WakePermit:
     """Tell whether Skynet may start a turn by itself for the results of late subagents.
 
-    Such a turn runs with the owner's rights and wallet while nobody looks, so it never reads what
-    another user can write or wrote after the owner's last message. An unknown author counts as another.
+    Such a turn runs with the owner's rights and wallet while nobody looks, so none starts while another
+    user can write, or after another user's message or late reply came after the owner's last message.
 
     Args:
         engine: The chat database.
@@ -249,6 +278,7 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
             return "refused"
         rows = session.execute(
             select(
+                AgentMessageModel.id,
                 AgentMessageModel.role,
                 AgentMessageModel.content,
                 AgentMessageModel.tool_calls,
@@ -257,19 +287,23 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
             .where(AgentMessageModel.conversation_id == conversation_id)
             .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
         ).all()
-    by_itself, chained = False, 0
-    author: str | None = None
+    own = own_turns(rows, owner)
+    by_itself, chained, wrote = False, 0, 0
     asked: set[str] = set()
-    for row in rows:
+    for row, mine in zip(rows, own, strict=True):
         metadata = row.router_metadata or {}
+        if not mine:
+            continue
         if row.role != "user":
             if not by_itself:
                 asked.update(str(call.get("id")) for call in row.tool_calls or ())
         elif not metadata.get("steer"):
-            author = metadata.get(AUTHOR_KEY)
             by_itself = row.content == WAKE_MARK
             chained = chained + bool(metadata.get(CHAINED_KEY)) if by_itself else 0
-    if author != author_mark(owner):
+            if not by_itself:
+                wrote = row.id
+    # By id, not by place: a late reply has its place before the newer message.
+    if any(row.id > wrote for row, mine in zip(rows, own, strict=True) if not mine):
         return "refused"
     if pending & asked:
         return "start"
