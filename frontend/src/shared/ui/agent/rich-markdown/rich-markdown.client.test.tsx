@@ -12,6 +12,7 @@ import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { type ModelParts } from "../model-parts";
 import type { ModelTag } from "../types";
+import type { EditorPaint } from "./editor";
 import {
   escapeText,
   normalizeLink,
@@ -241,11 +242,17 @@ type EditorElement = HTMLElement & { pmView: EditorView };
  *   initial: the first draft.
  *   initialTags: its tagged models.
  *   initialParts: the places in it that the user did not write.
+ *   paint: the names that show as tokens.
  *
  * Returns:
  *   The editor element, the drafts, tags and model places it sent, and helpers to type, press and unmount.
  */
-async function mount(initial: string, initialTags: ModelTag[] = [], initialParts: ModelParts = []) {
+async function mount(
+  initial: string,
+  initialTags: ModelTag[] = [],
+  initialParts: ModelParts = [],
+  paint?: EditorPaint,
+) {
   const drafts: string[] = [];
   const sentTags: ModelTag[][] = [];
   const records: string[] = [];
@@ -267,6 +274,7 @@ async function mount(initial: string, initialTags: ModelTag[] = [], initialParts
           setDraft({ value: text, tags: sent, parts: next });
         }}
         placeholder="Ask"
+        paint={paint}
       />
     );
   }
@@ -498,6 +506,16 @@ void test("the record of a model's text does not change where a mention starts",
     await editor.unmount();
     assert.equal(record, draftOf(to), marked);
   }
+  // A link over the model's text and the user's own is one link.
+  const [draft, places] = read("⟦go @src/⟧ now");
+  const linked = await mount(draft, [], places);
+  const link = schema.marks.link.create({ href: "https://x.co" });
+  await React.act(async () => linked.view.dispatch(linked.view.state.tr.addMark(1, 13, link)));
+  await linked.select(9, 9);
+  await linked.type("__init__.py");
+  const sent = linked.drafts.at(-1);
+  await linked.unmount();
+  assert.equal(sent, "[go @src/__init__.py now](https://x.co)");
   // Each row: a stored draft. Its places come back as they were, with the same formats.
   for (const row of ["⟦a⟧_PATH", "a_⟦@src/⟧__init__.py", "https:⟦//x.co/⟧PATH", "go ⟦PATH⟧ on", "go @src/__⟦init⟧__.py"]) {
     const [text, parts] = read(draftOf(row));
@@ -507,6 +525,26 @@ void test("the record of a model's text does not change where a mention starts",
       if (node.marks.some(({ type }) => type === schema.marks.model_part)) model += node.text;
     });
     assert.equal(model, text.slice(...parts[0]!), row);
+  }
+});
+
+void test("a name gets a token only where the whole text has one", async () => {
+  const paint = { slashLength: 0, mentions: true, skills: ["deploy"], models: [] };
+  // Each row: the draft, and the names that show as tokens.
+  for (const [marked, tokens] of [
+    ["me@src ⟦x⟧", []],
+    ["⟦me⟧@src", []],
+    ["⟦x⟧$deploy", []],
+    ["$deploy⟦s⟧", []],
+    ["@sr⟦c⟧", []],
+    ["⟦me⟧ @src $deploy", ["@src", "deploy"]],
+  ] as const) {
+    const [text, parts] = read(marked);
+    const editor = await mount(text, [], parts, paint);
+    const shown = [...editor.editor.querySelectorAll(".text-primary, .rounded-e-\\[4px\\]")];
+    const names = shown.map((token) => token.textContent);
+    await editor.unmount();
+    assert.deepEqual(names, tokens, marked);
   }
 });
 

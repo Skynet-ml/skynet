@@ -15,11 +15,11 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { keymap } from "prosemirror-keymap";
-import { Mark, type MarkType, type Node } from "prosemirror-model";
+import type { MarkType, Node } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from "prosemirror-schema-list";
 import { Selection, TextSelection, type Command, type EditorState } from "prosemirror-state";
 
-import { endsInMention, schema } from "./markdown";
+import { endsInMention, schema, withoutRecords } from "./markdown";
 
 const N = schema.nodes;
 const M = schema.marks;
@@ -27,15 +27,11 @@ const M = schema.marks;
 /** Tell whether the text of a block up to `to` ends in a mention that starts after the last code, link or tag. */
 function inMention(block: Node, to: number): boolean {
   let text = "";
-  let last: readonly Mark[] | null = null;
-  block.nodesBetween(0, to, (node, offset) => {
+  // The record of a model's text is no format, so it must not split a text or a link.
+  withoutRecords(block, "model_part").nodesBetween(0, to, (node, offset) => {
     const end = offset + node.nodeSize;
-    // A format starts or ends between two nodes, where the draft has a sign such as "*". The record of
-    // a model's text has no sign there.
-    const formats = M.model_part.removeFromSet(node.marks);
-    const joined = node.isText && last && Mark.sameSet(last, formats);
-    last = node.isText ? formats : null;
-    text += (text && !joined ? "*" : "") + block.textBetween(offset, Math.min(to, end));
+    // A format starts or ends between two nodes, where the draft has a sign such as "*".
+    text += (text && "*") + block.textBetween(offset, Math.min(to, end));
     if (
       end <= to &&
       node.marks.some(({ type }) => type === M.code || type === M.link || type === M.model_tag)

@@ -53,6 +53,7 @@ import {
   schema,
   serializeMarkdown,
   serializeTagged,
+  withoutRecords,
 } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
@@ -228,7 +229,8 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
             decos.push(Decoration.inline(nameEnd, to, { class: MODEL_EFFORT, ...data }));
         });
         if (paint?.mentions || skills.size)
-          state.doc.descendants((node, pos) => {
+          // The record of a model's text must not split a word, or its second half looks like a name.
+          withoutRecords(state.doc, "model_part").descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
             // A name that the user did not write does nothing, so it gets no token.
             const own = (from: number, to: number) => !state.doc.rangeHasMark(from, to, M.model_part);

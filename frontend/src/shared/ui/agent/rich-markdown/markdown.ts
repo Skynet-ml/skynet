@@ -639,8 +639,8 @@ function recordTags(doc: PMNode, places: readonly ModelToken[]): PMNode {
   return convert(doc, false)[0]!;
 }
 
-/** The document without the marks of some types. */
-function withoutRecords(doc: PMNode, ...types: MarkName[]): PMNode {
+/** The document without the marks of some types. Text that only these marks split is one node again. */
+export function withoutRecords(doc: PMNode, ...types: MarkName[]): PMNode {
   const strip = (node: PMNode): PMNode => {
     if (node.isInline) return node.mark(node.marks.filter((mark) => !types.includes(mark.type.name as MarkName)));
     const children: PMNode[] = [];
