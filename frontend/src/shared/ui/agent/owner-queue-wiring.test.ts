@@ -259,7 +259,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
     queue.enqueue("keep after replacement");
     const messages = [{ role: "user", content: "previous" }];
     const callback = expression(file, action, {
-      MAX_MODEL_TAGS: 8, moveTags: () => [],
+      moveTags: () => [],
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
       runtimesRef: { current: new Map() }, getRuntime: () => ({}), editMode, editTarget, retryMode, carriesPicks, asMessage, asWritten, changed, NO_PARTS, tagsAfter: () => [], BACKGROUND_WAKE,
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},

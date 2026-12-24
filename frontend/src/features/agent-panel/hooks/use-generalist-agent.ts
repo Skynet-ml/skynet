@@ -33,7 +33,7 @@ import { appendNarration } from "@/shared/lib/narration";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ModelTag } from "@/shared/ui/agent/types";
-import { MAX_MODEL_TAGS, moveTags, tagsAfter } from "@/shared/ui/agent/model-tags";
+import { moveTags, tagsAfter } from "@/shared/ui/agent/model-tags";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import {
@@ -1896,10 +1896,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         return false;
       }
       const current = sessionsRef.current.get(key)?.messages ?? [];
-      if (modelTags.length > MAX_MODEL_TAGS) {
-        toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
-        return false;
-      }
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(
         current,

@@ -1,9 +1,9 @@
 import { toast } from "react-toastify";
 
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { msg } from "@/shared/lib/messages";
 import { joinLineComments, type LineComment } from "@/shared/ui/agent/line-comments";
 import { asMessage, changed, type Message, type ModelParts } from "@/shared/ui/agent/model-parts";
-import { MAX_MODEL_TAGS, moveTags } from "@/shared/ui/agent/model-tags";
+import { moveTags } from "@/shared/ui/agent/model-tags";
 import { splitPastes, withFilePaths, type AttachedFile } from "@/shared/ui/agent/pasted-text";
 import type { AgentMessage, ModelTag } from "@/shared/ui/agent/types";
 
@@ -54,10 +54,6 @@ export function composeTurn({
     return null;
   }
   if (!trimmed && lineComments.length === 0 && media.length === 0) return null;
-  if (modelTags.length > MAX_MODEL_TAGS) {
-    toast.info(formatMsg("agent.model_tags.limit", { count: MAX_MODEL_TAGS }));
-    return null;
-  }
   // A manual /compact holds text only, so a turn with files waits in the
   // composer; check it here, as the dataset's send goes after a render.
   if (compacting && media.some((m) => m.kind !== "document")) {

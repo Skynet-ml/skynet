@@ -1131,7 +1131,6 @@ function datasetSubmit(options: {
       withFilePaths: (text: string) => text,
       joinLineComments: (text: string) => text,
       toast,
-      MAX_MODEL_TAGS: 8,
       moveTags,
       asMessage,
       changed,
@@ -1875,12 +1874,9 @@ test("a tagged model holds a message during a reply, but not the answer to a CLI
   assert.equal(waits({ draftFiles: ["a.csv"], pendingInput: { requestId: "r" } }), true);
 });
 
-test("Send refuses a message with nine tagged models and keeps the draft", () => {
-  const modelTags = Array.from({ length: 9 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
-  assert.deepEqual(datasetSubmit({ noCard: true, modelTags }), [
-    ["toast", "agent.model_tags.limit:8"],
-  ]);
-  assert.equal(datasetSubmit({ noCard: true, modelTags: modelTags.slice(1) })[1]?.[0], "send");
+test("Send takes a message with any number of tagged models", () => {
+  const modelTags = Array.from({ length: 30 }, (_, i) => ({ value: `m${i}`, label: `m${i}` }));
+  assert.equal(datasetSubmit({ noCard: true, modelTags })[1]?.[0], "send");
 });
 
 test("the @ list has models in a normal chat and none in the setup chat", () => {

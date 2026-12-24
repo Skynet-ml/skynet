@@ -27,9 +27,6 @@ export const TAG_LAST = "\ufdd1";
 // Markdown marks can touch a tag: "**@Opus 5.5**" is one, and so is "(@Opus 5.5)".
 const BEFORE_TAG = "^|[\\s*_~([\"']";
 
-/** The most models one message can tag; the server refuses more. */
-export const MAX_MODEL_TAGS = 8;
-
 /** A model that the text can tag. */
 export interface TaggableModel {
   value: string;
