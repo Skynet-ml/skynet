@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -52,6 +52,7 @@ from core.service_gateway.tests.chat_shell_box import (
     chat_database,
     fund,
     open_holds,
+    wait_for_deletes,
     wallet_charges,
 )
 from core.storage.models import ChatEnvironmentModel, ExecutionOperationModel
@@ -622,6 +623,7 @@ def test_a_copy_that_ended_before_is_never_used_and_costs_nothing_more(tmp_path:
 
     assert rig.setup().prepare().ran
 
+    wait_for_deletes()
     assert rig.snapshots.events == ["take", "take", "drop snap-1"]
     storage = snapshot_storage_cents(200_000_000_000, 12 * 3_600_000)
     assert abs(sum(wallet_charges(rig.engine)) - before - storage) <= 1
@@ -755,6 +757,7 @@ def test_an_edit_while_the_script_runs_makes_the_new_copy(tmp_path: Path) -> Non
 
     prepared = rig.setup().prepare(on_run=edit)
 
+    wait_for_deletes()
     assert (tmp_path / str(prepared.snapshot_id) / "tool.txt").read_text() == "new\n"
     assert "drop snap-1" in rig.snapshots.events
 
@@ -814,9 +817,53 @@ def test_a_copy_that_does_not_start_is_made_again(tmp_path: Path) -> None:
 
     run(runner, "cat tool.txt")
 
+    wait_for_deletes()
     assert rig.row().saved_copy is None
     assert "made" in run(runner, "cat tool.txt")
     runner.close()
+
+
+@pytest.mark.parametrize("step", ["replaced", "edited", "not stored", "lost"])
+def test_no_step_of_the_user_waits_for_the_delete_of_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The provider answers the delete late; the chat has its new copy before that, and the old one goes after it."""
+    rig = Rig(tmp_path)
+    rig.snapshots.size = 200_000_000_000
+    answered = threading.Event()
+    waited: list[bool] = []
+    drop = rig.snapshots.drop
+
+    def slow(snapshot: Mapping[str, Any]) -> bool:
+        """Delete only when the provider answers."""
+        waited.append(answered.wait(5))
+        return drop(snapshot)
+
+    monkeypatch.setattr(rig.snapshots, "drop", slow)
+    setup = rig.setup()
+    if step == "edited":
+        edits = iter(["echo new > tool.txt"])
+        setup.prepare(on_run=lambda: [rig.edit(setup_script=script) for script in edits] and None)
+    elif step == "not stored":
+        with monkeypatch.context() as broken:
+            broken.setattr(setup, "_store", Mock(side_effect=ConnectionError))
+            with pytest.raises(attachment_sandbox.WorkspaceError):
+                setup.prepare()
+    else:
+        first = str(setup.prepare().snapshot_id)
+        if step == "lost":
+            setup.forget_copy(first)
+            assert "ended" in (rig.row().saved_copy or {})
+        setup.prepare(again=True)
+    assert waited == []
+
+    answered.set()
+    wait_for_deletes()
+
+    assert set(waited) == {True}
+    assert "drop snap-1" in rig.snapshots.events
+    assert open_holds(rig.engine) == (0 if step == "not stored" else 1)
+    assert (rig.row().saved_copy or {}).get("id") == (None if step == "not stored" else "snap-2")
 
 
 def test_the_agent_learns_the_hosts_once(tmp_path: Path) -> None:

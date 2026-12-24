@@ -32,7 +32,7 @@ from .chat_box_hold import BoxHold
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
-from .chat_workspace import SnapshotKeeper, WorkspaceError
+from .chat_workspace import SnapshotKeeper, WorkspaceError, drop_snapshots
 
 logger = logging.getLogger(__name__)
 
@@ -306,7 +306,8 @@ class EnvironmentSetup:
             copy = row.saved_copy if row is not None else None
         if copy is None or copy.get("id") != snapshot_id:
             return
-        _drop_named(self.engine, self.snapshots, environment.id, copy, self.now())
+        if (ended := _end_named(self.engine, environment.id, copy, self.now())) is not None:
+            drop_snapshots([ended], self.snapshots, partial(_forget_named, self.engine, environment.id))
 
     def _run(
         self, environment: ChatEnvironment, image: BoxImage, key: str, token: str, stopped: threading.Event
@@ -352,15 +353,16 @@ class EnvironmentSetup:
         try:
             old = self._store(environment, image, token, copy, output)
         except Exception as error:
-            self.snapshots.drop(copy)
+            drop_snapshots([ended_copy(copy, self.now())], self.snapshots)
             self._finish(environment, token, state="stopped", reason="the setup was not saved", output=output, key="")
             logger.warning("A saved copy was not recorded: %s", type(error).__name__)
             raise WorkspaceError("The setup of this chat's environment could not be saved. Try again later.") from error
         if old is copy:
-            self.snapshots.drop(copy)
+            drop_snapshots([ended_copy(copy, self.now())], self.snapshots)
             return None
         if old:
-            self.snapshots.drop(ended_copy(old, self.now()))
+            # No row names it now, so the usage job finds it when this delete never ends.
+            drop_snapshots([ended_copy(old, self.now())], self.snapshots)
         return copy
 
     def _snapshot_after_script(
@@ -709,17 +711,44 @@ def _drop_named(
     Returns:
         Whether the copy is gone.
     """
+    ended = _end_named(engine, environment_id, copy, now)
+    if ended is None or not snapshots.drop(ended):
+        return False
+    _forget_named(engine, environment_id, copy["id"])
+    return True
+
+
+def _end_named(engine: Engine, environment_id: str, copy: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
+    """Record the end of a copy that an environment names, so no sandbox starts from it.
+
+    Args:
+        engine: The database.
+        environment_id: The environment.
+        copy: The copy as the caller read it.
+        now: The time now.
+
+    Returns:
+        The copy with its end time, or None when the environment names another one.
+    """
     with Session(engine) as session:
         row = session.get(ChatEnvironmentModel, environment_id, with_for_update=True)
         if row is None or (row.saved_copy or {}).get("id") != copy["id"]:
-            return False
+            return None
         ended = row.saved_copy = ended_copy(row.saved_copy or copy, now)
         session.commit()
-    if not snapshots.drop(ended):
-        return False
+        return ended
+
+
+def _forget_named(engine: Engine, environment_id: str, snapshot_id: str) -> None:
+    """Remove the name of a deleted copy, unless a new copy took its place.
+
+    Args:
+        engine: The database.
+        environment_id: The environment.
+        snapshot_id: The deleted copy.
+    """
     with Session(engine) as session:
         row = session.get(ChatEnvironmentModel, environment_id, with_for_update=True)
-        if row is not None and (row.saved_copy or {}).get("id") == copy["id"]:
+        if row is not None and (row.saved_copy or {}).get("id") == snapshot_id:
             row.saved_copy = None
             session.commit()
-    return True
