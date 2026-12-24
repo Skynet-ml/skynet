@@ -67,7 +67,6 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
-    planned_command_config,
 )
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
@@ -1904,7 +1903,6 @@ class CodexChatSession:
         """
         typed = split_command(prompt.strip())
         command = typed[0].lower() if typed else ""
-        config = planned_command_config(config, prompt)
         try:
             await self._ensure_thread(config, command == "review")
             if self._interrupting:
@@ -1937,6 +1935,7 @@ class CodexChatSession:
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
             elif typed and command == "review":
+                # `review/start` takes no note. Codex gives the reviewer the thread's developer instructions, which hold it.
                 items = turn_input(typed[1], config.attachments)
                 await self._start_review(items[0]["text"] if items else "")
             elif typed and command == "init":

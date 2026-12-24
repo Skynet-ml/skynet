@@ -3408,7 +3408,7 @@ async def test_auto_reviews_the_code_and_the_user_decides_a_refusal(
     assert not [event for event in events if event["event"] == "tool_end"]
 
 
-@pytest.mark.parametrize("mode", ["supervised", "yolo"])
+@pytest.mark.parametrize("mode", ["supervised", "full_access"])
 async def test_only_auto_reviews_a_script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str) -> None:
     """The other modes start a script at once, and each call keeps the rule of its mode.
 

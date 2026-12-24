@@ -174,6 +174,8 @@ for line in sys.stdin:
         send({"id": rpc_id, "result": {}})
     elif method == "session/prompt":
         text = params["prompt"][0]["text"]
+        if "<user_request>\napprove " in text:
+            text = text.split("<user_request>\n")[1].split("\n</user_request>")[0]
         state["prompt"] = rpc_id
         if text == "hello":
             chunk("agent_thought_chunk", "thinking")
@@ -1596,28 +1598,58 @@ async def test_a_command_goes_to_a_planning_agent_only_in_an_enforced_plan_mode(
 
 @pytest.mark.parametrize("factory", [antigravity.PROVIDER, kiro.PROVIDER, copilot.PROVIDER, _PLAIN])
 @pytest.mark.parametrize("mode", list(ChatMode))
-async def test_a_command_in_plan_mode_asks_before_it_runs_a_tool(
-    factory: AcpProviderFactory, mode: ChatMode, agent: Path, tmp_path: Path
+@pytest.mark.parametrize("typed", ["approve execute", "/approve execute"])
+async def test_a_plan_turn_asks_before_a_tool_and_the_next_turn_has_the_chats_mode(
+    factory: AcpProviderFactory, mode: ChatMode, typed: str, agent: Path, tmp_path: Path
 ) -> None:
-    """A command carries no plan instructions, so the chat's own mode must not answer its questions.
+    """The chat's own mode must not answer the questions of a plan turn, and it answers again after that turn.
 
     Args:
         factory: The provider.
-        mode: The runtime mode.
+        mode: The chat's mode.
+        typed: The message of the plan turn.
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
+    caps = {"loadSession": True, "sessionCapabilities": {"resume": {}}}
     modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}]}
-    env = _fake_env(modes=modes, commands=[{"name": "approve"}], options=[_AUTOPILOT_OPTION])
-    provider = factory._session_class(str(agent))
-    config = _config(tmp_path, mode, env=env, interaction_mode="plan")
-    try:
-        events = await asyncio.wait_for(_turn(provider, config, "/approve execute", ApprovalDecision.DECLINE), 20)
-    finally:
-        await provider.close()
-    assert any(isinstance(event, ApprovalRequested) for event in events)
+    # agy has its modes only in an option, which each turn sets for the chat's mode.
+    agy_option = {
+        "id": "mode",
+        "category": "mode",
+        "type": "select",
+        "options": [{"value": value} for value in ("default", "auto", "plan")],
+    }
+    asked = []
+    for interaction_mode, resume_id in (("default", None), ("plan", "s1"), ("default", "s1")):
+        current = "plan" if len(asked) == 2 else "default"
+        if factory is antigravity.PROVIDER:
+            offers = {"options": [{**agy_option, "currentValue": current}]}
+        else:
+            offers = {"modes": {**modes, "currentModeId": current}, "options": [_AUTOPILOT_OPTION]}
+        env = _fake_env(commands=[{"name": "approve"}], caps=caps, **offers)
+        provider = factory._session_class(str(agent))
+        config = _config(tmp_path, mode, env=env, interaction_mode=interaction_mode, resume_id=resume_id)
+        try:
+            events = await asyncio.wait_for(_turn(provider, config, typed, ApprovalDecision.DECLINE), 20)
+        finally:
+            await provider.close()
+        asked.append(any(isinstance(event, ApprovalRequested) for event in events))
+    before, plan, after = asked
+    assert plan
+    assert after is before
+    if mode is ChatMode.FULL_ACCESS:
+        assert not after
+    # The fake starts with autopilot on, and only Kiro's own sessions know the option.
     autopilot = [r["value"] for r in _requests(tmp_path, "session/set_config_option") if r["configId"] == "autopilot"]
-    assert autopilot == (["off"] if factory is kiro.PROVIDER else [])
+    own = [] if mode is ChatMode.FULL_ACCESS else ["off"]
+    assert autopilot == ([*own, "off", *own] if factory is kiro.PROVIDER else [])
+    if factory is antigravity.PROVIDER:
+        chosen = [r["value"] for r in _requests(tmp_path, "session/set_config_option") if r["configId"] == "mode"]
+        own = ["auto"] if mode is ChatMode.AUTO else []
+        assert chosen == [*own, "plan", *(own or ["default"])]
+    else:
+        assert [r["modeId"] for r in _requests(tmp_path, "session/set_mode")] == ["plan", "default"]
 
 
 async def test_a_planning_agent_with_no_command_list_gets_no_command(

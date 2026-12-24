@@ -70,7 +70,6 @@ from core.local.chat_providers.base import (
     TurnCompleted,
     UsageUpdated,
     UserInputRequested,
-    planned_command_config,
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
@@ -2143,7 +2142,6 @@ class AcpChatProvider:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
-        config = planned_command_config(config, prompt)
         try:
             await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd

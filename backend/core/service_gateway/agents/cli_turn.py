@@ -2317,6 +2317,23 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
     )
 
 
+def _chat_code_mode(factory: ProviderFactory, turn: CliTurnSettings, mode: ChatMode) -> bool:
+    """Tell whether a turn's CLI runs with its own code mode.
+
+    Claude Code has no code mode in Auto mode, and it cannot resume a code mode session with code mode off. So the
+    chat's own mode decides: a plan turn of an Auto chat is Supervised, but the chat's next turn is not.
+
+    Args:
+        factory: The CLI's provider.
+        turn: The turn's settings.
+        mode: The chat's mode.
+
+    Returns:
+        Whether code mode is on.
+    """
+    return turn.code_mode and not (factory.binary == "claude" and mode is ChatMode.AUTO)
+
+
 async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) -> bool:
     """Start a new chat's CLI ahead of its first message, for a CLI that can park a spare.
 
@@ -2354,7 +2371,7 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
                 env=env,
                 options=_options(capabilities, turn),
                 interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
-                code_mode=turn.code_mode,
+                code_mode=_chat_code_mode(factory, turn, mode),
                 login_generation=generation,
             )
             return await prewarm(config)
@@ -2807,8 +2824,8 @@ async def _run_host_cli_turn(
             resume_id = None
     lost_steer = took_steer = False
     # Claude Code is the only CLI that cannot resume a code mode session with code mode off, so only its
-    # sessions get the mark. It has no code mode in Auto mode.
-    code_mode = factory.binary == "claude" and turn.code_mode and mode is not ChatMode.AUTO
+    # sessions get the mark.
+    code_mode = factory.binary == "claude" and _chat_code_mode(factory, turn, mode)
     leaves = False
     if resume_id is not None and not turn.wake:
         try:
@@ -2948,7 +2965,7 @@ async def _run_host_cli_turn(
                 steer_inbox=steer_inbox if "steer" in capabilities else None,
                 stop_owner=owner if "stop_subagent" in capabilities else None,
                 on_event=on_event,
-                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
+                allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), config.mode]), set())
                 if state_file
                 else None,
                 on_title=turn.on_title,
@@ -3018,7 +3035,7 @@ async def _run_host_cli_turn(
                     env=env,
                     options=_options(capabilities, turn),
                     interaction_mode=turn.interaction_mode,
-                    code_mode=turn.code_mode,
+                    code_mode=_chat_code_mode(factory, turn, mode),
                     leave_session=leaves and resume is not None,
                     plan_required=turn.plan_required,
                     attachments=attachments,

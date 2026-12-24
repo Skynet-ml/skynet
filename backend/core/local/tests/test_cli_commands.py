@@ -538,3 +538,18 @@ async def test_a_running_agent_can_send_its_list_late() -> None:
     assert await waiting == ("/deploy now", "command")
     live.take([{"name": "other"}])
     assert await live.resolve("/deploy", 0) == ("/deploy", "unknown")
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"), [("__remote-workflow", False), ("workflow-launch-exec", False), ("my__workflow", True)]
+)
+async def test_claude_commands_for_servers_only_stay_out_of_the_menu(
+    name: str, shown: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code lists commands that only a session which a server started can run."""
+    provider, _ = _install(tmp_path, monkeypatch, "claude-code")
+    account = tmp_path / "account"
+    account.mkdir()
+    (account / "custom").write_text(name)
+    names = await _names(provider, env={"CLAUDE_CONFIG_DIR": str(account)})
+    assert names == {"alpha", "beta"} | ({name} if shown else set())

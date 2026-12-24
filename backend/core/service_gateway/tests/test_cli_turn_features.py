@@ -476,6 +476,53 @@ async def test_a_plan_mode_turn_returns_the_plan(monkeypatch: pytest.MonkeyPatch
     assert factory.sessions[0].configs[0].interaction_mode == "plan"
 
 
+@pytest.mark.parametrize("end", ["done", "failed", "stopped"])
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_plan_turn_is_supervised_and_the_next_turn_has_the_chats_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: ChatMode, end: str
+) -> None:
+    """The limit holds for the one turn, however it ends: the approved plan then runs in the chat's own mode.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        mode: The chat's mode.
+        end: How the plan turn ends.
+    """
+    started = asyncio.Event()
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """End a plan turn as the test wants, and each other turn normally.
+
+        Args:
+            config: The turn's config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        started.set()
+        if config.interaction_mode == "plan" and end == "stopped":
+            await asyncio.Event().wait()
+        failed = config.interaction_mode == "plan" and end == "failed"
+        yield TurnCompleted("s-1", "error", "It broke.") if failed else TurnCompleted("s-1")
+
+    factory = _install(monkeypatch, script, frozenset({"plan_mode"}))
+    settings = cli_turn.CliTurnSettings(interaction_mode="plan")
+    turn = asyncio.create_task(_turn(tmp_path, [], settings=settings, mode=mode))
+    await asyncio.wait_for(started.wait(), 10)
+    if end == "stopped":
+        turn.cancel()
+    with contextlib.suppress(ServiceError, asyncio.CancelledError):
+        await turn
+    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(), mode=mode)
+    configs = [session.configs[0] for session in factory.sessions]
+    assert [(config.interaction_mode, config.mode) for config in configs] == [
+        ("plan", ChatMode.SUPERVISED),
+        ("default", mode),
+    ]
+
+
 async def test_a_plan_turn_never_starts_a_cli_with_no_plan_mode(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

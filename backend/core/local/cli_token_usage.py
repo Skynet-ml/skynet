@@ -1791,6 +1791,12 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
+    # A fork copies the earlier messages with new ids but the same time, tokens and cost, and the user paid once.
+    calls: dict[tuple[Any, ...], UsageRecord] = {}
+    for record in source.records:
+        tokens = (record.uncached, record.cached, record.cache_creation, record.output)
+        calls.setdefault((record.timestamp_ms, record.model, *tokens, record.reported_cost_usd), record)
+    source.records = list(calls.values())
     return source
 
 
