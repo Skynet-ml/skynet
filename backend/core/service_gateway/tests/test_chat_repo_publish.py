@@ -8,6 +8,7 @@ import io
 import sys
 import tarfile
 import unicodedata
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -495,6 +496,18 @@ def test_a_revoked_connection_sends_nothing(chat: RepoChat, monkeypatch: pytest.
     assert chat.send(change) == {"error": "GitHub is not connected."}
     with pytest.raises(ChangeRefusedError, match="not connected"):
         chat.prepare()
+    assert chat.branches() == ["dev"]
+
+
+def test_a_change_that_does_not_apply_is_told_in_the_words_of_a_chat(chat: RepoChat) -> None:
+    """The shared push speaks of a run's best version, which a chat does not have."""
+    chat.run("echo x > repo/new.txt")
+    change = chat.prepare()
+    stale = "diff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ b/gone.txt\n@@ -1 +1 @@\n-x\n+y\n"
+
+    sent = chat.send(replace(change, patch=stale))
+
+    assert sent == {"error": "The change does not apply to the commit it started from."}
     assert chat.branches() == ["dev"]
 
 

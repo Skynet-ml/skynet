@@ -49,6 +49,10 @@ class BranchConflictError(RepoPublishError):
     """The branch already holds other content, so a push would replace it."""
 
 
+class PatchConflictError(RepoPublishError):
+    """The patch does not apply to its commit. A chat catches it, because it has no run or best version."""
+
+
 @dataclass(frozen=True)
 class PublishedChange:
     """The branch and pull request holding a run's best version."""
@@ -152,7 +156,8 @@ def push_version(
 
     Raises:
         BranchConflictError: When the branch already holds other content.
-        RepoPublishError: When the clone, a draft file, the patch or the push fails.
+        PatchConflictError: When the patch does not apply to the commit.
+        RepoPublishError: When the clone, a draft file or the push fails.
     """
     if effects is not None:
         return effects.once(
@@ -191,7 +196,7 @@ def push_version(
             check=False,
         )
         if applied.returncode != 0:
-            raise RepoPublishError("The change does not apply to the commit it started from.")
+            raise PatchConflictError("The best version no longer applies to the commit the run started from.")
         _git([*COMMIT_AUTHOR, *_NO_LFS, "commit", "--quiet", "--no-verify", "-m", message], workdir, environment)
         head = _git(["rev-parse", "HEAD"], workdir, environment).strip()
         ref = f"refs/heads/{branch}"

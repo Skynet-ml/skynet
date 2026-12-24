@@ -32,7 +32,13 @@ from typing import Any, cast
 
 import dspy
 
-from ...connectors.github_publish import RepoPublishError, open_pull_request, push_version, target_branch
+from ...connectors.github_publish import (
+    PatchConflictError,
+    RepoPublishError,
+    open_pull_request,
+    push_version,
+    target_branch,
+)
 from ...connectors.github_repo import RepoFetchError, github_token, resolve_commit
 from ...models.blackbox import REPO_COMMIT_PATTERN
 from ...storage.tree_store import encode_blob
@@ -724,6 +730,8 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             title=change.title,
             body=change.body,
         )
+    except PatchConflictError:
+        return {"error": "The change does not apply to the commit it started from."}
     except (RepoFetchError, RepoPublishError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}
