@@ -364,15 +364,63 @@ def test_parse_rejects_what_the_box_cannot_run(text: str, message: str) -> None:
         parse_compose(text)
 
 
-def test_alias_bomb_is_refused_before_it_expands() -> None:
-    """Check that nested YAML aliases in a command fail fast instead of growing a huge string."""
-    lines = ["a0: &a0 [" + ",".join(["xxxxxxxx"] * 9) + "]"]
-    lines += [f"a{i}: &a{i} [" + ",".join([f"*a{i - 1}"] * 9) + "]" for i in range(1, 7)]
-    text = "\n".join([*lines, "services:\n  s:\n    command: [*a6]"])
-    started = time.monotonic()
-    with pytest.raises(ComposeError, match="has an item that is not a string or a number"):
+def _nested_aliases(first: str, item: str, levels: int, width: int) -> str:
+    """Write anchors ``a0`` to ``a<levels>`` that each name the one before ``width`` times.
+
+    Args:
+        first: The value of ``a0``.
+        item: The value of the others, with ``%s`` for the aliases.
+        levels: How many anchors follow ``a0``.
+        width: How many aliases each one has.
+
+    Returns:
+        The YAML lines.
+    """
+    lines = [f"a0: &a0 {first}"]
+    lines += [f"a{i}: &a{i} {item % ','.join([f'*a{i - 1}'] * width)}" for i in range(1, levels + 1)]
+    return "\n".join(lines) + "\n"
+
+
+# The bombs are small enough to end without the limits (some tens of megabytes), so a regression fails and does not
+# take the memory of the machine.
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (_nested_aliases("[x, y]", "[%s]", 6, 9) + "services: {s: {command: [*a6]}}\n", "expand to too much"),
+        (_nested_aliases("[x, y]", "[%s]", 6, 9) + "services: {s: {command: x, cpus: *a6}}\n", "expand to too much"),
+        (_nested_aliases("{k: v}", "{<<: [%s]}", 6, 9) + "services: {s: {command: x}}\n", "expand to too much"),
+        (
+            "x-a: &a " + "x" * 10_000 + "\nservices: {s: {command: [" + ",".join(["*a"] * 200) + "]}}\n",
+            "expand to too much",
+        ),
+        ("x-a: " + "[" * 2000 + "]" * 2000 + "\nservices: {s: {command: x}}\n", "nested more than 64 levels"),
+        (_nested_aliases("[x]", "[%s]", 2000, 1) + "services: {s: {command: x}}\n", "nested more than 64 levels"),
+        ("services: {s: {command: x, x-a: &a [*a]}}\n", "anchor 'a' contains itself"),
+        ("x-a: &a {<<: *a}\nservices: {s: {command: x}}\n", "anchor 'a' contains itself"),
+    ],
+    ids=["list", "error-text", "merge-keys", "long-text", "deep", "deep-aliases", "own-list", "own-merge"],
+)
+def test_file_that_expands_too_much_is_refused(text: str, message: str) -> None:
+    """Check that aliases and nesting cannot make a small file use much memory or end in another error."""
+    with pytest.raises(ComposeError, match=message) as caught:
         parse_compose(text)
-    assert time.monotonic() - started < 1
+    assert len(str(caught.value)) < 300
+
+
+def test_anchors_aliases_and_merge_keys_still_work() -> None:
+    """Check a normal file that shares its defaults between many services."""
+    names = [f"worker{i}" for i in range(100)]
+    text = (
+        "x-env: &env {LOG: info, MODE: prod}\n"
+        "x-default: &default\n  working_dir: /app\n  cpus: 1\n  environment: &both {<<: *env, MODE: test}\n"
+        "x-small: &small {cpus: 0.25}\n"
+        "services:\n"
+    ) + "".join(f"  {name}:\n    <<: [*small, *default]\n    command: run {name}\n" for name in names)
+    services = parse_compose(text)
+    assert [service.name for service in services] == names
+    for service in services:
+        assert (service.cpus, service.working_dir) == (0.25, "/app")
+        assert dict(service.environment) == {"LOG": "info", "MODE": "test"}
 
 
 def test_disabled_healthcheck_is_no_check() -> None:

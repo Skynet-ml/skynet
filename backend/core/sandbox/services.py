@@ -41,6 +41,10 @@ SERVICE_PREFIX = "/tmp/.svc-"
 MAX_HEALTHCHECK_RETRIES = 100
 MAX_HEALTHCHECK_DURATION = 600.0
 SERVICES_START_TIMEOUT = 900.0
+# The compose file comes from a user's repository. A real file is a few
+# kilobytes, but a few hundred bytes of nested aliases can stand for gigabytes.
+MAX_COMPOSE_EXPANDED = 1_000_000
+MAX_COMPOSE_DEPTH = 64
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -59,7 +63,77 @@ _DEPENDS_CONDITIONS = ("service_started", "service_healthy")
 
 
 class _ComposeLoader(yaml.SafeLoader):
-    """Load YAML with every plain scalar as text, except null and the merge key."""
+    """Load YAML with every plain scalar as text, except null and the merge key.
+
+    Each alias counts as a full copy of its anchor, because merge keys, shell
+    text and error texts do copy it. A file that is too large or too deep when
+    counted this way is refused before any value is built.
+    """
+
+    def __init__(self, stream: str) -> None:
+        """Start with nothing counted.
+
+        Args:
+            stream: The YAML text.
+        """
+        super().__init__(stream)
+        self._expanded = 0
+        self._depth = 0
+        self._deepest = 0
+        # The expanded size and the levels of each finished anchor.
+        self._anchored: dict[str, tuple[int, int]] = {}
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        """Compose one node and count its expanded size and depth.
+
+        Args:
+            parent: The node that holds it.
+            index: Its place in the parent.
+
+        Returns:
+            The node.
+
+        Raises:
+            yaml.YAMLError: The file is too large or too deep, or an anchor
+                contains itself.
+        """
+        anchor = self.peek_event().anchor
+        if self.check_event(yaml.AliasEvent):
+            node = super().compose_node(parent, index)
+            if anchor not in self._anchored:
+                raise yaml.YAMLError(f"the anchor {anchor!r} contains itself")
+            size, levels = self._anchored[anchor]
+            self._count(size, self._depth + levels)
+            return node
+        before, outer_deepest = self._expanded, self._deepest
+        self._depth += 1
+        self._deepest = self._depth
+        self._count(1, self._depth)
+        node = super().compose_node(parent, index)
+        if isinstance(node, yaml.ScalarNode):
+            self._count(len(node.value), self._depth)
+        self._depth -= 1
+        if anchor is not None:
+            self._anchored[anchor] = (self._expanded - before, self._deepest - self._depth)
+        self._deepest = max(self._deepest, outer_deepest)
+        return node
+
+    def _count(self, size: int, depth: int) -> None:
+        """Add to the expanded size and note the depth.
+
+        Args:
+            size: The characters and nodes to add.
+            depth: The deepest level that they reach.
+
+        Raises:
+            yaml.YAMLError: A limit is passed.
+        """
+        self._expanded += size
+        self._deepest = max(self._deepest, depth)
+        if self._expanded > MAX_COMPOSE_EXPANDED:
+            raise yaml.YAMLError("its aliases expand to too much text")
+        if depth > MAX_COMPOSE_DEPTH:
+            raise yaml.YAMLError(f"it is nested more than {MAX_COMPOSE_DEPTH} levels deep")
 
 
 # PyYAML resolves YAML 1.1 types: `yes` and `on` become booleans, `0123` an
