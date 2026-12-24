@@ -57,6 +57,8 @@ class ShellBox:
         self.dies_after = ""
         # A command with this text leaves a background process.
         self.serves_after = ""
+        # A call with this text in its command or path gives no answer until the test clears it.
+        self.hangs = ""
         # Replaces the bytes of a read file, as a hostile box can.
         self.forge: Callable[[str, bytes], bytes] | None = None
         self.proc = root.parent / f"{root.name}-proc"
@@ -69,6 +71,21 @@ class ShellBox:
         """
         if self.lost or self.stopped:
             raise ConnectionError("no such sandbox")
+
+    async def _hang(self, text: str) -> None:
+        """Wait while the test wants no answer; the limit ends a test that would wait forever.
+
+        Args:
+            text: The call's command or path.
+
+        Raises:
+            ConnectionError: When the limit came first.
+        """
+        for _ in range(250):
+            if not self.hangs or self.hangs not in text:
+                return
+            await asyncio.sleep(0.02)
+        raise ConnectionError("no answer")
 
     def keep_alive(self, command_id: str) -> None:
         """Pretend that a command left a background process.
@@ -120,6 +137,7 @@ class ShellBox:
             Its text, or None.
         """
         self._check()
+        await self._hang(path)
         target = self.root / path
         if not target.is_file():
             return None
@@ -139,6 +157,7 @@ class ShellBox:
             The result.
         """
         self._check()
+        await self._hang(command)
         self.seen.append(command)
         run = partial(
             subprocess.run,

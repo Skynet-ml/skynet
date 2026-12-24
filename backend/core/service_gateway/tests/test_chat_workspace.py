@@ -6,7 +6,9 @@ import gzip
 import hashlib
 import os
 import shutil
+import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
@@ -82,16 +84,20 @@ class CountingStore(LocalObjectStore):
 class Rig:
     """One chat with a store, and boxes that open one after the other."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, user: str = "alice") -> None:
         """Make the store.
 
         Args:
             tmp_path: The test's folder.
+            user: The chat's owner.
         """
         self.tmp_path = tmp_path
         self.engine: Engine = chat_database(tmp_path)
         self.objects = CountingStore(tmp_path / "objects")
-        self.store = WorkspaceStore(self.engine, self.objects, "alice", "chat-1")
+        with Session(self.engine) as session:
+            session.get_one(AgentConversationModel, "chat-1").username = user
+            session.commit()
+        self.store = WorkspaceStore(self.engine, self.objects, user, "chat-1")
         self.snapshots = FolderSnapshots(tmp_path)
         self.count = 0
 
@@ -306,6 +312,122 @@ def test_a_failed_store_is_an_error_and_the_next_save_works(rig: Rig) -> None:
     assert copy.failure == ""
     second, _ = rig.open()
     assert files_of(second) == files_of(box)
+
+
+@pytest.mark.parametrize("call", ["/out/raw", "/out/0.b64"])
+def test_slow_sandboxes_do_not_block_another_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str) -> None:
+    """Sandboxes that give no answer, to a command or to a read, hold up only their own chats.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Shortens the time that a read may hold a place.
+        call: The call that gets no answer.
+    """
+    monkeypatch.setattr(chat_workspace, "_SLOT_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
+    boxes, threads = [], []
+    errors: list[Exception] = []
+
+    def save(copy: DurableCopy) -> None:
+        """Save, and keep the failure.
+
+        Args:
+            copy: The chat's copy.
+        """
+        try:
+            copy.save()
+        except WorkspaceError as error:
+            errors.append(error)
+
+    for user in ("bob", "carol"):
+        (tmp_path / user).mkdir()
+        box, copy = Rig(tmp_path / user, user).open()
+        change_everything(box)
+        box.hangs = call
+        boxes.append(box)
+        threads.append(threading.Thread(target=save, args=(copy,), daemon=True))
+        threads[-1].start()
+    (tmp_path / "alice").mkdir()
+    alice = Rig(tmp_path / "alice")
+    box, copy = alice.open()
+    change_everything(box)
+    good = threading.Thread(target=save, args=(copy,), daemon=True)
+    good.start()
+    good.join(4)
+    saved = not good.is_alive()
+    for box in boxes:
+        box.hangs = ""
+    for thread in (*threads, good):
+        thread.join(20)
+    assert saved
+    assert alice.row().tree_id is not None
+
+
+def test_one_user_never_holds_every_save_slot() -> None:
+    """A second read of one user waits, other users pass, and a wait ends in a save error."""
+    slots = chat_workspace._SaveSlots(2)
+    with slots.hold("alice", 1):
+        with pytest.raises(SaveError, match="busy"), slots.hold("alice", 0.05):
+            pass
+        with slots.hold("bob", 1), pytest.raises(SaveError, match="busy"), slots.hold("carol", 0.05):
+            pass
+        with slots.hold("carol", 1):
+            pass
+    with slots.hold("alice", 0):
+        pass
+
+
+@pytest.mark.parametrize("call", ["sha256sum", "/out/raw", "/out/0.b64"])
+def test_a_save_that_times_out_loses_nothing(rig: Rig, monkeypatch: pytest.MonkeyPatch, call: str) -> None:
+    """The earlier saved files stay, and the command stays recorded until a save holds its changes.
+
+    Args:
+        rig: The chat.
+        monkeypatch: Shortens the save's deadline.
+        call: The call that gets no answer.
+    """
+    monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
+    box, copy = rig.open()
+    change_everything(box)
+    copy.save()
+    before = rig.row().tree_id
+    command = copy.begin("make data")
+    (box.root / "repo/late").write_text("late")
+    box.hangs = call
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_workspace, "_SAVE_SECONDS", 0.5, raising=False)
+        with pytest.raises(SaveError, match="too long"):
+            copy.save(done=command)
+    assert rig.row().tree_id == before
+    assert copy.failure
+    box.hangs = ""
+    copy.begin("ls")
+    assert "make data" in [item["command"] for item in rig.row().commands]
+
+    copy.save()
+
+    assert "make data" not in [item["command"] for item in rig.row().commands]
+    second, _ = rig.open()
+    assert files_of(second) == files_of(box)
+
+
+def test_a_command_with_unsaved_changes_is_named_after_a_loss(rig: Rig) -> None:
+    """The next sandbox names a command that ended when its changes never reached the storage.
+
+    Args:
+        rig: The chat.
+    """
+    box, copy = rig.open()
+    command = copy.begin("make data")
+    change_everything(box)
+    rig.objects.down = True
+    with pytest.raises(SaveError):
+        copy.save(done=command)
+    rig.objects.down = False
+    copy.begin("ls")
+    _, again = rig.open()
+    again.begin("pwd")
+    assert "make data" in again.take_note()
 
 
 def test_a_lost_box_is_not_a_save_error(rig: Rig) -> None:
@@ -684,18 +806,18 @@ def test_git_cannot_name_more_files_than_it_was_asked_about(rig: Rig, monkeypatc
         (box.root / f"repo/{name}").write_text("x")
     read = chat_workspace._read_out
 
-    def forged(env: Any, producer: str, limit: int) -> bytes:
+    def forged(box: Any, producer: str, limit: int) -> AbstractContextManager[bytes]:
         """Answer the question about ignored files with too many names.
 
         Args:
-            env: The box.
+            box: The box.
             producer: The command.
             limit: The size limit.
 
         Returns:
-            The bytes.
+            The bytes, inside their place in memory.
         """
-        return b"x\0" * 50 if "check-ignore" in producer else read(env, producer, limit)
+        return nullcontext(b"x\0" * 50) if "check-ignore" in producer else read(box, producer, limit)
 
     monkeypatch.setattr(chat_workspace, "_read_out", forged)
     with pytest.raises(SaveError, match="changed all the time"):

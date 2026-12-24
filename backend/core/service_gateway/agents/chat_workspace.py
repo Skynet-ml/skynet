@@ -14,6 +14,7 @@ runs there. So a path must stay inside the workspace, and sizes have limits.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -25,8 +26,8 @@ import tarfile
 import threading
 import time
 import zlib
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Collection, Generator, Iterable, Iterator, Mapping
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -38,7 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...sandbox import sync_bridge
-from ...sandbox.environment import SandboxEnvironment
+from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.providers.vercel import VercelEnvironment
 from ...sandbox.snapshots import BuiltSnapshot
 from ...sandbox.trees import MAX_ARCHIVE_BYTES, MAX_TREE_DEPTH, MAX_TREE_MEMBERS
@@ -95,8 +96,11 @@ _CALL_TRIES = 3
 _CALL_WAIT_SECONDS = 1.0
 _COMMAND_CHARS = 200
 _COMMAND_ID = re.compile(r"[0-9a-f]{32}")
-# Each save holds a batch of files in memory, and one backend serves many chats.
-_SAVE_SLOTS = threading.BoundedSemaphore(2)
+# One backend serves many chats, and each of these reads holds a batch of files in memory.
+_READS_AT_ONCE = 2
+# The most that one save may take, and the most that it may keep a place in memory from other chats.
+_SAVE_SECONDS = 600
+_SLOT_SECONDS = 120
 
 _PRUNE = r"\( -path ./attachments -o -path './.skynet-*' -o \( ! -path . -iname .git \) \) -prune"
 # ``ctime`` and the inode show every change, also one that keeps the size and the modification time.
@@ -278,6 +282,153 @@ def _workspace_path(raw: bytes) -> str:
     return path[2:]
 
 
+class _SaveSlots:
+    """Limit the batches in memory, with at most one for each user, so no user can stop the saves of the others."""
+
+    def __init__(self, count: int) -> None:
+        """Start with every place free.
+
+        Args:
+            count: The places.
+        """
+        self._count = count
+        self._users: set[str] = set()
+        self._changed = threading.Condition()
+
+    @contextmanager
+    def hold(self, user: str, seconds: float) -> Generator[None]:
+        """Hold a place.
+
+        Args:
+            user: Who saves.
+            seconds: The longest wait for the place.
+
+        Yields:
+            Nothing, while the place is held.
+
+        Raises:
+            SaveError: When no place was free in time.
+        """
+        with self._changed:
+            if not self._changed.wait_for(
+                lambda: len(self._users) < self._count and user not in self._users, timeout=max(seconds, 0)
+            ):
+                raise SaveError("the server is busy with other saves.")
+            self._users.add(user)
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._users.discard(user)
+                self._changed.notify_all()
+
+
+_SAVE_SLOTS = _SaveSlots(_READS_AT_ONCE)
+
+
+class _TimedBox:
+    """Give one read of a sandbox a total deadline, because the sandbox can be slow on purpose."""
+
+    def __init__(self, env: SandboxEnvironment, user: str) -> None:
+        """Start the clock.
+
+        Args:
+            env: The sandbox.
+            user: The chat's owner.
+        """
+        self._env = env
+        self._user = user
+        self._ends = time.monotonic() + _SAVE_SECONDS
+        self._slot_ends = self._ends
+
+    def _left(self) -> float:
+        """Return the time that the next call may take.
+
+        Returns:
+            The seconds, above zero.
+
+        Raises:
+            SaveError: When there is no time left.
+        """
+        left = min(self._ends, self._slot_ends) - time.monotonic()
+        if left <= 0:
+            raise SaveError(_SLOW_TEXT)
+        return left
+
+    @contextmanager
+    def slot(self) -> Generator[None]:
+        """Hold a place in memory for the calls inside, which get a shorter deadline.
+
+        Yields:
+            Nothing, while the place is held.
+        """
+        with _SAVE_SLOTS.hold(self._user, self._left()):
+            self._slot_ends = time.monotonic() + _SLOT_SECONDS
+            try:
+                yield
+            finally:
+                self._slot_ends = self._ends
+
+    @staticmethod
+    async def _within(left: float, call: Awaitable[T]) -> T:
+        """Wait for a call until the deadline.
+
+        Args:
+            left: The seconds.
+            call: The call.
+
+        Returns:
+            Its result.
+
+        Raises:
+            SaveError: When the deadline came first.
+        """
+        task = asyncio.ensure_future(call)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=left)
+        finally:
+            # Nothing waits for the end of the cancelled call, because a cleanup can hang too.
+            task.cancel()
+        if not done:
+            raise SaveError(_SLOW_TEXT)
+        return task.result()
+
+    async def exec(self, command: str, *, timeout_sec: float) -> ExecResult:
+        """Run a command.
+
+        Args:
+            command: The shell command.
+            timeout_sec: The command's own limit.
+
+        Returns:
+            The result.
+        """
+        left = self._left()
+        return await self._within(left, self._env.exec(command, timeout_sec=min(timeout_sec, left)))
+
+    async def upload_files(self, files: Mapping[str, str]) -> None:
+        """Write text files.
+
+        Args:
+            files: Each path's text.
+        """
+        await self._within(self._left(), self._env.upload_files(files))
+
+    async def download_file(self, path: str) -> str | None:
+        """Read a text file.
+
+        Args:
+            path: The path.
+
+        Returns:
+            The text, or None when there is no such file.
+        """
+        return await self._within(self._left(), self._env.download_file(path))
+
+
+_SLOW_TEXT = "the sandbox took too long to answer. Stop heavy background commands."
+
+
 def _call(func: Callable[..., Any], *args: Any) -> Any:
     """Run a sandbox call that is safe to repeat, and repeat it after a short failure.
 
@@ -290,10 +441,13 @@ def _call(func: Callable[..., Any], *args: Any) -> Any:
 
     Raises:
         BoxLostError: When every try failed.
+        WorkspaceError: When the time for the call is over; no try follows.
     """
     for tries_left in reversed(range(_CALL_TRIES)):
         try:
             return sync_bridge.run(func, *args)
+        except WorkspaceError:
+            raise
         except Exception as error:
             if not tries_left:
                 raise BoxLostError(f"The sandbox stopped ({type(error).__name__}).") from error
@@ -301,7 +455,7 @@ def _call(func: Callable[..., Any], *args: Any) -> Any:
     raise AssertionError("unreachable")
 
 
-def upload_bytes(env: SandboxEnvironment, path: str, data: bytes) -> None:
+def upload_bytes(env: SandboxEnvironment | _TimedBox, path: str, data: bytes) -> None:
     """Write bytes to a sandbox file through base64 parts, because an upload takes only text.
 
     Args:
@@ -324,15 +478,16 @@ def upload_bytes(env: SandboxEnvironment, path: str, data: bytes) -> None:
         raise WorkspaceError(f"The sandbox could not write a file: {result.stderr[-300:]}")
 
 
-def _read_out(env: SandboxEnvironment, producer: str, limit: int) -> bytes:
-    """Run a command in the sandbox and read its standard output as bytes.
+@contextmanager
+def _read_out(box: _TimedBox, producer: str, limit: int) -> Generator[bytes]:
+    """Run a command in the sandbox and read its standard output as bytes, which hold a place in memory until the exit.
 
     Args:
-        env: The sandbox.
+        box: The sandbox.
         producer: The shell command that writes the bytes.
         limit: The most bytes to accept, before and after the transfer's compression.
 
-    Returns:
+    Yields:
         The bytes.
 
     Raises:
@@ -346,25 +501,26 @@ def _read_out(env: SandboxEnvironment, producer: str, limit: int) -> bytes:
         f' n=0; for p in {out}/part.*; do [ -f "$p" ] || continue;'
         f' base64 < "$p" > {out}/$n.b64 || exit 1; n=$((n+1)); done; rm -f {out}/raw {out}/part.*; echo "$n"'
     )
-    result = _call(partial(env.exec, command, timeout_sec=_READ_SECONDS))
+    result = _call(partial(box.exec, command, timeout_sec=_READ_SECONDS))
     count = result.stdout.strip()
     if not result.ok or not re.fullmatch(r"[0-9]{1,3}", count) or int(count) > limit // _PART_BYTES + 1:
         raise _MovedError
-    unpack = zlib.decompressobj(wbits=31)
-    data = bytearray()
-    try:
-        for index in range(int(count)):
-            text = _call(partial(env.download_file, f"{out}/{index}.b64"))
-            if text is None:
-                raise _MovedError
-            data += unpack.decompress(base64.b64decode(text), limit + 1 - len(data))
-            if len(data) > limit:
-                raise _MovedError
-    except (binascii.Error, ValueError, zlib.error) as error:
-        raise _MovedError from error
-    if not unpack.eof:
-        raise _MovedError
-    return bytes(data)
+    with box.slot():
+        unpack = zlib.decompressobj(wbits=31)
+        data = bytearray()
+        try:
+            for index in range(int(count)):
+                text = _call(partial(box.download_file, f"{out}/{index}.b64"))
+                if text is None:
+                    raise _MovedError
+                data += unpack.decompress(base64.b64decode(text), limit + 1 - len(data))
+                if len(data) > limit:
+                    raise _MovedError
+        except (binascii.Error, ValueError, zlib.error) as error:
+            raise _MovedError from error
+        if not unpack.eof:
+            raise _MovedError
+        yield bytes(data)
 
 
 def _parse_listing(data: bytes, digest: str) -> _Listing:
@@ -411,11 +567,11 @@ def _parse_listing(data: bytes, digest: str) -> _Listing:
     return _Listing(digest, files, dirs)
 
 
-def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing, set[str]]:
+def _list_box(box: _TimedBox, known: _Listing | None) -> tuple[_Listing, set[str]]:
     """List the workspace's files, and the commands that still run in the background.
 
     Args:
-        env: The sandbox.
+        box: The sandbox.
         known: The last listing; it comes back when nothing changed, so an unchanged workspace costs one call.
 
     Returns:
@@ -425,7 +581,7 @@ def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing
         SaveError: When a folder or a name cannot be read, or the sandbox holds too many of them.
         _MovedError: When the sandbox gave no valid list.
     """
-    result = _call(partial(env.exec, _LIST_SCRIPT, timeout_sec=_READ_SECONDS))
+    result = _call(partial(box.exec, _LIST_SCRIPT, timeout_sec=_READ_SECONDS))
     lines = result.stdout.splitlines()
     if not result.ok or not lines or (found := re.fullmatch(r"list ([0-9a-f]{64})", lines[0])) is None:
         reason = result.stdout.strip()[:300] or "the sandbox could not list them"
@@ -433,8 +589,8 @@ def _list_box(env: SandboxEnvironment, known: _Listing | None) -> tuple[_Listing
     alive = {line[4:] for line in lines[1:] if line.startswith("run ") and _COMMAND_ID.fullmatch(line[4:])}
     if known is not None and known.digest == found[1]:
         return known, alive
-    data = _read_out(env, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES)
-    return _parse_listing(data, found[1]), alive
+    with _read_out(box, f"cat {_STATE}/dirs; printf '\\0'; cat {_STATE}/files", _LIST_BYTES) as data:
+        return _parse_listing(data, found[1]), alive
 
 
 def _batches(files: Mapping[str, int]) -> Iterator[list[str]]:
@@ -458,11 +614,11 @@ def _batches(files: Mapping[str, int]) -> Iterator[list[str]]:
         yield batch
 
 
-def _read_files(env: SandboxEnvironment, files: Mapping[str, _Listed]) -> Iterator[tuple[str, str, bytes]]:
+def _read_files(box: _TimedBox, files: Mapping[str, _Listed]) -> Generator[tuple[str, str, bytes]]:
     """Read files and links out of the sandbox.
 
     Args:
-        env: The sandbox.
+        box: The sandbox.
         files: What to read, by path.
 
     Yields:
@@ -472,28 +628,28 @@ def _read_files(env: SandboxEnvironment, files: Mapping[str, _Listed]) -> Iterat
         _MovedError: When a file is gone, or the sandbox sent something else.
     """
     for batch in _batches({path: item.size for path, item in files.items()}):
-        upload_bytes(env, f"{_STATE}/want", b"".join(b"./" + path.encode() + b"\0" for path in batch))
+        upload_bytes(box, f"{_STATE}/want", b"".join(b"./" + path.encode() + b"\0" for path in batch))
         # An archive header, a long-name record and padding for each file.
         limit = sum(files[path].size + 2 * len(path.encode()) + 8192 for path in batch) + _GROWTH_BYTES
-        data = _read_out(env, f"tar --no-recursion --null -T {_STATE}/want -cf - 2>/dev/null", limit)
         wanted = set(batch)
-        try:
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-                for member in tar:
-                    path = member.name.removeprefix("./")
-                    if path not in wanted:
-                        raise _MovedError
-                    wanted.remove(path)
-                    if member.issym():
-                        yield path, "symlink", member.linkname.encode("utf-8")
-                        continue
-                    # A hard link names an earlier file of this archive, and extractfile follows it.
-                    source = tar.extractfile(member) if member.isreg() or member.islnk() else None
-                    if source is None or member.size > MAX_SAVED_FILE_BYTES:
-                        raise _MovedError
-                    yield path, "exec" if member.mode & 0o100 else "file", source.read(MAX_SAVED_FILE_BYTES)
-        except (tarfile.TarError, OSError, ValueError, KeyError, EOFError) as error:
-            raise _MovedError from error
+        with _read_out(box, f"tar --no-recursion --null -T {_STATE}/want -cf - 2>/dev/null", limit) as data:
+            try:
+                with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+                    for member in tar:
+                        path = member.name.removeprefix("./")
+                        if path not in wanted:
+                            raise _MovedError
+                        wanted.remove(path)
+                        if member.issym():
+                            yield path, "symlink", member.linkname.encode("utf-8")
+                            continue
+                        # A hard link names an earlier file of this archive, and extractfile follows it.
+                        source = tar.extractfile(member) if member.isreg() or member.islnk() else None
+                        if source is None or member.size > MAX_SAVED_FILE_BYTES:
+                            raise _MovedError
+                        yield path, "exec" if member.mode & 0o100 else "file", source.read(MAX_SAVED_FILE_BYTES)
+            except (tarfile.TarError, OSError, ValueError, KeyError, EOFError) as error:
+                raise _MovedError from error
         if wanted:
             raise _MovedError
 
@@ -516,6 +672,11 @@ class WorkspaceStore:
         self._conversation_id = conversation_id
         # Tree objects have their rows in the main database only.
         self._shards = ShardMap(engine)
+
+    @property
+    def owner(self) -> str:
+        """Return the chat's owner."""
+        return self._username
 
     def _row(self, session: Session, repository: str, ref: str, *, lock: bool = False) -> ChatWorkspaceModel | None:
         """Find the workspace of a repository and branch, when the user still owns the chat.
@@ -944,6 +1105,8 @@ class DurableCopy:
         self._known = _Known()
         self._commands: dict[str, str] = {}
         self._running: set[str] = set()
+        # Commands that ended, but whose file changes no save holds yet.
+        self._ended: set[str] = set()
         self._alive: set[str] = set()
         self._note = ""
         # The reason why the last save failed, until one works.
@@ -1103,7 +1266,7 @@ class DurableCopy:
             WorkspaceError: When a saved file is not there.
         """
         try:
-            listing, _ = _list_box(self._env, None)
+            listing, _ = _list_box(_TimedBox(self._env, self._store.owner), None)
         except _MovedError as error:
             raise WorkspaceError("The new sandbox could not list its files.") from error
         for path, item in files.items():
@@ -1145,8 +1308,9 @@ class DurableCopy:
             if self.saved.stopped:
                 shown = "\n".join(f"- {text}" for text in self.saved.stopped)
                 self._note += (
-                    "Note: the sandbox of this chat is new. These commands were still running when the last one "
-                    f"stopped. They do not run now, and Skynet did not start them again:\n{shown}\n\n"
+                    "Note: the sandbox of this chat is new. The last one stopped while these commands ran, or before "
+                    "their file changes were saved. They do not run now, and Skynet did not start them again. Check "
+                    f"what they did:\n{shown}\n\n"
                 )
                 self.saved = replace(self.saved, stopped=())
             return command_id
@@ -1159,6 +1323,7 @@ class DurableCopy:
         """
         with self._lock:
             self._running.discard(command_id)
+            self._ended.discard(command_id)
             with suppress(Exception):
                 self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
 
@@ -1195,10 +1360,13 @@ class DurableCopy:
         """
         with self._lock:
             if done is not None:
-                self._running.discard(done)
+                self._ended.add(done)
+            commands, running = self._commands, self._running
+            # The row forgets these commands in the same transaction that stores their file changes.
+            self._running = running - self._ended
             try:
-                with _SAVE_SLOTS:
-                    self._save()
+                self._save()
+                self._ended.clear()
                 self.failure = ""
             except SaveError as error:
                 self.failure = str(error)
@@ -1210,6 +1378,9 @@ class DurableCopy:
                 logger.warning("Could not save a chat workspace: %s", type(error).__name__)
                 self.failure = f"the storage did not answer ({type(error).__name__})."
                 raise SaveError(self.failure) from error
+            finally:
+                if self._ended:
+                    self._commands, self._running = commands, running
 
     def _save(self) -> None:
         """Save once, and again when the files move during the read.
@@ -1217,23 +1388,25 @@ class DurableCopy:
         Raises:
             SaveError: When the files never stay still.
         """
+        box = _TimedBox(self._env, self._store.owner)
         for _ in range(_SAVE_TRIES):
             try:
-                listing, alive = _list_box(self._env, self._known.listing)
+                listing, alive = _list_box(box, self._known.listing)
                 self._alive = alive & set(self._commands)
                 if listing is self._known.listing:
                     self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
                 else:
-                    self._save_listing(listing)
+                    self._save_listing(box, listing)
                 return
             except _MovedError:
                 continue
         raise SaveError("the files changed all the time during the save. Stop the background commands.")
 
-    def _save_listing(self, listing: _Listing) -> None:
+    def _save_listing(self, box: _TimedBox, listing: _Listing) -> None:
         """Save the difference between the commit and a listing.
 
         Args:
+            box: The sandbox.
             listing: The sandbox's files now.
 
         Raises:
@@ -1253,7 +1426,7 @@ class DurableCopy:
         dirs = listing.dirs - base_dirs
         left_out: set[str] = set()
         if _too_large(changed, dirs):
-            left_out = self._ignored_roots([*changed, *dirs], listing, deleted)
+            left_out = self._ignored_roots(box, [*changed, *dirs], listing, deleted)
             changed = {path: item for path, item in changed.items() if not _under(path, left_out)}
             dirs = {path for path in dirs if not _under(path, left_out)}
             if problem := _too_large(changed, dirs):
@@ -1277,11 +1450,13 @@ class DurableCopy:
                 The new state and its objects.
             """
             total = 0
-            for path, mode, data in _read_files(self._env, to_read):
-                total += len(data)
-                if total > MAX_SAVED_BYTES + _GROWTH_BYTES:
-                    raise SaveError(_LIMIT_TEXT)
-                files[path] = (to_read[path].meta, SavedFile(mode, trees.put_blob(self.saved.id, data)))
+            # The close frees the place in memory at once when the loop raises.
+            with closing(_read_files(box, to_read)) as found:
+                for path, mode, data in found:
+                    total += len(data)
+                    if total > MAX_SAVED_BYTES + _GROWTH_BYTES:
+                        raise SaveError(_LIMIT_TEXT)
+                    files[path] = (to_read[path].meta, SavedFile(mode, trees.put_blob(self.saved.id, data)))
             tree_id = _put_tree(
                 trees, self.saved.id, {path: item for path, (_, item) in files.items()}, dirs, known.objects, keep
             )
@@ -1301,10 +1476,11 @@ class DurableCopy:
         self.saved = self._store.save(self.saved, self.box_id, write, self._open_commands)
         self._known = _Known(listing=listing, base=base, base_dirs=base_dirs, files=files, objects=keep)
 
-    def _ignored_roots(self, changed: Iterable[str], listing: _Listing, deleted: set[str]) -> set[str]:
+    def _ignored_roots(self, box: _TimedBox, changed: Iterable[str], listing: _Listing, deleted: set[str]) -> set[str]:
         """Find the ignored folders to leave out when the difference is too large.
 
         Args:
+            box: The sandbox.
             changed: The files and folders to save.
             listing: Everything in the sandbox.
             deleted: The commit's files that changed or are gone.
@@ -1323,18 +1499,17 @@ class DurableCopy:
             for path in changed
             if path.startswith(prefix) and not _under(path, deleted) and (path in listing.files or path in empty)
         ]
-        upload_bytes(self._env, f"{_STATE}/new", b"".join(b"./" + p.removeprefix(prefix).encode() + b"\0" for p in new))
+        upload_bytes(box, f"{_STATE}/new", b"".join(b"./" + p.removeprefix(prefix).encode() + b"\0" for p in new))
         git = f"git --git-dir=$S/git --work-tree=$S/../{REPO_FOLDER}"
         # Git exits with 1 when it ignores none of them. The repository has no history here, so git gets an empty one.
-        found = _read_out(
-            self._env,
+        asked = (
             f'S="$PWD/{_STATE}"; rm -rf $S/git; git init -q --bare $S/git && cd {REPO_FOLDER}'
-            f" && {git} check-ignore -z --stdin --no-index < $S/new",
-            _LIST_BYTES,
+            f" && {git} check-ignore -z --stdin --no-index < $S/new"
         )
-        if found.count(b"\0") > len(new):
-            raise _MovedError
-        names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
+        with _read_out(box, asked, _LIST_BYTES) as found:
+            if found.count(b"\0") > len(new):
+                raise _MovedError
+            names = {name.decode("utf-8", "replace").removeprefix("./") for name in found.split(b"\0") if name}
         ignored = {path for path in new if path.removeprefix(prefix) in names}
         stays = [path for path in (*listing.files, *empty) if path not in ignored]
         kept = {*stays, *_ancestors(stays), REPO_FOLDER}
