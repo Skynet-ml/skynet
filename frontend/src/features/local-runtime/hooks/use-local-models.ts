@@ -52,7 +52,6 @@ interface CliLoad {
   number: number;
   only?: string;
   keys: string[];
-  done: Promise<void>;
 }
 // Every part belongs to one CLI and account (`partKey`), so a list is only ever built from the
 // parts of the accounts that ask for it, and a late answer lands under its own account.
@@ -61,7 +60,7 @@ const hostCliParts = new Map<string, CliPart>();
 const EVERY_CLI = "*";
 let everyCliListed = false;
 const hostCliRunning = new Set<CliLoad>();
-// The keys whose newest load failed.
+// The keys whose loads ended with a failure. An answer from before a change to the account is no failure.
 const hostCliFailed = new Set<string>();
 // Loads can overlap: an older answer must not replace a newer one.
 let hostCliLoads = 0;
@@ -119,18 +118,19 @@ function partsOf(accounts: string): CliPart[] {
 /** Whether load `number` can hold a CLI's models from before the last change to its accounts. */
 const beforeChange = (number: number, cli: string) => number <= (hostCliChanged.get(cli) ?? 0);
 
-/** Whether a load that runs brings `key`. One from before a change to the CLI's accounts does not. */
-const loadRuns = (key: string) =>
-  [...hostCliRunning].some(
-    (load) => load.keys.includes(key) && !beforeChange(load.number, key.slice(0, key.lastIndexOf("@"))),
-  );
+/** Whether `load` brings `key`. One from before a change to the CLI's accounts does not. */
+const brings = (load: CliLoad, key: string) =>
+  load.keys.includes(key) && !beforeChange(load.number, key.slice(0, key.lastIndexOf("@")));
+
+/** Whether a load that runs brings `key`. */
+const loadRuns = (key: string) => [...hostCliRunning].some((load) => brings(load, key));
 
 /** Whether the list of `accounts` is known, still loads, or did not load. */
 function hostCliState(accounts: string | null): CliListState {
   if (accounts === null) return "loading";
   const missing = missingParts(accounts);
   if (!missing.length) return "ready";
-  return missing.some((key) => hostCliFailed.has(key) && !loadRuns(key)) ? "failed" : "loading";
+  return missing.some((key) => hostCliFailed.has(key)) ? "failed" : "loading";
 }
 
 /** Ask the local backend for the models of every CLI, or of `only`, and keep them under `accounts`. */
@@ -170,23 +170,24 @@ async function fetchHostCliModels(load: number, accounts: string, only?: string)
 }
 
 /** Load the models of every CLI, or of `only`, for `accounts`. A failed load keeps the parts that are known. */
-function loadHostCliModels(accounts: string, only?: string): Promise<void> {
+function loadHostCliModels(accounts: string, only?: string): void {
   const keys = only
     ? [partKey(only, accounts)]
     : [EVERY_CLI, ...ACCOUNT_CLIS.map((cli) => partKey(cli, accounts))];
   for (const key of keys) hostCliFailed.delete(key);
-  const load: CliLoad = { number: ++hostCliLoads, only, keys, done: Promise.resolve() };
+  const load: CliLoad = { number: ++hostCliLoads, only, keys };
   hostCliRunning.add(load);
-  load.done = fetchHostCliModels(load.number, accounts, only)
-    .catch(() => {
-      for (const key of keys) hostCliFailed.add(key);
-    })
-    .finally(() => {
-      hostCliRunning.delete(load);
-      tellHostCliListeners();
-    });
+  const end = (failed: boolean) => {
+    hostCliRunning.delete(load);
+    // Another load can still bring the key.
+    if (failed) for (const key of keys) if (brings(load, key) && !loadRuns(key)) hostCliFailed.add(key);
+    tellHostCliListeners();
+  };
+  void fetchHostCliModels(load.number, accounts, only).then(
+    () => end(false),
+    () => end(true),
+  );
   tellHostCliListeners();
-  return load.done;
 }
 
 /** After a change to the accounts of `cli`, forget its models for every account that is not on screen. */
@@ -196,24 +197,34 @@ function forgetHostCliParts(cli: string): void {
   for (const key of hostCliParts.keys()) if (key.startsWith(`${cli}@`) && key !== shown) hostCliParts.delete(key);
 }
 
-/** The rows a turn on `accounts` resolves its pick against, after the loads that bring them. */
+/**
+ * The rows a turn on `accounts` resolves its pick against, after the loads that bring them. An
+ * answer from before a change to the account is dropped, so the turn asks again: once for each
+ * change. A failed load ends the wait, but a failure from before the turn does not.
+ */
 async function awaitHostCliRows(accounts: string): Promise<CatalogModel[]> {
-  for (let asked = false; ; ) {
+  for (let waited = false; ; waited = true) {
     const rows = hostCliRowsOf(accounts);
     if (rows) return rows;
-    const missing = missingParts(accounts);
-    const idle = missing.filter((key) => !loadRuns(key));
+    const idle = missingParts(accounts).filter((key) => !loadRuns(key));
     if (idle.length) {
-      if (asked) throw new ModelNotSentError("cli_models.load_failed");
-      asked = true;
-      if (idle.includes(EVERY_CLI)) void loadHostCliModels(accounts);
-      else for (const cli of ACCOUNT_CLIS) if (idle.includes(partKey(cli, accounts))) void loadHostCliModels(accounts, cli);
+      if (waited && idle.some((key) => hostCliFailed.has(key))) throw new ModelNotSentError("cli_models.load_failed");
+      if (idle.includes(EVERY_CLI)) loadHostCliModels(accounts);
+      else for (const cli of ACCOUNT_CLIS) if (idle.includes(partKey(cli, accounts))) loadHostCliModels(accounts, cli);
     }
-    await Promise.all(
-      [...hostCliRunning].filter((load) => load.keys.some((key) => missing.includes(key))).map((load) => load.done),
-    );
+    await nextHostCliChange();
   }
 }
+
+/** Wait until a load starts or ends. */
+const nextHostCliChange = () =>
+  new Promise<void>((resolve) => {
+    const tell = () => {
+      hostCliListeners.delete(tell);
+      resolve();
+    };
+    hostCliListeners.add(tell);
+  });
 
 /** Why a turn did not start: the models of the chat's accounts are not known, or do not have its model. */
 export class ModelNotSentError extends Error {
@@ -233,13 +244,13 @@ const antigravityLists = () => [...hostCliRunning].some((load) => load.only === 
 
 /** List Antigravity's models for a user action, one list at a time. */
 function listAntigravity(): void {
-  if (!antigravityLists()) void loadHostCliModels("", ANTIGRAVITY);
+  if (!antigravityLists()) loadHostCliModels("", ANTIGRAVITY);
 }
 
 /** Whether the last list of Antigravity's models failed, while the menu has Antigravity. */
 function antigravityFailed(): boolean {
   const key = partKey(ANTIGRAVITY, "");
-  return !antigravityLists() && hostCliFailed.has(key) && !!hostCliParts.get(key)?.rows.length;
+  return hostCliFailed.has(key) && !!hostCliParts.get(key)?.rows.length;
 }
 
 /**
@@ -403,7 +414,7 @@ export function useLocalAgentMenuModels(
       // Only a pick lists Antigravity (`listPickedCli`).
       if (cli === ANTIGRAVITY) return;
       forgetHostCliParts(cli);
-      if (shownAccounts !== null) void loadHostCliModels(shownAccounts, cli);
+      if (shownAccounts !== null) loadHostCliModels(shownAccounts, cli);
     };
     hostCliListeners.add(showCliChange);
     window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
@@ -423,7 +434,7 @@ export function useLocalAgentMenuModels(
     askedRef.current = { changes: providerChanges, accounts: shownAccounts };
     // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
     if (asked?.changes !== providerChanges || !(everyCliListed || loadRuns(EVERY_CLI))) {
-      void loadHostCliModels(shownAccounts);
+      loadHostCliModels(shownAccounts);
       return;
     }
     // Another chat or account changes only the CLIs whose account differs. A change to an account
@@ -431,7 +442,7 @@ export function useLocalAgentMenuModels(
     for (const cli of ACCOUNT_CLIS) {
       const key = partKey(cli, shownAccounts);
       if (partKey(cli, asked.accounts) !== key || !(hostCliParts.has(key) || loadRuns(key)))
-        void loadHostCliModels(shownAccounts, cli);
+        loadHostCliModels(shownAccounts, cli);
     }
   }, [local, web, providerChanges, listAccounts]);
   React.useEffect(() => {
@@ -489,7 +500,7 @@ export function useLocalAgentMenuModels(
       refusal,
       reload: () => {
         if (retryAccounts) retryAccounts();
-        else if (listAccounts !== null) void loadHostCliModels(listAccounts);
+        else if (listAccounts !== null) loadHostCliModels(listAccounts);
       },
       pickName: pick ? hostCliNames.get(pick) : undefined,
       cancelAntigravity,

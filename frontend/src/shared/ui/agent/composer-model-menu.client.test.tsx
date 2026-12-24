@@ -1032,3 +1032,54 @@ void test("the user can cancel the Antigravity sign-in that a pick started", asy
     await m.unmount();
   }
 });
+
+const LOADS_CLIS = "Loading the CLI models…";
+const NO_CLIS = "Could not load the CLI models.";
+const NO_ROWS = "No matching modelsTry another name or provider.";
+/** Each state of the lists: its texts, its actions, and whether the button works with no "Add provider". */
+const MENU_STATES: Array<
+  [state: string, models: CatalogModel[], cli: "retry" | "loading" | "cancel" | "retryAntigravity" | null, says: string[], action: string | null, opens: boolean]
+> = [
+  ["models", LISTED, null, [], null, true],
+  ["no models", [], null, [NO_ROWS], null, false],
+  ["models, loading", LISTED, "loading", [LOADS_CLIS], null, true],
+  ["no models, loading", [], "loading", [LOADS_CLIS], null, false],
+  ["models, sign-in runs", LISTED, "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there."], "Cancel", true],
+  ["no models, sign-in runs", [], "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there.", NO_ROWS], "Cancel", true],
+  ["models, error", LISTED, "retry", [NO_CLIS], "Try again", true],
+  ["no models, error", [], "retry", [NO_CLIS], "Try again", true],
+  ["models, Antigravity error", LISTED, "retryAntigravity", ["Could not load the Antigravity models."], "Try again", true],
+  ["no models, Antigravity error", [], "retryAntigravity", ["Could not load the Antigravity models.", NO_ROWS], "Try again", true],
+];
+for (const side of ["local", "web"] as const)
+  for (const add of [true, false])
+    for (const [state, models, cli, says, action, opens] of MENU_STATES) {
+      void test(`the ${side} menu ${add ? "with" : "without"} Add provider: ${state}`, async () => {
+        const used: string[] = [];
+        const use = (name: string) => () => void used.push(name);
+        const cliModels: ModelMenuCliModels = {
+          state: cli === "loading" ? "loading" : cli === "retry" ? "failed" : "ready",
+          onRetry: use("retry"),
+          onCancelAntigravity: cli === "cancel" ? use("cancel") : undefined,
+          onRetryAntigravity: cli === "retryAntigravity" ? use("retryAntigravity") : undefined,
+        };
+        const m = await mount(null, models, undefined, add ? use("add") : undefined, side, undefined, cliModels, models[0]?.value ?? null);
+        try {
+          assert.equal(m.trigger.disabled, !(opens || add));
+          if (m.trigger.disabled) return assert.equal(document.querySelector('[role="menu"]'), null);
+          const texts = () =>
+            [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).filter(Boolean);
+          assert.deepEqual(texts(), says);
+          // With nothing to say the menu opens at the effort slider.
+          if (!says.length) await click(byLabel("Choose a model: GPT-5.5")!);
+          const item = (name: string) => [...document.querySelectorAll('[role="menuitem"]')].filter((el) => el.textContent === name);
+          for (const name of ["Cancel", "Try again"]) assert.equal(item(name).length, name === action ? 1 : 0, name);
+          assert.equal(item("Add provider").length, add ? 1 : 0);
+          if (action) await click(item(action)[0]!);
+          if (add) await click(item("Add provider")[0]!);
+          assert.deepEqual(used, [...(action ? [cli] : []), ...(add ? ["add"] : [])]);
+        } finally {
+          await m.unmount();
+        }
+      });
+    }

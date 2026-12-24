@@ -343,9 +343,14 @@ export function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
-  // With no models, the list still opens when it can offer "Add provider".
+  // With no models, the list still opens when it can offer "Add provider", Retry or Cancel.
   const noModels = available.length === 0;
-  const blocked = disabled || (noModels && !onAddProvider);
+  const offersAction =
+    !!onAddProvider ||
+    cliModels?.state === "failed" ||
+    !!cliModels?.onCancelAntigravity ||
+    !!cliModels?.onRetryAntigravity;
+  const blocked = disabled || (noModels && !offersAction);
 
   React.useImperativeHandle(
     openRef,

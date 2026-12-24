@@ -518,14 +518,14 @@ void test("picks of Antigravity share one list, which the user can cancel", asyn
 });
 
 /** The hook with the real menu, wired as in GeneralistPanel. */
-async function openMenu(account: string) {
+async function openMenu(account: string, pick = "kiro/auto") {
   let now = {} as ReturnType<typeof useLocalAgentMenuModels>;
   let setAccount: (accounts: string | null) => void = () => {};
   let setWeb: (web: boolean) => void = () => {};
   function Probe() {
     const [accounts, set] = React.useState<string | null>(`codex_account=${account}`);
     const [web, setSide] = React.useState(false);
-    const list = useLocalAgentMenuModels("kiro/auto", web, false, accounts);
+    const list = useLocalAgentMenuModels(pick, web, false, accounts);
     React.useEffect(() => {
       now = list;
       setAccount = set;
@@ -534,14 +534,14 @@ async function openMenu(account: string) {
     return (
       <TooltipProvider>
         <ComposerModelMenu
-          value="kiro/auto"
+          value={pick}
           onChange={() => {}}
           effort={null}
           onEffortChange={() => {}}
           models={list.models}
           allModels={list.allModels}
           side={list.side}
-          onAddProvider={() => {}}
+          onAddProvider={list.side === "local" ? () => {} : undefined}
           cliModels={
             list.cliList || list.cancelAntigravity
               ? {
@@ -560,13 +560,16 @@ async function openMenu(account: string) {
   document.body.append(container);
   const root = createRoot(container);
   await act(async () => root.render(<Probe />));
-  await act(async () => {
-    container.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
-  await flush();
   const buttons = (name: string) =>
     [...document.querySelectorAll('[role="menuitem"]')].filter((el) => el.textContent === name);
   return {
+    open: async () => {
+      const trigger = container.querySelector("button")!;
+      assert.equal(trigger.disabled, false, "the model button works");
+      await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await flush();
+    },
+    refusal: () => now.refusal,
     account: (accounts: string | null) => act(async () => setAccount(accounts)),
     web: (web: boolean) => act(async () => setWeb(web)),
     press: async (name: string) => {
@@ -601,10 +604,12 @@ type Menu = Awaited<ReturnType<typeof openMenu>>;
 function backend() {
   const waiting: Array<{ only: string; done: (response: Response) => void }> = [];
   models = (_account, only) => new Promise((done) => waiting.push({ only, done }));
-  const reply = async (only: string, response: Response) => {
-    const at = waiting.findIndex((request) => request.only === only);
-    assert.ok(at >= 0, `a request for "${only}" waits`);
-    waiting.splice(at, 1)[0]!.done(response);
+  // The oldest request, or with `nth` -1 the newest one.
+  const reply = async (only: string, response: Response, nth = 0) => {
+    const request = waiting.filter((one) => one.only === only).at(nth);
+    assert.ok(request, `a request for "${only}" waits`);
+    waiting.splice(waiting.indexOf(request), 1);
+    request.done(response);
     await flush();
   };
   const ok = (rows: string[], more = {}) => json({ models: rows.map(cliModel), signed_out: [], ...more });
@@ -712,6 +717,41 @@ const STATES: Array<[state: string, cli: string, steps: (m: Menu, b: Backend) =>
     },
     { ...QUIET, list: [NEW] },
   ],
+  [
+    "account changed during a list of every CLI, which fails while the new list loads",
+    "codex-cli",
+    async (_, b) => {
+      await tell("codex-cli", true);
+      await b.reply("", json({}, 500));
+    },
+    { ...QUIET, list: [], says: [LOADING] },
+  ],
+  [
+    "an older list fails while a newer one of the same account loads",
+    "codex-cli",
+    async (m, b) => {
+      await b.all(NEW);
+      await m.account("codex_account=older");
+      await m.account("codex_account=between");
+      await m.account("codex_account=older");
+      await b.reply("codex-cli", json({}, 500));
+    },
+    { ...QUIET, list: [], says: [LOADING] },
+  ],
+  [
+    "a newer list fails while an older one of the same account loads",
+    "codex-cli",
+    async (m, b) => {
+      await b.all(NEW);
+      await m.account("codex_account=newer");
+      await m.account("codex_account=between-2");
+      await m.account("codex_account=newer");
+      await b.reply("codex-cli", json({}, 500), -1);
+      assert.deepEqual(m.view("codex-cli").says, [LOADING]);
+      await b.codex(OLD);
+    },
+    { ...QUIET, list: [OLD] },
+  ],
   ["loaded", "antigravity", async (_, b) => (await b.all(NEW), await pickAntigravity(), b.antigravity(PRO)), { ...QUIET, list: [AGY, PRO] }],
   ["loading, with its sign-in running", "antigravity", async (_, b) => (await b.all(NEW), pickAntigravity()), agyRuns],
   [
@@ -742,6 +782,7 @@ const STATES: Array<[state: string, cli: string, steps: (m: Menu, b: Backend) =>
       await b.all(NEW);
       await pickAntigravity();
       await m.web(true);
+      await m.open();
     },
     // The fake server has no Web models.
     { ...agyRuns, list: [], says: [SIGN_IN, "No matching modelsTry another name or provider."] },
@@ -762,6 +803,30 @@ const STATES: Array<[state: string, cli: string, steps: (m: Menu, b: Backend) =>
       { ...QUIET, list: [AGY], says: [SIGN_IN_FAILED], retry: 1 },
     ],
   ),
+  [
+    "failed, and the other CLIs failed too",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await b.reply("antigravity", json({}, 500));
+      await m.account("codex_account=both-failed");
+      await b.reply("codex-cli", json({}, 500));
+    },
+    { ...QUIET, list: [], says: [LOAD_FAILED, SIGN_IN_FAILED], retry: 2 },
+  ],
+  [
+    "failed, and then the user removed Antigravity from the Mac",
+    "antigravity",
+    async (_, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await b.reply("antigravity", json({}, 500));
+      await act(async () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed")));
+      await b.reply("", b.ok([NEW, "kiro/auto"]));
+    },
+    { ...QUIET, list: [] },
+  ],
   [
     "failed, then Retry",
     "antigravity",
@@ -818,6 +883,8 @@ for (const [n, [state, cli, steps, seen]] of STATES.entries()) {
     // An account of its own, so no row starts with the models of another one.
     const m = await openMenu(state.includes("not known") ? "unknown" : `row-${n}`);
     try {
+      // The button opens the menu only when the menu has something to do, so that row opens it itself.
+      if (!state.endsWith("Web side")) await m.open();
       await steps(m, b);
       await flush();
       assert.deepEqual(m.view(cli), seen);
@@ -831,6 +898,121 @@ for (const [n, [state, cli, steps, seen]] of STATES.entries()) {
     }
   });
 }
+
+const MODEL = "codex-cli/model";
+const GONE = /This chat's account does not have/;
+type Reply = "models" | "error" | "none";
+type Step = Reply | "change";
+/**
+ * One list load of the account that a send needs. `change` is a new sign-in or the removal of the
+ * account; a reply answers the oldest request that waits. `send` is what the send gives: the model
+ * or the refusal. `menu` is what the menu shows when that account is on screen. `requests` counts
+ * the lists of that account, on screen and off screen.
+ */
+const LOADS: Array<[outcome: string, steps: Step[], send: string | RegExp, menu: View, requests: number]> = [
+  ["loaded", ["models"], MODEL, { ...QUIET, list: [MODEL] }, 1],
+  ["failed", ["error"], /Could not load/, { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 }, 1],
+  ["superseded, then loaded", ["change", "models", "models"], MODEL, { ...QUIET, list: [MODEL] }, 2],
+  [
+    "superseded, then failed",
+    ["change", "models", "error"],
+    /Could not load/,
+    { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 },
+    2,
+  ],
+  ["superseded by a change, and the old list fails", ["change", "error", "models"], MODEL, { ...QUIET, list: [MODEL] }, 2],
+  [
+    "superseded two times",
+    ["change", "models", "change", "models", "models"],
+    MODEL,
+    { ...QUIET, list: [MODEL] },
+    3,
+  ],
+  ["account gone", ["change", "models", "none"], GONE, { ...QUIET, list: [] }, 2],
+];
+// With the menu on the Web side, no list loads by itself after a change: only the send asks again.
+for (const place of ["on screen", "off screen", "off screen, with the menu on the Web side"])
+  for (const [n, [outcome, steps, gives, seen, requests]] of LOADS.entries()) {
+    void test(`a send of a chat ${place}, list ${outcome}`, async () => {
+      const onScreen = place === "on screen";
+      const own = `send-${place.length}-${n}`;
+      const waiting: Array<(response: Response) => void> = [];
+      models = (account, only) =>
+        account === own ? new Promise((done) => waiting.push(done)) : Promise.resolve(json({ models: cliModels(account, only) }));
+      answer = () => json({ accounts: { ...two, "codex-cli": [...two["codex-cli"], row(own)] }, chat: {} });
+      const m = await openMenu("work", MODEL);
+      await flush();
+      modelCalls = [];
+      if (onScreen) await m.account(`codex_account=${own}`);
+      if (place.endsWith("Web side")) await m.web(true);
+      try {
+        let result: string | null = "waits";
+        void localAgentModel(MODEL, false, false, { chat: null, picks: { "codex-cli": own } }).then(
+          (model) => (result = model),
+          (error: Error) => {
+            assert.ok(error instanceof ModelNotSentError);
+            result = error.message;
+          },
+        );
+        await flush();
+        const replies: Record<Reply, () => Response> = {
+          models: () => json({ models: [cliModel(MODEL)] }),
+          error: () => json({}, 500),
+          none: () => json({ models: [] }),
+        };
+        for (const step of steps) {
+          assert.equal(result, "waits");
+          if (step === "change") await tell(`codex-cli@${own}`, true);
+          else waiting.shift()!(replies[step]());
+          await flush();
+        }
+        assert.notEqual(result, "waits");
+        if (gives instanceof RegExp) assert.match(result, gives);
+        else assert.equal(result, gives);
+        await flush();
+        const lists = modelCalls.filter((call) => call.endsWith(own));
+        assert.deepEqual(lists, Array(requests).fill(`provider=codex-cli&codex_account=${own}`));
+        assert.ok(!modelCalls.some((call) => call.includes("antigravity")));
+        await m.web(false);
+        await flush();
+        await m.open();
+        // A chat off screen changes nothing in the menu.
+        assert.deepEqual(m.view("codex-cli"), onScreen ? seen : { ...QUIET, list: ["codex-cli/work-model"] });
+        // A pick of that model: the composer refuses it only when the send would refuse it.
+        if (onScreen) assert.equal(m.refusal()?.message ?? MODEL, result);
+      } finally {
+        for (const done of waiting.splice(0)) done(json({ models: [] }));
+        await m.unmount();
+      }
+    });
+  }
+
+void test("a new sign-in's list answers a waiting send, however late the old list ends", async () => {
+  const b = backend();
+  const m = await openMenu("row-late");
+  await b.all(NEW);
+  await m.account("codex_account=late-old");
+  answer = () => json({ accounts: { ...two, "codex-cli": [...two["codex-cli"], row("late-old")] }, chat: {} });
+  const sent = localAgentModel(NEW, false, false, { chat: null, picks: { "codex-cli": "late-old" } });
+  await tell("codex-cli", true);
+  await b.reply("codex-cli", b.ok([NEW]), -1);
+  assert.equal(await sent, NEW);
+  await b.codex(OLD);
+  assert.deepEqual(m.view("codex-cli").list, [NEW]);
+  await m.unmount();
+});
+
+void test("a send does not fail for a failure from before it", async () => {
+  models = async (account, only) => (account === "again" ? json({}, 500) : json({ models: cliModels(account, only) }));
+  answer = () => json({ accounts: { ...two, "codex-cli": [...two["codex-cli"], row("again")] }, chat: {} });
+  const m = await menu();
+  await flush();
+  const send = () => localAgentModel("codex-cli/again-model", false, false, { chat: null, picks: { "codex-cli": "again" } });
+  await assert.rejects(send(), refused("load_failed"));
+  models = async (account, only) => json({ models: cliModels(account, only) });
+  assert.equal(await send(), "codex-cli/again-model");
+  await m.unmount();
+});
 
 void test("the skills menu never shows another account's skills", async () => {
   let shown: ReturnType<typeof useLocalSkills>;

@@ -157,6 +157,30 @@ test("a turn whose model is not known starts nothing, and keeps its message with
   }
 });
 
+test("a turn that the user stops while its model is not known shows no refusal and starts nothing", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const globals = globalThis as { modelAnswer?: () => Promise<string> };
+  try {
+    for (const end of ["refused", "known"]) {
+      let settle = () => {};
+      globals.modelAnswer = () =>
+        new Promise((resolve, reject) => {
+          settle = () => (end === "known" ? resolve("codex-cli/a") : reject(new Error("no models")));
+        });
+      await act(() => agent().send("go"));
+      await act(() => agent().stop());
+      await act(() => settle());
+      assert.equal(agent().error, null);
+      assert.notEqual(agent().status, "error");
+      // The request of a stopped turn has an aborted signal, so it does not go out.
+      assert.ok(calls.every((call) => call.handlers.signal!.aborted));
+    }
+  } finally {
+    delete globals.modelAnswer;
+    await unmount();
+  }
+});
+
 test("a refusal shows the translation of its code, or the server's text", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
