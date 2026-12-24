@@ -9,13 +9,14 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import QueuePool
 
 from ...models import ModelConfig
 from ...service_gateway.agents import late_helpers
@@ -595,3 +596,13 @@ async def test_turns_that_start_each_other_pause_until_the_next_message(
     chat.nested = False
     chat.gates["nested 7"].set()
     await _until(lambda: "answer 8" in chat.rows())
+
+
+async def test_working_subagents_hold_no_database_connection(chat: _Chat) -> None:
+    """The pool is shared by every user, so a subagent that waits for its model keeps no connection."""
+    assert chat.working == 3
+    pool = cast(QueuePool, chat.engine.pool)
+    await _until(lambda: pool.checkedout() == 0)
+    for _ in range(20):
+        assert pool.checkedout() == 0
+        await asyncio.sleep(0.05)
