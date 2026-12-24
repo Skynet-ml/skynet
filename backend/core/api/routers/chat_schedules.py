@@ -48,7 +48,7 @@ _STATUS = {
     "hour_limit": 429,
     "invalid": 422,
 }
-_SHOWN_RUNS = 10
+_SHOWN_RUNS = 5
 
 
 def _require_session(request: Request, user: AuthenticatedUserDep) -> AuthenticatedUser:

@@ -47,6 +47,7 @@ import {
   enableContinuous,
   getContinuousState,
   reviewContinuousCycle,
+  runContinuousNow,
   setContinuousPaused,
   updateContinuousSchedule,
   type ConnectorProvider,
@@ -75,6 +76,7 @@ import {
 import { describeSchedule } from "@/shared/ui/schedule/schedule-editor";
 import {
   DeleteButton,
+  RunNowButton,
   ScheduleNote,
   ScheduleState,
   ScheduleTimes,
@@ -122,6 +124,13 @@ const PAUSE_KEYS: Partial<Record<NonNullable<ContinuousPlan["pause_reason"]>, Me
   funds: "continuous_tab.paused.funds",
   failing: "continuous_tab.paused.failing",
 };
+
+// While one of these goes on, a second check would have to wait for it.
+const OPEN_CYCLES: ReadonlySet<ContinuousCycle["status"]> = new Set([
+  "checking",
+  "optimizing",
+  "awaiting_review",
+]);
 
 const CHANGE_KEYS: Record<string, MessageKey> = {
   task_model: "continuous_tab.permit.task_model",
@@ -292,7 +301,8 @@ export function ContinuousTab({
       </Card>
     );
   }
-  if (state.plan.status === "waiting" || state.plan.status === "ended") {
+  const { status, pause_reason: why } = state.plan;
+  if (status === "waiting" || (status === "ended" && why !== "completed")) {
     return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
   }
   return <PlanView plan={state.plan} busy={busy} act={act} source={source} minimize={minimize} />;
@@ -355,6 +365,7 @@ function PlanView({ plan, busy, act, source, minimize }: {
   minimize: boolean;
 }) {
   const paused = plan.status === "paused";
+  const completed = plan.status === "ended";
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
   const pauseKey = paused && plan.pause_reason ? PAUSE_KEYS[plan.pause_reason] : undefined;
@@ -375,27 +386,43 @@ function PlanView({ plan, busy, act, source, minimize }: {
 
         <div className="space-y-2 p-5 sm:p-6">
           <ScheduleState
-            tone={paused ? "muted" : "success"}
-            label={msg(paused ? "continuous_tab.status.paused" : "continuous_tab.status.active")}
+            tone={paused || completed ? "muted" : "success"}
+            label={msg(
+              completed
+                ? "continuous_tab.status.completed"
+                : paused
+                  ? "continuous_tab.status.paused"
+                  : "continuous_tab.status.active",
+            )}
             hint={
-              paused
+              paused || completed
                 ? null
                 : formatMsg("continuous_tab.next_check_on", {
                     when: formatWhen(plan.next_check_at),
                   })
             }
           >
-            <Switch
-              checked={!paused}
-              disabled={busy}
-              onCheckedChange={(on) =>
-                act(
-                  () => setContinuousPaused(plan.id, !on, source),
-                  on ? "continuous_tab.toast.resumed" : "continuous_tab.toast.paused",
-                )
-              }
-              aria-label={msg("continuous_tab.toggle")}
-            />
+            <span className="flex shrink-0 items-center gap-2">
+              <RunNowButton
+                disabled={busy || plan.cycles.some((cycle) => OPEN_CYCLES.has(cycle.status))}
+                onRun={() =>
+                  void act(() => runContinuousNow(plan.id, source), "continuous_tab.toast.run_now")
+                }
+              />
+              {!completed && (
+                <Switch
+                  checked={!paused}
+                  disabled={busy}
+                  onCheckedChange={(on) =>
+                    act(
+                      () => setContinuousPaused(plan.id, !on, source),
+                      on ? "continuous_tab.toast.resumed" : "continuous_tab.toast.paused",
+                    )
+                  }
+                  aria-label={msg("continuous_tab.toggle")}
+                />
+              )}
+            </span>
           </ScheduleState>
           {pauseKey && <ScheduleNote>{msg(pauseKey)}</ScheduleNote>}
         </div>

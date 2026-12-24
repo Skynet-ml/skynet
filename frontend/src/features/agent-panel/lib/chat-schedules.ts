@@ -5,40 +5,33 @@
 
 import type { ScheduleRule } from "@/shared/types/continuous";
 
-export type ScheduleReason =
-  | "user"
-  | "busy"
-  | "daily_limit"
-  | "cost_unknown"
-  | "usage_limit"
-  | "balance"
-  | "failures"
-  | "archived"
-  | "no_access"
-  | "shared"
-  | "stopped"
-  | "done"
-  | "failed"
-  | "max_runs"
-  | "end_date";
-
-const REASONS: ReadonlySet<string> = new Set<ScheduleReason>([
+const REASONS = [
   "user",
   "busy",
-  "daily_limit",
-  "cost_unknown",
+  "hour_limit",
   "usage_limit",
   "balance",
-  "failures",
-  "archived",
-  "no_access",
-  "shared",
+  "failed",
   "stopped",
   "done",
-  "failed",
-  "max_runs",
-  "end_date",
-]);
+  "expired",
+  "shared",
+  "archived",
+  "no_access",
+] as const;
+
+export type ScheduleReason = (typeof REASONS)[number];
+
+/** One run in a schedule's history. */
+export interface ScheduleRun {
+  at: string;
+  /** The user started it with Run now. */
+  by_hand: boolean;
+  /** Null while the run waits or goes on. */
+  outcome: string | null;
+  error: string | null;
+  conversation_id: string | null;
+}
 
 /** One schedule as the server sends it (`schedule_view` in `schedule_tools.py`). */
 export interface ChatSchedule {
@@ -58,24 +51,17 @@ export interface ChatSchedule {
   last_run_at: string | null;
   last_conversation_id: string | null;
   run_count: number;
-  max_runs: number | null;
+  /** A run the user started by hand waits for its turn. */
+  run_waits: boolean;
+  /** When a loop ends; null for a schedule without an end. */
   ends_at: string | null;
-  daily_limit_cents: number | null;
-  spent_today_cents: number;
   total_cents: number;
-  /** A run was lost, and nobody knows its cost yet; the amounts do not hold it. */
-  cost_unknown: boolean;
   last_error: string | null;
   needs_user: boolean;
   trust_mode: string;
   created_at: string | null;
-}
-
-/** The limits the user can change; a null removes one. */
-export interface ScheduleLimits {
-  max_runs?: number | null;
-  ends_at?: string | null;
-  daily_limit_cents?: number | null;
+  /** The last runs, the newest first. The agent's tool result has none. */
+  runs?: ScheduleRun[];
 }
 
 /**
@@ -114,18 +100,16 @@ export function intervalParts(seconds: number): { unit: "minutes" | "hours" | "d
 
 /** Why the schedule waits, paused or ended; null when there is nothing to say. */
 export function scheduleReason(schedule: ChatSchedule): ScheduleReason | null {
-  return schedule.reason !== null && REASONS.has(schedule.reason)
-    ? (schedule.reason as ScheduleReason)
-    : null;
+  return REASONS.find((reason) => reason === schedule.reason) ?? null;
 }
 
-/** The schedules of one chat that the strip shows: not ended, or ended while a turn still runs. */
+/** The schedules of one chat that the strip shows: not ended, or ended while a turn runs or waits. */
 export function chatSchedules(
   schedules: readonly ChatSchedule[],
   conversationId: string | null,
 ): ChatSchedule[] {
   return schedules.filter(
-    (s) => s.conversation_id === conversationId && (s.status !== "ended" || s.running),
+    (s) => s.conversation_id === conversationId && (s.status !== "ended" || s.running || s.run_waits),
   );
 }
 
@@ -141,9 +125,4 @@ export function sortSchedules(schedules: readonly ChatSchedule[]): ChatSchedule[
         ? time(a.next_at) - time(b.next_at)
         : time(b.created_at) - time(a.created_at)),
   );
-}
-
-/** The last moment of a picked day in the viewer's zone, as the server reads it. */
-export function endOfDay(day: string): string {
-  return new Date(`${day}T23:59:59`).toISOString();
 }

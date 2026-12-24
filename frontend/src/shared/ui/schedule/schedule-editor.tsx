@@ -13,7 +13,7 @@ import { NumberInput } from "@/shared/ui/number-input";
 import { Segmented } from "@/shared/ui/segmented";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import type { ScheduleFrequency, ScheduleRule } from "@/shared/types/continuous";
+import type { ScheduleRule } from "@/shared/types/continuous";
 import { cn } from "@/shared/lib/utils";
 import {
   FREQUENCIES,
@@ -24,6 +24,8 @@ import {
   scheduleProblem,
   scheduleSummary,
   timeZoneOptions,
+  withTime,
+  type RepeatFrequency,
   type SchedulePreset,
 } from "@/shared/lib/schedule-rule";
 import { ScheduleCalendar } from "./schedule-calendar";
@@ -35,10 +37,11 @@ const PRESET_KEYS: Record<SchedulePreset, MessageKey> = {
   weekdays: "continuous_tab.schedule.preset.weekdays",
   weekly: "continuous_tab.schedule.preset.weekly",
   monthly: "continuous_tab.schedule.preset.monthly",
+  once: "chat_schedule.once",
   custom: "continuous_tab.schedule.preset.custom",
 };
 
-const UNIT_KEYS: Record<ScheduleFrequency, MessageKey> = {
+const UNIT_KEYS: Record<RepeatFrequency, MessageKey> = {
   hourly: "continuous_tab.schedule.unit.hourly",
   daily: "continuous_tab.schedule.unit.daily",
   weekly: "continuous_tab.schedule.unit.weekly",
@@ -74,12 +77,15 @@ export function ScheduleEditor({
   onChange,
   idPrefix,
   words,
+  presets = PRESETS,
   compact = false,
 }: {
   value: ScheduleRule;
   onChange: (rule: ScheduleRule) => void;
   idPrefix: string;
   words: ScheduleWords;
+  /** The choices that fit this schedule; a single one shows no chooser. */
+  presets?: readonly SchedulePreset[];
   /** For a place that is narrow on a wide screen too, such as a chat. */
   compact?: boolean;
 }) {
@@ -92,7 +98,9 @@ export function ScheduleEditor({
   const set = (patch: Partial<ScheduleRule>) => onChange({ ...value, ...patch });
   const pickPreset = (next: SchedulePreset) => {
     setCustomPicked(next === "custom");
+    // A one-time rule has no unit to repeat by, so "Custom" starts from every day.
     if (next !== "custom") onChange(applyPreset(value, next, locale));
+    else if (value.frequency === "once") onChange(applyPreset(value, "daily", locale));
   };
   const hourly = value.frequency === "hourly";
   // "Custom" keeps the rule as it is, so the choice is held here until the rule itself differs.
@@ -109,34 +117,38 @@ export function ScheduleEditor({
             describeSchedule(value)
           )}
         </p>
-        {/* Six segments cut every name on a phone, so narrow screens get a dropdown. */}
-        <Segmented
-          value={showCustom ? "custom" : preset}
-          onChange={pickPreset}
-          label={words.label}
-          size="sm"
-          className={cn("hidden w-full", !compact && "sm:grid")}
-          segmentClassName="px-1"
-          options={PRESETS.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
-        />
-        <Select
-          value={showCustom ? "custom" : preset}
-          onValueChange={(next) => pickPreset(next as SchedulePreset)}
-        >
-          <SelectTrigger
-            className={cn("w-full", !compact && "sm:hidden")}
-            aria-label={words.label}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PRESETS.map((p) => (
-              <SelectItem key={p} value={p}>
-                {msg(PRESET_KEYS[p])}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {presets.length > 1 && (
+          <>
+            {/* The segments cut every name on a phone, so narrow screens get a dropdown. */}
+            <Segmented
+              value={showCustom ? "custom" : preset}
+              onChange={pickPreset}
+              label={words.label}
+              size="sm"
+              className={cn("hidden w-full", !compact && "sm:grid")}
+              segmentClassName="px-1"
+              options={presets.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
+            />
+            <Select
+              value={showCustom ? "custom" : preset}
+              onValueChange={(next) => pickPreset(next as SchedulePreset)}
+            >
+              <SelectTrigger
+                className={cn("w-full", !compact && "sm:hidden")}
+                aria-label={words.label}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {presets.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {msg(PRESET_KEYS[p])}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        )}
         <ScheduleCalendar value={value} onChange={onChange} words={words} />
       </div>
 
@@ -158,7 +170,7 @@ export function ScheduleEditor({
               <Select
                 value={value.frequency}
                 onValueChange={(frequency) => {
-                  const next = frequency as ScheduleFrequency;
+                  const next = frequency as RepeatFrequency;
                   set({
                     frequency: next,
                     every: Math.min(value.every, MAX_EVERY[next]),
@@ -189,7 +201,7 @@ export function ScheduleEditor({
           <TimePicker
             id={`${idPrefix}-time`}
             value={value.time}
-            onChange={(time) => set({ time })}
+            onChange={(time) => onChange(withTime(value, time))}
             className="w-36 bg-background"
           />
         </div>

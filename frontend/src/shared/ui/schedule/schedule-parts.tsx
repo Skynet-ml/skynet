@@ -2,17 +2,17 @@
 
 /*
  * The parts of a schedule's panel: its state with the on/off switch, a row of
- * settings, the times with their editor, and Delete. A scheduled optimization
+ * settings, the times with their editor, Run now and Delete. A scheduled optimization
  * and a scheduled chat are built from them; each passes its own words.
  */
 
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { scheduleProblem } from "@/shared/lib/schedule-rule";
+import { scheduleProblem, type SchedulePreset } from "@/shared/lib/schedule-rule";
 import { cn } from "@/shared/lib/utils";
 import type { ScheduleRule } from "@/shared/types/continuous";
-import { CalendarBlank, Check, Info, PencilSimple, Trash, X, type Icon } from "@/shared/ui/icons";
+import { CalendarBlank, Check, Info, PencilSimple, Play, Trash, X, type Icon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 
@@ -201,6 +201,7 @@ export function ScheduleTimes({
   busy,
   onSave,
   idPrefix,
+  presets,
   compact = false,
 }: {
   words: ScheduleWords;
@@ -211,6 +212,7 @@ export function ScheduleTimes({
   /** Save the new rule and call `close` once it is saved. */
   onSave: (rule: ScheduleRule, close: () => void) => void;
   idPrefix: string;
+  presets?: readonly SchedulePreset[];
   compact?: boolean;
 }) {
   const [editing, setEditing] = React.useState<ScheduleRule | null>(null);
@@ -239,6 +241,7 @@ export function ScheduleTimes({
             onChange={setEditing}
             idPrefix={idPrefix}
             words={words}
+            presets={presets}
             compact={compact}
           />
           <SaveRow
@@ -251,6 +254,16 @@ export function ScheduleTimes({
         </div>
       )}
     </SettingRow>
+  );
+}
+
+/** Starts one run now; the state and the times of the schedule stay. */
+export function RunNowButton({ disabled, onRun }: { disabled: boolean; onRun: () => void }) {
+  return (
+    <Button variant="ghost" size="sm" disabled={disabled} onClick={onRun}>
+      <Play className="size-4 rtl:-scale-x-100" aria-hidden />
+      {msg("continuous_tab.run_now")}
+    </Button>
   );
 }
 

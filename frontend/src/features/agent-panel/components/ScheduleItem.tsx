@@ -3,25 +3,34 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { formatCentsUsd } from "@/features/billing";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { CHAT_MODE_LABEL, knownChatMode } from "@/shared/lib/chat-mode";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { browserTimeZone, defaultRule } from "@/shared/lib/schedule-rule";
+import {
+  browserTimeZone,
+  defaultRule,
+  localSlot,
+  onceRule,
+  REPEATING_PRESETS,
+  type SchedulePreset,
+} from "@/shared/lib/schedule-rule";
 import type { ScheduleRule } from "@/shared/types/continuous";
-import { AppDatePicker, toISODate } from "@/shared/ui/app-date-picker";
-import { Clock, Gauge, Repeat, Square } from "@/shared/ui/icons";
-import { NumberInput } from "@/shared/ui/number-input";
+import {
+  ArrowSquareOut,
+  Clock,
+  ClockCounterClockwise,
+  Repeat,
+  Square,
+} from "@/shared/ui/icons";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { describeSchedule, type ScheduleWords } from "@/shared/ui/schedule/schedule-editor";
 import {
   DeleteButton,
-  EditButton,
-  SaveRow,
+  RunNowButton,
   ScheduleNote,
   ScheduleState,
   ScheduleTimes,
@@ -29,15 +38,14 @@ import {
 } from "@/shared/ui/schedule/schedule-parts";
 
 import {
-  endOfDay,
   intervalParts,
   scheduleReason,
   type ChatSchedule,
   type ScheduleReason,
+  type ScheduleRun,
 } from "../lib/chat-schedules";
 import {
   actOnSchedule,
-  changeScheduleLimits,
   changeScheduleTimes,
   deleteSchedule,
 } from "../lib/chat-schedules-api";
@@ -51,20 +59,30 @@ const INTERVAL_KEYS = {
 const REASON_KEYS: Record<ScheduleReason, MessageKey> = {
   user: "chat_schedule.reason.user",
   busy: "chat_schedule.reason.busy",
-  daily_limit: "chat_schedule.reason.daily_limit",
-  cost_unknown: "chat_schedule.reason.cost_unknown",
+  hour_limit: "chat_schedule.reason.hour_limit",
   usage_limit: "chat_schedule.reason.usage_limit",
   balance: "chat_schedule.reason.balance",
-  failures: "chat_schedule.reason.failures",
-  archived: "chat_schedule.reason.archived",
-  no_access: "chat_schedule.reason.no_access",
-  shared: "chat_schedule.reason.shared",
+  failed: "chat_schedule.reason.failed",
   stopped: "chat_schedule.reason.stopped",
   done: "chat_schedule.reason.done",
-  failed: "chat_schedule.reason.failed",
-  max_runs: "chat_schedule.reason.max_runs",
-  end_date: "chat_schedule.reason.end_date",
+  expired: "chat_schedule.reason.expired",
+  shared: "chat_schedule.reason.shared",
+  archived: "chat_schedule.reason.archived",
+  no_access: "chat_schedule.reason.no_access",
 };
+
+const OUTCOME_KEYS: Partial<Record<string, MessageKey>> = {
+  ok: "chat_schedule.outcome.ok",
+  failed: "continuous_tab.cycle.failed",
+  stopped: "chat_schedule.outcome.stopped",
+  interrupted: "chat_schedule.error.interrupted",
+  usage_limit: "chat_schedule.outcome.usage_limit",
+  balance: "chat_schedule.outcome.balance",
+  busy: "chat_schedule.outcome.busy",
+  skipped: "continuous_tab.cycle.skipped",
+};
+
+const ONCE_ONLY: readonly SchedulePreset[] = ["once"];
 
 const STATUS_KEYS = {
   active: "chat_schedule.status.active",
@@ -123,19 +141,8 @@ export function ruleText(schedule: ChatSchedule): string {
     .join(" · ");
 }
 
-/** Says that the shown amounts miss a run, unless the state line already does. */
-function unknownCostText(schedule: ChatSchedule): string | null {
-  if (!schedule.cost_unknown) return null;
-  if (!schedule.running && scheduleReason(schedule) === "cost_unknown") return null;
-  return msg("chat_schedule.cost_unknown");
-}
-
-/** What went wrong, in the viewer's words: the server stores codes and raw errors. */
-function errorText(schedule: ChatSchedule): string | null {
-  const error = schedule.last_error;
-  if (!error || schedule.status === "active") return null;
-  // The note about the unknown cost already names the interruption.
-  if (error === "interrupted" && schedule.cost_unknown) return null;
+/** What went wrong in a run, in the viewer's words: the server stores codes and raw errors. */
+function runError(error: string): string {
   if (error === "timeout") return msg("chat_schedule.error.timeout");
   if (error === "interrupted") return msg("chat_schedule.error.interrupted");
   return msg("chat_schedule.error.other");
@@ -151,36 +158,24 @@ export function stateText(schedule: ChatSchedule): string {
   return [why, next].filter(Boolean).join(" ") || msg("chat_schedule.status.active");
 }
 
-/** The number of runs, the end and today's cost against its limit. */
-function limitText(schedule: ChatSchedule): string {
-  const locale = getActiveIntlLocale();
-  const spent = formatCentsUsd(schedule.spent_today_cents, locale);
-  const parts: string[] = [];
-  if (schedule.kind !== "once") {
-    parts.push(
-      schedule.max_runs === null
-        ? formatMsg("chat_schedule.runs", { done: schedule.run_count })
-        : formatMsg("chat_schedule.runs_of", { done: schedule.run_count, max: schedule.max_runs }),
-      schedule.ends_at
-        ? formatMsg("chat_schedule.ends", {
-            date: new Date(schedule.ends_at).toLocaleDateString(locale, {
-              month: "short",
-              day: "numeric",
-              year: "numeric",
-            }),
-          })
-        : msg("chat_schedule.no_end"),
-    );
+/** The day a loop ends; null for a schedule without an end. */
+function endText(schedule: ChatSchedule): string | null {
+  if (!schedule.ends_at) return null;
+  const date = new Date(schedule.ends_at).toLocaleDateString(getActiveIntlLocale(), {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  return formatMsg("chat_schedule.ends", { date });
+}
+
+/** How a run ended, or that it still waits or goes on. */
+function outcomeText(run: ScheduleRun, running: boolean): string {
+  if (run.outcome === null) {
+    return msg(running ? "continuous_tab.cycle.optimizing" : "continuous_tab.status.waiting");
   }
-  parts.push(
-    schedule.daily_limit_cents === null
-      ? formatMsg("chat_schedule.today_no_limit", { spent })
-      : formatMsg("chat_schedule.today_of", {
-          spent,
-          limit: formatCentsUsd(schedule.daily_limit_cents, locale),
-        }),
-  );
-  return parts.join(" · ");
+  if (run.outcome === "failed" && run.error) return runError(run.error);
+  return msg(OUTCOME_KEYS[run.outcome] ?? "continuous_tab.cycle.failed");
 }
 
 function failed(error: unknown) {
@@ -190,9 +185,14 @@ function failed(error: unknown) {
 /**
  * What the time editor starts from; null when the times cannot change. The
  * agent alone sets a fixed interval, so the user's first change of one starts
- * from the default times.
+ * from the default times. A one-time run takes a new time also after it ran.
  */
 function editableRule(schedule: ChatSchedule): ScheduleRule | null {
+  if (schedule.kind === "once") {
+    const at = schedule.next_at ?? schedule.last_run_at ?? schedule.created_at;
+    if (schedule.running || !at) return null;
+    return onceRule(localSlot(new Date(at), schedule.timezone), schedule.timezone);
+  }
   if (schedule.status === "ended") return null;
   if (schedule.kind === "interval") return defaultRule(browserTimeZone());
   if (schedule.kind !== "calendar" || !schedule.rule) return null;
@@ -213,7 +213,7 @@ export function useScheduleWrite() {
 
 type ScheduleWrite = ReturnType<typeof useScheduleWrite>;
 
-/** Stop while a run is on, else the switch that pauses and resumes. A finished one-time run has none. */
+/** Stop while a run is on, else the switch that pauses and resumes. What is over for good has none. */
 export function ScheduleControl({
   schedule,
   source,
@@ -234,7 +234,7 @@ export function ScheduleControl({
       </Button>
     );
   }
-  if (schedule.kind === "once" && schedule.reason === "done") return null;
+  if (schedule.reason === "done" || schedule.reason === "expired") return null;
   return (
     <Switch
       checked={schedule.status === "active"}
@@ -247,97 +247,56 @@ export function ScheduleControl({
   );
 }
 
-/** The user's own change of the end and the limits. An empty field means no limit. */
-function LimitsForm({
+/** The last runs, the newest first; a run in its own chat opens that chat. */
+function RecentRuns({
   schedule,
-  source,
-  onClose,
+  onOpenChat,
 }: {
   schedule: ChatSchedule;
-  source: ApiSource;
-  onClose: () => void;
+  onOpenChat?: (conversationId: string) => void;
 }) {
-  // The values from when the form opened: a run or another device can change the row under it.
-  const [first] = React.useState({
-    maxRuns: schedule.max_runs,
-    endDay: schedule.ends_at ? toISODate(new Date(schedule.ends_at)) : null,
-    daily: schedule.daily_limit_cents,
-  });
-  const [maxRuns, setMaxRuns] = React.useState(first.maxRuns);
-  const [endDay, setEndDay] = React.useState(first.endDay);
-  const [daily, setDaily] = React.useState(first.daily);
-  const [saving, setSaving] = React.useState(false);
-  const repeats = schedule.kind !== "once";
-
-  const save = () => {
-    setSaving(true);
-    // Only what changed goes out: an untouched end keeps its exact time.
-    changeScheduleLimits(source, schedule.id, {
-      ...(maxRuns !== first.maxRuns ? { max_runs: maxRuns } : {}),
-      ...(endDay !== first.endDay ? { ends_at: endDay ? endOfDay(endDay) : null } : {}),
-      ...(daily !== first.daily ? { daily_limit_cents: daily } : {}),
-    })
-      .then(onClose, failed)
-      .finally(() => setSaving(false));
-  };
-
+  if (!schedule.runs?.length) return null;
   return (
-    <div className="space-y-3" data-testid="schedule-limits">
-      <div className="grid gap-2 sm:grid-cols-3">
-        {repeats && (
-          <>
-            <label className="space-y-1 text-xs text-muted-foreground">
-              <span>{msg("chat_schedule.limit.runs")}</span>
-              <NumberInput
-                size="sm"
-                min={1}
-                max={10_000}
-                value={maxRuns ?? ""}
-                onChange={setMaxRuns}
-                onClear={() => setMaxRuns(null)}
-                aria-label={msg("chat_schedule.limit.runs")}
-              />
-            </label>
-            <div className="space-y-1 text-xs text-muted-foreground">
-              <span>{msg("chat_schedule.limit.end")}</span>
-              <AppDatePicker
-                value={endDay}
-                onChange={setEndDay}
-                min={toISODate(new Date())}
-                placeholder={msg("chat_schedule.no_end")}
-                ariaLabel={msg("chat_schedule.limit.end")}
-              />
-            </div>
-          </>
-        )}
-        <label className="space-y-1 text-xs text-muted-foreground">
-          <span>{msg("chat_schedule.limit.daily")}</span>
-          <NumberInput
-            size="sm"
-            min={0.01}
-            max={10_000}
-            step={0.5}
-            value={daily === null ? "" : daily / 100}
-            onChange={(usd) => setDaily(Math.max(1, Math.round(usd * 100)))}
-            onClear={() => setDaily(null)}
-            aria-label={msg("chat_schedule.limit.daily")}
-          />
-        </label>
-      </div>
-      <p className="text-xs text-muted-foreground">{msg("chat_schedule.limit.hint")}</p>
-      <SaveRow
-        saveLabel={msg("agent.tool.request_secret.confirm")}
-        disabled={saving}
-        onCancel={onClose}
-        onSave={save}
-      />
-    </div>
+    <SettingRow
+      icon={ClockCounterClockwise}
+      label={msg("chat_schedule.recent")}
+      compact
+    >
+      <ul className="space-y-1 text-xs">
+        {schedule.runs.map((run) => {
+          const chat = schedule.target === "new_chat" ? run.conversation_id : null;
+          return (
+            <li key={run.at} className="flex items-center justify-between gap-3">
+              <span className="text-muted-foreground tabular-nums">
+                {[moment(run.at), run.by_hand ? msg("chat_schedule.by_hand") : null]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+              <span className="flex min-w-0 items-center gap-1 text-end">
+                {outcomeText(run, schedule.running)}
+                {chat && onOpenChat && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={msg("chat_schedule.open_chat")}
+                    onClick={() => onOpenChat(chat)}
+                  >
+                    <ArrowSquareOut aria-hidden />
+                  </Button>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </SettingRow>
   );
 }
 
 /**
  * One schedule with everything the user needs to control it: what it does,
- * its state and next run, its times, its limits, and the controls, from the
+ * its state and next run, its times, its last runs, and the controls, from the
  * same parts as a scheduled optimization. The chat's card and the list of all
  * schedules both show it.
  */
@@ -345,20 +304,24 @@ export function ScheduleItem({
   schedule,
   source,
   deleted = false,
+  onOpenChat,
   children,
 }: {
   schedule: ChatSchedule;
   source: ApiSource;
   /** The schedule is gone from the server, so only its words stay. */
   deleted?: boolean;
+  /** Opens the chat of one run; only the list of all schedules can. */
+  onOpenChat?: (conversationId: string) => void;
   children?: React.ReactNode;
 }) {
-  const [editing, setEditing] = React.useState(false);
   const write = useScheduleWrite();
   const Kind = schedule.kind === "once" ? Clock : Repeat;
   // What the agent wrote as the title can equal the prompt; one of them is enough.
   const prompt = schedule.prompt.trim() === schedule.title.trim() ? null : schedule.prompt;
-  const problems = [unknownCostText(schedule), errorText(schedule)].filter((text) => text !== null);
+  // An active schedule goes on; its last runs already say what went wrong.
+  const problem =
+    schedule.last_error && schedule.status !== "active" ? runError(schedule.last_error) : null;
   const live = !deleted && (schedule.running || schedule.status === "active");
   const label = deleted
     ? msg("chat_schedule.status.deleted")
@@ -397,53 +360,38 @@ export function ScheduleItem({
         </ScheduleState>
       </div>
       {note && <ScheduleNote>{note}</ScheduleNote>}
+      {schedule.run_waits && !schedule.running && !deleted && (
+        <ScheduleNote>{msg("chat_schedule.run_waits")}</ScheduleNote>
+      )}
       {!deleted &&
-        problems.map((text) => (
-          <p key={text} className="text-xs text-destructive">
-            {text}
-          </p>
-        ))}
+        problem && <p className="text-xs text-destructive">{problem}</p>}
       <dl className="divide-y divide-border/50">
         <ScheduleTimes
           words={runWords()}
-          text={ruleText(schedule)}
+          text={[ruleText(schedule), endText(schedule)].filter(Boolean).join(" · ")}
           rule={deleted ? null : editableRule(schedule)}
           busy={write.busy}
           idPrefix={`chat-schedule-${schedule.id}`}
+          presets={schedule.kind === "once" ? ONCE_ONLY : REPEATING_PRESETS}
           compact
           onSave={(rule, close) =>
             write.run(() => changeScheduleTimes(source, schedule.id, rule).then(close))
           }
         />
-        {!deleted && (
-          <SettingRow
-            icon={Gauge}
-            label={msg("chat_schedule.limits")}
-            compact
-            action={
-              !editing && (
-                <EditButton
-                  label={msg("chat_schedule.edit_limits")}
-                  disabled={write.busy}
-                  onClick={() => setEditing(true)}
-                />
-              )
-            }
-          >
-            {editing ? (
-              <LimitsForm schedule={schedule} source={source} onClose={() => setEditing(false)} />
-            ) : (
-              <p className="text-sm font-medium tabular-nums">{limitText(schedule)}</p>
-            )}
-          </SettingRow>
-        )}
+        {!deleted && <RecentRuns schedule={schedule} onOpenChat={onOpenChat} />}
       </dl>
       {!deleted && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <DeleteButton
-            busy={write.busy}
-            onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
-          />
+          <span className="flex flex-wrap items-center gap-1">
+            <RunNowButton
+              disabled={write.busy || schedule.running || schedule.run_waits}
+              onRun={() => write.run(() => actOnSchedule(source, schedule.id, "run"))}
+            />
+            <DeleteButton
+              busy={write.busy}
+              onDelete={() => write.run(() => deleteSchedule(source, schedule.id))}
+            />
+          </span>
           {children}
         </div>
       )}

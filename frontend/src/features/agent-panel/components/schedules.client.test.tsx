@@ -109,16 +109,14 @@ const loop: ChatSchedule = {
   last_run_at: null,
   last_conversation_id: null,
   run_count: 2,
-  max_runs: 100,
-  ends_at: "2026-12-30T10:00:00Z",
-  daily_limit_cents: 500,
-  spent_today_cents: 12,
+  run_waits: false,
+  ends_at: "2027-01-22T10:00:00Z",
   total_cents: 12,
-  cost_unknown: false,
   last_error: null,
   needs_user: false,
   trust_mode: "supervised",
   created_at: "2026-12-23T09:00:00Z",
+  runs: [],
 };
 
 let server: ChatSchedule[] = [];
@@ -202,13 +200,12 @@ const call = (result: unknown): AgentToolCall =>
     payload: { arguments: { title: "Build check" }, result },
   }) as unknown as AgentToolCall;
 
-void test("the card says what runs, how often, when, and its limits", async () => {
+void test("the card says what runs, how often, when, and when it ends", async () => {
   const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
   const text = words(container);
-  for (const part of ["Build check", "Every 10 minutes", "Next run:", "Runs: 2 of 100", "Ends "]) {
+  for (const part of ["Build check", "Every 10 minutes", "Next run:", "Ends "]) {
     assert.ok(text.includes(part), `${part} in ${text}`);
   }
-  assert.match(text, /Today: \$0\.12 of \$5/);
   await unmount();
 });
 
@@ -236,25 +233,6 @@ void test("Delete asks first, and the card then says Deleted", async () => {
   await click(button(container, "Delete now"));
   assert.deepEqual(sent, [{ method: "DELETE", path: "/chat-schedules/s1", body: null }]);
   assert.ok(container.textContent?.includes("Deleted"));
-  await unmount();
-});
-
-void test("a cleared limit goes out as null and an untouched one stays out", async () => {
-  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
-  await click(button(container, "Change end and limits"));
-  const daily = container.querySelector<HTMLInputElement>("input[aria-label='Daily limit ($)']");
-  assert.ok(daily);
-  const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
-  await React.act(async () => {
-    daily.focus();
-    set.call(daily, "");
-    daily.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    daily.blur();
-  });
-  await click(button(container, "Save"));
-  assert.deepEqual(sent, [
-    { method: "PATCH", path: "/chat-schedules/s1", body: { daily_limit_cents: null } },
-  ]);
   await unmount();
 });
 
@@ -319,7 +297,7 @@ void test("a low balance promises only the next run, not a resume", async () => 
 });
 
 void test("the last error shows as plain words, never as a code", async () => {
-  const paused = { ...loop, status: "paused", reason: "failures" } as ChatSchedule;
+  const paused = { ...loop, status: "paused", reason: "stopped" } as ChatSchedule;
   const late = await cardText({ ...paused, last_error: "timeout" });
   assert.match(late, /The run took too long and was stopped\./);
   assert.doesNotMatch(late, /timeout/);
@@ -330,60 +308,6 @@ void test("the last error shows as plain words, never as a code", async () => {
   const raw = await cardText({ ...paused, last_error: "HTTP 500: boom" });
   assert.match(raw, /The run had an error\./);
   assert.doesNotMatch(raw, /boom/);
-});
-
-void test("a run of unknown cost shows as such, with the next run and no invented amount", async () => {
-  const lost = {
-    ...loop,
-    cost_unknown: true,
-    last_error: "interrupted",
-    spent_today_cents: 0,
-    daily_limit_cents: 500,
-  } as ChatSchedule;
-  const waits = await cardText({ ...lost, reason: "cost_unknown" });
-  assert.match(waits, /its cost is not known, so it waits until the next day\. Next run: /);
-  assert.match(waits, /\$0\.00/);
-  assert.equal(waits.split("interrupted").length, 2);
-  // Another day, or a loop without a limit: it goes on, and the card still tells it.
-  const goesOn = await cardText({ ...lost, reason: null });
-  assert.match(goesOn, /Next run: /);
-  assert.match(goesOn, /A run was interrupted\. Its cost is not known\./);
-  // The known cost arrived.
-  assert.doesNotMatch(
-    await cardText({ ...lost, reason: null, cost_unknown: false }),
-    /interrupted|not known/,
-  );
-});
-
-void test("the unknown cost stays visible beside a later error, pause or run", async () => {
-  const lost = { ...loop, cost_unknown: true, spent_today_cents: 0 } as ChatSchedule;
-  const states: Array<[Partial<ChatSchedule>, RegExp]> = [
-    [{ last_error: "timeout" }, /Next run: /],
-    [{ last_error: "HTTP 500: boom" }, /Next run: /],
-    [{ last_error: null, running: true, reason: "cost_unknown" }, /not known/],
-    [{ last_error: "timeout", status: "paused", reason: "failures" }, /The run took too long/],
-    [{ last_error: "boom", status: "paused", reason: "failures" }, /The run had an error\./],
-    [{ last_error: "boom", status: "paused", reason: "user" }, /The run had an error\./],
-    [{ last_error: "interrupted", status: "ended", reason: "stopped" }, /interrupted/],
-  ];
-  for (const [state, also] of states) {
-    const text = await cardText({ ...lost, ...state } as ChatSchedule);
-    assert.equal(text.split("A run was interrupted. Its cost is not known.").length, 2, text);
-    assert.equal(text.split("interrupted").length, 2, text);
-    assert.match(text, also);
-  }
-});
-
-void test("an untouched limits form sends nothing after the row changed under it", async () => {
-  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
-  await click(button(container, "Change end and limits"));
-  server = [
-    { ...loop, max_runs: 7, ends_at: "2027-01-20T10:00:00Z", daily_limit_cents: 100 },
-  ];
-  await React.act(() => refreshSchedules("local"));
-  await click(button(container, "Save"));
-  assert.deepEqual(sent, [{ method: "PATCH", path: "/chat-schedules/s1", body: {} }]);
-  await unmount();
 });
 
 void test("Pause before the first read answers shows Resume, never Deleted", async () => {
@@ -484,9 +408,8 @@ void test("a refused time stays open in the editor", async () => {
 
 void test("only repeating times that still run can change", async () => {
   const fixed: Array<Partial<ChatSchedule>> = [
-    { kind: "once", interval_seconds: null },
     { kind: "self_paced", interval_seconds: null },
-    { status: "ended", reason: "max_runs" },
+    { status: "ended", reason: "expired" },
   ];
   for (const state of fixed) {
     const schedule = { ...loop, ...state } as ChatSchedule;
@@ -494,7 +417,6 @@ void test("only repeating times that still run can change", async () => {
     await refreshSchedules("local");
     const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
     assert.equal(button(container, "Edit"), undefined, JSON.stringify(state));
-    assert.ok(button(container, "Change end and limits"));
     await unmount();
   }
 });
@@ -512,6 +434,118 @@ void test("a running schedule offers Stop, and a finished one-time run neither",
   assert.deepEqual(await at({ running: true }), [true, false]);
   assert.deepEqual(await at({}), [false, true]);
   assert.deepEqual(await at({ kind: "once", status: "ended", reason: "done" }), [false, false]);
+});
+
+void test("Run now asks the server, and waits while a run waits or goes on", async () => {
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: loop })} />);
+  await click(button(container, "Run now"));
+  assert.deepEqual(sent, [{ method: "POST", path: "/chat-schedules/s1/run", body: null }]);
+  for (const state of [{ run_waits: true }, { running: true }]) {
+    server = [{ ...loop, ...state }];
+    await React.act(() => refreshSchedules("local"));
+    assert.equal(button(container, "Run now")?.disabled, true, JSON.stringify(state));
+  }
+  await unmount();
+});
+
+void test("a run that the user started and that waits says so", async () => {
+  assert.match(await cardText({ ...loop, run_waits: true }), /waits for its turn/);
+  assert.doesNotMatch(await cardText(loop), /waits for its turn/);
+});
+
+void test("the last runs say in words how each one ended", async () => {
+  const run = { by_hand: false, error: null, conversation_id: null };
+  const text = await cardText({
+    ...loop,
+    last_error: "HTTP 500: boom",
+    runs: [
+      { ...run, at: "2026-12-23T09:50:00Z", outcome: null, by_hand: true },
+      { ...run, at: "2026-12-23T09:40:00Z", outcome: "ok" },
+      { ...run, at: "2026-12-23T09:30:00Z", outcome: "failed", error: "HTTP 500: boom" },
+      { ...run, at: "2026-12-23T09:20:00Z", outcome: "failed", error: "timeout" },
+      { ...run, at: "2026-12-23T09:10:00Z", outcome: "usage_limit", error: "usage_limit" },
+      { ...run, at: "2026-12-23T09:00:00Z", outcome: "skipped" },
+    ],
+  });
+  for (const part of [
+    "Last runs",
+    "Started by hand",
+    "Waiting",
+    "Succeeded",
+    "The run had an error.",
+    "The run took too long",
+    "Usage limit reached",
+    "Skipped",
+  ]) {
+    assert.ok(text.includes(part), `${part} in ${text}`);
+  }
+  assert.doesNotMatch(text, /boom|usage_limit|timeout/);
+  // The schedule goes on after a failed run.
+  assert.match(text, /Next run: /);
+});
+
+void test("a run in its own chat opens that chat from the list", async () => {
+  const opened: string[] = [];
+  server = [
+    {
+      ...loop,
+      target: "new_chat",
+      runs: [
+        {
+          at: "2026-12-23T09:40:00Z",
+          by_hand: false,
+          outcome: "ok",
+          error: null,
+          conversation_id: "c9",
+        },
+      ],
+    },
+  ];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(
+    <ScheduleStrip conversationId="c1" streaming={false} onOpenChat={(id) => opened.push(id)} />,
+  );
+  await click(button(container, buildActiveCatalog("en")["chat_schedule.all"]!));
+  const dialog = document.querySelector("[role=dialog]")!;
+  const row = [...dialog.querySelectorAll("dl li")].find((li) =>
+    li.textContent?.includes("Succeeded"),
+  );
+  await click(row?.querySelector<HTMLButtonElement>("button") ?? undefined);
+  assert.equal(opened.length, 1);
+  assert.match(opened[0]!, /c9$/);
+  await unmount();
+});
+
+void test("the hourly limit and the end of a loop have their own words", async () => {
+  assert.match(await cardText({ ...loop, reason: "hour_limit" }), /100 scheduled runs.*Next run: /);
+  assert.match(
+    await cardText({ ...loop, status: "ended", reason: "expired" }),
+    /A loop ends after 30 days\./,
+  );
+});
+
+void test("a finished one-time run takes a new time, and nothing but one", async () => {
+  const once = {
+    ...loop,
+    kind: "once",
+    interval_seconds: null,
+    status: "ended",
+    reason: "done",
+    next_at: null,
+    ends_at: null,
+    last_run_at: "2099-01-02T10:00:00Z",
+  } as ChatSchedule;
+  server = [once];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule: once })} />);
+  await click(button(container, "Edit"));
+  assert.equal(container.querySelector("[role=combobox][aria-label='Schedule']"), null);
+  await click(button(container, "Save schedule"));
+  assert.equal(sent[0]?.path, "/chat-schedules/s1/schedule");
+  const body = sent[0]?.body as { frequency: string; extra: string[] };
+  assert.equal(body.frequency, "once");
+  assert.deepEqual(body.extra, ["2099-01-02T10:00"]);
+  await unmount();
 });
 
 void test("a one-time run shows its time in plain sight", async () => {
@@ -593,10 +627,10 @@ void test("the page reads again every 10 seconds while a schedule is active", as
 });
 
 void test("the strip says that a schedule needs the user, and why", async () => {
-  server = [{ ...loop, status: "paused", reason: "failures", needs_user: true } as ChatSchedule];
+  server = [{ ...loop, status: "paused", reason: "no_access", needs_user: true } as ChatSchedule];
   await refreshSchedules("local");
   const { container, unmount } = await mount(strip());
-  const reason = buildActiveCatalog("en")["chat_schedule.reason.failures"]!;
+  const reason = buildActiveCatalog("en")["chat_schedule.reason.no_access"]!;
   assert.ok(container.textContent?.includes(`Needs you · ${reason}`), container.textContent ?? "");
   await unmount();
 });

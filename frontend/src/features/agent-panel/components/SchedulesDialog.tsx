@@ -45,7 +45,11 @@ function ScheduleList({
     <ul className="max-h-[60vh] divide-y divide-border/60 overflow-y-auto">
       {sortSchedules(schedules).map((schedule) => (
         <li key={schedule.id} className="py-3 pe-1">
-          <ScheduleItem schedule={schedule} source={source}>
+          <ScheduleItem
+            schedule={schedule}
+            source={source}
+            onOpenChat={(id) => onOpenChat(sourceKey(source, id))}
+          >
             <Button
               type="button"
               variant="ghost"

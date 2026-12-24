@@ -5,13 +5,14 @@
  * switch.
  */
 
-export type ScheduleFrequency = "hourly" | "daily" | "weekly" | "monthly";
+export type ScheduleFrequency = "hourly" | "daily" | "weekly" | "monthly" | "once";
 
 /**
  * When a plan checks: every `every` hours/days/weeks/months at `time` (HH:MM)
  * in `timezone`. Weekly rules use `weekdays` (Monday = 0); monthly rules use
  * `month_day`, which falls on the last day of shorter months. Hourly rules use
- * the minute of `time`, counting hours from its hour.
+ * the minute of `time`, counting hours from its hour. A `once` rule does not
+ * repeat: its one `extra` slot is the only run.
  */
 export interface ScheduleRule {
   frequency: ScheduleFrequency;
@@ -73,13 +74,15 @@ export interface ContinuousPlan {
   incumbent_optimization_id: string;
   /**
    * `waiting` until the run it was set up with succeeds; `ended` when that run
-   * failed, was cancelled or is gone, so the schedule never started.
+   * failed, was cancelled or is gone, so the schedule never started, or when
+   * its one-time check is done.
    */
   status: "active" | "paused" | "waiting" | "ended";
   /**
-   * While paused: `user` (the owner paused it), `allowance` (monthly limit
-   * spent), `funds` (wallet too low) or `failing` (checks failed in a row).
-   * While ended: the first run's status (`failed`, `cancelled`, `stopped`), `missing`,
+   * While paused: `user` (the owner paused it). Older plans can still hold
+   * `allowance` (monthly limit spent), `funds` (wallet too low) or `failing`
+   * (checks failed in a row).
+   * While ended: `completed` (the one-time check is done), the first run's status (`failed`, `cancelled`, `stopped`), `missing`,
    * or `no_test_split` (the run kept no test cases apart).
    */
   pause_reason:
@@ -92,6 +95,7 @@ export interface ContinuousPlan {
     | "stopped"
     | "missing"
     | "no_test_split"
+    | "completed"
     | null;
   schedule: ScheduleRule;
   next_check_at: string | null;

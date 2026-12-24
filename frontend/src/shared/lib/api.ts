@@ -2600,6 +2600,15 @@ export function setContinuousPaused(planId: string, paused: boolean, source?: Ap
   );
 }
 
+/** Check a plan once now; its state and its times stay as they are. */
+export function runContinuousNow(planId: string, source?: ApiSource) {
+  return request<ContinuousPlan>(
+    `/continuous/${encodeURIComponent(planId)}/run`,
+    { method: "POST" },
+    source,
+  );
+}
+
 /** Delete a plan and its check history; the runs it started stay. The route returns 204. */
 export async function deleteContinuous(planId: string, source?: ApiSource): Promise<void> {
   const res = await fetchWithAuthRetry(

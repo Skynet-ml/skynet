@@ -11,7 +11,7 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import type { ScheduleRule } from "@/shared/types/continuous";
 
-import type { ChatSchedule, ScheduleLimits } from "./chat-schedules";
+import type { ChatSchedule } from "./chat-schedules";
 
 const POLL_MS = 10_000;
 // With no active schedule only another device can add one, so a slow read is enough.
@@ -69,7 +69,9 @@ function plan(source: ApiSource) {
   if (store.timer) clearTimeout(store.timer);
   store.timer = null;
   if (store.listeners.size === 0) return;
-  const live = store.state.schedules?.some((s) => s.status === "active" || s.running);
+  const live = store.state.schedules?.some(
+    (s) => s.status === "active" || s.running || s.run_waits,
+  );
   store.timer = setTimeout(
     () => {
       // A hidden tab reads nothing; the next visible tick catches up.
@@ -121,9 +123,9 @@ export function useSchedules(source: ApiSource): SchedulesState {
 
 async function send(
   source: ApiSource,
-  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  method: "POST" | "PUT" | "DELETE",
   path: string,
-  body?: ScheduleLimits | ScheduleRule,
+  body?: ScheduleRule,
 ): Promise<ChatSchedule | null> {
   const res = await fetchWithAuthRetry(scheduleUrl(source, path), {
     method,
@@ -143,11 +145,7 @@ async function send(
 async function write(
   source: ApiSource,
   id: string,
-  ...request: [
-    method: "POST" | "PATCH" | "PUT" | "DELETE",
-    path: string,
-    body?: ScheduleLimits | ScheduleRule,
-  ]
+  ...request: [method: "POST" | "PUT" | "DELETE", path: string, body?: ScheduleRule]
 ): Promise<void> {
   const store = stores[source];
   try {
@@ -164,9 +162,9 @@ async function write(
   }
 }
 
-export type ScheduleAction = "pause" | "resume" | "stop";
+export type ScheduleAction = "run" | "pause" | "resume" | "stop";
 
-/** Pause, resume or stop a schedule. Stop also ends the turn that runs now. */
+/** Run now, pause, resume or stop a schedule. Stop also ends the turn that runs now. */
 export async function actOnSchedule(
   source: ApiSource,
   id: string,
@@ -175,16 +173,7 @@ export async function actOnSchedule(
   await write(source, id, "POST", `/${encodeURIComponent(id)}/${action}`);
 }
 
-/** Change or remove limits; an absent field stays as it is. */
-export async function changeScheduleLimits(
-  source: ApiSource,
-  id: string,
-  limits: ScheduleLimits,
-): Promise<void> {
-  await write(source, id, "PATCH", `/${encodeURIComponent(id)}`, limits);
-}
-
-/** Run the schedule at the times of a new rule; its limits and its counts stay. */
+/** Run the schedule at the times of a new rule; its counts stay. */
 export async function changeScheduleTimes(
   source: ApiSource,
   id: string,

@@ -22,12 +22,9 @@ const base: ChatSchedule = {
   last_run_at: null,
   last_conversation_id: null,
   run_count: 0,
-  max_runs: 100,
+  run_waits: false,
   ends_at: null,
-  daily_limit_cents: 500,
-  spent_today_cents: 0,
   total_cents: 0,
-  cost_unknown: false,
   last_error: null,
   needs_user: false,
   trust_mode: "supervised",
@@ -76,6 +73,6 @@ void test("the next to run comes first, then paused, then ended", () => {
 });
 
 void test("an unknown reason is not shown", () => {
-  assert.equal(schedules.scheduleReason({ ...base, reason: "failures" }), "failures");
+  assert.equal(schedules.scheduleReason({ ...base, reason: "hour_limit" }), "hour_limit");
   assert.equal(schedules.scheduleReason({ ...base, reason: "later_word" }), null);
 });
