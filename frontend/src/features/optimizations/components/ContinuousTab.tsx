@@ -39,6 +39,7 @@ import {
 import { EmptyState } from "@/shared/ui/empty-state";
 import { tI18n } from "@/shared/lib/i18n";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { scheduleShows, type ScheduleShows } from "@/shared/lib/schedule-state";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import {
   deleteContinuous,
@@ -133,12 +134,31 @@ const END_KEYS: Partial<Record<NonNullable<ContinuousPlan["pause_reason"]>, Mess
   funds: "schedule.ended.balance",
 };
 
-// While one of these goes on, a second check would have to wait for it.
-const OPEN_CYCLES: ReadonlySet<ContinuousCycle["status"]> = new Set([
-  "checking",
-  "optimizing",
-  "awaiting_review",
-]);
+type PlanShows = ScheduleShows<NonNullable<ContinuousPlan["pause_reason"]>>;
+
+const LABEL_KEYS: Record<PlanShows["label"], MessageKey> = {
+  running: "chat_schedule.running",
+  active: "continuous_tab.status.active",
+  paused: "continuous_tab.status.paused",
+  ended: "chat_schedule.status.ended",
+  completed: "continuous_tab.status.completed",
+  waiting: "continuous_tab.status.waiting",
+  not_started: "continuous_tab.status.ended",
+};
+
+function planShows(plan: ContinuousPlan): PlanShows {
+  const open = (...kinds: Array<ContinuousCycle["status"]>) =>
+    plan.cycles.some((cycle) => kinds.includes(cycle.status));
+  return scheduleShows({
+    kind: "optimization",
+    status: plan.status,
+    reason: plan.pause_reason,
+    // A one-time plan has no next time until its run has a result.
+    running:
+      open("checking", "optimizing") || (plan.status === "active" && !plan.next_check_at),
+    waits: open("awaiting_review"),
+  });
+}
 
 const CHANGE_KEYS: Record<string, MessageKey> = {
   task_model: "continuous_tab.permit.task_model",
@@ -309,14 +329,14 @@ function ContinuousPanel({
       </Card>
     );
   }
-  const { status, pause_reason: why } = state.plan;
-  const started = why === "completed" || (why !== null && why in END_KEYS);
-  if (status === "waiting" || (status === "ended" && !started)) {
-    return <NotStartedView plan={state.plan} busy={busy} remove={remove} />;
+  const shows = planShows(state.plan);
+  if (shows.label === "waiting" || shows.label === "not_started") {
+    return <NotStartedView plan={state.plan} label={shows.label} busy={busy} remove={remove} />;
   }
   return (
     <PlanView
       plan={state.plan}
+      shows={shows}
       busy={busy}
       act={act}
       remove={remove}
@@ -337,25 +357,26 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
  */
 function NotStartedView({
   plan,
+  label,
   busy,
   remove,
 }: {
   plan: ContinuousPlan;
+  label: "waiting" | "not_started";
   busy: boolean;
   remove: Remove;
 }) {
-  const ended = plan.status === "ended";
   return (
     <Card className="mt-4 overflow-hidden py-0">
       <CardContent className="divide-y divide-border/50 p-0">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4 p-5 sm:p-6">
           <div className="min-w-0 space-y-1">
             <StatusLabel tone="muted">
-              {msg(ended ? "continuous_tab.status.ended" : "continuous_tab.status.waiting")}
+              {msg(LABEL_KEYS[label])}
             </StatusLabel>
             <p className="max-w-prose text-lg font-semibold">
               {msg(
-                !ended
+                label === "waiting"
                   ? "continuous_tab.waiting.description"
                   : plan.pause_reason === "no_test_split"
                     ? "continuous_tab.no_test_split.description"
@@ -379,25 +400,20 @@ function NotStartedView({
   );
 }
 
-function PlanView({ plan, busy, act, remove, source, minimize }: {
+function PlanView({ plan, shows, busy, act, remove, source, minimize }: {
   plan: ContinuousPlan;
+  shows: PlanShows;
   busy: boolean;
   act: Act;
   remove: Remove;
   source?: ApiSource;
   minimize: boolean;
 }) {
-  const paused = plan.status === "paused";
-  const ended = plan.status === "ended";
   const [historyOpen, setHistoryOpen] = useState(false);
   const pending = plan.cycles.filter(canReview);
-  const completed = ended && plan.pause_reason === "completed";
-  // A one-time plan has no next time until its run has a result.
-  const running =
-    plan.cycles.some((cycle) => cycle.status === "optimizing") ||
-    (plan.status === "active" && !plan.next_check_at);
-  const why = plan.pause_reason;
-  const pauseKey = why && (paused ? PAUSE_KEYS[why] : ended ? END_KEYS[why] : undefined);
+  // A loop's end is the only "expired", and a plan is no loop.
+  const why = shows.why === "expired" ? null : shows.why;
+  const noteKey = why && (plan.status === "ended" ? END_KEYS : PAUSE_KEYS)[why];
   return (
     <Card className="mt-4 overflow-hidden py-0">
       <CardContent className="divide-y divide-border/50 p-0">
@@ -415,36 +431,26 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
 
         <div className="space-y-2 p-5 sm:p-6">
           <ScheduleState
-            tone={!running && (paused || ended) ? "muted" : "success"}
-            label={msg(
-              running
-                ? "chat_schedule.running"
-                : completed
-                  ? "continuous_tab.status.completed"
-                  : ended
-                    ? "chat_schedule.status.ended"
-                    : paused
-                      ? "continuous_tab.status.paused"
-                      : "continuous_tab.status.active",
-            )}
+            tone={shows.live ? "success" : "muted"}
+            label={msg(LABEL_KEYS[shows.label])}
             hint={
-              paused || ended || !plan.next_check_at
-                ? null
-                : formatMsg("continuous_tab.next_check_on", {
+              shows.next && plan.next_check_at
+                ? formatMsg("continuous_tab.next_check_on", {
                     when: formatWhen(plan.next_check_at),
                   })
+                : null
             }
           >
             <span className="flex shrink-0 items-center gap-2">
               <RunNowButton
-                disabled={busy || plan.cycles.some((cycle) => OPEN_CYCLES.has(cycle.status))}
+                disabled={busy || !shows.runNow}
                 onRun={() =>
                   void act(() => runContinuousNow(plan.id, source), "continuous_tab.toast.run_now")
                 }
               />
-              {!completed && (
+              {shows.toggle && (
                 <Switch
-                  checked={!paused && !ended}
+                  checked={shows.toggle === "on"}
                   disabled={busy}
                   onCheckedChange={(on) =>
                     act(
@@ -457,7 +463,7 @@ function PlanView({ plan, busy, act, remove, source, minimize }: {
               )}
             </span>
           </ScheduleState>
-          {pauseKey && <ScheduleNote>{msg(pauseKey)}</ScheduleNote>}
+          {noteKey && <ScheduleNote>{msg(noteKey)}</ScheduleNote>}
         </div>
 
         <dl className="divide-y divide-border/50">

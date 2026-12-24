@@ -9,6 +9,7 @@ import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { browserTimeZone, defaultRule, localSlot, onceRule } from "@/shared/lib/schedule-rule";
+import { scheduleShows, type ScheduleShows } from "@/shared/lib/schedule-state";
 import type { ScheduleRule } from "@/shared/types/continuous";
 import {
   ArrowSquareOut,
@@ -76,11 +77,26 @@ const OUTCOME_KEYS: Partial<Record<string, MessageKey>> = {
   skipped: "continuous_tab.cycle.skipped",
 };
 
-const STATUS_KEYS = {
+const LABEL_KEYS: Record<ScheduleShows<ScheduleReason>["label"], MessageKey> = {
+  running: "chat_schedule.running",
   active: "chat_schedule.status.active",
   paused: "chat_schedule.status.paused",
   ended: "chat_schedule.status.ended",
-} as const satisfies Record<ChatSchedule["status"], MessageKey>;
+  completed: "continuous_tab.status.completed",
+  waiting: "continuous_tab.status.waiting",
+  not_started: "continuous_tab.status.ended",
+};
+
+function chatShows(schedule: ChatSchedule): ScheduleShows<ScheduleReason> {
+  return scheduleShows({
+    kind: schedule.kind,
+    status: schedule.status,
+    reason: scheduleReason(schedule),
+    running: schedule.running,
+    waits: schedule.run_waits,
+    endsAt: schedule.ends_at,
+  });
+}
 
 /** What the shared schedule editor says for a chat: each time is a run. */
 function runWords(): ScheduleWords {
@@ -150,13 +166,13 @@ const END_KEYS: Partial<Record<ScheduleReason, MessageKey>> = {
 
 /** What the schedule does now: it runs, waits for its next time, or says why it stopped. */
 export function stateText(schedule: ChatSchedule): string {
-  if (schedule.running) return msg("chat_schedule.running");
-  const reason = scheduleReason(schedule);
-  const key = reason && ((schedule.status === "ended" && END_KEYS[reason]) || REASON_KEYS[reason]);
-  const why = key ? msg(key) : null;
-  if (schedule.status !== "active") return why ?? msg(STATUS_KEYS[schedule.status]);
-  const next = schedule.next_at ? nextText(schedule.next_at) : null;
-  return [why, next].filter(Boolean).join(" ") || msg("chat_schedule.status.active");
+  const { label, why, next } = chatShows(schedule);
+  const key = why && ((schedule.status === "ended" && END_KEYS[why]) || REASON_KEYS[why]);
+  const parts = [
+    key ? msg(key) : null,
+    next && schedule.next_at ? nextText(schedule.next_at) : null,
+  ];
+  return parts.filter(Boolean).join(" ") || msg(LABEL_KEYS[label]);
 }
 
 /** The day a loop ends; null for a schedule without an end. */
@@ -187,11 +203,10 @@ function failed(error: unknown) {
  * starts from the default times. A one-time run takes new times also after it ran.
  */
 function editableRule(schedule: ChatSchedule): ScheduleRule | null {
+  if (!chatShows(schedule).edit) return null;
   if (schedule.kind === "once") return oneTimeRule(schedule);
-  if (schedule.status === "ended") return null;
   if (schedule.kind === "interval") return defaultRule(browserTimeZone());
-  if (schedule.kind !== "calendar" || !schedule.rule) return null;
-  return { ...schedule.rule, timezone: schedule.timezone };
+  return schedule.rule && { ...schedule.rule, timezone: schedule.timezone };
 }
 
 /** One write at a time: the controls wait for its answer, and a toast tells how it went. */
@@ -232,10 +247,11 @@ export function ScheduleControl({
       </Button>
     );
   }
-  if (schedule.reason === "done" || schedule.reason === "expired") return null;
+  const { toggle } = chatShows(schedule);
+  if (!toggle) return null;
   return (
     <Switch
-      checked={schedule.status === "active"}
+      checked={toggle === "on"}
       disabled={busy}
       onCheckedChange={(on) =>
         run(
@@ -340,21 +356,12 @@ export function ScheduleItem({
   const Kind = schedule.kind === "once" ? Clock : Repeat;
   // What the agent wrote as the title can equal the prompt; one of them is enough.
   const prompt = schedule.prompt.trim() === schedule.title.trim() ? null : schedule.prompt;
-  // An active schedule goes on; its last runs already say what went wrong.
-  const problem =
-    schedule.last_error && schedule.status !== "active" ? runError(schedule.last_error) : null;
-  const live = !deleted && (schedule.running || schedule.status === "active");
-  const label = deleted
-    ? msg("chat_schedule.status.deleted")
-    : schedule.running
-      ? msg("chat_schedule.running")
-      : schedule.reason === "done"
-        ? msg(REASON_KEYS.done)
-        : msg(STATUS_KEYS[schedule.status]);
-  // The hint holds the next run of a schedule that simply goes on; anything else is in plain sight.
-  const plain = schedule.status === "active" && !schedule.reason;
-  const state = deleted || schedule.running ? null : stateText(schedule);
-  const note = plain || state === label ? null : state;
+  const shows = chatShows(schedule);
+  // A live schedule goes on; its last runs already say what went wrong.
+  const problem = schedule.last_error && !shows.live ? runError(schedule.last_error) : null;
+  const label = msg(deleted ? "chat_schedule.status.deleted" : LABEL_KEYS[shows.label]);
+  const text = stateText(schedule);
+  const state = deleted || text === label ? null : text;
   return (
     <div className="w-full space-y-1.5 text-start">
       <div className="flex items-center gap-2">
@@ -375,14 +382,15 @@ export function ScheduleItem({
       )}
       <div role="status">
         <ScheduleState
-          tone={live ? "success" : "muted"}
+          tone={!deleted && shows.live ? "success" : "muted"}
           label={label}
-          hint={plain && state !== label ? state : null}
+          // The next run of a schedule that simply goes on; anything else is in plain sight.
+          hint={shows.why ? null : state}
         >
           {!deleted && (
             <span className="flex shrink-0 items-center gap-2">
               <RunNowButton
-                disabled={write.busy || schedule.running || schedule.run_waits}
+                disabled={write.busy || !shows.runNow}
                 onRun={() =>
                   write.run(
                     () => actOnSchedule(source, schedule.id, "run"),
@@ -395,7 +403,7 @@ export function ScheduleItem({
           )}
         </ScheduleState>
       </div>
-      {note && <ScheduleNote>{note}</ScheduleNote>}
+      {shows.why && state && <ScheduleNote>{state}</ScheduleNote>}
       {schedule.run_waits && !schedule.running && !deleted && (
         <ScheduleNote>{msg("chat_schedule.run_waits")}</ScheduleNote>
       )}
