@@ -98,6 +98,7 @@ from .attachment_sandbox import (
     FILE_TOOLS_PROMPT,
     REPO_CHECKOUT_PROMPT,
     WRITE_STDIN_TOOL,
+    SandboxCommandRunner,
     chat_file_loader,
     chat_runner,
     command_tools,
@@ -6465,6 +6466,8 @@ async def _drive_generalist_agent(
                 )
             elif files_prompt:
                 files_prompt = f"{files_prompt}\n\n{CHAT_FILES_PROMPT}"
+            if isinstance(box := held_chat_runner(feedback_target.conversation_id), SandboxCommandRunner):
+                box.set_step_listener(emit)
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         if publish_tools:

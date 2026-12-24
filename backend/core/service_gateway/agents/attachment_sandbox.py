@@ -61,6 +61,7 @@ from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaid
 from .chat_box_image import ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, environment_of_chat
 from .chat_environment_setup import EnvironmentSetup
+from .chat_start_steps import StartSteps, StepListener
 from .chat_storage_hold import PaidSnapshots
 from .chat_workspace import (
     IDLE_CLOSE_SECONDS,
@@ -529,6 +530,12 @@ class SandboxCommandRunner(SessionTable):
         self._unfit: tuple[str, str, str] | None = None
         self._closed = False
         self._shutdown = False
+        # Shows the start of a workspace's first box in the turn; a later box replaces it with no word.
+        self._step_listener: StepListener | None = None
+        self._steps: StartSteps | None = None
+        # The user saw the last start fail, so the next one shows its steps too.
+        self._start_failed = False
+        self._started_plain = False
         self._lifetime = sandbox_lifetime_seconds()
         # A command may run for its whole timeout, so a box opens again before a command could outlive it.
         self._reopen_after = max(self._lifetime - COMMAND_TIMEOUT_SECONDS, self._lifetime / 2)
@@ -602,13 +609,53 @@ class SandboxCommandRunner(SessionTable):
         """
         try:
             env = self._ready_box()
+            self._end_steps(None)
         except WorkspaceError as exc:
+            self._end_steps(str(exc))
             return f"Error: {exc} The command did not run."
         except Exception as exc:
+            self._end_steps("")
             # A database error carries the row's values, such as command text, so only its type is logged.
             logger.warning("Chat sandbox failed to open for %s: %s", self._conversation_id, type(exc).__name__)
             return f"Error: the file workspace did not open ({type(exc).__name__}). Try again later."
         return "Error: this chat was deleted, so its file workspace is closed." if env is None else env
+
+    def _begin_steps(self, first: bool, *, repository: bool) -> None:
+        """Show the steps of this start when it is the first one; the caller holds ``_box_lock``.
+
+        Args:
+            first: No box opened this workspace before.
+            repository: Whether the workspace has a repository.
+        """
+        if first or self._start_failed:
+            self._steps = StartSteps(self._step_listener, skipped=() if repository else ("repository",))
+
+    def _step(self, name: str, state: str, **details: Any) -> None:
+        """Change one step, when this start shows its steps.
+
+        Args:
+            name: The step.
+            state: Its new state.
+            **details: What its text depends on.
+        """
+        if self._steps is not None:
+            self._steps.set(name, state, **details)
+
+    def _end_steps(self, problem: str | None) -> None:
+        """Finish the steps of this start.
+
+        Args:
+            problem: Why the start failed, or None when the box is ready.
+        """
+        with self._box_lock:
+            steps, self._steps = self._steps, None
+            if steps is None:
+                return
+            self._start_failed = problem is not None
+            if problem is None:
+                steps.ready()
+            else:
+                steps.fail(problem)
 
     def _launch(
         self,
@@ -727,6 +774,14 @@ class SandboxCommandRunner(SessionTable):
         self._repo.choose(None, None)
         self._choice = choice or NO_REPOSITORY
 
+    def set_step_listener(self, listener: StepListener | None) -> None:
+        """Choose where the steps of a first start go in this turn.
+
+        Args:
+            listener: Takes the turn's events.
+        """
+        self._step_listener = listener
+
     def selected_repo(self) -> RepoChoice | None:
         """Return the repository that the chat edits now.
 
@@ -830,9 +885,11 @@ class SandboxCommandRunner(SessionTable):
             prefetched: tuple[str, bytes] | None = None
             if self._env is None:
                 self._repo.held = self._repo.failed = None
+                self._begin_steps(not self._started_plain, repository=False)
                 # The backend downloads the checkout before the box starts, so the user pays no box time for it.
                 prefetched = self._fetch_repo()
                 self._open_env()
+                self._started_plain = True
                 self._arm(PLAIN_IDLE_CLOSE_SECONDS)
             env = self._env
             if env is None:
@@ -925,10 +982,23 @@ class SandboxCommandRunner(SessionTable):
         """
         self._settle_ended()
         if self._environment is not None:
+            self._step("setup", "active")
+            resumed = "snapshot_id" in options
             try:
-                options |= self._environment.options(resumed="snapshot_id" in options, archive=archive)
+                options |= self._environment.options(
+                    resumed=resumed,
+                    archive=archive,
+                    on_run=lambda: self._step("setup", "active", new=True),
+                )
             finally:
                 self._billed += self._environment.take_cents()
+            if self._environment.has_script:
+                self._step("setup", "done", saved_copy=resumed or self._environment.used_copy)
+            else:
+                self._step("setup", "skipped")
+        else:
+            self._step("setup", "skipped")
+        self._step("sandbox", "active")
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
         try:
             env = self._start(
@@ -1109,6 +1179,7 @@ class SandboxCommandRunner(SessionTable):
             raise WorkspaceError("This server has no storage for the files of a chat, so the repository cannot open.")
         box_id = uuid4().hex
         copy = DurableCopy(self._store, choice, box_id, self._snapshots)
+        self._begin_steps(copy.saved.fresh, repository=bool(choice.repository))
         if image := copy.saved.image:
             try:
                 self._fill_box(copy, lambda _env: copy.resume(), str(image["id"]))
@@ -1128,6 +1199,7 @@ class SandboxCommandRunner(SessionTable):
             raise WorkspaceError(self._unfit[2])
         if choice.fetch is None:
             raise WorkspaceError(choice.problem)
+        self._step("repository", "active")
         try:
             # Before the box starts, so the user pays no box time for the download.
             archive = choice.fetch(copy.saved.commit)
@@ -1145,6 +1217,7 @@ class SandboxCommandRunner(SessionTable):
             except RepoFetchError as error:
                 # The pull request checks this again, so the agent can work without the list.
                 logger.info("No list of missing paths for %s: %s", self._conversation_id, type(error).__name__)
+        self._step("repository", "done")
 
         def restore(env: SandboxEnvironment) -> None:
             """Put the commit and then the saved changes into the box.

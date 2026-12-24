@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -86,12 +87,25 @@ class ChatBoxEnvironment:
         # Set before the runner takes its lock to close, so a long setup does not hold the close.
         self.stopped = threading.Event()
 
-    def options(self, *, resumed: bool, archive: bytes | None = None) -> dict[str, Any]:
+    @property
+    def used_copy(self) -> bool:
+        """Tell whether the last :meth:`options` found a saved copy, so no script ran."""
+        return self._copy_id is not None and not self._ran
+
+    @property
+    def has_script(self) -> bool:
+        """Tell whether the environment of the last :meth:`options` has a setup script."""
+        return self._open is not None and bool(self._open.setup_script.strip())
+
+    def options(
+        self, *, resumed: bool, archive: bytes | None = None, on_run: Callable[[], None] | None = None
+    ) -> dict[str, Any]:
         """Return the options of the next sandbox, and run the setup first when it must run.
 
         Args:
             resumed: The sandbox starts from the chat's own image, which already holds the setup's result.
             archive: The packed repository of the chat, or None.
+            on_run: Called when the setup script is about to run.
 
         Returns:
             Extra arguments of the sandbox factory.
@@ -100,7 +114,7 @@ class ChatBoxEnvironment:
         if resumed:
             self._open = self._setup.load()
         else:
-            prepared = self._setup.prepare(archive=archive, stopped=self.stopped)
+            prepared = self._setup.prepare(archive=archive, stopped=self.stopped, on_run=on_run)
             self._open, self._copy_id, self._ran = prepared.environment, prepared.snapshot_id, prepared.ran
             self._image = prepared.image
         options: dict[str, Any] = {"allowed_hosts": self._open.allowed_hosts}

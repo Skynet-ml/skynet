@@ -175,6 +175,8 @@ class SavedWorkspace:
     snapshot: Mapping[str, Any] | None = None
     # The commands of an earlier sandbox that it did not finish and save: each one's state and text.
     stopped: tuple[tuple[str, str], ...] = ()
+    # No sandbox opened this workspace before.
+    fresh: bool = False
 
     @property
     def name(self) -> str:
@@ -800,6 +802,7 @@ class WorkspaceStore:
                 if session.scalar(owned) is None:
                     raise SupersededError("This chat was deleted.")
                 row = self._row(session, choice.repository, choice.ref, lock=True)
+                fresh = row is None
                 if row is None:
                     if choice.repository and not choice.commit:
                         raise WorkspaceError(choice.problem)
@@ -823,7 +826,7 @@ class WorkspaceStore:
                     session.commit()
                 except IntegrityError:  # another backend task made the row just now
                     continue
-                return saved
+                return replace(saved, fresh=fresh)
         raise SupersededError("Another sandbox of this chat opened.")
 
     @classmethod
