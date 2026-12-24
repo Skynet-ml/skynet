@@ -2831,6 +2831,61 @@ def test_each_data_key_is_in_the_test_of_the_table() -> None:
     assert sections <= {key.partition(".")[0] for key in DATA_KEYS}
 
 
+# From the manuals of git, AWS CodeCommit, GitHub CLI, Homebrew and the usual tools.
+USUAL_COMMANDS = [
+    ("credential.helper", '!f() { test "$1" = get && echo "password=$(cat $HOME/.secret)"; }; f'),
+    ("credential.helper", "!aws codecommit credential-helper $@"),
+    ("credential.helper", "!AWS_PROFILE=dev aws codecommit credential-helper $@"),
+    ("credential.helper", "!f() { echo username=api; echo password=$TOKEN; }; f"),
+    ("credential.helper", '!f() { echo "username=${GIT_USER:-api}"; echo "password=$(op read x)"; }; f'),
+    ("credential.helper", '!f() { if [ "$1" = get ]; then vault kv get -field=token x; fi; }; f'),
+    ("credential.helper", "!$(brew --prefix)/bin/gh auth git-credential"),
+    ("credential.helper", '!"$(command -v gh)" auth git-credential'),
+    ("credential.helper", '!f() { PATH="/opt/homebrew/bin:$PATH"; export PATH; gh auth git-credential "$1"; }; f'),
+    ("trailer.sign.command", 'echo "$(git config user.name) <$(git config user.email)>"'),
+    ("trailer.sign.cmd", 'echo "$(git config user.name) <$(git config user.email)>"'),
+    ("trailer.help.cmd", 'test -n "$1" && git log --author="$1" -1 --format="%aN <%aE>" || true'),
+    ("trailer.count.cmd", "git shortlog -s --author=\"$1\" HEAD | awk '{print $1}'"),
+    ("diff.docx.textconv", "sh -c 'pandoc --to=markdown \"$0\"'"),
+    ("diff.x.textconv", "sh -c 'jq . \"$1\"' --"),
+    ("diff.x.textconv", """awk '{$1=""; print} $2 == "test" {print $2/$3}'"""),
+    ("filter.x.clean", "sed -e 's/password=.*/password=token/'"),
+    ("filter.x.clean", 'openssl enc -S store -k "$(cat ~/.key)"'),
+    ("merge.x.driver", 'sh -c \'git merge-file --union "$1" "$2" "$3"\' -- %A %O %B'),
+    ("mergetool.x.cmd", 'code --wait "$(cd $(dirname "$LOCAL") && pwd)/$(basename "$LOCAL")"'),
+    ("core.pager", "less -x$(tput cols)"),
+    ("core.pager", "LESSCHARSET=utf-8 less"),
+    ("core.editor", "${EDITOR:-code} --wait"),
+    ("core.editor", "sh -c 'open -W \"$1\"' --"),
+]
+
+
+@on_mac
+@pytest.mark.parametrize(("key", "value"), USUAL_COMMANDS)
+def test_a_word_of_a_usual_command_closes_no_folder(chat: Chat, key: str, value: str) -> None:
+    """Check that the folders of a project stay open when a git config has a command with ``$1`` or ``$(...)``."""
+    names = {*re.findall(r"[a-z][\w-]+", value)}
+    for name in names:
+        (chat.folder / name).mkdir()
+    assert not names & _closed(chat, (key, value))
+
+
+@on_mac
+@pytest.mark.parametrize("value", [value for key, value in USUAL_COMMANDS if key == "credential.helper"][:2])
+def test_git_changes_a_folder_with_the_name_of_a_word(chat: Chat, value: str) -> None:
+    """Check normal git work, in the real sandbox, in folders with the names of the words of a credential helper."""
+    folders = "aws test"
+    setup = f"{START}; for d in {folders}; do mkdir $d; echo a > $d/a; done; git add .; git commit -qm b; git branch b"
+    chat.run(setup, unsandboxed=True)
+    subprocess.run(["/usr/bin/git", "config", "credential.helper", value], cwd=chat.folder, check=True)
+    chat.run(
+        f"for d in {folders}; do echo b > $d/a; echo b > $d/b; done; git add . && git commit -qm c && git switch -q b && "
+        f"git merge -q main && for d in {folders}; do echo c > $d/a; done; git stash -q && git stash pop -q && touch done"
+    )
+    assert (chat.folder / "done").exists()
+    assert [(chat.folder / name).read_text() for name in ("aws/a", "aws/b", "test/a", "test/b")] == ["c\n", "b\n"] * 2
+
+
 @on_mac
 @pytest.mark.parametrize(
     ("key", "value", "folder"),
@@ -3040,6 +3095,19 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         ("PATH='my tools'${PATH:+:$PATH} prog", {"my tools"}),
         ("PATH=bin:$PATH prog # it's here", {"bin"}),
         ("PYTHONPATH=./tools${PYTHONPATH:+:$PYTHONPATH} python3 -c 'import x'", {"tools"}),
+        ("f() { PATH=$1:$PATH prog; }; f bin", {"bin"}),
+        ("sh -c 'PATH=\"$0:$PATH\"; prog' bin", {"bin"}),
+        ("f() { $1/prog; }; f bin", {"bin"}),
+        ("printf -v d bin; ./$d/prog", {"bin"}),
+        ('D=bin; test -x x && exec "$D"/prog', {"bin"}),
+        ("D=bin; node $D", {"bin"}),
+        ("node ${X:-bin}", {"bin"}),
+        ("sh -c '\"$1\"' x bin", {"bin"}),
+        ("$(printf %s/prog bin)", {"bin"}),
+        ("D=bin; PATH=/usr/bin:$(cd $D && pwd) prog", {"bin"}),
+        ("PERL5LIB=bin prog", {"bin"}),
+        ("awk '{print $1}'; D=bin; $D/prog", {"bin"}),
+        ("sed 's/a/b/' x; `echo bin`/prog", {"bin"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
@@ -3210,6 +3278,12 @@ PLANTS = {
         "$PWD/../inc; git config branch.main.remote up; git config remote.pushDefault up; mkdir up",
         f"D=up; {PLANT}",
         "git push up HEAD:refs/heads/z",
+    ),
+    "program for a URL behind a condition": (
+        "git config -f ../inc remote.origin.vcs foo; git config --global includeIf.onbranch:other.path $PWD/../inc; "
+        "git config remote.origin.url up",
+        f"D=up; {PLANT}",
+        PUSH,
     ),
     "program": ("git config core.fsmonitor ./x.sh", SCRIPT, "git status"),
     "folder of programs": (

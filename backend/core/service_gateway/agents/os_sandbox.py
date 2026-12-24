@@ -33,8 +33,10 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
 - A program that the user or a git config starts also starts other code of the project: ``npm run``, ``npx``,
   ``make``, a script that calls a script.
 - A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
-  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, a pattern (``./too*/x``), a path that the shell computes from other words (``${X/a/b}``), or the repository itself or a folder
-  above it (``python3 .``).
+  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, a pattern (``./too*/x``), a path that the shell
+  computes from other words (``${X/a/b}``), a folder with a plain name in a variable that only the program reads
+  (``TOOLS=tools prog``, but ``...PATH=``, ``...LIB=``, ``...HOME=`` and ``...DIR=`` are closed), or the repository
+  itself or a folder above it (``python3 .``).
   After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
   no dot and no slash is closed only when it is a file.
 - A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a missing
@@ -65,9 +67,10 @@ case. So a command cannot make, move or delete a folder ``head`` at the top of t
 files in one that is there. A folder that a git config names as a repository, such as the source of a local clone,
 cannot be moved or deleted, and one that is missing cannot be made. The same goes for a folder or a file that the value
 of an unknown key names, and there a command cannot write at all: ``lfs.storage = ./data`` closes the folder ``data``,
-and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path. When the app cannot
-know what a command in a git config runs (``$(...)``, ``$1``, ``for d in``), each folder that a word of it names is
-closed. The same goes for a remote whose URL git may not see: a folder with its name counts as the repository.
+and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path. When a command in
+a git config makes a folder or a program out of its own words (``$(echo tools)/x``, ``PATH=$1:$PATH``, ``for d in tools;
+do $d/x``), each folder that a word of it names is closed. A ``$1`` or ``$(...)`` elsewhere closes nothing. A remote whose
+URL git may not see closes a folder with its name too: that folder counts as the repository.
 
 On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
 nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
@@ -286,11 +289,32 @@ _PATH_START = re.compile(r"(?:~\+|\$\{\w+(?:[%#][^{}]*)?\}|\$\w+|\$\([^()]*\)|`[
 _LIST_SIGN = re.compile(r"\$\{\w+(?::?[-+=?])?|\$\w+|\}")
 _CUT = "\0"
 _ASSIGNMENT = re.compile(r"(\w+)\+?=(.*)", re.DOTALL)
-# The app cannot know what these give: $(...), $1 and ./{a,b}. Then the names of the variables that a value uses, and
-# its other words: the shell can also set a variable by its name, as in "for d in tools" and "read d".
-_UNKNOWN_TEXT = re.compile(r"\$\(|`|\$\{?[0-9@*]|(?<!\$)\{[^{}\s]*,")
-_USED_NAME = re.compile(r"\$\{?(\w+)")
-_BARE_NAME = re.compile(r"(?<![\w${./-])([A-Za-z_]\w*)(?![\w./:-]|\+?=)")
+# sed's own language, not a path: sed 's/key=.*/key=x/'. A command in it stays. Then awk's, where $1 is no word of sh.
+_SED_TEXT = re.compile(r"(\bsed(?:\s+-\w+)*\s+|\s-\w*e\s+)([\"'])s[/|#,](?:(?!\2|\$\(|`)(?:\\.|[^\\]))*\2")
+_AWK_TEXT = re.compile(r"(\b[gmn]?awk\b[^'|;&]*)'[^']*'")
+# The names of the variables that a command sets: D=tools, ${D:=tools}, and "for d in tools" or "read d", where the name
+# is a word. PATH is not one of them: what a command puts into it is looked at there.
+_SET_NAME = re.compile(
+    r"\b(?!\w*PATH\b)(\w+)(?:\+?=|:=)|(?<![\w${./-])(?<!export )([A-Za-z_]\w*)(?![\w./:-]|\+?=)"  # D=x or a bare word
+)
+# What gives no word of its command: $PWD, ${X:-word}, ${PWD%/}, and the commands that print a full path.
+_VARIABLE = re.compile(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?::?[-+=?]([^{}$`]*)|[%#][^{}$`]*)?\})")
+_FULL_PATH = re.compile(
+    r"(?:\$\(|`)\s*(?:pwd|git rev-parse --(?:show|git)-[\w-]+|brew --prefix(?: [\w@.+-]+)?|(?:command -v|which) [\w.+-]+"
+    r"|(?:dirname|basename) [\"'./]+|cd [\"'./]+\s*(?:&&|;)\s*pwd)(?: -P)?\s*[)`]"
+)
+# Where a text that the app cannot know is a folder or a program: directly before a slash, in a list of folders, where a
+# command starts, and after a program that starts a folder.
+_UNKNOWN = r"(?:\$\(|`|\$\{?[\w@*!])"
+_COMPUTED_PATH = re.compile(
+    r"(?:\$[\w@*]+|[)}`\0])[\"']*/"
+    r"|(?:PATH|LIB)\+?=(?:\"[^\"]*\"|'[^']*'|[^\s\"';])*?[\"']?[^\s\"';]*?(?:" + _UNKNOWN + r"|\{[^{}\s]*,)"
+    r"|(?:^|[;|&({\n]|\b(?:do|then|else|if|while|until|eval|exec|env|command|source)\s|\s-\w*c\s)"
+    r"\s*(?:\w+=\S*\s+)*[\"']*(?:\.\s+[\"']?)?" + _UNKNOWN + "|"
+    r"\b(?:(?:python|pypy)[\d.]*|node|bun|(?:ba|da|k|z)?sh)\s(?:\s*-\S+\s)*\s*[\"']*(?:\0|" + _UNKNOWN + ")"
+)
+# A variable that holds folders with programs or modules, also when its value is a plain word.
+_FOLDER_VARIABLE = re.compile(r"(?:PATH|LIB|HOME|DIR)$")
 _VALUE_PIECE = re.compile(r"[^\s\"'\\;|&()<>=`!${}:,]+")
 # A path with more spaces than this is found only as a word of the shell or as the whole value.
 _MAX_PATH_PIECES = 10
@@ -1160,6 +1184,28 @@ def _config_values(files: Collection[str]) -> dict[str, list[tuple[str, str]]]:
     return values
 
 
+def _computes_a_path(command: str) -> bool:
+    """Return whether a command makes a folder or a program out of its own words, as ``D=tools; $D/x`` does.
+
+    Args:
+        command: The command, as git gives it to the shell.
+    """
+    text = _AWK_TEXT.sub(r"\1", command)
+    own_names = {name for names in _SET_NAME.findall(text) for name in names}
+
+    def known(match: re.Match[str]) -> str:
+        """Return a dot for a text that is no word of the command, and the sign for a list for ``${X:-word}``."""
+        if (match[1] or match[2]) in own_names:
+            return match[0]
+        # A default with a slash is closed as a path.
+        return _CUT if (match[3] or "").strip("\"'.:") and "/" not in match[3] else "."
+
+    before = ""
+    while text != before:
+        before, text = text, _FULL_PATH.sub(".", _VARIABLE.sub(known, text))
+    return bool(_COMPUTED_PATH.search(text))
+
+
 @functools.lru_cache(maxsize=4096)
 def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
     """Return the texts in a git value that can be paths.
@@ -1171,17 +1217,15 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         The words as sh reads them, the words of each word (``sh -c`` takes a command) and the whole value. A
         variable or a substitution counts as the current folder, and as nothing. Then the other parts of the
         value: they find a file also when no shell can read the value. Then the paths in lists of folders, and
-        last the texts that are a folder only when one is there: what a variable can hold, or each part of a
-        value that cannot be read with certainty.
+        last the texts that are a folder only when one is there: the value of a variable for folders, and each
+        part of a value that no shell can read or that makes a path out of its words.
 
     Raises:
         OSError: When the value is too complex.
     """
     words: set[str] = set()
-    todo = [command := value.strip().removeprefix("!")]
-    is_sure = not _UNKNOWN_TEXT.search(command) and not (
-        {*_USED_NAME.findall(command)} & {*_BARE_NAME.findall(command)}
-    )
+    todo = [command := _SED_TEXT.sub(r"\1", value.strip().removeprefix("!"))]
+    is_sure = True
     work = 0
     while todo:
         text = todo.pop()
@@ -1201,6 +1245,7 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
             todo += list(lexer)
         except ValueError:
             is_sure = is_sure and text != command
+    is_sure = is_sure and not _computes_a_path(command)
     pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
     parts = {
         value[start:end].replace("\\", "")
@@ -1214,7 +1259,7 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         for part in re.split(f"[:{_CUT}]", text):
             if "/" in part or name.endswith("PATH"):
                 lists.add(part)
-            elif name or _CUT in word:
+            elif _FOLDER_VARIABLE.search(name) or (not is_sure and (name or _CUT in word)):
                 folders.add(part)
     return frozenset(word for word in words if _CUT not in word), frozenset(parts), frozenset(lists), frozenset(folders)
 
@@ -1484,7 +1529,7 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
                             remotes.add((worktree, middle))
                 else:
                     places += _named_places(key, value, worktree)
-                    if key == f"remote.{middle}.vcs":
+                    if is_sure and key == f"remote.{middle}.vcs":
                         helpers.add(middle)
             if len(places) > found:
                 # A repository that a command moves would find its programs in another place.
