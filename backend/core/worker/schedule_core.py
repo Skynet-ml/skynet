@@ -268,7 +268,6 @@ def waiting_run(session: Session, schedule_id: str) -> ScheduleRunModel | None:
             ScheduleRunModel.schedule_id == schedule_id,
             ScheduleRunModel.trigger == TRIGGER_MANUAL,
             ScheduleRunModel.token.is_(None),
-            ScheduleRunModel.outcome.is_(None),
         )
         .order_by(ScheduleRunModel.id.desc())
     ).first()
