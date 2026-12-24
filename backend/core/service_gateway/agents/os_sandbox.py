@@ -21,8 +21,14 @@ turn's token for the backend's tools, which is of no use in the sandbox because 
 The runtime also leaves the keychain service open. The rules close the keychain files, so the items of the
 login keychain cannot be read, but the names of other items stay visible. The setting's text says both.
 
-A command can still make a subfolder look like a repository or a tool's project. That has an effect only
-when the user later starts git or that tool in that subfolder.
+Two ways to make a repository stay open, because the runtime has no rule for them:
+
+- A command can write the files of a repository into a subfolder with a plain name and no ``.git``. git in
+  the chat's folder does not look at it. A program that its config names starts when the user, a shell prompt
+  or a chat runs git inside that subfolder.
+- macOS can clone a folder that has a ``.git`` in one step (``clonefile``). The copy keeps the config of the
+  original, and a command cannot change it. But a program that this config names by a relative path is then
+  looked up in the copy, where the command can write until it ends.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import string
 import tempfile
 import time
 from collections.abc import Sequence
@@ -63,52 +70,103 @@ _CREDENTIAL_PATHS = (
 # The files of ~/.ssh that hold no secret: git over ssh and commit signing read them.
 _PUBLIC_SSH_FILES = (".ssh/known_hosts", ".ssh/allowed_signers", ".ssh/*.pub")
 
-# Files that a program outside the sandbox runs or obeys with no question. The runtime protects some of
-# them, but only below the directory that the command starts in, and the model picks that directory.
-_PROTECTED_NAMES = (
-    ".bash_login",
-    ".bash_logout",
-    ".bash_profile",
-    ".bashrc",
-    ".profile",
-    ".zlogin",
-    ".zlogout",
-    ".zprofile",
-    ".zshenv",
-    ".zshrc",
-    ".envrc",
-    ".gitconfig",
-    ".gitmodules",
-    ".ripgreprc",
-    ".husky",
-    ".idea",
-    ".vscode",
-    ".mcp.json",
-    ".claude/agents",
-    ".claude/commands",
-    ".claude/hooks",
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".claude/skills",
-    ".codex/config.toml",
-    ".codex/hooks.json",
-    ".cursor/hooks.json",
-    ".cursor/mcp.json",
-    ".gemini/settings.json",
+# The project files that load a program or a setting with no new question, for each provider that the app
+# starts (the ids of ``chat_providers.registry``) and for the other tools of a developer. A name closes the
+# file or the whole folder, at any depth, also when it does not exist: the move of a prepared folder into
+# place checks only the folder's own name.
+TOOL_PROJECT_FILES: dict[str, tuple[str, ...]] = {
+    "claude-code": (".claude", ".mcp.json"),
+    "codex-cli": (".codex", ".agents"),
+    "antigravity": (".agents", ".agent", ".antigravity", ".gemini"),
+    # Also .github, see _GITHUB_FILES.
+    "copilot": (".copilot", ".claude", ".mcp.json"),
+    "opencode": (".opencode", "opencode.json", "opencode.jsonc"),
+    "kiro": (".kiro",),
+    "pi": (".pi", ".agents"),
+    "muse": (".muse", ".agents", ".claude", ".codex"),
+    "fx": (".fx", ".fx.json", ".mcp.json"),
+    # The agents of the ACP registry, which grows without a new version of the app: an agent that is not here
+    # and that uses a folder of its own has no rule.
+    "acp": (
+        ".amp",
+        ".augment",
+        ".autohand",
+        ".bob",
+        ".cline",
+        ".clinerules",
+        ".codebuddy",
+        ".cortex",
+        ".crow",
+        ".deepagents",
+        ".devin",
+        ".factory",
+        ".gemini",
+        ".gitlab",
+        ".goose",
+        ".grok",
+        ".junie",
+        ".kilo",
+        ".kilocode",
+        ".kimi",
+        ".kimi-code",
+        ".kimchi",
+        ".poolside",
+        ".qoder",
+        ".qwen",
+        ".stakpak",
+        ".vibe",
+        ".vtcode",
+    ),
+    "editors": (
+        ".continue",
+        ".cursor",
+        ".devcontainer",
+        ".devcontainer.json",
+        ".idea",
+        ".roo",
+        ".trae",
+        ".vscode",
+        ".windsurf",
+        ".zed",
+        "*.code-workspace",
+    ),
+    "shells": (
+        ".bash_login",
+        ".bash_logout",
+        ".bash_profile",
+        ".bashrc",
+        ".envrc",
+        ".mise",
+        ".mise.toml",
+        ".profile",
+        ".ripgreprc",
+        ".zlogin",
+        ".zlogout",
+        ".zprofile",
+        ".zshenv",
+        ".zshrc",
+        "mise.toml",
+    ),
+    "git": (".gitconfig", ".gitmodules", ".husky"),
+}
+# What Copilot loads from .github. In the top folder only these are closed, so that a command can still edit
+# the workflows and templates there. In any other place all of .github is closed.
+_GITHUB_FILES = ("agents", "copilot", "extensions", "hooks", "lsp.json", "mcp.json", "plugin", "skills")
+# What add, commit, checkout, branch, merge, stash and gc write in a git folder, each by the start of its name
+# up to the first other sign than a letter: ORIG_HEAD, next-index, FETCH_HEAD, MERGE_MSG, packed-refs and so on.
+# All else there is closed: config, hooks, info, modules, worktrees, commondir, a rebase's list and more.
+_GIT_WORK_NAMES = tuple(
+    "auto cherry commit fetch gc head index lfs logs merge next objects orig packed refs reftable revert rr "  # noqa: SIM905
+    "shallow sharedindex squash tag".split()
 )
-# In a git folder: what names a program to run, and what points git at another folder with its own config.
-_PROTECTED_GIT_NAMES = (
-    "commondir",
-    "config",
-    "config.worktree",
-    "hooks",
-    "modules/**/config",
-    "modules/**/hooks",
-    "worktrees/*/commondir",
-    "worktrees/*/config.worktree",
-    "worktrees/*/gitdir",
-)
+# A plain path of these also keeps the git folder itself, and the folders above it, in place.
+_GIT_PINS = ("commondir", "config", "hooks")
+# The runtime opens these for each command. The tool text and the setting's text promise two places only.
+_RUNTIME_FOLDERS = ("/tmp/claude", "/private/tmp/claude", "~/.npm/_logs", "~/.claude/debug")
 _HOOKS_PATH = re.compile(r"\bhookspath\s*=\s*\"?([^\"\n#;]+)", re.IGNORECASE)
+_INCLUDE_PATH = re.compile(r"^\s*path\s*=\s*\"?([^\"\n#;]+)", re.IGNORECASE | re.MULTILINE)
+_CONFIG_VALUE = re.compile(r"=(.*)")
+_CONFIG_WORD = re.compile(r"[^\s\"'\\;|&()]+")
 _SUBMODULE_PATH = re.compile(r"^\s*path\s*=\s*(.+?)\s*$", re.MULTILINE)
 
 # The runtime finds "env" and "bash" on its own PATH before the sandbox starts. The user's PATH can name a
@@ -240,7 +298,9 @@ def _policy(folder: Path, attachments: Path, tmp: Path, allowed_domains: Sequenc
             "allowRead": [*(str(home / path) for path in _PUBLIC_SSH_FILES), str(attachments)],
             "allowWrite": [{"path": str(path), "literal": True} for path in (folder, tmp, *shared_git)],
             # The chat's folder can be the home folder, so the denied files are closed for writes too.
-            "denyWrite": sorted({*denied, *_protected(folder, shared_git)}),
+            "denyWrite": sorted(
+                {*denied, *_protected(folder, tmp, shared_git), *map(os.path.expanduser, _RUNTIME_FOLDERS)}
+            ),
         },
     }
 
@@ -277,53 +337,139 @@ def _worktree_common_dir(folder: Path) -> Path | None:
     return common
 
 
-def _protected(folder: Path, shared_git: Sequence[Path]) -> list[str]:
+def _closed_git_names(work_names: Sequence[str]) -> list[str]:
+    """Build the patterns for each name in a git folder that starts as none of the work names.
+
+    The runtime has no pattern for "all but", so each pattern takes the names that leave the work names at one
+    letter. A name that starts with another sign than a letter, a digit or _ stays open: git has none.
+
+    Args:
+        work_names: The starts of the names that stay open, in lower case.
+
+    Returns:
+        The patterns, relative to the git folder.
+    """
+    starts = sorted({name[:end] for name in work_names for end in range(len(name))})
+    rules = []
+    for start in starts:
+        next_letters = {name[len(start)] for name in work_names if name.startswith(start) and name != start}
+        # The letters between two next letters are one range: macOS refuses a rule with a long set.
+        gaps = re.split(f"[{''.join(next_letters)}]", string.ascii_lowercase)
+        ranges = "".join(f"{gap[0]}-{gap[-1]}" for gap in gaps if gap)
+        rules.append(f"{start}[0-9_{ranges}{ranges.upper()}]*")
+    return rules
+
+
+def _git_rules(git: Path, shared: bool) -> list[str]:
+    """List what a command must not change in the git folder that it works with.
+
+    Args:
+        git: The git folder.
+        shared: Whether linked worktrees use it, the chat's folder among them.
+
+    Returns:
+        Paths and patterns.
+    """
+    rules = [str(git / name) for name in _GIT_PINS]
+    if not shared:
+        return rules + [f"{git}/{name}" for name in _closed_git_names(_GIT_WORK_NAMES)]
+    rules += [f"{git}/{name}" for name in _closed_git_names((*_GIT_WORK_NAMES, "worktrees"))]
+    rules += [f"{git}/worktrees/*/{name}" for name in _closed_git_names(_GIT_WORK_NAMES)]
+    rules += [str(entry / name) for entry in git.glob("worktrees/*") for name in ("commondir", "gitdir")]
+    return rules
+
+
+def _place(base: Path, name: str) -> Path:
+    """Return the path that a git config names.
+
+    Args:
+        base: The folder of a relative name.
+        name: The name, which can start with ~.
+    """
+    return base / os.path.expanduser(name.strip())  # noqa: PTH111 - Path.expanduser raises for an unknown user.
+
+
+def _config_rules(config: Path, worktree: Path, folder: Path, seen: set[Path]) -> list[str]:
+    """List the files in the chat's folder that a git config names: hooks, programs and other config files.
+
+    Args:
+        config: The config file.
+        worktree: The folder that git starts its programs in.
+        folder: The chat's folder.
+        seen: The config files that this function read before.
+
+    Returns:
+        Paths. Another place is not writable, and a rule for /dev/null would break each command.
+    """
+    if config in seen:
+        return []
+    seen.add(config)
+    text = _read(config)
+    includes = [_place(config.parent, value).resolve() for value in _INCLUDE_PATH.findall(text)]
+    named = [_place(worktree, value) for value in _HOOKS_PATH.findall(text)]
+    for value in _CONFIG_VALUE.findall(text):
+        words = [_place(worktree, word) for word in _CONFIG_WORD.findall(value)]
+        named += [word for word in words if os.path.isfile(word)]  # noqa: PTH113 - is_file raises for a long name.
+    # A program can be a link, so the rules name the link and its target.
+    places = {*includes, *(place for name in named for place in (Path(os.path.normpath(name)), name.resolve()))}
+    rules = [str(place) for place in places if folder in place.parents]
+    for include in includes:
+        rules += _config_rules(include, worktree, folder, seen)
+    return rules
+
+
+def _protected(folder: Path, tmp: Path, shared_git: Sequence[Path]) -> list[str]:
     """List what a command must not change in the folders that it may write in.
 
-    The list starts from the chat's folder and its git folder, never from the command's own directory.
+    One rule holds at every depth: no command makes, moves or changes a ``.git``, or a file that a tool loads.
+    It holds in each folder that a command may write in, because the move of a prepared folder checks only
+    that folder's own name. Only the git folder of the chat's own repository has open parts.
 
     Args:
         folder: The chat's folder, with no links in its path.
-        shared_git: The git folder outside it that a linked worktree uses.
+        tmp: The private temporary folder.
+        shared_git: The git folder outside the chat's folder that a linked worktree uses.
 
     Returns:
         Paths and glob patterns. The runtime applies each to all below it, and macOS compares them
         without case. A plain path also keeps its parent folders from being moved away or made.
     """
-    git_file = folder / ".git"
-    git = shared_git[0] if shared_git else git_file
-    rules = [str(folder / name) for name in _PROTECTED_NAMES]
-    rules += [f"{folder}/**/{name}" for name in _PROTECTED_NAMES]
-    rules += [f"{folder}/**/.git/{name}" for name in _PROTECTED_GIT_NAMES]
-    rules += [f"{git}/{name}" if "*" in name else str(git / name) for name in _PROTECTED_GIT_NAMES]
+    names = sorted({name for files in TOOL_PROJECT_FILES.values() for name in files})
+    rules = [f"{root}/**/{name}" for root in (folder, tmp, *shared_git) for name in names]
+    rules += [f"{root}/**/{name}" for root in (tmp, *shared_git) for name in (".git", ".github")]
+    rules += [f"{folder}/*/**/{name}" for name in (".git", ".github")]
+    rules += [str(folder / ".github" / name) for name in _GITHUB_FILES]
+    for git in shared_git:
+        rules += _git_rules(git, shared=True)
     # git takes a folder with HEAD, objects and refs for a repository, also with no .git in it.
+    bare = [entry.parent for entry in (*folder.glob("*/HEAD"), *folder.glob("*/*/HEAD"))]
+    rules += [str(repository / name) for repository in bare for name in _GIT_PINS if (repository / "objects").is_dir()]
     rules.append(str(folder / "HEAD"))
     if (folder / "HEAD").exists():
-        rules += [str(folder / name) for name in ("commondir", "config", "hooks")]
-    # The patterns do not stop a command that moves a whole git folder away and puts another in its place,
-    # so the repositories, worktrees and submodules that are there now get plain paths.
+        rules += [str(folder / name) for name in (*_GIT_PINS, "config.worktree", "info", "modules", "worktrees")]
     nested = {*folder.glob("*/.git"), *folder.glob("*/*/.git")}
     nested |= {folder / path / ".git" for path in _SUBMODULE_PATH.findall(_read(folder / ".gitmodules"))}
-    for entry in git.glob("worktrees/*/gitdir"):
-        rules += [str(entry), str(entry.with_name("commondir"))]
-        nested.add((entry.parent / _read(entry).strip()).resolve())
-    for place in {git_file, *nested}:
-        target = place
+    configs = [(git / "config", folder) for git in shared_git]
+    configs += [(config, folder) for git in shared_git for config in git.glob("worktrees/*/config.worktree")]
+    for place in (folder / ".git", *sorted(nested)):
+        git = place.resolve()
         if place.is_symlink() or not place.is_dir():
             # This file or link names the git folder, and so does one that a command makes.
             rules.append(str(place))
             text = _read(place).strip()
-            target = (place.parent / text.removeprefix("gitdir:").strip()).resolve()
-            if not text.startswith("gitdir:"):
-                continue
-        rules += [str(target / name) for name in ("commondir", "config", "hooks")]
+            if text.startswith("gitdir:"):
+                git = (place.parent / text.removeprefix("gitdir:").strip()).resolve()
+        if folder in git.parents and git.name != ".git":
+            # A git folder with another name, which the rule for .git does not cover.
+            rules += [str(git / name) for name in _GIT_PINS]
+        if place.parent == folder and folder in git.parents and git.is_dir():
+            rules += _git_rules(git, shared=False)
+        configs += [(git / name, place.parent) for name in ("config", "config.worktree")]
     home = Path.home().resolve()
-    for config in (git / "config", git / "config.worktree", home / ".gitconfig", home / ".config/git/config"):
-        for value in _HOOKS_PATH.findall(_read(config)):
-            hooks = (folder / Path(value.strip()).expanduser()).resolve()
-            # Another place is not writable, and a rule for /dev/null would break each command.
-            if folder in hooks.parents:
-                rules.append(str(hooks))
+    configs += [(home / name, folder) for name in (".gitconfig", ".config/git/config")]
+    seen: set[Path] = set()
+    for config, worktree in configs:
+        rules += _config_rules(config, worktree, folder, seen)
     if home == folder or folder in home.parents:
         # Too many hidden files here start a program at the next login or in the next terminal to list them.
         rules += [f"{home}/.*", str(home / "Library")]

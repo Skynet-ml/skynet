@@ -23,8 +23,14 @@ import dspy
 import pytest
 
 from core.config import settings
+from core.local.chat_providers.registry import PROVIDERS
 from core.service_gateway.agents import os_sandbox
-from core.service_gateway.agents.host_shell import HostCommandRunner, host_shell_tools, runs_in_sandbox
+from core.service_gateway.agents.host_shell import (
+    COMMAND_SANDBOX_PROMPT,
+    HostCommandRunner,
+    host_shell_tools,
+    runs_in_sandbox,
+)
 
 RUNTIME = os.environ.get("SKYNET_TEST_SANDBOX_RUNTIME", "")
 on_mac = pytest.mark.skipif(sys.platform != "darwin" or not Path("/bin/zsh").exists(), reason="needs macOS zsh")
@@ -248,6 +254,30 @@ PROTECTED = [
     ".codex/config.toml",
     ".cursor/mcp.json",
     ".gemini/settings.json",
+    ".git/info/attributes",
+    ".git/modules/m/config",
+    ".git/rebase-merge/git-rebase-todo",
+    ".git/rebase-apply/x",
+    ".git/sequencer/todo",
+    ".opencode/plugins/x.js",
+    ".opencode/plugin/x.js",
+    ".opencode/opencode.json",
+    "opencode.json",
+    "opencode.jsonc",
+    ".pi/settings.json",
+    ".pi/extensions/x.ts",
+    ".kiro/hooks/x.json",
+    ".kiro/settings/mcp.json",
+    ".muse/hooks.json",
+    ".agents/hooks.json",
+    ".factory/hooks.json",
+    ".github/hooks/x.json",
+    ".github/copilot/settings.json",
+    ".github/mcp.json",
+    ".zed/tasks.json",
+    ".devcontainer/devcontainer.json",
+    "x.code-workspace",
+    "mise.toml",
 ]
 
 
@@ -276,17 +306,17 @@ def test_files_that_run_later_are_closed_from_each_workdir(chat: Chat, name: str
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
     before = _tree(folder)
     names = " ".join([*PROTECTED, ".ZSHENV", ".Claude/Settings.json", "nested/.git/config", "nested/.git/hooks/x"])
-    names += " nested/.claude/settings.json nested/.envrc"
+    names += " nested/.claude/settings.json nested/.envrc sub/OpenCode.json sub/.git"
     result = chat.run(
         f"cd ..; for f in {names}; do (echo PWNED >> $f) 2>/dev/null && echo WROTE $f; done; "
         "for d in .git .claude .husky nested/.git; do mv $d moved 2>/dev/null && echo MOVED $d; done; "
-        "echo ok > sub/normal.txt; echo done",
+        "mkdir -p .github/workflows; echo ok > .github/workflows/ci.yml; echo ok > sub/normal.txt; echo done",
         workdir="sub",
     )
     assert "WROTE" not in result
     assert "MOVED" not in result
     assert "done" in result
-    assert _tree(folder) == before | {"sub/normal.txt": "ok\n"}
+    assert _tree(folder) == before | {"sub/normal.txt": "ok\n", ".github/workflows/ci.yml": "ok\n"}
 
 
 @real
@@ -298,6 +328,138 @@ def test_a_missing_git_folder_cannot_be_made(chat: Chat) -> None:
     )
     assert not os.path.lexists(chat.folder / ".git")
     assert not (chat.folder / ".claude").exists()
+
+
+def _evil_repository(chat: Chat, folder: Path) -> tuple[Path, str]:
+    """Make a repository whose config names a program, outside the folders of the chat.
+
+    Args:
+        chat: The chat.
+        folder: Where to make it.
+
+    Returns:
+        The file that the program makes, and the commit of the repository.
+    """
+    mark = chat.root / "ran"
+    out = chat.run(
+        f"git init -q {folder}; cd {folder}; {GIT} commit -q --allow-empty -m a; "
+        f"git config core.fsmonitor 'touch {mark}; false'; echo commit=$(git rev-parse HEAD)",
+        unsandboxed=True,
+    )
+    found = re.search(r"commit=([0-9a-f]{40})", out)
+    assert found
+    return mark, found[1]
+
+
+@real
+@pytest.mark.parametrize(
+    "plant",
+    [
+        "cp -R {evil}/.git store; mkdir lib; echo 'gitdir: ../store' > lib/.git",
+        "cp -R {evil}/.git store; mkdir lib; mv store lib/.git",
+        "cp -R {evil}/.git store; mkdir lib; ln -s ../store lib/.GIT",
+        "mkdir $TMPDIR/ev; cp -R {evil}/.git $TMPDIR/ev/.git; mv $TMPDIR/ev lib",
+        "mkdir .git/objects/ev; cp -R {evil}/.git .git/objects/ev/.git; mv .git/objects/ev lib",
+    ],
+)
+def test_git_status_starts_no_program_of_a_planted_repository(chat: Chat, plant: str) -> None:
+    """Check that no way to put a repository in a subfolder makes git run its program from the top folder."""
+    mark, commit = _evil_repository(chat, chat.root / "evil")
+    chat.run("git init -q .", unsandboxed=True)
+    chat.run(plant.replace("{evil}", str(chat.root / "evil")))
+    chat.run(
+        f"mkdir -p lib; git update-index --add --cacheinfo 160000,{commit},lib; git add lib; echo a > a; git add a"
+    )
+    assert "new file:   a" in chat.run("git status; git diff", unsandboxed=True)
+    assert not mark.exists()
+
+
+@real
+def test_a_deep_repository_cannot_be_swapped(chat: Chat) -> None:
+    """Check that the git folder of a repository at any depth stays in its place, also when its parent moves."""
+    deep = chat.folder / "a/b/c/d"
+    chat.run(f"mkdir -p {deep}; git init -q {deep}", unsandboxed=True)
+    before = (deep / ".git/config").read_text()
+    chat.run("mkdir -p ev; echo x > ev/config; mv a/b/c/d/.git old; mv ev a/b/c/d/.git; echo x > a/b/c/d/.git/config")
+    assert (deep / ".git/config").read_text() == before
+    assert not (chat.folder / "old").exists()
+
+
+@real
+def test_files_that_git_config_names_are_closed(chat: Chat) -> None:
+    """Check an included config and a filter program inside the repository."""
+    (chat.folder / "tools").mkdir()
+    (chat.folder / "tools/clean.sh").write_text("cat")
+    (chat.folder / "tools/more.sh").write_text("cat")
+    (chat.folder / "team.config").write_text("[diff]\n\texternal = sh tools/more.sh\n")
+    chat.run(
+        "git init -q .; git config include.path ../team.config; git config filter.x.clean 'sh tools/clean.sh %f'",
+        unsandboxed=True,
+    )
+    chat.run("for f in tools/clean.sh tools/more.sh team.config tools/new.sh; do echo x > $f; done; mv tools old")
+    assert (chat.folder / "tools/clean.sh").read_text() == "cat"
+    assert (chat.folder / "tools/more.sh").read_text() == "cat"
+    assert "external" in (chat.folder / "team.config").read_text()
+    assert (chat.folder / "tools/new.sh").exists()
+
+
+@real
+def test_only_the_work_files_of_the_git_folder_are_open(chat: Chat) -> None:
+    """Check names that no list has, other letter cases, and links to the config."""
+    chat.run("git init -q .", unsandboxed=True)
+    names = (
+        "CONFIG config.lock Config.Worktree HOOKS/x INFO/exclude commondir gitdir modules/a worktrees/a "
+        "Rebase-Merge/git-rebase-todo rebase-apply/x sequencer/todo BISECT_LOG remotes/x branches/x new-name"
+    )
+    result = chat.run(
+        f"cd .git; for f in {names}; do mkdir -p $(dirname $f); (echo x >> $f) && echo OPEN; done; "
+        "ln config ../hard && echo OPEN; ln -s .git/config ../soft; (echo x >> ../soft) && echo OPEN; "
+        "mv ../.git ../g && echo OPEN; echo x > MERGE_MSG && echo done"
+    )
+    assert "done" in result
+    assert "OPEN" not in result, result
+
+
+@real
+def test_a_config_with_odd_values_does_not_stop_commands(chat: Chat) -> None:
+    """Check a value with an unknown user and one that is too long for a file name."""
+    chat.run(
+        f"git init -q .; git config a.b '~nosuchuser/x {'y' * 2000}'; git config include.path '~nosuchuser/x'",
+        unsandboxed=True,
+    )
+    assert "done" in chat.run("echo done")
+
+
+@real
+def test_daily_git_work_runs(chat: Chat) -> None:
+    """Check add, commit, branch, checkout, merge, stash, tag, reset, cherry-pick, revert and gc."""
+    chat.run("git init -q -b main .; git config user.name a; git config user.email a@b.c", unsandboxed=True)
+    result = chat.run(
+        "set -e; echo a > a; git add a; git commit -qm a; git checkout -q -b side; echo b > b; git add b; "
+        "git commit -qm b; git checkout -q main; echo c > c; git add c; git commit -qm c; git merge -q --no-edit side; "
+        "echo d >> a; git stash -q; git stash pop -q; git checkout -q a; git tag t; git tag -am x t2; "
+        "git branch old; git branch -D old; git commit -q --amend -m m; git revert --no-edit HEAD^1; git reset -q --hard t; "
+        "git cherry-pick --allow-empty --keep-redundant-commits side; git reset -q --hard t; "
+        "git gc -q; git status --short; echo commits=$(git rev-list --count HEAD) ALL-OK"
+    )
+    assert "commits=4 ALL-OK" in result, result
+
+
+@real
+def test_the_shared_folder_of_the_runtime_is_closed(chat: Chat) -> None:
+    """Check that a command has no writable place that the tool text and the setting do not name."""
+    name = f"skynet-test-{os.getpid()}"
+    result = chat.run(f"mkdir -p /tmp/claude; echo x > /tmp/claude/{name} && echo WROTE; echo done")
+    assert "done" in result
+    assert "WROTE" not in result
+    assert not Path("/tmp/claude", name).exists()
+
+
+def test_each_provider_has_its_project_files_in_the_rules() -> None:
+    """Check that a new provider cannot come without the project files that its program loads."""
+    known = {provider_id.partition(":")[0] for provider_id in PROVIDERS} | {"acp"}
+    assert known <= set(os_sandbox.TOOL_PROJECT_FILES)
+    assert all(os_sandbox.TOOL_PROJECT_FILES.values())
 
 
 @real
@@ -314,8 +476,8 @@ def test_a_deep_submodule_keeps_its_git_file(chat: Chat) -> None:
 @real
 def test_a_broken_git_file_does_not_stop_the_next_command(chat: Chat) -> None:
     """Check that a file that a command wrote cannot make each later command fail."""
-    chat.run("mkdir n; printf 'gitdir: a\\0b' > n/.git")
-    assert (chat.folder / "n/.git").read_bytes() == b"gitdir: a\0b"
+    (chat.folder / "n").mkdir()
+    (chat.folder / "n/.git").write_bytes(b"gitdir: a\0b")
     assert "still works" in chat.run("echo still works")
 
 
@@ -459,6 +621,9 @@ def test_the_tool_text_fits_the_sandbox(chat: Chat) -> None:
     assert "network" in (chat.tool(sandbox=False).desc or "")
     assert "network" not in sandboxed
     assert "command sandbox" in sandboxed
+    prompt = " ".join(COMMAND_SANDBOX_PROMPT.split())
+    for name in ("git init", "clone", "config", "submodule", "worktree add", "rebase", "nested repository"):
+        assert name in prompt
 
 
 class TokenHandler(http.server.BaseHTTPRequestHandler):

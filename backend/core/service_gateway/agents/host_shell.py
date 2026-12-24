@@ -124,11 +124,18 @@ write_stdin and empty chars. """
 COMMAND_SANDBOX_PROMPT = """\
 Command sandbox: the user turned on the sandbox for exec_command. A command can \
 write only in the chat's folder and in $TMPDIR. It cannot read the user's \
-credential files or its keychain. It cannot change git's config and hooks, shell \
-startup files, and editor or agent settings, so git init, git clone and git \
-worktree add need unsandboxed set to true. It \
-can connect only to the hosts in allowed_domains, so name each host that a \
-command needs (registry.npmjs.org for npm install). These hosts are open only \
+credential files or its keychain. In git, add, commit, checkout, branch, merge \
+and stash work in the chat's own repository. These need unsandboxed set to \
+true: git init, clone, config, remote add, submodule, worktree add, rebase, \
+bisect, push -u, a branch rename, the first checkout of a remote branch, a \
+cherry-pick or revert of more than one commit, each change in a nested \
+repository or a submodule, an install from a git URL, and tests that make a \
+git repository. So does each change, also by git, of git hooks, shell startup \
+files, and editor or agent settings (.vscode, .claude, .agents, opencode.json \
+and similar), and a new .github folder. npm leaves such files out of a package \
+with a warning; that is no problem. A command can connect only to the hosts in \
+allowed_domains, so name each host that it needs (registry.npmjs.org for npm \
+install). These hosts are open only \
 until the command ends, so keep a program that needs the network in the \
 foreground. An allowed HTTPS host can still fail with a certificate error, \
 because macOS cannot fetch missing certificates in the sandbox; do not turn off \
