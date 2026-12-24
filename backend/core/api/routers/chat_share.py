@@ -530,7 +530,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
     def get_shared_chat(token: str, current_user: AuthenticatedUserDep) -> SharedChatResponse:
         """Return the shared chat's turns for a read-only view.
 
-        The owner's workspace binding and pane tabs stay private. The reported
+        The owner's workspace binding, environment and pane tabs stay private. The reported
         role is ``owner`` or ``editor`` only when the caller may open the real
         chat (:func:`may_continue`); an admin or a link visitor gets ``viewer``,
         so the page shows the read-only view and not a chat that answers 403.
@@ -550,7 +550,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 role = ShareRole.editor
             else:
                 role = ShareRole.viewer
-            detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
+            detail = conversation_detail(session, row, reader=None)
             return SharedChatResponse(
                 conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
             )
@@ -660,7 +660,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             )
             session.commit()
             session.refresh(row)
-            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
+            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id), current_user.username)
 
     @router.get(
         "/agent/shared-with-me",

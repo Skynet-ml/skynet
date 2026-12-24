@@ -67,7 +67,7 @@ export function parseSourceKey(key: string): { source: ApiSource; id: string } {
 
 /**
  * Hosted routes that refuse the Mac's link token: keys, payments, protected
- * agent settings and whole-account actions. The Mac never sends these through
+ * agent settings, chat environments and whole-account actions. The Mac never sends these through
  * the hosted proxy, even when a caller asks for the hosted source.
  */
 const HOSTED_CLOSED_PATHS: readonly string[] = [
@@ -77,6 +77,7 @@ const HOSTED_CLOSED_PATHS: readonly string[] = [
   "/billing/portal",
   "/billing/subscription",
   "/agent/protected-settings",
+  "/agent/environments",
   "/account/delete",
   "/account/export",
 ];

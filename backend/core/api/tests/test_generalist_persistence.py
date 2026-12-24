@@ -1589,7 +1589,7 @@ async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_en
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        detail = conversation_detail(session, conversation)
+        detail = conversation_detail(session, conversation, reader=None)
     assert detail.messages[-1].notices == notices
 
 
@@ -1637,7 +1637,7 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+        assert conversation_detail(session, conversation, reader=None).messages[-1].proposed_plan is True
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
@@ -1671,7 +1671,7 @@ async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_re
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        message = conversation_detail(session, conversation).messages[-1]
+        message = conversation_detail(session, conversation, reader=None).messages[-1]
     assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
 
 
@@ -1708,7 +1708,7 @@ async def test_a_cli_turn_saves_its_commentary_cut_at_the_tool_calls(wrapper_eng
     with Session(wrapper_engine) as session:
         conversation = session.get(AgentConversationModel, _CONV_ID)
         assert conversation is not None
-        assert conversation_detail(session, conversation).messages[-1].narration == meta["narration"]
+        assert conversation_detail(session, conversation, reader=None).messages[-1].narration == meta["narration"]
 
 
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:

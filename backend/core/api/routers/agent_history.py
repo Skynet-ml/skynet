@@ -22,7 +22,7 @@ import logging
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
@@ -246,17 +246,39 @@ class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
 
 
-def _row_to_summary(row: AgentConversationModel, preview: str | None) -> ConversationSummary:
+_ChatView = TypeVar("_ChatView", ConversationSummary, ConversationDetail)
+
+
+def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None) -> _ChatView:
+    """Keep the owner's private fields only for the owner.
+
+    Args:
+        view: The projected chat.
+        row: The chat that it shows.
+        reader: Who gets the answer, or None for a view that shows them to nobody.
+
+    Returns:
+        The same view for the owner, else one without the repository binding,
+        the environment and the pane tabs (which can hold a local path).
+    """
+    if reader is not None and reader.strip().lower() == row.username.strip().lower():
+        return view
+    hidden = {"workspace", "environment_id", "pane_tabs"} & type(view).model_fields.keys()
+    return view.model_copy(update=dict.fromkeys(hidden))
+
+
+def _row_to_summary(row: AgentConversationModel, preview: str | None, reader: str) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
     Args:
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
+        reader: Who gets the answer; only the owner gets the private fields.
 
     Returns:
         The serializable summary the route returns.
     """
-    return ConversationSummary(
+    summary = ConversationSummary(
         id=cast(str, row.id),
         title=cast(str, row.title),
         pinned=cast(bool, row.pinned),
@@ -269,6 +291,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         activity=row_activity(row),
         last_seen_at=row.last_seen_at,
     )
+    return _for_reader(summary, row, reader)
 
 
 def _utc(value: datetime) -> datetime:
@@ -497,7 +520,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered]
+                    return [_row_to_summary(r, previews.get(cast(str, r.id)), user.username) for r in ordered]
             query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
@@ -528,7 +551,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             previews = _fetch_previews(session, ids)
-            return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in rows]
+            return [_row_to_summary(r, previews.get(cast(str, r.id)), user.username) for r in rows]
 
     @router.get(
         "/agent/conversations/{conversation_id}",
@@ -546,7 +569,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
             ordered ``created_at`` ascending. An editor who is not the owner
-            gets no ``workspace`` or ``pane_tabs``.
+            gets no ``workspace``, ``environment_id`` or ``pane_tabs``.
 
         Raises:
             DomainError: 404 when unknown, 403 when the caller may not open it.
@@ -557,13 +580,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            detail = conversation_detail(session, row)
+            detail = conversation_detail(session, row, reader=user.username)
             if settings.local_mode:
                 _end_lost_background_calls(detail)
             _end_lost_shells(detail)
-            if row.username != user.username:
-                # The owner's workspace binding and pane tabs (a local path) stay private.
-                detail = detail.model_copy(update={"workspace": None, "environment_id": None, "pane_tabs": None})
             return detail
 
     @router.patch(
@@ -623,7 +643,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
-            return _row_to_summary(row, None)
+            return _row_to_summary(row, None, user.username)
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -822,7 +842,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if settings.local_mode:
                 dropped_steer = any(is_steer(m) for m in msgs[len(kept) :])
                 _copy_cli_session(conversation_id, row.id, kept_session_index(kept, dropped_steer))
-            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
+            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id), user.username)
 
     @router.post(
         "/agent/conversations/bulk-delete",
@@ -990,6 +1010,7 @@ def conversation_detail(
     session: Session,
     row: AgentConversationModel,
     *,
+    reader: str | None,
     run_started_at: datetime | None = None,
 ) -> ConversationDetail:
     """Serialize one conversation and every persisted turn in order.
@@ -997,6 +1018,8 @@ def conversation_detail(
     Args:
         session: Active SQLAlchemy session.
         row: The conversation, already access-checked by the caller.
+        reader: Who gets the answer; only the owner gets the private fields.
+            None hides them from the owner too.
         run_started_at: When a run's setup chat is read, the run's creation
             time. The chat then ends with the turn that started the run,
             including the agent's reply saved after it; later turns are left
@@ -1057,7 +1080,7 @@ def conversation_detail(
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
         )
-    return ConversationDetail(
+    detail = ConversationDetail(
         id=cast(str, row.id),
         title=cast(str, row.title),
         pinned=cast(bool, row.pinned),
@@ -1069,6 +1092,7 @@ def conversation_detail(
         environment_id=row.environment_id,
         pane_tabs=_pane_tabs(row),
     )
+    return _for_reader(detail, row, reader)
 
 
 def _pane_tabs(row: AgentConversationModel) -> PaneTabs | None:

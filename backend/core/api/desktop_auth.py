@@ -89,6 +89,8 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
     "/account/export",
+    # The environments hold the values of the user's variables, which can be secrets.
+    "/agent/environments",
     "/agent/protected-settings",
     "/billing/byok/keys/{key_id}/routing",
     "/billing/byok/openrouter",
