@@ -152,7 +152,7 @@ async def _own_loop(
         The outputs, the model and the events.
     """
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
-    signature = dspy.Signature(f"user_message: str -> {_REPLY}: str", "Be helpful.")
+    signature = cast(Any, dspy.Signature)(f"user_message: str -> {_REPLY}: str", "Be helpful.")
     program = AgentProgram(signature, tools=[_lookup], owed=owed, **options)
     lm = _ScriptedLM(script)
     events: list[dict[str, Any]] = []

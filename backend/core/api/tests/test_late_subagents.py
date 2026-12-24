@@ -1,0 +1,399 @@
+"""Subagents that outlive their reply, through the real chat route, for each kind of chat.
+
+Only the model loops, the CLI turns and the MCP session are fake.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from ...models import ModelConfig
+from ...service_gateway.agents import late_helpers
+from ...service_gateway.agents.background_calls import running_background_count
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
+from ...service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog
+from ...service_gateway.tests.test_late_helpers import PATHS, _Turn
+from ...storage.models import AgentConversationModel, AgentMessageModel, Base
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
+from ..routers import generalist_agent as agent_mod
+from ..routers import late_subagents
+from ..routers.agent_history import conversation_detail
+
+_REPLY = "I started them."
+
+
+class _Chat(_Turn):
+    """A stored chat whose first message starts three subagents."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, path: str) -> None:
+        """Serve the router on a new database.
+
+        Args:
+            monkeypatch: Replaces the models, the routing, the balance and the bill.
+            tmp_path: Holds the database and the chat folders.
+            path: The kind of chat.
+        """
+        super().__init__(monkeypatch, tmp_path, path)
+        self.gates = {task: asyncio.Event() for task in ("one", "two", "three")}
+        self.prompts: list[str] = []
+        self.bills: list[tuple[str, int, str]] = []
+        self.balance: list[int] = []
+        self.poor = False
+        self.hold: asyncio.Event | None = None
+        self.fails = False
+        self.conversation_id = ""
+        self.engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(self.engine)
+        cli_models = frozenset({self.model, self.child}) if self.cli else frozenset()
+        catalog = SubagentCatalog({self.model: (), self.child: ()}, self.model, cli_models=cli_models)
+        config = ModelConfig(name=self.model, token_source=self.source)
+
+        async def subagent_config(*args: Any, **_: Any) -> ModelConfig:
+            """Give the subagents' model."""
+            return ModelConfig(name=self.child, token_source=self.source)
+
+        async def listed(*_: Any, **__: Any) -> SubagentCatalog:
+            """Give the subagent catalogue."""
+            return catalog
+
+        def enforce(_store: Any, _user: str, spent_cents: int = 0) -> None:
+            """Check a balance that the test sets."""
+            self.balance.append(spent_cents)
+            if self.poor:
+                raise DomainError("billing.insufficient_funds", status=402)
+
+        def meter(_engine: Any, username: str, lms: list[Any], *, token_source: str, **_: Any) -> int:
+            """Note one bill."""
+            self.bills.append((username, len(lms), token_source))
+            return 0
+
+        monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
+        monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+        monkeypatch.setattr(agent_mod, "engine_agent_model", lambda *a: self.model)
+        monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *a, **k: config)
+        monkeypatch.setattr(agent_mod, "effective_reasoning_effort", lambda *a: None)
+        monkeypatch.setattr(agent_mod, "with_fast_mode", lambda made, *a: made)
+        monkeypatch.setattr(agent_mod, "_turn_limits", lambda *a: (None, None))
+        monkeypatch.setattr(agent_mod, "_subagent_config", subagent_config)
+        monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", listed)
+        monkeypatch.setattr(agent_mod, "_subagent_catalog", listed)
+        monkeypatch.setattr(agent_mod, "enforce_llm_balance", enforce)
+        monkeypatch.setattr(agent_mod, "_ai_title", lambda *a, **k: "")
+        monkeypatch.setattr(agent_mod, "_RESULT_WAKE_SECONDS", 0.02)
+        monkeypatch.setattr(late_subagents, "meter_llm_run", meter)
+        app = FastAPI()
+        store = type("Store", (), {"engine": self.engine})()
+        app.include_router(agent_mod.create_generalist_agent_router(job_store=store))
+        app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+            username="alice", role="user", groups=()
+        )
+        self.app = app
+
+    async def _main(self, tools: Any) -> str:
+        """Start the subagents in the first turn; answer at once in the later ones."""
+        if len(self.prompts) == 1:
+            return await super()._main(tools)
+        if self.hold is not None:
+            await self.hold.wait()
+        if self.fails:
+            raise RuntimeError("no model")
+        return f"answer {len(self.prompts)}"
+
+    async def _main_on_pi(self, react: Any, *args: Any, **kwargs: Any) -> str:
+        """Note what the main agent reads."""
+        self.prompts.append(f"{args} {kwargs}")
+        return await self._main(react.tools)
+
+    async def _cli_turn(self, react: Any, **kwargs: Any) -> str:
+        """Note what the main agent reads, or run a subagent."""
+        if "task" in kwargs["fields"]:
+            return await self._work(str(kwargs["fields"]["task"]))
+        self.prompts.append(str(kwargs))
+        return await self._main(react.tools)
+
+    async def _helper_on_pi(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Run a subagent on a managed or own-key model."""
+        return {"report": await self._work(f"{args} {kwargs}")}
+
+    async def _work(self, inputs: str) -> str:
+        """Work until the test ends the task.
+
+        Args:
+            inputs: Text that holds the task.
+
+        Returns:
+            The report.
+        """
+        task = next(name for name in self.gates if f"'{name}'" in inputs or name == inputs)
+        self.working += 1
+        try:
+            await self.gates[task].wait()
+        finally:
+            self.working -= 1
+        return f"report of {task}"
+
+    async def send(self, text: str, **fields: Any) -> str:
+        """Send one message and read its whole stream.
+
+        Args:
+            text: The message.
+            **fields: More request fields.
+
+        Returns:
+            The stream.
+        """
+        body = {"user_message": text, "chat_history": [], "wizard_state": {}, "model": self.model, **fields}
+        body |= {"trust_mode": "full_access", "conversation_id": self.conversation_id or None}
+        async with AsyncClient(transport=ASGITransport(app=self.app), base_url="http://test") as client:
+            answer = await client.post("/optimizations/generalist-agent", json=body)
+        assert answer.status_code == 200, answer.text
+        with Session(self.engine) as session:
+            self.conversation_id = session.query(AgentConversationModel.id).scalar()
+        return answer.text
+
+    def rows(self) -> list[str]:
+        """Return the stored messages' text; a hidden row reads "<wake>"."""
+        with Session(self.engine) as session:
+            stored = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
+            return ["<wake>" if row.content == agent_mod._WAKE_MARK else row.content for row in stored]
+
+    def helpers(self) -> list[dict[str, Any]]:
+        """Return the subagent calls as the chat shows them."""
+        with Session(self.engine) as session:
+            detail = conversation_detail(session, session.query(AgentConversationModel).one())
+        return [call for m in detail.messages for call in m.tool_calls or [] if call["tool"] == SUBAGENT_TOOL]
+
+    def edit_reply(self, change: Callable[[AgentMessageModel], None]) -> None:
+        """Change the first stored reply.
+
+        Args:
+            change: Changes the row.
+        """
+        with Session(self.engine) as session:
+            change(session.query(AgentMessageModel).filter_by(role="assistant").limit(1).one())
+            session.commit()
+
+
+async def _until(ready: Callable[[], bool]) -> None:
+    """Wait for a state.
+
+    Args:
+        ready: Tells whether it is there.
+    """
+    async with asyncio.timeout(10):
+        while not ready():  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+
+
+@pytest.fixture(params=list(PATHS))
+async def chat(request: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> AsyncIterator[_Chat]:
+    """Yield a chat of each kind after its first reply, with three subagents at work."""
+    made = _Chat(monkeypatch, tmp_path, request.param)
+    async with asyncio.timeout(20):
+        stream = await made.send("Use subagents.")
+    assert _REPLY in stream
+    yield made
+    for gate in made.gates.values():
+        gate.set()
+    await _until(lambda: not late_subagents._TASKS and not agent_mod._WAKE_TASKS)
+    made.engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _clean() -> Iterator[None]:
+    """Leave no late turn for the next test."""
+    yield
+    late_helpers._LATE_TURNS.clear()
+    agent_mod._RESULT_WAKES.clear()
+
+
+async def test_each_result_wakes_the_main_agent_after_its_reply(chat: _Chat) -> None:
+    """The reply is stored while all three work, and each end is stored and starts one turn with its report."""
+    assert chat.working == 3
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    assert [(call["status"], call["payload"].get("background")) for call in chat.helpers()] == [("done", True)] * 3
+    assert running_background_count(chat.conversation_id) == (3 if chat.cli else 0)
+    for turn, task in enumerate(("two", "one", "three"), start=2):
+        chat.gates[task].set()
+        await _until(lambda turn=turn: f"answer {turn}" in chat.rows())
+        assert f"report of {task}" in chat.prompts[turn - 1]
+        assert _REPLY in chat.prompts[turn - 1] or chat.cli
+    await _until(lambda: not late_subagents._TASKS and not agent_mod._WAKE_TASKS)
+    assert chat.rows() == ["Use subagents.", _REPLY, "<wake>", "answer 2", "<wake>", "answer 3", "<wake>", "answer 4"]
+    for call in chat.helpers():
+        assert call["status"] == "done"
+        assert "report of" in str(call["payload"]["result"])
+        assert not {"background", "late"} & call["payload"].keys()
+    assert not late_helpers.late_turns(chat.conversation_id)
+
+
+async def test_each_late_subagent_is_billed_once_on_its_own_source(chat: _Chat) -> None:
+    """A CLI subagent has no model client, so only the other chats get a bill."""
+    for gate in chat.gates.values():
+        gate.set()
+    await _until(lambda: not late_subagents._TASKS and not agent_mod._WAKE_TASKS)
+    assert chat.bills == ([] if chat.cli else [("alice", 1, chat.source)] * 3)
+
+
+async def test_the_user_can_write_while_subagents_work(chat: _Chat) -> None:
+    """A message runs at once, and a result that comes during its turn waits for that turn."""
+    await chat.send("What is the time?")
+    assert chat.rows()[-2:] == ["What is the time?", "answer 2"]
+    assert chat.working == 3
+    chat.hold = asyncio.Event()
+    message = asyncio.create_task(chat.send("And now?"))
+    await _until(lambda: len(chat.prompts) == 3)
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in str(chat.helpers()))
+    await asyncio.sleep(0.1)
+    assert len(chat.prompts) == 3
+    chat.hold.set()
+    await message
+    await _until(lambda: "answer 4" in chat.rows())
+    assert "report of one" in chat.prompts[3]
+
+
+async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(chat: _Chat) -> None:
+    """No unpaid turn starts, no hidden row stays, and the next message brings the result."""
+    if chat.cli:
+        pytest.skip("a CLI turn needs no balance")
+    chat.poor = True
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in str(chat.helpers()) and not agent_mod._WAKE_TASKS)
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    chat.poor = False
+    await chat.send("Go on.")
+    assert "report of one" in chat.prompts[-1]
+
+
+async def test_a_failed_wake_does_not_start_again(chat: _Chat) -> None:
+    """One end starts one turn at most."""
+    chat.fails = True
+    chat.gates["one"].set()
+    await _until(lambda: len(chat.prompts) == 2 and not agent_mod._WAKE_TASKS)
+    await asyncio.sleep(0.2)
+    assert len(chat.prompts) == 2
+
+
+async def test_an_edit_stops_the_subagents_of_the_reply_it_replaces(chat: _Chat) -> None:
+    """Nothing shows them any more, so they end, wake nothing and are still billed."""
+    await chat.send("Do it alone.", edit_user_text="Use subagents.", regenerate=False)
+    await _until(lambda: not late_subagents._TASKS)
+    assert chat.working == 0
+    assert not agent_mod._WAKE_TASKS
+    assert chat.rows() == ["Do it alone.", "answer 2"]
+    assert len(chat.bills) == (0 if chat.cli else 3)
+
+
+async def test_the_users_stop_of_a_late_subagent_wakes_nothing(chat: _Chat) -> None:
+    """The row ends as stopped, the others work on, and the next message says that the user stopped it."""
+    first = next(call for call in chat.helpers() if call["payload"]["arguments"]["task"] == "one")
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as client:
+        answer = await client.post("/optimizations/generalist-agent/subagent-stop", json={"call_id": first["id"]})
+    assert answer.json() == {"outcome": "cancelled"}
+    await _until(lambda: chat.working == 2 and any(call["payload"].get("stopped") for call in chat.helpers()))
+    await asyncio.sleep(0.1)
+    assert not agent_mod._WAKE_TASKS
+    assert len(chat.prompts) == 1
+    await chat.send("Go on.")
+    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id)
+    assert "stopped" in chat.prompts[1]
+    assert [end for end in ends if end.state == "stopped"] == []
+
+
+async def test_a_deleted_chat_stops_its_subagents(chat: _Chat) -> None:
+    """The delete ends the work and stores nothing."""
+    with Session(chat.engine) as session:
+        session.query(AgentMessageModel).delete()
+        session.query(AgentConversationModel).delete()
+        session.commit()
+    stop_deleted_chat(chat.conversation_id)
+    await _until(lambda: not late_subagents._TASKS)
+    assert chat.working == 0
+    assert len(chat.prompts) == 1
+
+
+async def test_a_restart_shows_open_subagents_as_lost(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no process behind them they end as lost. On the web a fresh beat means that another process has them."""
+    monkeypatch.setattr(late_helpers, "_LATE_TURNS", {})
+    if not chat.cli:
+        assert {call["payload"].get("backgroundEnd") for call in chat.helpers()} == {None}
+
+        def age(row: AgentMessageModel) -> None:
+            """Make the beat old."""
+            old = datetime.now(UTC) - timedelta(seconds=late_subagents.STALE_SECONDS + 1)
+            row.router_metadata = {**(row.router_metadata or {}), "helpers_beat": old.isoformat()}
+
+        chat.edit_reply(age)
+    assert {call["payload"].get("backgroundEnd") for call in chat.helpers()} == {"lost"}
+    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id)
+    assert [end.state for end in ends] == ["failed"] * 3
+
+
+async def test_later_subagents_count_the_late_ones_against_the_credit(chat: _Chat) -> None:
+    """A late subagent on credit holds the minimum balance; one on the user's key or a CLI holds none."""
+    held = late_subagents.late_cents("alice", hold=7)
+    assert held == (21 if chat.source == "managed" and not chat.cli else 0)
+    assert late_subagents.late_cents("bob", hold=7) == 0
+
+
+async def test_a_result_that_comes_while_a_wake_turn_runs_gets_a_turn_of_its_own(chat: _Chat) -> None:
+    """The end of the first wake turn does not drop the wake that waits behind it."""
+    chat.hold = asyncio.Event()
+    chat.gates["one"].set()
+    await _until(lambda: len(chat.prompts) == 2)
+    chat.gates["two"].set()
+    chat.gates["three"].set()
+    await _until(lambda: "report of two" in str(chat.helpers()) and "report of three" in str(chat.helpers()))
+    chat.hold.set()
+    await _until(lambda: "answer 3" in chat.rows())
+    await _until(lambda: not late_subagents._TASKS and not agent_mod._WAKE_TASKS)
+    # Both results came during one turn, so one more turn reads both.
+    assert len(chat.prompts) == 3
+    assert "report of two" in chat.prompts[2]
+    assert "report of three" in chat.prompts[2]
+
+
+def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
+    """The turns start at the latest compaction, and leave out empty messages, ``submit`` and open calls."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(engine)
+    calls = [
+        {"id": "a", "tool": "look", "status": "done", "payload": {"result": {"n": 1}}},
+        {"id": "b", "tool": "submit", "status": "done", "payload": {"result": "x"}},
+        {"id": "c", "tool": "look", "status": "running", "payload": {}},
+        {"id": "d", "tool": "look", "status": "error", "payload": {}},
+    ]
+    rows: list[dict[str, Any]] = [
+        {"role": "user", "content": "old"},
+        {"role": "assistant", "content": "old reply"},
+        {"role": "user", "content": "new", "router_metadata": {"compaction": {"summary": "sum"}}},
+        {"role": "assistant", "content": "new reply", "tool_calls": calls},
+        {"role": "assistant", "content": " "},
+    ]
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c", username="alice", title="t"))
+        session.flush()
+        for row in rows:
+            session.add(AgentMessageModel(conversation_id="c", **row))
+            session.flush()
+        session.commit()
+    turns, summary = agent_mod._stored_history(engine, "c")
+    assert summary == "sum"
+    assert [turn.content for turn in turns] == ["new", "new reply"]
+    assert [(call.tool, call.status, call.result) for call in turns[1].tool_calls] == [
+        ("look", "done", json.dumps({"n": 1})),
+        ("look", "error", None),
+    ]
+    engine.dispose()

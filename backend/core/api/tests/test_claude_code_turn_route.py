@@ -116,7 +116,7 @@ def test_the_hosted_app_refuses_a_host_cli_pick(client: TestClient, monkeypatch:
         pick: The host CLI pick.
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", False)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     started: list[dict[str, Any]] = []
     monkeypatch.setattr(agent_mod, "run_generalist_agent", lambda **kwargs: started.append(kwargs))
     response = _turn(client, pick)
@@ -535,7 +535,7 @@ def test_a_turn_on_another_model_drops_the_chats_cli_session(
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", True)
     monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda job_store, username, model: "openai/gpt-x")
     monkeypatch.setattr(
         agent_mod,
@@ -1501,7 +1501,7 @@ async def test_a_cli_message_waits_until_a_hosted_turn_forgets_the_cli_session(
         monkeypatch: Routes the hosted model and holds back the forget.
     """
     chat = waking_chat
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda job_store, username, model: "openai/gpt-x")
     monkeypatch.setattr(
         agent_mod,

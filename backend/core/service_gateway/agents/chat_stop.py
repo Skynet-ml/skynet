@@ -23,6 +23,7 @@ import anyio
 from ...local import app_terminal
 from .attachment_sandbox import stop_chat_runner
 from .cli_turn import end_chat_cli
+from .late_helpers import stop_late_turns
 from .local_command_runner import LOST_APP_CLOSED, LOST_CONNECTION, STOPPED_BY_USER, chat_deleted
 
 # Why a turn ended: the user stopped it, its work failed, or Skynet stopped watching it. ``app_closed`` needs
@@ -161,5 +162,6 @@ def stop_deleted_chat(conversation_id: str) -> None:
         turns = [turn for turn in _TURNS if turn.conversation_id == conversation_id]
     for turn in turns:
         turn.stop()
+    stop_late_turns(conversation_id)
     stop_chat_runner(conversation_id)
     app_terminal.close(conversation_id)

@@ -551,6 +551,12 @@ def stored_helpers(calls: Iterable[Any]) -> tuple[HelperTask, ...]:
         # A tagged model that never started has a row, but no subagent to continue.
         if payload.get("startFailure"):
             continue
+        if payload.get("late"):
+            if not payload.get("backgroundEnd"):
+                # It works after its reply, so the turn's own table holds it.
+                continue
+            # A copy of the chat holds the subagent as lost: only the source chat gets its report.
+            status = "error"
         arguments = payload.get("arguments")
         report = payload.get("result")
         if not isinstance(arguments, dict) or (status == "done" and not isinstance(report, str)):
@@ -588,10 +594,14 @@ def stored_notices(calls: Iterable[Any]) -> tuple[SubagentNotice, ...]:
         payload = call.get("payload") if isinstance(call, dict) else None
         if not isinstance(payload, dict) or payload.get("uncollected") is not True:
             continue
+        late = payload.get("late")
         arguments = payload.get("arguments")
         if call.get("tool") != SUBAGENT_TOOL or not isinstance(arguments, dict):
             continue
-        state = "stopped" if payload.get("stopped") else "done" if call.get("status") == "done" else "failed"
+        if late and not payload.get("backgroundEnd"):
+            continue
+        done = call.get("status") == "done" and not late
+        state = "stopped" if payload.get("stopped") else "done" if done else "failed"
         report = payload.get("result")
         call_id = str(call.get("id"))
         notices.append(

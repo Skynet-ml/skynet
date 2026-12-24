@@ -61,6 +61,7 @@ from ...service_gateway.agents.cli_turn import (
 )
 from ...service_gateway.agents.command_groups import crashed_calls
 from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
+from ...service_gateway.agents.late_helpers import open_late_calls
 from ...service_gateway.agents.local_command_runner import LOST_APP_CLOSED, LOST_TIME_LIMIT
 from ...service_gateway.agents.subagents import lost_calls
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
@@ -79,6 +80,7 @@ from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
+from .late_subagents import with_lost_ends
 
 logger = logging.getLogger(__name__)
 
@@ -927,6 +929,8 @@ def _end_lost_background_calls(conversation_id: str, messages: Sequence[Conversa
                     },
                 }
                 if runs_in_background(call)
+                # Skynet's own subagents are not the CLI's: ``with_lost_ends`` decides on them.
+                and not (call.get("payload") or {}).get("late")
                 and not (call.get("payload") or {}).get("backgroundEnd")
                 and call.get("id") not in still_open
                 else call
@@ -1010,6 +1014,8 @@ def conversation_detail(
     Returns:
         The ``ConversationDetail`` with messages ordered ``created_at`` ascending.
     """
+    # Read before the rows: a subagent leaves this list only after its end is stored.
+    live = open_late_calls(row.id)
     msgs = (
         session.query(AgentMessageModel)
         .filter(AgentMessageModel.conversation_id == row.id)
@@ -1030,7 +1036,7 @@ def conversation_detail(
             ConversationMessage(
                 role=cast(str, m.role),
                 content=cast(str, m.content),
-                tool_calls=cast("list[dict[str, Any]] | None", m.tool_calls),
+                tool_calls=with_lost_ends(m.tool_calls, meta, live),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
                 stats=meta.get("stats"),

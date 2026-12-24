@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, NamedTuple
 
+from ...billing.metering import TOKEN_SOURCE_MANAGED
 from .subagent_runs import SubagentRuns
 
 # The stream events of a subagent that waits for the user, and the ones that end such a wait.
@@ -25,6 +26,17 @@ _ANSWERED = {"approval_resolved": "id", "approval_expired": "id", "user_input_re
 _LOCK = threading.Lock()
 # The turns whose subagents still work after the reply, by chat, oldest first.
 _LATE_TURNS: dict[str, list[LateTurn]] = {}
+
+
+class ResultWake(NamedTuple):
+    """The turn that gives a chat's main agent the results of its late subagents.
+
+    ``start`` gets the chat's turn-order lock, held, and frees it.
+    """
+
+    owner: str
+    model: str | None
+    start: Callable[[asyncio.Lock], Awaitable[None]]
 
 
 class LateTurn:
@@ -52,6 +64,12 @@ class LateTurn:
         self.open: tuple[str, ...] = ()
         # The model clients of the late subagents. The turn's own bill leaves them out.
         self.lms: list[Any] = []
+        # The stored reply that shows the subagents, once it is known.
+        self.message_id: int | None = None
+        # Who pays for a client that names no source of its own.
+        self.token_source = TOKEN_SOURCE_MANAGED
+        # What a result of this turn starts. A later message of the same user replaces it.
+        self.wake: ResultWake | None = None
         self.task: asyncio.Task[str] | None = None
 
     @property
@@ -217,18 +235,17 @@ def open_late_calls(conversation_id: str) -> set[str]:
     return {call_id for turn in late_turns(conversation_id) for call_id in turn.open}
 
 
-def late_lms(owner: str) -> list[Any]:
-    """Return the model clients of a user's late subagents that no bill has yet.
+def turns_of(owner: str) -> list[LateTurn]:
+    """Return a user's turns whose subagents work after their reply, or have an end that is not billed yet.
 
     Args:
         owner: The username.
 
     Returns:
-        The clients, in every chat of the user in this process.
+        The turns, in every chat of the user in this process.
     """
     with _LOCK:
-        turns = [turn for turns in _LATE_TURNS.values() for turn in turns if turn.owner == owner]
-    return [lm for turn in turns for lm in list(turn.lms)]
+        return [turn for turns in _LATE_TURNS.values() for turn in turns if turn.owner == owner]
 
 
 def stop_late_turns(conversation_id: str) -> None:

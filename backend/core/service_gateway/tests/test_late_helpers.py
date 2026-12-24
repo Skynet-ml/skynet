@@ -7,7 +7,7 @@ import threading
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 import pytest
@@ -15,13 +15,13 @@ import pytest
 from core.config import settings
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist, late_helpers, subagents
-from core.service_gateway.agents.late_helpers import LateTurn, TurnEvents, late_calls, late_lms, open_late_calls
+from core.service_gateway.agents.late_helpers import LateTurn, TurnEvents, late_calls, open_late_calls, turns_of
 from core.service_gateway.agents.subagent_runs import SubagentRuns
 from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog, SubagentRouting
 
 CHAT = "chat-late"
 # Each kind of chat: the chat's model, its subagents' model and the token source.
-PATHS = {
+PATHS: dict[str, tuple[str, str, Literal["managed", "byok"] | None]] = {
     "managed": ("openrouter/a/parent", "openrouter/a/child", "managed"),
     "own key": ("openrouter/a/parent", "openrouter/a/child", "byok"),
     "cli": ("claude-code/sonnet", "codex-cli/gpt-5", "managed"),
@@ -66,7 +66,11 @@ class _Turn:
 
         monkeypatch.setattr(settings, "local_mode", self.cli)
         monkeypatch.setattr(generalist, "_mcp_session", session)
-        monkeypatch.setattr(generalist, "build_turn_lm", lambda config: SimpleNamespace(model=config.name, history=[]))
+        monkeypatch.setattr(
+            generalist,
+            "build_turn_lm",
+            lambda config: SimpleNamespace(model=config.name, history=[], forward=lambda *a, **k: None),
+        )
         monkeypatch.setattr(generalist, "run_react_turn_on_pi", self._main_on_pi)
         monkeypatch.setattr(subagents, "run_react_program_on_pi", self._helper_on_pi)
         monkeypatch.setattr(generalist, "_cli_folder", lambda state, target: (tmp_path, None))
@@ -186,7 +190,7 @@ async def test_the_reply_goes_out_while_several_subagents_work(
     assert len(late.open) == 3
     # The turn's bill has only the main agent's client; each late subagent keeps its own.
     assert not [lm for lm in turn.sink if getattr(lm, "helper_call", None)]
-    assert len(late_lms("alice")) == (0 if turn.cli else 3)
+    assert sum(len(late.lms) for late in turns_of("alice")) == (0 if turn.cli else 3)
 
     turn.go.set()
     after = await _late_events(late)

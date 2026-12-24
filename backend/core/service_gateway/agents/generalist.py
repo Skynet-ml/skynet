@@ -6143,6 +6143,7 @@ async def _drive_generalist_agent(
     late: LateTurn | None = None,
     hand_over: Callable[[str, Iterable[str]], None] | None = None,
     asks_user: Callable[[], bool] = lambda: False,
+    away: bool = False,
     byok: bool = False,
     model_tags: list[dict[str, str]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
@@ -6203,6 +6204,7 @@ async def _drive_generalist_agent(
         late: Lets the subagents work on after the reply, or ``None``.
         hand_over: Sends the reply while the given subagent calls still work.
         asks_user: Tells whether a subagent waits for the user.
+        away: Whether nobody watches the turn, so nothing waits for an approval or an answer.
         byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
             then sends no cost.
         model_tags: The models the user tagged in this message, each with its
@@ -6235,7 +6237,7 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
-        authoring_flag.away = cli_settings is not None and cli_settings.wake
+        authoring_flag.away = away or (cli_settings is not None and cli_settings.wake)
         ask_approval = partial(_ask_native_approval, registry, emit, approval_owner)
 
         async def cli_approve(pending: dict[str, Any]) -> tuple[bool, str]:
@@ -7255,6 +7257,7 @@ async def run_generalist_agent(
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
     late: LateTurn | None = None,
+    away: bool = False,
     subagents: SubagentRouting | None = None,
     model_tags: list[dict[str, str]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
@@ -7341,6 +7344,7 @@ async def run_generalist_agent(
             or ``None`` to measure the system prompt and tools again.
         late: Lets the turn's subagents work on after its reply, or ``None``
             for a turn that nobody stores: it stays open until they end.
+        away: Whether nobody watches the turn, because Skynet started it by itself.
         turn_context: Gets the turn's task and its last ``context_state``, so
             the router can store it when the stream closes first; or ``None``.
         subagents: The chat's subagent catalogue and model routing, or
@@ -7460,6 +7464,7 @@ async def run_generalist_agent(
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             custom_instructions=custom_instructions,
             late=late,
+            away=away,
             hand_over=hand_over,
             asks_user=events.asks_user,
         )

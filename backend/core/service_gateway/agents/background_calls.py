@@ -30,6 +30,7 @@ from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
 from .cli_turn import running_cli_calls, runs_in_background
 from .command_groups import crash_records
 from .host_shell import held_host_runner
+from .late_helpers import late_calls
 from .local_command_runner import STOPPED_BY_AGENT, SessionTable
 
 logger = logging.getLogger(__name__)
@@ -266,13 +267,13 @@ def running_background_count(conversation_id: str) -> int:
         conversation_id: The chat.
 
     Returns:
-        The running commands and the running tasks of the chat's kept CLI.
+        The running commands, the running tasks of the chat's kept CLI, and the subagents that outlived their reply.
     """
     if not settings.local_mode:
         return 0
     commands = [session for table in command_tables(conversation_id) for session in table.held()]
     running = sum(session.left_running and not session.done for session in commands)
-    return running + len(running_cli_calls(conversation_id))
+    return running + len(running_cli_calls(conversation_id)) + len(late_calls(conversation_id))
 
 
 def save_command_ends(conversation_id: str) -> None:
