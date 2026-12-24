@@ -1099,6 +1099,18 @@ const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"
 const optionTexts = () => options().map((row) => row.textContent);
 const selectedOption = () =>
   options().find((row) => row.getAttribute("aria-selected") === "true")?.textContent;
+const slider = () => document.querySelector<HTMLElement>('[role="slider"]');
+/** The level that the effort slider shows, or null when the slider is closed. */
+const shownLevel = () => slider()?.getAttribute("aria-valuetext")?.split(",")[0] ?? null;
+/** Send one pointer event to the slider at a part of its length, counted from the left. */
+async function pointer(type: string, at: number, pointerType = "mouse") {
+  const track = slider()!;
+  track.setPointerCapture = () => {};
+  track.getBoundingClientRect = () => ({ left: 0, right: 214, width: 214 }) as DOMRect;
+  const event = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 7 + at * 200 });
+  Object.assign(event, { pointerId: 1, pointerType });
+  await React.act(async () => void track.dispatchEvent(event));
+}
 const tagPieces = (root: ParentNode = document) =>
   [...root.querySelectorAll<HTMLElement>("[data-skill-at^='model-']:not([data-model-icon])")].map(
     (piece) => piece.textContent,
@@ -1170,17 +1182,25 @@ void test("a model with effort levels asks for the level; Enter twice takes the 
   await composer.type("ask @op");
   await composer.press("Enter");
   assert.equal(composer.value(), "ask @op", "the first step changes no text");
-  assert.deepEqual(optionTexts(), ["Low", "MediumDefault", "High"]);
-  assert.equal(selectedOption(), "MediumDefault");
-  assert.equal(composer.editor.getAttribute("aria-controls"), listbox()?.id);
+  assert.equal(listbox(), null, "the slider replaces the list");
+  assert.equal(shownLevel(), "Medium");
+  assert.equal(slider()!.getAttribute("aria-valuemax"), "2", "a known default needs no stop of its own");
+  assert.ok(composer.editor.contains(document.activeElement), "focus stays in the editor");
+  const heard = () =>
+    [...document.querySelectorAll('[role="status"]')].map((el) => el.textContent).join("");
+  assert.match(heard(), /Opus 5\.5.*Medium/);
+  await composer.press("ArrowRight");
+  assert.match(heard(), /Opus 5\.5.*High/);
+  await composer.press("ArrowLeft");
+  assert.equal(composer.value(), "ask @op", "the arrows change no text");
   await composer.press("Enter");
   assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium ");
-  assert.equal(listbox(), null);
+  assert.equal(slider(), null);
   assert.deepEqual(tagPieces(), ["Opus 5.5", "\u00a0Medium"]);
 
   await composer.type("ask @op");
   await composer.press("Enter");
-  await composer.press("ArrowDown");
+  await composer.press("ArrowUp");
   await composer.press("Tab");
   assert.equal(composer.value(), "ask @Opus 5.5\u00a0High ");
   assert.deepEqual(composer.sent, []);
@@ -1195,7 +1215,8 @@ void test("a model whose default level is unknown first offers a tag without a l
   await React.act(async () => composer.editor.focus());
   await composer.type("@op");
   await composer.press("Enter");
-  assert.deepEqual(optionTexts(), ["Auto", "Low", "Medium", "High"]);
+  assert.equal(shownLevel(), "Default");
+  assert.equal(slider()!.getAttribute("aria-valuemax"), "3");
   await composer.press("Enter");
   assert.equal(composer.value(), "@Opus 5.5 ");
   await composer.unmount();
@@ -1211,8 +1232,9 @@ void test("Escape, Backspace and Back return from the effort step to the models"
     );
   for (const leave of [() => composer.press("Escape"), () => composer.press("Backspace"), back]) {
     await composer.press("Enter");
-    assert.equal(options().length, 3);
+    assert.equal(shownLevel(), "Medium");
     await leave();
+    assert.equal(slider(), null);
     assert.equal(options().length, 1, "the model list is open again");
     assert.match(optionTexts()[0]!, /^Opus 5\.5/);
     assert.equal(composer.value(), "ask @op");
@@ -1224,31 +1246,89 @@ void test("a click on a tag, or Alt+ArrowDown in it, changes its effort", async 
   const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
   await React.act(async () => composer.editor.focus());
   await composer.keys("ask @Opus 5.5\u00a0High now");
-  assert.equal(listbox(), null);
+  assert.equal(slider(), null);
   const click = async () =>
     React.act(async () =>
       composer.editor.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
     );
   await click();
-  assert.equal(selectedOption(), "High", "the menu opens on the tag's own level");
+  assert.equal(shownLevel(), "High", "the slider opens on the tag's own level");
   await click();
-  assert.equal(listbox(), null, "a second click closes it");
+  assert.equal(slider(), null, "a second click closes it");
   await click();
-  await React.act(async () => {
-    options()[0]!.dispatchEvent(
-      new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }),
-    );
-  });
+  await composer.press("ArrowLeft");
+  await composer.press("Escape");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High now", "Escape leaves the tag");
+  await click();
+  await pointer("pointerdown", 0);
+  await pointer("pointerup", 0);
   assert.equal(composer.value(), "ask @Opus 5.5\u00a0Low now");
 
   await caretAt(composer, 8);
   await composer.press("ArrowDown", { altKey: true });
-  assert.equal(selectedOption(), "Low");
-  await composer.press("ArrowDown");
+  assert.equal(shownLevel(), "Low");
+  await composer.press("ArrowUp");
   await composer.press("Enter");
   assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium now");
   assert.deepEqual(composer.sent, []);
   await composer.unmount();
+});
+
+void test("only the release of the slider adds the tag, also on the level that it shows", async () => {
+  const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await pointer("pointermove", 1);
+  await pointer("pointerdown", 0);
+  await pointer("pointermove", 1);
+  assert.equal(shownLevel(), "High", "a drag shows the level");
+  assert.equal(composer.value(), "ask @op", "a drag adds nothing");
+  await pointer("pointercancel", 1);
+  await pointer("pointerup", 1);
+  assert.equal(composer.value(), "ask @op", "a cancelled drag adds nothing");
+  await pointer("pointerdown", 0.5, "touch");
+  await pointer("pointermove", 1, "touch");
+  const track = slider()!;
+  await pointer("pointerup", 1, "touch");
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0High ");
+  const after = new dom.window.Event("touchend", { cancelable: true });
+  track.dispatchEvent(after);
+  assert.ok(after.defaultPrevented, "a touch presses nothing under the closed slider");
+
+  await composer.type("ask @op");
+  await composer.press("Enter");
+  await pointer("pointerdown", 0.5);
+  await pointer("pointerup", 0.5);
+  assert.equal(composer.value(), "ask @Opus 5.5\u00a0Medium ", "one click takes the default");
+  assert.deepEqual(
+    composer.tags().map(({ effort }) => effort),
+    ["medium"],
+  );
+  await composer.unmount();
+});
+
+void test("in a right-to-left page the slider and its arrow keys go the other way", async () => {
+  document.documentElement.dir = "rtl";
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = '[dir="rtl"] * { direction: rtl }';
+  try {
+    const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
+    await React.act(async () => composer.editor.focus());
+    await composer.type("@op");
+    await composer.press("Enter");
+    await composer.press("ArrowLeft");
+    assert.equal(shownLevel(), "High");
+    await composer.press("ArrowRight");
+    assert.equal(shownLevel(), "Medium");
+    await pointer("pointerdown", 1);
+    await pointer("pointerup", 1);
+    assert.equal(composer.value(), "@Opus 5.5\u00a0Low ");
+    await composer.unmount();
+  } finally {
+    style.remove();
+    document.documentElement.dir = "ltr";
+  }
 });
 
 void test("Backspace after a tag's effort removes the whole word; undo brings it back", async () => {
@@ -1865,8 +1945,7 @@ void test("undo after a send brings the tag back on its own host and effort", as
 });
 
 void test("a name pasted while its CLI is signed out stays plain text after the sign-in", async () => {
-  const signedOut = TAG_MODELS.map((model) => ({ ...model, signedOut: true }));
-  const composer = await mount("", false, undefined, undefined, { models: signedOut });
+  const composer = await mount("", false, undefined, undefined, { models: [] });
   await React.act(async () => composer.editor.focus());
   await paste(composer, NAMED);
   await composer.models(TAG_MODELS);
@@ -1885,27 +1964,6 @@ void test("a tag's hover card names the source and the effort", async () => {
     await new Promise((resolve) => setTimeout(resolve, 800));
   });
   assert.match(document.body.textContent ?? "", /Opus 5\.5 · Claude Code · Effort: High/i);
-  await composer.unmount();
-});
-
-void test("a signed-out CLI has one row in the @ menu that no click and no key picks", async () => {
-  const cli = { value: "kiro/", name: "Kiro", source: "Kiro", label: "Kiro", signedOut: true };
-  const composer = await mount("", false, undefined, ["src/kirov.py"], {
-    models: [...TAG_MODELS, cli],
-  });
-  await React.act(async () => composer.editor.focus());
-  await composer.type("ask @kiro");
-  assert.equal(options().length, 2, "the CLI and the file both match");
-  const row = options()[0]!;
-  assert.match(row.textContent ?? "", /^Kiro.+/, "the row says why it is closed");
-  assert.equal(row.getAttribute("aria-disabled"), "true");
-  await React.act(async () => {
-    row.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    row.click();
-  });
-  assert.equal(composer.value(), "ask @kiro");
-  await composer.press("Enter");
-  assert.match(composer.value(), /src\/kirov\.py/, "Enter picks the file, the first row that can be picked");
   await composer.unmount();
 });
 

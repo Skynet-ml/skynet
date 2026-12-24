@@ -91,8 +91,6 @@ export interface ModelMention {
   defaultEffort?: string | null;
   /** Its row's logo. */
   icon?: ReactNode;
-  /** A CLI, not a model: it is signed out, so its row only says so and cannot be picked. */
-  signedOut?: boolean;
 }
 
 /** Lower case without accents, so "é" and "e" match. */

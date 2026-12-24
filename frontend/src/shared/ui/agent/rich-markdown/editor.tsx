@@ -679,8 +679,7 @@ export function RichMarkdownEditor({
 
   const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {
-    const canTag = (models?: readonly TaggableModel[]) => !!models?.some((m) => !m.signedOut);
-    const first = canTag(paint?.models) && !modelsSeen.current;
+    const first = !!paint?.models?.length && !modelsSeen.current;
     if (first) modelsSeen.current = true;
     paintRef.current = paint;
     const view = viewRef.current;

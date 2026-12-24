@@ -731,7 +731,7 @@ test("the @ menu lists every local row with its source, under the id a request s
   ]);
 });
 
-test("the @ menu gives a signed-out CLI one row of its own in place of its models", () => {
+test("the @ menu leaves out a signed-out CLI and its models", () => {
   const rows = hostCliCatalog([
     { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },
     { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: [] },
@@ -741,12 +741,8 @@ test("the @ menu gives a signed-out CLI one row of its own in place of its model
     { provider: "opencode", provider_label: "OpenCode" },
   ];
   assert.deepEqual(
-    modelMentions(rows, null, false, "Credits", out).map((m) => [m.value, m.name, m.signedOut ?? false]),
-    [
-      ["codex-cli/gpt-6", "GPT-6", false],
-      ["claude-code/", "Work Claude", true],
-      ["opencode/", "OpenCode", true],
-    ],
+    modelMentions(rows, null, false, "Credits", out).map((m) => m.value),
+    ["codex-cli/gpt-6"],
   );
   assert.deepEqual(modelMentions([], null, true, "Credits", out), []);
 });

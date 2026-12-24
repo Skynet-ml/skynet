@@ -498,26 +498,36 @@ void test("a message from an older version, with no places for its tags, opens a
   }
 });
 
+const slider = (root: ParentNode) => root.querySelector<HTMLElement>('[role="slider"]');
+/** The level that the effort slider shows, or null when the slider is closed. */
+const shownLevel = (root: ParentNode) => slider(root)?.getAttribute("aria-valuetext") ?? null;
+/** Press and release the slider at its lowest level. */
+async function pickLowest(root: ParentNode) {
+  const track = slider(root)!;
+  track.setPointerCapture = () => {};
+  track.getBoundingClientRect = () => ({ left: 0, right: 214, width: 214 }) as DOMRect;
+  for (const type of ["pointerdown", "pointerup"])
+    await React.act(async () => {
+      track.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, clientX: 7 }));
+    });
+}
+
 void test("@ tags a model in two steps in an edit, and a click or Alt+Down changes the effort", async () => {
   const chat = await mountChat({ content: "old words" });
-  const selected = () =>
-    chat.options().find((o) => o.getAttribute("aria-selected") === "true")?.textContent;
+  const selected = () => shownLevel(chat.form()!);
   await chat.type("ask @GP");
   await chat.press("Enter");
   assert.match(selected()!, /Medium/, "the effort step opens on the default");
-  await chat.press("ArrowDown");
+  await chat.press("ArrowUp");
   await chat.press("Enter");
   assert.match(chat.text(), /ask @GPT\u00a0High/);
-  assert.equal(chat.options().length, 0);
+  assert.equal(selected(), null);
 
   await React.act(async () =>
     chat.form()!.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
   );
   assert.match(selected()!, /High/, "a click opens the chip's own effort");
-  const low = chat.options().find((o) => /Low/.test(o.textContent!))!;
-  await React.act(async () => {
-    low.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  });
+  await pickLowest(chat.form()!);
   assert.match(chat.text(), /@GPT\u00a0Low/);
 
   await React.act(async () => {
@@ -526,7 +536,7 @@ void test("@ tags a model in two steps in an edit, and a click or Alt+Down chang
   });
   await chat.press("ArrowDown", { altKey: true });
   assert.match(selected()!, /Low/);
-  await chat.press("ArrowDown");
+  await chat.press("ArrowUp");
   await chat.press("Enter");
   assert.match(chat.text(), /@GPT\u00a0Medium/);
   assert.equal(chat.saved.length, 0);
@@ -544,10 +554,7 @@ void test("an edit changes the effort of a stored tag, adds a tag, and sends bot
   await React.act(async () =>
     chat.form()!.querySelector<HTMLElement>("[data-skill-at='model-0']")!.click(),
   );
-  await React.act(async () => {
-    const low = chat.options().find((o) => /Low/.test(o.textContent!))!;
-    low.dispatchEvent(new dom.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  });
+  await pickLowest(chat.form()!);
   await chat.caret();
   await chat.keys(" and @Opus now");
   await chat.press("Enter");

@@ -540,7 +540,7 @@ export interface SignedOutCli {
  *   signedOut: The signed-out host CLIs. The model picker still lists their fixed rows.
  *
  * Returns:
- *   One entry per row that can run, in the picker's order, then one per signed-out CLI.
+ *   One entry per row that can run, in the picker's order.
  */
 export function modelMentions(
   rows: CatalogModel[],
@@ -552,7 +552,7 @@ export function modelMentions(
   const parent = rows.find((row) => row.value === pick);
   if (server && parent?.byok_provider) return [];
   const closed = server ? [] : signedOut;
-  const models = rows
+  return rows
     .filter((row) => row.available !== false && !(server && row.byok_provider))
     .filter((row) => !(cliNames.has(row) && closed.some((cli) => row.value.startsWith(`${cli.provider}/`))))
     .map((row) => {
@@ -577,14 +577,4 @@ export function modelMentions(
         ...(efforts.length ? { efforts, defaultEffort: ownDefault ? null : unpickedEffort(row) } : {}),
       };
     });
-  return [
-    ...models,
-    ...closed.map((cli) => ({
-      value: `${cli.provider}/`,
-      name: cli.provider_label,
-      source: cli.provider_label,
-      label: cli.provider_label,
-      signedOut: true,
-    })),
-  ];
 }

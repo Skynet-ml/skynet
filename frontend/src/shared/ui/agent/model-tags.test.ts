@@ -88,10 +88,6 @@ test("a normal space joins no effort, and a name with an unknown word is no tag"
   assert.deepEqual(typed("@Opus 5.5\u00a0high!", MODELS), [tagOf(OPUS, "high")]);
 });
 
-test("a model whose CLI is signed out is not tagged", () => {
-  assert.deepEqual(typed("@GPT-6", [{ ...GPT, signedOut: true }]), []);
-});
-
 test("the records list each model and effort once, with all its places", () => {
   const text = "@Opus 5.5\u00a0High @Opus 5.5\u00a0High @Opus 5.5\u00a0Low";
   const records = tagRecords(modelTokens(text, MODELS));

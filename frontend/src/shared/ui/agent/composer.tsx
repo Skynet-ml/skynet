@@ -15,10 +15,12 @@ import {
 import { Spinner } from "@/shared/ui/spinner";
 import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { msg } from "@/shared/lib/messages";
+import { sliderStops, stepEffort } from "@/shared/lib/effort-slider";
 import { effortLabel } from "@/shared/lib/model-efforts";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
+import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
@@ -238,7 +240,7 @@ function revealMenu(menu: HTMLElement | null) {
   menu?.scrollIntoView?.({ block: "nearest" });
 }
 
-/** The "@" menu's second step: the effort of one model tag. The positions are in the document. */
+/** The "@" menu's second step: a slider for the effort of one model tag. The positions are in the document. */
 interface EffortStep {
   model: ModelMention;
   /** The "@query" that the tag replaces, or the tag whose effort changes. */
@@ -274,10 +276,10 @@ function holdsStep(step: EffortStep, cursor: CursorBlock): boolean {
   );
 }
 
-/** The step's rows. A model with an unknown default first gets a row that names no level: then the
- *  chat's agent chooses it, so the row says "Auto". */
-function effortRows({ efforts = [], defaultEffort }: ModelMention): Array<string | null> {
-  return defaultEffort && efforts.includes(defaultEffort) ? [...efforts] : [null, ...efforts];
+/** The slider's lowest-stop rule: the model's default, or `undefined` when the list does not know it.
+ *  Then the slider has a "Default" stop, and its tag names no level. */
+function knownDefault({ efforts, defaultEffort }: ModelMention): string | undefined {
+  return defaultEffort && efforts?.includes(defaultEffort) ? defaultEffort : undefined;
 }
 
 /** One "@" menu row: a model, a skill or a repository file. */
@@ -610,10 +612,7 @@ export function Composer({
       ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
-  const ready = React.useMemo(
-    () => models?.filter((model) => !model.signedOut) ?? NO_MODELS,
-    [models],
-  );
+  const ready = models ?? NO_MODELS;
   const hoverCards = [...(skills ?? NO_SKILLS), ...modelTagCards(draftTags)];
   const skillHover = useSkillHover(picking ? NO_SKILLS : hoverCards);
   const paint = {
@@ -648,12 +647,14 @@ export function Composer({
   const mentionListId = React.useId();
   const mentionTyped = mentionAt(cursor.text, cursor.offset);
   const [effortStep, setEffortStep] = React.useState<EffortStep | null>(null);
-  const [effortIndex, setEffortIndex] = React.useState(0);
-  const effortListId = React.useId();
+  // The level that the slider shows. Only a release or a key press puts it in the draft.
+  const [stepLevel, setStepLevel] = React.useState<string | null>(null);
+  const effortTrackRef = React.useRef<HTMLDivElement>(null);
   const canPick = !menu && focused && !disabled && !locked && !dictating;
   const step = effortStep && canPick && holdsStep(effortStep, cursor) ? effortStep : null;
-  const stepRows = step ? effortRows(step.model) : [];
-  const stepRow = Math.min(effortIndex, Math.max(0, stepRows.length - 1));
+  const stepStops = step
+    ? sliderStops(step.model.efforts ?? [], knownDefault(step.model) === undefined)
+    : [];
   const mention =
     (mentions?.length || skills?.length || models?.length) &&
     canPick &&
@@ -676,15 +677,6 @@ export function Composer({
         ),
       ]
     : [];
-  // These rows are no items: the keys and the pointer pick only what can run.
-  const signedOut =
-    mention && models
-      ? matchModels(
-          models.filter((model) => model.signedOut),
-          mention.query,
-        )
-      : [];
-  const mentionModels = mentionItems.filter((item) => item.kind === "model").length;
   const mentionLabel = models?.length
     ? "agent.mention.menu_models"
     : skills?.length
@@ -695,37 +687,15 @@ export function Composer({
     : skills?.length
       ? "agent.mention.no_match_all"
       : "agent.mention.no_match";
-  const signedOutRows = signedOut.length > 0 && (
-    <>
-      {mentionModels === 0 && <MentionHeading kind="model" />}
-      {signedOut.map((cli) => (
-        <div
-          key={`signed-out:${cli.value}`}
-          role="option"
-          aria-selected={false}
-          aria-disabled
-          className="flex min-h-8 w-full min-w-0 select-none items-center gap-2.5 px-2.5 py-1 text-[0.8125rem] text-muted-foreground any-pointer-coarse:min-h-11"
-        >
-          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
-            {cli.icon}
-          </span>
-          <bdi className="min-w-0 truncate">{cli.name}</bdi>
-          <span className="shrink-0 text-xs">{msg("localUsage.setup.status.signed_out")}</span>
-        </div>
-      ))}
-    </>
-  );
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
-  const popup = Boolean(menu || mention || step);
-  const listId = step ? effortListId : mention ? mentionListId : slashListId;
+  const popup = Boolean(menu || mention);
+  const listId = mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
   const slashActiveId = menu?.items.length
     ? `${slashListId}-${slashRow}`
-    : step
-      ? `${effortListId}-${stepRow}`
-      : mentionItems.length
-        ? `${mentionListId}-${mentionRow}`
-        : undefined;
+    : mentionItems.length
+      ? `${mentionListId}-${mentionRow}`
+      : undefined;
   // Arrow keys can move the highlight past the menu's scroll edge.
   React.useEffect(() => {
     if (slashActiveId) document.getElementById(slashActiveId)?.scrollIntoView({ block: "nearest" });
@@ -887,9 +857,7 @@ export function Composer({
   };
 
   const openStep = (next: EffortStep) => {
-    const rows = effortRows(next.model);
-    const level = next.edit?.effort ?? next.model.defaultEffort ?? null;
-    setEffortIndex(Math.max(0, rows.indexOf(level)));
+    setStepLevel(next.edit?.effort ?? knownDefault(next.model) ?? null);
     setEffortStep(next);
   };
 
@@ -908,14 +876,13 @@ export function Composer({
     return true;
   };
 
-  const pickEffort = (index: number) => {
+  const pickEffort = (effort: string | null) => {
     const view = editorRef.current?.view;
     if (!step || !view) return;
-    const token = modelTokenText(step.model, ready, stepRows[index]);
+    const token = modelTokenText(step.model, ready, effort);
     // A new tag gets one space after it, and a space that is there merges in.
     const spaced = !step.edit && cursor.text[step.to - cursor.base] === " ";
     const { value: model, label } = step.model;
-    const effort = stepRows[index];
     const tag = effort ? { value: model, label, effort } : { value: model, label };
     view.dispatch(
       pickTag(view.state.tr, tag, token, step.from, step.to + (spaced ? 1 : 0), !step.edit),
@@ -1066,10 +1033,19 @@ export function Composer({
       return;
     const bareKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
     if (step) {
-      const next = stepSlashMenu(stepRow, stepRows.length, e.key);
+      const track = effortTrackRef.current;
+      const next = bareKey
+        ? stepEffort(
+            step.model.efforts ?? [],
+            stepLevel,
+            e.key,
+            !!track && getComputedStyle(track).direction === "rtl",
+            knownDefault(step.model) === undefined,
+          )
+        : undefined;
       if (next !== undefined) {
         e.preventDefault();
-        setEffortIndex(next);
+        setStepLevel(next);
         return;
       }
       // Without a tag yet, both keys go back to the models: the "@query" is still there.
@@ -1081,7 +1057,7 @@ export function Composer({
       }
       if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey) {
         e.preventDefault();
-        pickEffort(stepRow);
+        pickEffort(stepLevel);
         return;
       }
     }
@@ -1425,10 +1401,9 @@ export function Composer({
               className={cn(
                 "bui-menu absolute inset-x-0 z-20",
                 menuSide,
-                "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
+                "isolate max-w-xs border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
-              <SlidingHighlight />
               <div className="flex min-w-0 items-center gap-2 px-2.5 pb-1 pt-1 text-xs text-muted-foreground">
                 {!step.edit && (
                   <button
@@ -1450,38 +1425,16 @@ export function Composer({
                 </bdi>
                 <span className="shrink-0">{msg("agent.model_menu.effort_label")}</span>
               </div>
-              <div
-                id={effortListId}
-                role="listbox"
-                aria-label={`${step.model.name}: ${msg("agent.model_menu.effort_label")}`}
-                className="flex flex-col"
-              >
-                {stepRows.map((level, i) => {
-                  const current = step.edit?.effort === level;
-                  return (
-                    <SlashRow
-                      key={level ?? ""}
-                      id={`${effortListId}-${i}`}
-                      active={i === stepRow}
-                      checked={step.edit ? current : undefined}
-                      onPick={() => pickEffort(i)}
-                      onHover={() => setEffortIndex(i)}
-                    >
-                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                        <span className={cn("truncate text-foreground", current && "font-medium")}>
-                          {level ? effortLabel(level) : msg("agent.model_menu.auto")}
-                        </span>
-                        {level && level === step.model.defaultEffort && (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {msg("agent.model_menu.effort_default")}
-                          </span>
-                        )}
-                      </span>
-                      {current && <Check aria-hidden className="size-3.5 shrink-0 text-primary" />}
-                    </SlashRow>
-                  );
-                })}
-              </div>
+              <EffortSlider
+                ref={effortTrackRef}
+                efforts={step.model.efforts ?? []}
+                value={stepLevel}
+                onChange={setStepLevel}
+                onCommit={pickEffort}
+                hintFor={effortHint}
+                defaultLevel={knownDefault(step.model)}
+                showReset={false}
+              />
             </div>
           )}
           {mention && (
@@ -1506,10 +1459,7 @@ export function Composer({
                 {mentionItems.map((item, i) => {
                   const heading =
                     i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
-                      <>
-                        {i === mentionModels && signedOutRows}
-                        <MentionHeading kind={item.kind} />
-                      </>
+                      <MentionHeading kind={item.kind} />
                     ) : null;
                   if (item.kind === "model") {
                     return (
@@ -1597,8 +1547,7 @@ export function Composer({
                     </React.Fragment>
                   );
                 })}
-                {mentionModels === mentionItems.length && signedOutRows}
-                {!mentionItems.length && !signedOut.length && (
+                {!mentionItems.length && (
                   <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {msg(mentionNoMatch)}
                   </p>
@@ -1612,10 +1561,21 @@ export function Composer({
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
               : mention && !mentionItems.length
-                ? signedOut
-                    .map((cli) => `${cli.name}: ${msg("localUsage.setup.status.signed_out")}`)
-                    .join(", ") || msg(mentionNoMatch)
+                ? msg(mentionNoMatch)
                 : ""}
+          </p>
+          {/* Focus stays in the editor, so the slider's level is read from here. */}
+          <p role="status" className="sr-only">
+            {step
+              ? `${step.model.name}, ${msg("agent.model_menu.effort_label")}: ${msg(
+                  "agent.model_menu.effort_slider_value",
+                  {
+                    level: stepLevel ? effortLabel(stepLevel) : msg("agent.model_menu.effort_default"),
+                    index: Math.max(0, stepStops.indexOf(stepLevel)) + 1,
+                    count: stepStops.length,
+                  },
+                )}`
+              : ""}
           </p>
           {/* The voice strip mounts with its text, so its state is read from here. */}
           <p role="status" className="sr-only">

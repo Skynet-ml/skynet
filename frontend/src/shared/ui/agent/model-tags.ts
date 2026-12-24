@@ -35,8 +35,6 @@ export interface TaggableModel {
   /** The name alone. */
   name?: string;
   efforts?: readonly string[];
-  /** A CLI that is signed out: nothing can tag it. */
-  signedOut?: boolean;
 }
 
 /** One tag in a text: `nameEnd` is the end of "@name", `end` the end of the effort. */
@@ -107,20 +105,19 @@ function modelNamed(name: string, models: readonly TaggableModel[]): TaggableMod
  * mean one model and one of its efforts is left out. Only the editor calls this, for typed text.
  */
 export function modelTokens(text: string, models: readonly TaggableModel[]): ModelToken[] {
-  const open = models.filter((model) => !model.signedOut);
-  if (!open.length || !text.includes("@")) return [];
-  const known = open.flatMap(names).sort((a, b) => b.length - a.length);
+  if (!models.length || !text.includes("@")) return [];
+  const known = models.flatMap(names).sort((a, b) => b.length - a.length);
   const out: ModelToken[] = [];
   for (const m of text.matchAll(new RegExp(`(?<=${BEFORE_TAG})@`, "g"))) {
     const start = m.index;
     if (start < (out.at(-1)?.end ?? 0)) continue;
     const name = known.find((n) => standsAt(text, start + 1, n));
-    const model = name && modelNamed(name, open);
+    const model = name && modelNamed(name, models);
     if (!model) continue;
     const nameEnd = start + 1 + name.length;
     const effort = effortAt(text, nameEnd);
     if (effort && !(effort.level && model.efforts?.includes(effort.level))) continue;
-    if (hasOtherSource(text, nameEnd, open)) continue;
+    if (hasOtherSource(text, nameEnd, models)) continue;
     const { value, label } = model;
     out.push({
       start,
