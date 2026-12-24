@@ -28,9 +28,10 @@ from sqlalchemy.pool import StaticPool
 
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
+from core.api.remote_mcp_repo import repository_issues
 from core.api.routers.connectors import create_connectors_router
 from core.config import settings
-from core.connectors import oauth, transport
+from core.connectors import oauth, repo_hosts, transport
 from core.connectors.credentials import connector_secret
 from core.connectors.github_publish import (
     COMMIT_AUTHOR,
@@ -42,12 +43,13 @@ from core.connectors.github_publish import (
 from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, github_token, resolve_commit
 from core.connectors.vault import ConnectorVault
 from core.service_gateway.agents import chat_repo_publish
-from core.service_gateway.agents.chat_repo import _refused
+from core.service_gateway.agents.chat_repo import _choice, _refused
 from core.service_gateway.agents.chat_repo_publish import ChangeRefusedError, prepare_change
 from core.service_gateway.agents.generalist import _TurnAuthoringFlag
-from core.service_gateway.agents.repo_browser import fetch_repo_tarball
-from core.service_gateway.agents.workspace_tools import workspace_tools
+from core.service_gateway.agents.repo_browser import RepoCheckoutError, checkout_fetcher, fetch_repo_tarball
+from core.service_gateway.agents.workspace_tools import open_repo, workspace_tools
 from core.storage.models import Base
+from core.worker import repo_staging
 
 REPO = "acme/shop"
 QUOTA = "GitHub's rate limit is reached. Try again later."
@@ -246,7 +248,7 @@ def test_a_failed_token_refresh_names_only_a_proven_cause(
     # A refresh is a POST through the module's own function, not the shared client.
     with httpx.Client(transport=httpx.MockTransport(ANSWERS[answer])) as client:
         monkeypatch.setattr(oauth.httpx, "post", client.post)
-        again = "Connect GitHub again: the connection is missing or has expired."
+        again = "Reconnect GitHub: your GitHub connection no longer works."
 
         with pytest.raises(RepoFetchError) as shown:
             github_token(engine, "alice")
@@ -574,10 +576,6 @@ def test_the_push_text_comes_from_the_answer_that_ended_the_push(
 
 
 REFUSED_LIST = f"GitHub refused to list {REPO}."
-ONLY_PUBLIC = (
-    f"{REFUSED_LIST} Without a GitHub connection, only a public repository can be read."
-    " Connect GitHub to optimize a private repository."
-)
 
 
 def _read(token: Callable[[], str | None], ref: str = "main", path: str = "") -> Any:
@@ -596,25 +594,108 @@ def _read(token: Callable[[], str | None], ref: str = "main", path: str = "") ->
     return asyncio.run(tools["read_repo_file" if path else "list_repo_folder"].acall(path=path))
 
 
-def _linked() -> str:
-    """Return the token of a user with a GitHub connection."""
-    return "gho_t"
+# Why a read has a token or none, and what GitHub answers to the refresh of the stale link.
+TOKENS: dict[str, Callable[[httpx.Request], httpx.Response] | None] = {
+    "connected": None,
+    "never connected": None,
+    "expired": _status(400),
+    "no answer to the refresh": _status(503),
+    "limit at the refresh": _status(429),
+}
+UNAVAILABLE = {
+    "no answer to the refresh": "GitHub did not answer, so Skynet could not renew your GitHub connection."
+    " Try again later.",
+    "limit at the refresh": QUOTA,
+}
+LIMIT_ADVICE = {
+    "never connected": f"{QUOTA} Connect GitHub to raise the limit.",
+    "expired": f"{QUOTA} Your GitHub connection no longer works. Reconnect GitHub to raise the limit.",
+}
+PUBLIC_ONLY = {
+    "never connected": " Without a GitHub connection, only a public repository can be read."
+    " Connect GitHub to optimize a private repository.",
+    "expired": " Your GitHub connection no longer works, so only a public repository can be read."
+    " Reconnect GitHub to optimize a private repository.",
+    **dict.fromkeys(
+        UNAVAILABLE,
+        " Skynet could not load your GitHub connection now, so only a public repository can be read. Try again later.",
+    ),
+}
 
 
-@pytest.mark.parametrize("linked", [True, False], ids=["connected", "not connected"])
+@pytest.fixture
+def token_state(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, engine: Any) -> Generator[str]:
+    """Put Alice's connection in one state of :data:`TOKENS`.
+
+    Args:
+        request: Holds the state.
+        monkeypatch: Gives GitHub's answer to the refresh.
+        engine: The database, with the stale link.
+
+    Yields:
+        The state.
+    """
+    state = request.param
+    vault = ConnectorVault(engine)
+    if state == "connected":
+        vault.save("alice", "github", access_token="gho_t", auth_method="token", account_label="alice")
+    if state == "never connected":
+        vault.remove("alice", "github")
+    with httpx.Client(transport=httpx.MockTransport(TOKENS[state] or _status(500))) as client:
+        monkeypatch.setattr(oauth.httpx, "post", client.post)
+        yield state
+
+
+every_token_state = pytest.mark.parametrize("token_state", TOKENS, indirect=True)
+
+
+def _loader(engine: Any, provider: str = "github") -> Callable[[], str | None]:
+    """Make the function that loads the token as the chat's route does.
+
+    Args:
+        engine: The database.
+        provider: The repository host.
+
+    Returns:
+        The function.
+    """
+
+    def token() -> str | None:
+        """Return the token, or raise why there is none."""
+        try:
+            return connector_secret(ConnectorVault(engine), "alice", provider).access_token
+        except DomainError as error:
+            if (outage := oauth.refresh_outage(error)) is not None:
+                raise outage from error
+            raise
+
+    return token
+
+
+def _answer_with(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
+    """Give one answer to each request of the shared client.
+
+    Args:
+        monkeypatch: Replaces the client.
+        handler: The answer.
+    """
+    monkeypatch.setattr(transport, "CLIENT", httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+@every_token_state
 @pytest.mark.parametrize("ref", ["main", "c" * 40], ids=["branch", "commit"])
 @pytest.mark.parametrize("answer", ANSWERS)
 def test_a_failed_list_names_only_a_proven_cause(
-    monkeypatch: pytest.MonkeyPatch, answer: str, ref: str, linked: bool
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, ref: str, token_state: str
 ) -> None:
-    """The chat's read tools name a refusal only for a refusal, with and without a connection."""
-    monkeypatch.setattr(transport, "CLIENT", httpx.Client(transport=httpx.MockTransport(ANSWERS[answer])))
-    refused = REFUSED_LIST if linked else ONLY_PUBLIC
+    """The chat's read tools say to connect only without a connection, and to reconnect only a dead one."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+    refused = REFUSED_LIST + PUBLIC_ONLY.get(token_state, "")
     expected = _expected(answer, refused, refused, f"list {REPO}")
-    if not linked and answer in QUOTAS:
-        expected = f"{QUOTA} Connect GitHub to raise the limit."
+    if answer in QUOTAS:
+        expected = LIMIT_ADVICE.get(token_state, QUOTA)
 
-    assert _read(_linked if linked else lambda: None, ref) == {"error": expected}
+    assert _read(_loader(engine), ref) == {"error": UNAVAILABLE.get(token_state, expected)}
 
 
 def _github_files(contents: Callable[[httpx.Request], httpx.Response]) -> Callable[[httpx.Request], httpx.Response]:
@@ -638,49 +719,237 @@ def _github_files(contents: Callable[[httpx.Request], httpx.Response]) -> Callab
     return handler
 
 
+@every_token_state
 @pytest.mark.parametrize("answer", ANSWERS)
-def test_a_failed_file_read_names_only_a_proven_cause(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
-    """One file that GitHub does not send follows the same rule."""
-    transports = httpx.MockTransport(_github_files(ANSWERS[answer]))
-    monkeypatch.setattr(transport, "CLIENT", httpx.Client(transport=transports))
-    refused = f"Could not read it: {404 if answer == 'not found' else 409}: {PICKER_TEXTS[answer]}"
-
-    assert _read(_linked, path="app.py") == {"error": _expected(answer, refused, refused, f"read {REPO}")}
-
-
-@pytest.mark.parametrize("read", ["not found", "no permission", "rate limit", "unavailable", "public"])
-@pytest.mark.parametrize("answer", ANSWERS)
-def test_a_read_after_a_failed_refresh_names_only_a_proven_cause(
-    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, read: str
+def test_a_failed_file_read_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, token_state: str
 ) -> None:
-    """The agent asks for a connection only when GitHub refused the refresh; a public repository opens anyway."""
+    """One file that GitHub does not send follows the same rule."""
+    _answer_with(monkeypatch, _github_files(ANSWERS[answer]))
+    refused = f"Could not read it: {404 if answer == 'not found' else 409}: {PICKER_TEXTS[answer]}"
+    expected = _expected(answer, refused, refused, f"read {REPO}")
+    if answer in QUOTAS:
+        expected = LIMIT_ADVICE.get(token_state, QUOTA)
 
-    def token() -> str | None:
-        """Load the token as the chat's route does.
+    assert _read(_loader(engine), path="app.py") == {"error": expected}
 
-        Returns:
-            The token, or None for a refused refresh.
-        """
-        try:
-            return connector_secret(ConnectorVault(engine), "alice", "github").access_token
-        except DomainError as error:
-            if (outage := oauth.refresh_outage(error)) is not None:
-                raise outage from error
-            return None
 
-    contents = _github_files(_status(404)) if read == "public" else ANSWERS[read]
-    monkeypatch.setattr(transport, "CLIENT", httpx.Client(transport=httpx.MockTransport(contents)))
-    with httpx.Client(transport=httpx.MockTransport(ANSWERS[answer])) as client:
-        monkeypatch.setattr(oauth.httpx, "post", client.post)
-        shown = _read(token)
+@every_token_state
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_a_failed_download_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, token_state: str
+) -> None:
+    """The checkout of the selected repository follows the same rule."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+    refused = f"GitHub did not send {REPO} at dev."
+    expected = _expected(answer, refused, refused, f"download {REPO} at dev")
+    if answer in QUOTAS:
+        expected = LIMIT_ADVICE.get(token_state, QUOTA)
 
-    if read == "public":
-        assert "error" not in shown
+    with pytest.raises(RepoCheckoutError) as shown:
+        checkout_fetcher(_loader(engine), REPO, "dev")()
+
+    assert str(shown.value) == expected
+
+
+@every_token_state
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_a_failed_download_after_the_choice_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, token_state: str
+) -> None:
+    """The choice finds the commit, and its download still knows why there is no token."""
+    _answer_with(
+        monkeypatch,
+        lambda request: (
+            ANSWERS[answer](request) if "/tarball" in request.url.path else httpx.Response(200, json={"sha": "c" * 40})
+        ),
+    )
+
+    choice = _choice(_loader(engine), "alice", REPO, "dev")
+
+    if token_state in UNAVAILABLE:
+        assert (choice.state, choice.fetch) == ("outage", None)
         return
-    anonymous = _expected(read, ONLY_PUBLIC, ONLY_PUBLIC, f"list {REPO}")
-    if read == "rate limit":
-        anonymous = f"{QUOTA} Connect GitHub to raise the limit."
-    assert shown == {"error": _expected(answer, anonymous, anonymous, "renew your GitHub connection")}
+    assert choice.fetch is not None
+    with pytest.raises(RepoCheckoutError) as shown:
+        choice.fetch("c" * 40)
+    assert ("Connect GitHub" in str(shown.value)) is (answer in QUOTAS and token_state == "never connected")
+    assert ("Reconnect GitHub" in str(shown.value)) is (answer in QUOTAS and token_state == "expired")
+
+
+@every_token_state
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_a_failed_choice_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, token_state: str
+) -> None:
+    """The chat's selected repository says to connect or to reconnect only when that is what helps."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+
+    choice = _choice(_loader(engine), "alice", REPO, "dev")
+
+    if token_state in UNAVAILABLE or answer in QUOTAS | OUTAGES:
+        state, problem = "outage", f"Skynet could not read {REPO} on GitHub now. Send another message to try again."
+    elif token_state == "never connected":
+        state = "refused"
+        problem = (
+            f"Skynet cannot read {REPO} now: this account has no GitHub connection."
+            " Connect GitHub or select another repository."
+        )
+    elif token_state == "expired" or answer == "expired token":
+        state = "refused"
+        problem = (
+            f"Skynet cannot read {REPO} now: your GitHub connection no longer works."
+            " Reconnect GitHub or select another repository."
+        )
+    else:
+        state = "refused"
+        problem = f"Your GitHub connection cannot read {REPO} now. Check its access or select another repository."
+    assert (choice.state, choice.problem) == (state, problem)
+
+
+@every_token_state
+@pytest.mark.parametrize("step", ["find the branch", "clone"])
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_a_failed_run_start_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, step: str, token_state: str
+) -> None:
+    """A run and a judge call read the repository with the same rule, and keep their error types."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+
+    def clone(*_args: Any, **_options: Any) -> None:
+        """Fail as git does.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git fetch failed.")
+
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", clone)
+    repo = {"repository": REPO, "branch": "dev", "commit": "c" * 40 if step == "clone" else None}
+
+    with pytest.raises(RepoFetchError) as shown:
+        repo_staging.stage_repository(
+            {"target": {"kind": "repo", "repo": {**repo, "editable_paths": ["src"], "secrets": []}}},
+            username="alice",
+            binding_id="b",
+            engine=engine,
+        )
+
+    advice = PUBLIC_ONLY.get(token_state, "")
+    if step == "clone":
+        assert str(shown.value) == f"git fetch failed.{advice}"
+        return
+    limited = answer in QUOTAS - SECONDARY
+    assert isinstance(shown.value, RepoRateLimitError) is limited
+    if limited:
+        assert str(shown.value) == LIMIT_ADVICE.get(token_state, QUOTA)
+        return
+    missing, refused = (f"GitHub {verb} {REPO} at 'dev'." for verb in ("could not find", "refused to show"))
+    assert str(shown.value) == _expected(answer, missing, refused, f"read {REPO}") + advice
+
+
+@every_token_state
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_a_failed_draft_check_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, token_state: str
+) -> None:
+    """The check of a draft from another agent says why the account has no token."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+    repo = {"repository": REPO, "branch": "dev", "editable_paths": ["src"]}
+
+    issues, notes, _, _ = repository_issues(SimpleNamespace(engine=engine), "alice", repo)
+
+    expected_notes = {
+        "connected": [],
+        "never connected": ["GitHub is not connected to this account, so only a public repository can be read."],
+    }.get(token_state, [PUBLIC_ONLY.get(token_state, "").strip()])
+    advice = {
+        "connected": "",
+        "never connected": " For a private repository, connect GitHub in Skynet first.",
+        "expired": " For a private repository, reconnect GitHub in Skynet first.",
+    }.get(token_state, " For a private repository, try again later.")
+    assert notes == expected_notes
+    [issue] = issues
+    assert issue.startswith(f"Cannot read {REPO} at 'dev' on GitHub (connectors.")
+    assert issue.endswith(f").{advice}")
+
+
+@every_token_state
+@pytest.mark.parametrize("path", ["repos", "branches", "commits", "tree", "file", "raw"])
+@pytest.mark.parametrize("answer", ["spent quota", "rate limit", "not found", "no permission", "unavailable"])
+def test_each_picker_route_names_only_a_proven_cause(
+    monkeypatch: pytest.MonkeyPatch, engine: Any, answer: str, path: str, token_state: str
+) -> None:
+    """Each route reports the state of the connection first, and reads anonymously only without a connection."""
+    _answer_with(monkeypatch, ANSWERS[answer])
+
+    response = _client(engine).get(f"/connectors/github/{path}", params={"repo": REPO, "path": "app.py"})
+    shown = response.json()
+
+    if token_state == "expired":
+        assert shown["code"] == "connectors.expired"
+    elif token_state in UNAVAILABLE:
+        limited = token_state == "limit at the refresh"
+        assert shown["detail"] == PICKER_TEXTS["rate limit" if limited else "unavailable"]
+    elif token_state == "never connected" and path == "repos":
+        assert shown["code"] == "connectors.not_connected"
+    elif path == "file" and answer == "not found":
+        assert shown["missing"] is True
+    else:
+        assert shown["detail"] == PICKER_TEXTS[answer]
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
+@pytest.mark.parametrize(
+    "failure", ["never connected", "no refresh token", "refused", "outage", "limit", "no vault", "new vault key"]
+)
+def test_a_missing_token_says_why(monkeypatch: pytest.MonkeyPatch, engine: Any, failure: str, provider: str) -> None:
+    """Each caller of the token gets the same reason, for both hosts."""
+    monkeypatch.setattr(settings, "gitlab_oauth_client_id", "app-id")
+    monkeypatch.setattr(settings, "gitlab_oauth_client_secret", SecretStr("app-secret"))
+    name = {"github": "GitHub", "gitlab": "GitLab"}[provider]
+    vault = ConnectorVault(engine)
+    if failure == "never connected":
+        vault.remove("alice", provider)
+    else:
+        vault.save(
+            "alice",
+            provider,
+            access_token="old",
+            auth_method="oauth",
+            account_label="alice",
+            refresh_token=None if failure == "no refresh token" else "refresh",
+            expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        )
+    if failure == "no vault":
+        monkeypatch.setattr(settings, "byok_vault_key", None)
+    if failure == "new vault key":
+        monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    renew = {"outage": _status(503), "limit": _status(429)}.get(failure, _status(400))
+    expected = {
+        "never connected": f"Connect {name}: this account has no {name} connection.",
+        "outage": f"{name} did not answer, so Skynet could not renew your {name} connection. Try again later.",
+        "limit": f"{name}'s rate limit is reached. Try again later.",
+        "no vault": f"Skynet could not load your {name} connection. Try again later.",
+    }.get(failure, f"Reconnect {name}: your {name} connection no longer works.")
+
+    with httpx.Client(transport=httpx.MockTransport(renew)) as client:
+        monkeypatch.setattr(oauth.httpx, "post", client.post)
+        with pytest.raises(RepoFetchError) as shown:
+            repo_hosts.host_token(engine, "alice", provider)
+        assert str(shown.value) == expected
+        if provider == "github":
+            with pytest.raises(RepoFetchError) as shown:
+                github_token(engine, "alice")
+            assert str(shown.value) == expected
+        else:
+            state = {"repository": REPO, "repo_provider": provider, "repo_branch": "main"}
+            _, reason = open_repo(state, _loader(engine, provider))
+            if failure == "never connected":
+                assert reason == "GitLab is not linked, so the repository cannot be read."
+            else:
+                assert reason == f"{expected} Skynet cannot read the repository without it."
 
 
 def test_a_read_after_a_vault_failure_gives_no_advice_to_connect(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -703,7 +972,8 @@ INSTALL = (
     "GitHub refused to create the repository. Install the Skynet GitHub App on all your repositories and accept its"
     " updated permissions, then retry: https://github.com/apps/skynet-ml/installations/new"
 )
-CONNECT = "GitHub refused to create the repository. Connect GitHub again and retry."
+RECONNECT = "GitHub refused to create the repository. Reconnect GitHub and retry."
+NO_ACCESS = "GitHub refused to create the repository. Your GitHub connection may not have permission to create one."
 
 
 @pytest.mark.parametrize("token", ["gho_t", "ghu_t"])
@@ -717,8 +987,10 @@ def test_a_failed_create_names_only_a_proven_cause(
 
     status, shown = _create(engine)
 
-    refused = INSTALL if token == "ghu_t" else CONNECT
-    assert (status, shown["detail"]) == (502, _expected(answer, CONNECT, refused, "create the repository"))
+    refused = INSTALL if token == "ghu_t" else NO_ACCESS
+    if answer == "expired token":
+        refused = RECONNECT
+    assert (status, shown["detail"]) == (502, _expected(answer, NO_ACCESS, refused, "create the repository"))
 
 
 @pytest.mark.parametrize("step", ["account", "repository"])
@@ -825,3 +1097,11 @@ def _expected(answer: str, missing: str, refused: str, action: str) -> str:
     if answer in OUTAGES:
         return f"GitHub did not answer, so Skynet could not {action}. Try again later."
     return missing if answer == "not found" else refused
+
+
+def test_the_mac_reads_a_public_repository_without_a_connection(monkeypatch: pytest.MonkeyPatch, engine: Any) -> None:
+    """The Mac holds no GitHub token, which is no outage of the connection."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    _answer_with(monkeypatch, lambda _: httpx.Response(200, json={"sha": "c" * 40}))
+
+    assert _choice(_loader(engine), "alice", REPO, "dev").state == "ok"

@@ -1001,7 +1001,7 @@ def test_a_spent_rate_limit_is_not_a_refusal(status: int, headers: dict[str, str
 
 
 def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A spent rate limit says so, not that the repository is missing; only an anonymous read advises to connect."""
+    """A spent rate limit says so, not that the repository is missing; the caller adds the advice to connect."""
 
     def answer(request: httpx.Request) -> httpx.Response:
         """Answer like GitHub after the anonymous quota is spent."""
@@ -1014,7 +1014,7 @@ def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(RepoRateLimitError) as linked:
         resolve_commit("gh-token", "acme/app", None)
 
-    assert str(anonymous.value) == "GitHub's rate limit is reached. Try again later. Connect GitHub to raise the limit."
+    assert str(anonymous.value) == "GitHub's rate limit is reached. Try again later."
     assert str(linked.value) == "GitHub's rate limit is reached. Try again later."
 
 
@@ -1148,7 +1148,7 @@ def test_an_expired_app_token_refreshes_with_its_refresh_token(
 def test_a_refused_refresh_token_marks_github_for_reconnect(
     monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
 ) -> None:
-    """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to connect again."""
+    """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to reconnect."""
     _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
 
     def refuse(*_args: Any, **_kwargs: Any) -> httpx.Response:
@@ -1157,7 +1157,7 @@ def test_a_refused_refresh_token_marks_github_for_reconnect(
 
     monkeypatch.setattr(oauth.httpx, "post", refuse)
 
-    with pytest.raises(RepoFetchError, match="Connect GitHub again"):
+    with pytest.raises(RepoFetchError, match=r"^Reconnect GitHub: "):
         github_token(object(), "alice")
     assert _status(vault) == "invalid"
     kept = vault.resolve("alice", "github")

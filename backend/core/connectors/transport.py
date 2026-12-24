@@ -52,6 +52,10 @@ class SecondaryLimitError(DomainError):
     """GitHub's secondary rate limit, with the code and status of a refusal, because runs steer by those."""
 
 
+class BadTokenError(DomainError):
+    """The host does not accept the token itself, with the code and status of a refusal, because runs steer by those."""
+
+
 def _secondary_limit(response: httpx.Response) -> bool:
     """Tell whether a 403 of GitHub is its secondary rate limit, which leaves calls in the quota.
 
@@ -79,8 +83,9 @@ def raise_for_status(response: httpx.Response, provider: str) -> None:
 
     Raises:
         SecondaryLimitError: GitHub's secondary rate limit, as ``rejected``.
+        BadTokenError: 401, as ``rejected``.
         DomainError: 429, or 403 with no calls left, as ``rate_limited``;
-            other 401/403 as ``rejected``, 404 as ``not_found``, anything
+            other 403 as ``rejected``, 404 as ``not_found``, anything
             else 4xx/5xx as ``provider_error``.
     """
     status = response.status_code
@@ -91,7 +96,9 @@ def raise_for_status(response: httpx.Response, provider: str) -> None:
         raise DomainError("connectors.rate_limited", status=429, provider=label(provider))
     if status == 403 and label(provider) == PROVIDER_LABELS["github"] and _secondary_limit(response):
         raise SecondaryLimitError("connectors.rejected", status=409, provider=label(provider))
-    if status in (401, 403):
+    if status == 401:
+        raise BadTokenError("connectors.rejected", status=409, provider=label(provider))
+    if status == 403:
         raise DomainError("connectors.rejected", status=409, provider=label(provider))
     if status == 404:
         raise DomainError("connectors.not_found", status=404, provider=label(provider))

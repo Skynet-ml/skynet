@@ -263,7 +263,7 @@ def test_a_plain_repository_chat_charges_its_box_once(
 def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
     monkeypatch: pytest.MonkeyPatch, engine: Engine, turn: dict[str, list[Any]], cause: str
 ) -> None:
-    """Check that the agent sees GitHub's outage, and no token only when GitHub refused the refresh."""
+    """Check that the agent sees GitHub's outage, and a dead link only when GitHub refused the refresh."""
     seen: list[str | None] = []
 
     def expired(*_args: Any) -> None:
@@ -293,4 +293,4 @@ def test_an_outage_of_the_token_refresh_is_not_a_missing_link(
     monkeypatch.setattr(agent_mod, "connector_secret", expired)
     monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
     _post(engine, {"repository": "acme/shop"})
-    assert seen == [cause if cause == "connectors.unreachable" else None]
+    assert seen == [cause if cause == "connectors.unreachable" else "connectors.expired"]

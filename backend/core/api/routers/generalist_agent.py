@@ -4126,10 +4126,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             """Load the caller's token for the run's repository host, for the coding agent's reads.
 
             Returns:
-                The token, or ``None`` when the host is not linked or the link expired.
+                The token, or ``None`` without a database.
 
             Raises:
-                DomainError: The host did not answer the token refresh, which says nothing about the user's access.
+                DomainError: The host is not linked, the link expired, or the host did not answer the
+                    token refresh. The texts for the user need to know which.
             """
             if engine is None:
                 return None
@@ -4139,7 +4140,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             except DomainError as error:
                 if (outage := refresh_outage(error)) is not None:
                     raise outage from error
-                return None
+                raise
 
         async def _turn_source() -> AsyncIterator[dict[str, Any]]:
             """Clear old tool results, then compact, when the prompt nears the context window; then run the turn.

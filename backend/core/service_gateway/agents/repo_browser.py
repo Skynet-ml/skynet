@@ -36,7 +36,15 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
-from ...connectors.github_repo import RepoFetchError, commit_files, failure_text, git_turn
+from ...connectors.github_repo import (
+    LoadedToken,
+    NoToken,
+    RepoFetchError,
+    commit_files,
+    failure_text,
+    git_turn,
+    load_token,
+)
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local import git_access
 from ...local.folder_tree import (
@@ -245,6 +253,7 @@ class RepoBrowser:
         entries: list[dict[str, Any]],
         truncated: bool,
         provider: str = github.PROVIDER,
+        no_token: NoToken | None = None,
     ) -> None:
         """Hold the repository, its tree and the caller's token.
 
@@ -257,12 +266,14 @@ class RepoBrowser:
             entries: The tree from the host.
             truncated: Whether the host cut the tree short.
             provider: The repository host.
+            no_token: Why ``token`` is ``None``.
         """
         self.repository = repository
         self.provider = provider
         self.branch = branch
         self.editable_paths = editable_paths
         self._token = token
+        self._no_token = no_token
         self._entries = entries
         self._truncated = truncated
         self._nodes = _build_nodes(entries)
@@ -377,7 +388,7 @@ class RepoBrowser:
             logger.info("Repository read failed for %s: %s", self.repository, exc)
             text = f"Could not read it: {exc}"
             if self.provider == github.PROVIDER and isinstance(exc, DomainError):
-                text = failure_text(exc, text, f"read {self.repository}", anonymous=self._token is None)
+                text = failure_text(exc, text, f"read {self.repository}", no_token=self._no_token)
             return {"error": text}
 
     def file_text(self, path: str, limit: int) -> RepoRead:
@@ -830,7 +841,7 @@ class RepoCheckoutError(RuntimeError):
         self.permanent = permanent
 
 
-def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> bytes:
+def fetch_repo_tarball(token: str | None, repository: str, ref: str | None, no_token: NoToken | None = None) -> bytes:
     """Download one ref of a GitHub repository as a gzip tar archive.
 
     The download runs in the backend. GitHub redirects it to a signed
@@ -840,6 +851,7 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
         token: The caller's GitHub token; None reads a public repository.
         repository: The repository as ``owner/name``.
         ref: The branch or commit; empty for the default branch.
+        no_token: Why ``token`` is None.
 
     Returns:
         The archive's bytes.
@@ -859,7 +871,7 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
         # A 404 is not permanent: the ref can be pushed, or access granted, later in the chat.
         wanted = f"{repository} at {ref or 'its default branch'}"
         raise RepoCheckoutError(
-            failure_text(exc, f"GitHub did not send {wanted}.", f"download {wanted}", anonymous=token is None)
+            failure_text(exc, f"GitHub did not send {wanted}.", f"download {wanted}", no_token=no_token)
         ) from exc
     if truncated:
         raise RepoCheckoutError(
@@ -1017,7 +1029,8 @@ def checkout_fetcher(
         """
         mac_git = git_access.method_for(github.PROVIDER)
         if mac_git is None:
-            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref), links=links)
+            loaded = _checkout_token(github_token)
+            return checkout_tarball(fetch_repo_tarball(loaded.token, repository, ref, loaded.no_token), links=links)
         # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
         try:
             commit = git_access.pin(mac_git, repository, ref)
@@ -1031,22 +1044,19 @@ def checkout_fetcher(
     return fetch
 
 
-def _checkout_token(github_token: Callable[[], str | None] | None) -> str | None:
-    """Read the caller's GitHub token for a checkout, or None.
+def _checkout_token(github_token: Callable[[], str | None] | None) -> LoadedToken:
+    """Read the caller's GitHub token for a checkout, or why there is none.
 
     Args:
         github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
 
     Returns:
-        The token, or None when there is none or it cannot load.
+        The token, or the reason. GitHub serves a public repository without a token (SKY-568).
     """
-    if github_token is None:
-        return None
-    try:
-        return github_token() or None
-    except Exception as exc:  # GitHub serves a public repository without a token (SKY-568)
-        logger.info("Chat checkout cannot load the GitHub token: %s", type(exc).__name__)
-        return None
+    loaded = load_token(github_token)
+    if loaded.failure is not None:
+        logger.info("Chat checkout cannot load the GitHub token: %s", type(loaded.failure).__name__)
+    return loaded
 
 
 def checkout_commit(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> str:
@@ -1065,7 +1075,7 @@ def checkout_commit(github_token: Callable[[], str | None] | None, repository: s
     try:
         if (mac_git := git_access.method_for(github.PROVIDER)) is not None:
             return git_access.pin(mac_git, repository, ref)
-        return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token), repository, ref or None)
+        return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token).token, repository, ref or None)
     except Exception as exc:  # the download then reports the failure in the command's note
         logger.info("Chat checkout cannot pin %s: %s", repository, type(exc).__name__)
         return ref

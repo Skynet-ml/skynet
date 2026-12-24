@@ -273,7 +273,7 @@ def _push_failure(error: RepoFetchError) -> str:
     status = int((_GIT_HTTP_STATUS.findall(detail) or ["0"])[-1])
     # Without the status, these words can come from a path or a rule of the repository.
     if status == 429 or (status == 403 and "secondary rate limit" in detail.lower()):
-        return rate_limit_message("GitHub", False)
+        return rate_limit_message("GitHub")
     if status >= 500 or (not status and _GIT_NO_ANSWER.search(detail)):
         return "GitHub did not answer, so Skynet could not push the branch. Try again later."
     return f"Could not push the branch: {error}"

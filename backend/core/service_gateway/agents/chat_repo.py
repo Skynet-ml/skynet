@@ -15,8 +15,8 @@ from typing import Any
 from ...api.errors import DomainError
 from ...connectors import repo_hosts
 from ...connectors.github import PROVIDER as GITHUB_PROVIDER
-from ...connectors.github_repo import RepoFetchError
-from ...connectors.transport import is_limited
+from ...connectors.github_repo import NoToken, RepoFetchError, load_token
+from ...connectors.transport import BadTokenError, is_limited
 from .attachment_sandbox import CommandRunner, SandboxCommandRunner, chat_runner, held_chat_runner
 from .chat_workspace import RepoChoice
 from .repo_browser import checkout_fetcher, checkout_gaps
@@ -79,10 +79,10 @@ def _choice(github_token: GithubToken | None, username: str, repository: str, re
     """
     problem = f"Skynet could not read {repository} on GitHub now. Send another message to try again."
     outage = RepoChoice(repository, ref, "outage", problem=problem)
-    try:
-        token = (github_token() if github_token is not None else None) or None
-    except Exception:  # the vault did not answer, which says nothing about the user's access
+    loaded = load_token(github_token)
+    if loaded.no_token is NoToken.UNAVAILABLE:  # which says nothing about the user's access
         return outage
+    token = loaded.token
 
     def fetch(commit: str) -> bytes:
         """Download the files at a commit.
@@ -93,7 +93,7 @@ def _choice(github_token: GithubToken | None, username: str, repository: str, re
         Returns:
             The checkout archive.
         """
-        return checkout_fetcher(lambda: token, repository, commit, links=True)()
+        return checkout_fetcher(loaded.get, repository, commit, links=True)()
 
     def gaps(commit: str, archive: bytes) -> list[str]:
         """List the paths of a commit that its archive does not hold as they are.
@@ -122,7 +122,17 @@ def _choice(github_token: GithubToken | None, username: str, repository: str, re
                 # The branch is gone, not the access: a merged and deleted branch must not take the edits away.
                 problem = f"{repository} has no branch {ref} now. Select another branch."
                 return RepoChoice(repository, ref, "gone", fetch=fetch, gaps=gaps, problem=problem)
-        problem = f"Your GitHub connection cannot read {repository} now. Connect GitHub again or select another one."
+        cannot = f"Skynet cannot read {repository} now"
+        if loaded.no_token is NoToken.ABSENT:
+            problem = f"{cannot}: this account has no GitHub connection. Connect GitHub or select another repository."
+        elif loaded.no_token is NoToken.EXPIRED or isinstance(error.__cause__, BadTokenError):
+            problem = (
+                f"{cannot}: your GitHub connection no longer works. Reconnect GitHub or select another repository."
+            )
+        else:
+            problem = (
+                f"Your GitHub connection cannot read {repository} now. Check its access or select another repository."
+            )
         return RepoChoice(repository, ref, "refused", problem=problem)
     return RepoChoice(repository, ref, "ok", commit=commit, fetch=fetch, gaps=gaps)
 

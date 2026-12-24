@@ -21,8 +21,9 @@ import tarfile
 import tempfile
 import threading
 import zipfile
-from collections.abc import Generator, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Generator, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -129,36 +130,171 @@ class RepoSubmoduleError(RepoContentError):
     """A submodule is not a github.com repository of the run's owner, so a clone with the Mac's own git refuses it."""
 
 
-def rate_limit_message(host: str, anonymous: bool) -> str:
-    """Explain a spent rate limit, with the advice to connect only for a read without a token off the Mac.
+class NoToken(Enum):
+    """Why a read of a repository host has no token."""
+
+    ABSENT = "absent"
+    EXPIRED = "expired"
+    UNAVAILABLE = "unavailable"
+
+
+def no_token_reason(error: Exception | None) -> NoToken:
+    """Tell why the user's token did not load.
+
+    Args:
+        error: What the load raised; ``None`` when it found no connection.
+
+    Returns:
+        ``ABSENT`` without a connection, ``EXPIRED`` when only a new sign-in
+        helps, and ``UNAVAILABLE`` for each failure that says nothing about
+        the connection.
+    """
+    if isinstance(error, RepoFetchError):
+        error = error.__cause__ if isinstance(error.__cause__, Exception) else None
+    if error is None:
+        return NoToken.ABSENT
+    if isinstance(error, DomainError):
+        if error.code in ("connectors.not_connected", "connectors.mac_uses_git"):
+            return NoToken.ABSENT
+        if error.code in ("connectors.expired", "connectors.reconnect_required") and refresh_outage(error) is None:
+            return NoToken.EXPIRED
+    return NoToken.UNAVAILABLE
+
+
+@dataclass(frozen=True)
+class LoadedToken:
+    """The user's token for a repository host, or why there is none."""
+
+    token: str | None = field(repr=False)
+    failure: Exception | None = None
+
+    @property
+    def no_token(self) -> NoToken | None:
+        """Tell why there is no token.
+
+        Returns:
+            The reason, or ``None`` with a token.
+        """
+        return None if self.token else no_token_reason(self.failure)
+
+    def get(self) -> str | None:
+        """Return the token as the first load did.
+
+        Returns:
+            The token, or ``None`` without a connection.
+
+        Raises:
+            Exception: The failure of the first load.
+        """
+        if self.failure is not None:
+            raise self.failure
+        return self.token
+
+
+def load_token(load: Callable[[], str | None] | None) -> LoadedToken:
+    """Load a token for a read that also works without one.
+
+    Args:
+        load: Returns the token; ``None`` when the caller cannot supply one.
+
+    Returns:
+        The token, or why there is none.
+    """
+    if load is None:
+        return LoadedToken(None)
+    try:
+        return LoadedToken(load() or None)
+    except Exception as error:  # a vault or database failure must not stop the read of a public repository
+        return LoadedToken(None, error)
+
+
+def no_token_text(host: str, error: Exception | None) -> str:
+    """Explain why the user's token did not load, with the advice that helps.
 
     Args:
         host: The repository host's display name.
-        anonymous: Whether the read ran without a token.
+        error: What the load raised; ``None`` when it found no connection.
+
+    Returns:
+        The message for the user.
+    """
+    reason = no_token_reason(error)
+    if reason is NoToken.ABSENT:
+        return f"Connect {host}: this account has no {host} connection."
+    if reason is NoToken.EXPIRED:
+        return f"Reconnect {host}: your {host} connection no longer works."
+    unknown = f"Skynet could not load your {host} connection. Try again later."
+    if isinstance(error, RepoFetchError):
+        error = error.__cause__ if isinstance(error.__cause__, Exception) else error
+    if not isinstance(error, DomainError):
+        return unknown
+    return failure_text(refresh_outage(error) or error, unknown, f"renew your {host} connection", host=host)
+
+
+def public_only_text(host: str, no_token: NoToken) -> str:
+    """Explain that a read without a token reaches public repositories only.
+
+    Args:
+        host: The repository host's display name.
+        no_token: Why there is no token.
+
+    Returns:
+        The sentences for the run's owner.
+    """
+    if no_token is NoToken.ABSENT:
+        return (
+            f"Without a {host} connection, only a public repository can be read."
+            f" Connect {host} to optimize a private repository."
+        )
+    if no_token is NoToken.EXPIRED:
+        return (
+            f"Your {host} connection no longer works, so only a public repository can be read."
+            f" Reconnect {host} to optimize a private repository."
+        )
+    return (
+        f"Skynet could not load your {host} connection now, so only a public repository can be read. Try again later."
+    )
+
+
+def rate_limit_message(host: str, no_token: NoToken | None = None) -> str:
+    """Explain a spent rate limit, with the advice to connect only when that raises the limit, and never on the Mac.
+
+    Args:
+        host: The repository host's display name.
+        no_token: Why the read ran without a token; ``None`` with a token, or when the caller does not know.
 
     Returns:
         The message for the run's owner.
     """
     message = f"{host}'s rate limit is reached. Try again later."
     # The Mac cannot connect a host (SKY-1265), so that advice would lead nowhere.
-    return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
+    if settings.local_mode:
+        return message
+    if no_token is NoToken.ABSENT:
+        return f"{message} Connect {host} to raise the limit."
+    if no_token is NoToken.EXPIRED:
+        return f"{message} Your {host} connection no longer works. Reconnect {host} to raise the limit."
+    return message
 
 
-def failure_text(error: DomainError, refusal: str, action: str, *, anonymous: bool = False) -> str:
-    """Explain a failed GitHub call, and name a refusal only when GitHub's answer is one.
+def failure_text(
+    error: DomainError, refusal: str, action: str, *, no_token: NoToken | None = None, host: str = "GitHub"
+) -> str:
+    """Explain a failed call to a repository host, and name a refusal only when the host's answer is one.
 
     Args:
         error: The failure of the call.
-        refusal: The text when GitHub refused the request itself.
+        refusal: The text when the host refused the request itself.
         action: What Skynet could not do, for an outage; it follows "could not".
-        anonymous: Whether the call ran without a token.
+        no_token: Why the call ran without a token; ``None`` with a token, or when the caller does not know.
+        host: The repository host's display name.
 
     Returns:
         The message for the user.
     """
     if is_limited(error):
-        return rate_limit_message("GitHub", anonymous)
-    return f"GitHub did not answer, so Skynet could not {action}. Try again later." if no_answer(error) else refusal
+        return rate_limit_message(host, no_token)
+    return f"{host} did not answer, so Skynet could not {action}. Try again later." if no_answer(error) else refusal
 
 
 @dataclass(frozen=True)
@@ -203,10 +339,7 @@ def github_token(engine: Any, username: str) -> str:
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
-        again = "Connect GitHub again: the connection is missing or has expired."
-        raise RepoFetchError(
-            failure_text(refresh_outage(error) or error, again, "renew your GitHub connection")
-        ) from error
+        raise RepoFetchError(no_token_text("GitHub", error)) from error
 
 
 def resolve_commit(token: str | None, repository: str, branch: str | None) -> str:
@@ -222,7 +355,8 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
         The 40-character commit id.
 
     Raises:
-        RepoRateLimitError: When GitHub's rate limit stops the lookup.
+        RepoRateLimitError: When GitHub's rate limit stops the lookup. The caller
+            knows why it has no token, so it adds the advice.
         RepoFetchError: When GitHub refuses or does not answer the lookup; a
             404 for a GitHub App user token carries the App install URL.
     """
@@ -236,7 +370,7 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
         return str(get_json(url, provider=PROVIDER, headers=headers)["sha"])
     except DomainError as error:
         if error.code == "connectors.rate_limited":
-            raise RepoRateLimitError(rate_limit_message("GitHub", not token)) from error
+            raise RepoRateLimitError(rate_limit_message("GitHub")) from error
         verb = "refused to show" if error.code == "connectors.rejected" else "could not find"
         refusal = f"GitHub {verb} {repository} at '{branch or 'its default branch'}'."
         message = failure_text(error, refusal, f"read {repository}")

@@ -5005,7 +5005,7 @@ async def _github_repo_tools(
         stack: The turn's exit stack; it closes the server with the turn.
         wizard_state: Snapshot of the wizard state.
         allowed_names: Names of the MCP tools this turn offers.
-        github_token: Returns the caller's repository host token, or ``None``.
+        github_token: Returns the caller's repository host token, or raises why there is none.
 
     Returns:
         The GitHub tools, or an empty list.
@@ -5016,7 +5016,7 @@ async def _github_repo_tools(
         return []
     try:
         token = await asyncio.to_thread(github_token)
-    except DomainError:  # GitHub did not answer the token refresh, which must not fail the whole turn
+    except DomainError:  # no connection, a dead one, or no answer to the refresh must not fail the whole turn
         return []
     if not token:
         return []

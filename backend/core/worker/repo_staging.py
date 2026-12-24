@@ -57,6 +57,8 @@ from ..connectors.github_publish import (
     push_version,
 )
 from ..connectors.github_repo import (
+    LoadedToken,
+    NoToken,
     RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
@@ -64,6 +66,8 @@ from ..connectors.github_repo import (
     clone_snapshot,
     fetch_snapshot,
     github_token,
+    public_only_text,
+    rate_limit_message,
     resolve_commit,
 )
 from ..connectors.repo_drafts import DraftFileError, apply_to_archive
@@ -338,8 +342,8 @@ def hidden_path_labels(constraints: RepoConstraints | None) -> dict[str, str]:
     return {path: label for path, label in labels.items() if path in hidden}
 
 
-def _owner_token(engine: Any, username: str, provider: str) -> str | None:
-    """Return the owner's token for a repository host, or ``None`` without a usable connection.
+def _owner_token(engine: Any, username: str, provider: str) -> LoadedToken:
+    """Return the owner's token for a repository host, or why there is no usable connection.
 
     A public repository needs no connection (SKY-568), so a missing or expired
     one falls back to an anonymous read instead of stopping the run.
@@ -350,14 +354,14 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         provider: The repository host.
 
     Returns:
-        The token, or ``None``.
+        The token, or the reason.
     """
     try:
         if provider == repo_hosts.DEFAULT_PROVIDER:
-            return github_token(engine, username)
-        return repo_hosts.host_token(engine, username, provider)
-    except RepoFetchError:
-        return None
+            return LoadedToken(github_token(engine, username))
+        return LoadedToken(repo_hosts.host_token(engine, username, provider))
+    except RepoFetchError as error:
+        return LoadedToken(None, error)
 
 
 def _mac_push(
@@ -393,25 +397,26 @@ def _mac_push(
         raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
 
 
-def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
+def _anonymous_fetch_error(error: RepoFetchError, provider: str, no_token: NoToken) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
     Args:
         error: Why the anonymous lookup or clone failed.
         provider: The repository host.
+        no_token: Why the read was anonymous.
 
     Returns:
-        The error with the advice to connect the host, or on the Mac to give
-        its own git access to the host.
+        The error with the advice that fits the reason, or on the Mac to give
+        its own git access to the host. A rate limit stays one, because it
+        says nothing about whether the repository is public.
     """
     host = host_label(provider)
+    if isinstance(error, RepoRateLimitError):
+        return RepoRateLimitError(rate_limit_message(host, no_token))
     if settings.local_mode:
         # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
         return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
-    return RepoFetchError(
-        f"{error} Without a {host} connection, only a public repository can be read."
-        f" Connect {host} to optimize a private repository."
-    )
+    return RepoFetchError(f"{error} {public_only_text(host, no_token)}")
 
 
 def stage_repository(
@@ -491,7 +496,8 @@ def stage_repository(
         if mac_git is not None:
             commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
         else:
-            token = _owner_token(engine, username, provider)
+            loaded = _owner_token(engine, username, provider)
+            token = loaded.token
             try:
                 if provider == repo_hosts.DEFAULT_PROVIDER:
                     commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
@@ -500,10 +506,9 @@ def stage_repository(
                         provider, token, repo["repository"], repo.get("branch")
                     )
             except RepoFetchError as error:
-                # A spent rate limit says nothing about whether the repository is public.
-                if token is not None or isinstance(error, RepoRateLimitError):
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -538,9 +543,9 @@ def stage_repository(
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
             except RepoFetchError as error:
-                if token is not None:
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         # The setup draft's files replace the commit's, so every box and the
         # draft's ascent.toml see the tree the user set up.
         try:
