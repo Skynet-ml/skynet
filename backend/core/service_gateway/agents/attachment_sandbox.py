@@ -38,7 +38,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -53,11 +53,12 @@ from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoTooLargeError
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, NetworkUse, SandboxEnvironment
+from ...sandbox.errors import is_temporary_provider_error
 from ...sandbox.factory import create_environment
 from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
 from .chat_box_environment import ChatBoxEnvironment
-from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError
+from .chat_box_hold import HOLD_MARGIN_SECONDS, BoxHold, BoxHoldError, BoxUnpaidError, in_thread
 from .chat_box_image import ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, environment_of_chat
 from .chat_environment_setup import EnvironmentSetup
@@ -102,6 +103,8 @@ PLAIN_IDLE_CLOSE_SECONDS = 1800
 _BOX_READ_BYTES = 16 * 1024 * 1024
 # A wallet that did not answer is asked again after this time.
 _COVER_RETRY_SECONDS = 15
+# How often the hold of a box is checked while its image is made.
+_SAVE_LOOK_SECONDS = 5.0
 # An unpaid box closes after so many failed tries to turn its network off.
 CUT_TRIES = 3
 # A box with a network can use its funded transfer long before its funded time.
@@ -957,7 +960,7 @@ class SandboxCommandRunner(SessionTable):
                 # The image copy can take long, and it is no box time, so the hold opens after it.
                 sync_bridge.run(env.prepare)
                 if hold is not None:
-                    hold.open(network=network)
+                    hold.open(network=network, builder=getattr(env, "name", ""))
                 sync_bridge.run(env.start)
             if hold is not None:
                 hold.confirm()
@@ -1057,10 +1060,13 @@ class SandboxCommandRunner(SessionTable):
                     self._ended.append((hold, live, env))
             self._billed += hold.take_cents()
 
-    def _detach(self) -> SandboxEnvironment | None:
+    def _detach(self, *, settle: bool = True) -> SandboxEnvironment | None:
         """Forget the open box and settle its live time; the caller holds ``_box_lock`` and stops the box.
 
         Every way a box ends goes through here, so each box gets one last settle.
+
+        Args:
+            settle: False when the box still lives while its image is made, so the caller settles it later.
 
         Returns:
             The box, or None when none is open.
@@ -1070,7 +1076,7 @@ class SandboxCommandRunner(SessionTable):
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        if hold is not None:
+        if hold is not None and settle:
             self._ended.append((hold, live, env))
         self._settle_ended()
         return env
@@ -1189,6 +1195,9 @@ class SandboxCommandRunner(SessionTable):
                 # The wallet refused the box, so the image is still good.
                 raise
             except Exception as error:
+                if is_temporary_provider_error(error):
+                    # So is it in an outage of the provider, and a box without it can cost a new setup.
+                    raise
                 logger.info("A chat sandbox image did not open for %s: %s", self._conversation_id, type(error).__name__)
                 copy.forget_snapshot()
         if not choice.repository:
@@ -1426,25 +1435,51 @@ class SandboxCommandRunner(SessionTable):
         Returns:
             What stops the box, for the caller to call without the lock.
         """
-        copied = set(self._copied)
-        self._detach()
+        copied, hold, started = set(self._copied), self._hold, self._box_started
+        self._detach(settle=copy is None)
+
+        def live() -> float:
+            """Return the seconds that the box lived, at most its lifetime."""
+            return min(max(self._clock() - started, 0.0), self._lifetime)
 
         def stop() -> None:
             """Stop the box, with an image of it when its files are saved."""
             if copy is not None:
                 try:
-                    # The provider stops the box when it keeps an image of it.
-                    copy.close(copied)
-                    self._stop(env)
-                    return
+                    # The provider stops the box when it keeps an image of it, and that can take minutes.
+                    self._pay_while(in_thread(partial(copy.close, copied)), hold, live)
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
                     if isinstance(error, BoxHoldError):
                         with self._box_lock:
                             self._notice += _NO_IMAGE_NOTE if isinstance(error, BoxUnpaidError) else _IMAGE_OUTAGE_NOTE
+                if hold is not None:
+                    with self._box_lock:
+                        self._ended.append((hold, live(), env))
             self._stop(env)
 
         return stop
+
+    def _pay_while(self, work: Future[Any], hold: BoxHold | None, live: Callable[[], float]) -> None:
+        """Wait for the last work of a box, and hold its next minutes meanwhile.
+
+        Args:
+            work: The work.
+            hold: The box's hold.
+            live: Tells the box's live time.
+
+        Raises:
+            Exception: What the work raised.
+        """
+        while hold is not None and not work.done():
+            wait([work], timeout=_SAVE_LOOK_SECONDS)
+            if not work.done() and hold.due(live()):
+                try:
+                    hold.cover(live())
+                except Exception as error:
+                    # The image must still be made; the last settle takes what the balance can pay.
+                    self._log_wallet(error)
+        work.result()
 
     def _fetch_repo(self) -> tuple[str, bytes] | None:
         """Build the chosen checkout's archive for a new box; the caller holds ``_box_lock``.

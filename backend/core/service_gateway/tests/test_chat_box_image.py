@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from core.api.account_data_service import AccountImageActiveError, delete_account
 from core.billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetInsufficientError, BudgetService
+from core.sandbox.errors import SandboxTransientError
 from core.sandbox.image_build import BuildResult, ImageBuildCancelledError, ImageBuildError
 from core.sandbox.image_registry import RegistryCredentials, image_owner
 from core.sandbox.providers.vercel import ImageCopyError
@@ -644,12 +645,13 @@ def test_a_chat_starts_from_the_image_of_its_repository_and_shows_its_cost(
 
 
 def test_an_image_that_starts_no_box_is_replaced_at_the_next_command(tmp_path: Path) -> None:
-    """The start failure of a repository's image turns into a note, but a wallet failure does not."""
+    """The start failure of a repository's image turns into a note, but a wallet failure and an outage do not."""
     rig = Rig(tmp_path)
     images = rig.images()
     archive = packed(REPOSITORY_FILES)
     image = images.resolve(environment(), archive, rig.stopped)
     images.start_failed(image, BoxUnpaidError("no funds"))
+    images.start_failed(image, SandboxTransientError("busy"))
     assert images.resolve(environment(), archive, rig.stopped).user is not None
     images.start_failed(image, WorkspaceError("The copy failed."))
     replaced = images.resolve(environment(), archive, rig.stopped)

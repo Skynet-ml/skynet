@@ -1116,8 +1116,27 @@ class VercelSnapshots:
             raise WorkspaceError("This sandbox provider keeps no image.")
         # The provider adds one day after the deadline.
         deadline = datetime.now(UTC) + timedelta(days=SNAPSHOT_DAYS - 1)
-        built = sync_bridge.run(partial(env.snapshot, run_deadline=deadline))
+        try:
+            built = sync_bridge.run(partial(env.snapshot, run_deadline=deadline))
+        except Exception:
+            # The provider can make the image and lose the answer, and then nobody would know the image.
+            with suppress(Exception):
+                if left := self.find(env.name):
+                    self.drop(left)
+            raise
         return {"id": built.snapshot_id, "builder": built.builder_name, "size": built.size_bytes}
+
+    def find(self, builder: str) -> dict[str, Any] | None:
+        """Find the snapshot that a box left.
+
+        Args:
+            builder: The provider's name of the box.
+
+        Returns:
+            The snapshot, or None when the provider has none.
+        """
+        found = sync_bridge.run(VercelEnvironment.find_snapshot, builder)
+        return None if found is None else {"id": found.snapshot_id, "builder": found.builder_name}
 
     def drop(self, snapshot: Mapping[str, Any]) -> bool:
         """Delete a snapshot and the stopped box that made it.

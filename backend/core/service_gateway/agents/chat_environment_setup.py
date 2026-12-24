@@ -15,6 +15,7 @@ import shlex
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -28,7 +29,7 @@ from sqlalchemy.orm import Session
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import BoxHold
+from .chat_box_hold import BoxHold, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
@@ -51,6 +52,7 @@ _SHORT_SECONDS = 60
 _SCRIPT_PATH = ".skynet-setup.sh"
 # The output stays in this file of the sandbox: a noisy script must not fill the memory of the backend.
 _LOG_PATH = ".skynet-setup.log"
+_CLOSED = "This chat closed while its environment was prepared."
 
 
 class SetupFailedError(WorkspaceError):
@@ -69,6 +71,30 @@ class _Output:
 
 
 @dataclass
+class _Claim:
+    """The right to run an environment's setup and to write its result."""
+
+    environment: ChatEnvironment
+    token: str
+    # Set when nobody waits for the sandbox any more.
+    stopped: threading.Event
+    # When the claim was signed last, on the setup's clock.
+    signed: float
+    output: _Output = field(default_factory=_Output)
+
+
+@dataclass
+class _LiveBox:
+    """The setup's box while it costs money."""
+
+    env: SandboxEnvironment
+    hold: BoxHold
+    started: float
+    # Whether the script still runs, so the box can be read and an unpaid one must end.
+    runs_script: bool = True
+
+
+@dataclass
 class Prepared:
     """What the next sandbox starts from."""
 
@@ -79,6 +105,18 @@ class Prepared:
     snapshot_id: str | None = None
     # Whether this call ran the script.
     ran: bool = False
+
+
+def _reason(error: Exception) -> str:
+    """Tell the user why a setup stopped, when the script is not the cause.
+
+    Args:
+        error: The failure.
+
+    Returns:
+        The text, with no detail of an unknown error.
+    """
+    return str(error) if isinstance(error, WorkspaceError) else f"the sandbox failed: {type(error).__name__}"
 
 
 def _parse(value: Any) -> datetime:
@@ -163,7 +201,8 @@ def failure_text(setup: Mapping[str, Any]) -> str:
     """
     return (
         f"The setup script of this chat's environment failed ({setup.get('reason', 'unknown reason')}), so no sandbox "
-        "opened. Tell the user to correct the script in the environment's settings. The end of its output:\n"
+        "opened. Tell the user to correct the script in the environment's settings, or to pick another environment "
+        "when this one is archived. The end of its output:\n"
         f"{str(setup.get('output', ''))[-4000:]}\n"
     )
 
@@ -185,7 +224,6 @@ class EnvironmentSetup:
     clock: Callable[[], float] = time.monotonic
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     tick: float = _TICK_SECONDS
-    _signed: float = field(default=0.0, init=False)
     _cents: int = field(default=0, init=False)
 
     def prepare(
@@ -202,7 +240,7 @@ class EnvironmentSetup:
             archive: The packed repository of the chat, which can name the machine image.
             again: Run the script also when a fresh copy exists, for the user's test.
             stopped: Set when nobody waits for the sandbox any more.
-            on_run: Called when the script is about to run.
+            on_run: Called when the row shows this caller's run, before the machine image is ready.
 
         Returns:
             The environment and its copy.
@@ -215,32 +253,154 @@ class EnvironmentSetup:
         stopped = stopped or threading.Event()
         asked: tuple[str | None, str | None] | None = None
         image = BoxImage("")
-        while True:
-            environment = self.load()
-            if stopped.is_set():
-                raise SetupStoppedError("This chat closed while its environment was prepared.")
-            if asked != (environment.image, environment.dockerfile):
-                image = self.images.resolve(environment, archive, stopped)
-                asked = (environment.image, environment.dockerfile)
-            if not environment.setup_script.strip():
-                return Prepared(environment, image)
-            key = environment.copy_key(image.reference)
-            state = self._claim(environment, image, key, again=again)
-            if isinstance(state, Prepared):
+        claim: _Claim | None = None
+
+        def claimed(environment: ChatEnvironment, key: str) -> Prepared | _Claim | None:
+            """Claim the setup, or keep the claim that this call holds, and tell the caller about a new one."""
+            state = self._claim(environment, image, key, again=again, held=claim.token if claim else "")
+            if not isinstance(state, str):
                 return state
-            if state is None:
-                # Another chat runs the same setup; its copy serves this chat too.
-                stopped.wait(self.tick)
-                again = False
-                continue
+            if claim is not None and claim.token == state:
+                return claim
             if on_run is not None:
                 on_run()
-            copy = self._run(environment, image, key, state, stopped)
-            if copy is not None:
-                return Prepared(environment, image, str(copy["id"]), ran=True)
-            # The user changed the environment while its old script ran, so the new one runs now.
+            return _Claim(environment, state, stopped, signed=self.clock())
 
-    def _claim(self, environment: ChatEnvironment, image: BoxImage, key: str, *, again: bool) -> Prepared | str | None:
+        try:
+            while True:
+                environment = self.load()
+                if stopped.is_set():
+                    raise SetupStoppedError(_CLOSED)
+                if again and claim is None and environment.setup_script.strip():
+                    # The image build can take long and can fail, so the row shows the user's test before it.
+                    state = claimed(environment, "")
+                    if not isinstance(state, _Claim):
+                        stopped.wait(self.tick)
+                        again = False
+                        continue
+                    claim = state
+                if asked != (environment.image, environment.dockerfile):
+                    image = self._resolve(environment, archive, stopped, claim)
+                    asked = (environment.image, environment.dockerfile)
+                if not environment.setup_script.strip():
+                    if claim is not None:
+                        self._finish(claim, state="stopped", reason="the setup script is empty now", key="")
+                    return Prepared(environment, image)
+                key = environment.copy_key(image.reference)
+                state = claimed(environment, key)
+                if isinstance(state, Prepared):
+                    return state
+                if state is None:
+                    # Another chat runs the same setup; its copy serves this chat too.
+                    stopped.wait(self.tick)
+                    again, claim = False, None
+                    continue
+                claim = state
+                claim.environment = environment
+                copy = self._run(image, key, claim)
+                if copy is not None:
+                    return Prepared(environment, image, str(copy["id"]), ran=True)
+                # The user changed the environment, or another chat took a claim that nobody signed. The new
+                # environment has no copy yet, so its script runs now; a copy of the other chat serves this one.
+                again, claim = False, None
+        except Exception as error:
+            if claim is not None:
+                # A setup that already recorded its end gave the claim back, and then this changes nothing.
+                self._finish(claim, state="stopped", reason=_reason(error), key="")
+            raise
+
+    def _resolve(
+        self, environment: ChatEnvironment, archive: bytes | None, stopped: threading.Event, claim: _Claim | None
+    ) -> BoxImage:
+        """Get the machine image, and keep the claim while the image is built.
+
+        Args:
+            environment: The environment.
+            archive: The packed repository of the chat.
+            stopped: Set when nobody waits any more; it also ends the build.
+            claim: This caller's claim, or None before there is one.
+
+        Returns:
+            The image.
+        """
+        work = partial(self.images.resolve, environment, archive, stopped)
+        return work() if claim is None else self._wait_for(in_thread(work), claim, can_stop=False)
+
+    def _wait_for(
+        self, future: Future[Any], claim: _Claim, *, box: _LiveBox | None = None, can_stop: bool = True
+    ) -> Any:
+        """Wait for one step of the setup. Every step that can take long goes through here.
+
+        Meanwhile the claim is signed, so no other chat pays for the same setup, and a live box stays paid.
+
+        Args:
+            future: The step.
+            claim: This caller's claim.
+            box: The live box, or None while no box runs.
+            can_stop: Whether the step ends when nobody waits any more.
+
+        Returns:
+            What the step returned.
+
+        Raises:
+            SetupStoppedError: When nobody waits any more.
+            BoxUnpaidError: When the balance ran out while the script ran.
+            Exception: What the step raised.
+        """
+        try:
+            while True:
+                with suppress(TimeoutError):
+                    future.result(self.tick)
+                if future.done():
+                    # A TimeoutError here is the step's own, not the wait's.
+                    return future.result()
+                if can_stop and claim.stopped.is_set():
+                    raise SetupStoppedError(_CLOSED)
+                sign = self.clock() - claim.signed >= _CLAIM_SIGN_SECONDS
+                if box is not None:
+                    self._pay(box, sign)
+                if sign:
+                    claim.signed = self.clock()
+                    try:
+                        if box is not None and box.runs_script:
+                            self._read_output(box.env, claim.output)
+                    except Exception as error:
+                        logger.warning("The output of a running setup was not read: %s", type(error).__name__)
+                    try:
+                        self._sign(claim)
+                    except Exception as error:
+                        # The claim holds for some minutes, so the next sign can still come in time.
+                        logger.warning("A running setup was not signed: %s", type(error).__name__)
+        finally:
+            future.cancel()
+
+    def _pay(self, box: _LiveBox, sign: bool) -> None:
+        """Hold the next minutes of the setup's box when the last ones end soon.
+
+        Args:
+            box: The box.
+            sign: Whether the regular look at the slower facts is due.
+
+        Raises:
+            BoxUnpaidError: When the balance ran out while the script ran.
+        """
+        live = self.clock() - box.started
+        if box.runs_script:
+            if sign and box.hold.network_covered:
+                sync_bridge.run(box.env.read_network_use)
+                box.hold.count(box.env.network_use().transferred)
+            if box.hold.due(live):
+                box.hold.cover(live)
+        elif sign and box.hold.due(live):
+            try:
+                box.hold.cover(live)
+            except Exception as error:
+                # The script is done, so its copy is still made; the end takes what the balance can pay.
+                logger.warning("The save of a setup was not covered: %s", type(error).__name__)
+
+    def _claim(
+        self, environment: ChatEnvironment, image: BoxImage, key: str, *, again: bool, held: str
+    ) -> Prepared | str | None:
         """Read the row, and take the setup when it must run and nobody runs it.
 
         Args:
@@ -248,6 +408,7 @@ class EnvironmentSetup:
             image: Its machine image.
             key: The key of its inputs.
             again: Whether a fresh copy or a kept failure must not stop the run.
+            held: The token of the claim that this caller already holds, or an empty string.
 
         Returns:
             The prepared start, the token of this caller's claim, or None while another caller runs the setup.
@@ -265,6 +426,12 @@ class EnvironmentSetup:
             if row is None:
                 raise WorkspaceError("The environment of this chat was deleted.")
             setup = row.setup or {}
+            if held and setup.get("token") == held:
+                row.setup = {**setup, "key": key, "at": now.isoformat()}
+                session.commit()
+                return held
+            # A caller that lost its claim takes what the next one made, so the user does not pay twice.
+            again = again and not held
             if not again and copy_is_fresh(row.saved_copy, key, now):
                 return Prepared(environment, image, str((row.saved_copy or {})["id"]))
             if setup_is_running(setup, now):
@@ -309,17 +476,13 @@ class EnvironmentSetup:
         if (ended := _end_named(self.engine, environment.id, copy, self.now())) is not None:
             drop_snapshots([ended], self.snapshots, partial(_forget_named, self.engine, environment.id))
 
-    def _run(
-        self, environment: ChatEnvironment, image: BoxImage, key: str, token: str, stopped: threading.Event
-    ) -> dict[str, Any] | None:
+    def _run(self, image: BoxImage, key: str, claim: _Claim) -> dict[str, Any] | None:
         """Run the script in its own sandbox and store the copy.
 
         Args:
-            environment: The environment.
-            image: Its machine image.
+            image: The environment's machine image.
             key: The key of its inputs.
-            token: This caller's claim.
-            stopped: Set when nobody waits any more.
+            claim: This caller's claim.
 
         Returns:
             The stored copy, or None when the environment changed while the script ran.
@@ -328,16 +491,14 @@ class EnvironmentSetup:
             SetupFailedError: When the script failed.
             WorkspaceError: When the sandbox, the wallet or the provider failed.
         """
-        output = _Output()
         try:
-            snapshot = self._snapshot_after_script(environment, image, token, stopped, output)
+            snapshot = self._snapshot_after_script(image, claim)
         except SetupFailedError as error:
-            setup = self._finish(environment, token, state="failed", reason=str(error), output=output, key=key)
+            setup = self._finish(claim, state="failed", reason=str(error), key=key)
             raise SetupFailedError(failure_text(setup)) from error
         except Exception as error:
             # Not the script's fault: the next command tries again.
-            reason = str(error) if isinstance(error, WorkspaceError) else f"the sandbox failed: {type(error).__name__}"
-            self._finish(environment, token, state="stopped", reason=reason, output=output, key="")
+            self._finish(claim, state="stopped", reason=_reason(error), key="")
             if isinstance(error, WorkspaceError):
                 raise
             logger.warning("A chat environment setup failed: %s", type(error).__name__)
@@ -351,10 +512,10 @@ class EnvironmentSetup:
             "created_at": self.now().isoformat(),
         }
         try:
-            old = self._store(environment, image, token, copy, output)
+            old = self._store(image, claim, copy)
         except Exception as error:
             drop_snapshots([ended_copy(copy, self.now())], self.snapshots)
-            self._finish(environment, token, state="stopped", reason="the setup was not saved", output=output, key="")
+            self._finish(claim, state="stopped", reason="the setup was not saved", key="")
             logger.warning("A saved copy was not recorded: %s", type(error).__name__)
             raise WorkspaceError("The setup of this chat's environment could not be saved. Try again later.") from error
         if old is copy:
@@ -365,22 +526,12 @@ class EnvironmentSetup:
             drop_snapshots([ended_copy(old, self.now())], self.snapshots)
         return copy
 
-    def _snapshot_after_script(
-        self,
-        environment: ChatEnvironment,
-        image: BoxImage,
-        token: str,
-        stopped: threading.Event,
-        output: _Output,
-    ) -> dict[str, Any]:
+    def _snapshot_after_script(self, image: BoxImage, claim: _Claim) -> dict[str, Any]:
         """Open the sandbox, run the script as root, and keep the file system.
 
         Args:
-            environment: The environment.
-            image: Its machine image.
-            token: This caller's claim.
-            stopped: Set when nobody waits any more.
-            output: Takes the script's output.
+            image: The environment's machine image.
+            claim: This caller's claim; its output gets the script's output.
 
         Returns:
             The snapshot, whose storage the wallet holds.
@@ -391,102 +542,55 @@ class EnvironmentSetup:
         """
         hold = self.hold(self.lifetime)
         env: SandboxEnvironment | None = None
-        started: float | None = None
+        box: _LiveBox | None = None
         try:
-            env = self.factory(environment, self.images.options(image))
+            env = self.factory(claim.environment, self.images.options(image))
             try:
                 with image_start_errors():
                     # The image copy can take long, and it is no box time, so the hold opens after it.
-                    self._copy_image(env, environment, token, stopped, output)
-                    hold.open(network=bool(environment.allowed_hosts))
-                    sync_bridge.run(env.start)
+                    self._wait_for(sync_bridge.submit(env.prepare), claim)
+                    if claim.stopped.is_set():
+                        raise SetupStoppedError(_CLOSED)
+                    hold.open(network=bool(claim.environment.allowed_hosts), builder=getattr(env, "name", ""))
+                    self._wait_for(sync_bridge.submit(env.start), claim, can_stop=False)
                 hold.confirm()
             except SetupStoppedError:
                 raise
             except Exception as error:
                 self.images.start_failed(image, error)
                 raise
-            started = self.clock()
-            result = self._follow(env, environment, token, stopped, hold, started, output)
+            box = _LiveBox(env, hold, self.clock())
+            result = self._follow(box, claim)
             if not result.ok:
                 raise SetupFailedError(
                     f"it ran longer than {SETUP_TIMEOUT_SECONDS // 60} minutes"
                     if result.timed_out
                     else f"exit code {result.exit_code}"
                 )
-            return self.snapshots.take(env)
+            box.runs_script = False
+            # The provider can still make the copy when nobody waits, and an unknown copy would stay there.
+            return self._wait_for(in_thread(partial(self.snapshots.take, env)), claim, box=box, can_stop=False)
         finally:
             if env is not None:
+                if box is not None:
+                    box.runs_script = False
                 # After a snapshot the sandbox is stopped already, and a stop of it does nothing.
                 with suppress(Exception):
-                    sync_bridge.run(env.stop)
+                    self._wait_for(sync_bridge.submit(env.stop), claim, box=box, can_stop=False)
                 if hold.network_covered:
                     hold.count(env.network_use().transferred)
             try:
-                hold.end(0.0 if started is None else min(self.clock() - started, self.lifetime))
+                hold.end(0.0 if box is None else self.clock() - box.started)
             except Exception as error:
                 logger.warning("A setup sandbox was not settled: %s", type(error).__name__)
             self._cents += hold.take_cents()
 
-    def _copy_image(
-        self,
-        env: SandboxEnvironment,
-        environment: ChatEnvironment,
-        token: str,
-        stopped: threading.Event,
-        output: _Output,
-    ) -> None:
-        """Copy the sandbox's image, and sign the claim while the copy runs.
-
-        Args:
-            env: The sandbox, which did not start yet.
-            environment: The environment.
-            token: This caller's claim.
-            stopped: Set when nobody waits any more.
-            output: The script's output, which is still empty.
-
-        Raises:
-            SetupStoppedError: When nobody waits any more.
-        """
-        self._signed = self.clock()
-        future = sync_bridge.submit(env.prepare)
-        try:
-            while not future.done():
-                with suppress(TimeoutError):
-                    future.result(self.tick)
-                if stopped.is_set():
-                    raise SetupStoppedError("This chat closed while its environment was prepared.")
-                if not future.done() and self.clock() - self._signed >= _CLAIM_SIGN_SECONDS:
-                    self._signed = self.clock()
-                    try:
-                        self._sign(environment, token, output)
-                    except Exception as error:
-                        # The claim holds for some minutes, so the next sign can still come in time.
-                        logger.warning("A running setup was not signed: %s", type(error).__name__)
-            future.result()
-        finally:
-            future.cancel()
-
-    def _follow(
-        self,
-        env: SandboxEnvironment,
-        environment: ChatEnvironment,
-        token: str,
-        stopped: threading.Event,
-        hold: BoxHold,
-        started: float,
-        output: _Output,
-    ) -> ExecResult:
+    def _follow(self, box: _LiveBox, claim: _Claim) -> ExecResult:
         """Run the script, and pay and sign the claim while it runs.
 
         Args:
-            env: The running sandbox.
-            environment: The environment.
-            token: This caller's claim.
-            stopped: Set when nobody waits any more.
-            hold: The wallet hold of the sandbox.
-            started: When the sandbox started.
-            output: Takes the script's output.
+            box: The running sandbox.
+            claim: This caller's claim; its output gets the script's output.
 
         Returns:
             The script's result.
@@ -495,49 +599,19 @@ class EnvironmentSetup:
             SetupStoppedError: When nobody waits any more.
             BoxUnpaidError: When the balance ran out.
         """
+        env = box.env
         # A file, because one argument of a command holds less than a quoted script of the largest size.
-        sync_bridge.run(env.upload_files, {_SCRIPT_PATH: environment.setup_script})
+        sync_bridge.run(env.upload_files, {_SCRIPT_PATH: claim.environment.setup_script})
         who = sync_bridge.run(partial(env.exec, 'id -u; id -g; printf "%s\\n" "$HOME"', timeout_sec=_SHORT_SECONDS))
-        self._signed = self.clock()
-        future = sync_bridge.submit(
-            partial(
-                env.exec,
-                _as_root(who.stdout.split("\n")),
-                timeout_sec=min(SETUP_TIMEOUT_SECONDS, self.lifetime - _SHUTDOWN_MARGIN_SECONDS),
-                sudo=True,
-            )
+        script = partial(
+            env.exec,
+            _as_root(who.stdout.split("\n")),
+            timeout_sec=min(SETUP_TIMEOUT_SECONDS, self.lifetime - _SHUTDOWN_MARGIN_SECONDS),
+            sudo=True,
         )
-        try:
-            while True:
-                with suppress(TimeoutError):
-                    future.result(self.tick)
-                if future.done():
-                    # A TimeoutError here is the command's own, not the wait's.
-                    result = future.result()
-                    self._read_output(env, output, last=True)
-                    return result
-                if stopped.is_set():
-                    raise SetupStoppedError("This chat closed while its environment was prepared.")
-                live = self.clock() - started
-                sign = self.clock() - self._signed >= _CLAIM_SIGN_SECONDS
-                if sign and hold.network_covered:
-                    sync_bridge.run(env.read_network_use)
-                    hold.count(env.network_use().transferred)
-                if hold.due(live):
-                    hold.cover(live)
-                if sign:
-                    self._signed = self.clock()
-                    try:
-                        self._read_output(env, output)
-                    except Exception as error:
-                        logger.warning("The output of a running setup was not read: %s", type(error).__name__)
-                    try:
-                        self._sign(environment, token, output)
-                    except Exception as error:
-                        # The claim holds for some minutes, so the next sign can still come in time.
-                        logger.warning("A running setup was not signed: %s", type(error).__name__)
-        finally:
-            future.cancel()
+        result = self._wait_for(sync_bridge.submit(script), claim, box=box)
+        self._read_output(env, claim.output, last=True)
+        return result
 
     def _read_output(self, env: SandboxEnvironment, output: _Output, *, last: bool = False) -> None:
         """Read the end of the script's output from the sandbox.
@@ -554,48 +628,41 @@ class EnvironmentSetup:
         read = sync_bridge.run(partial(env.exec, command, timeout_sec=_SHORT_SECONDS, sudo=True))
         output.tail = read.stdout[-OUTPUT_KEPT_CHARS:].replace("\0", "")
 
-    def _row(self, session: Session, environment: ChatEnvironment, token: str) -> ChatEnvironmentModel | None:
+    def _row(self, session: Session, claim: _Claim) -> ChatEnvironmentModel | None:
         """Lock the row while this caller still holds the claim.
 
         Args:
             session: An open session.
-            environment: The environment.
-            token: This caller's claim.
+            claim: This caller's claim.
 
         Returns:
             The row, or None when it is gone or another caller took the claim.
         """
         row = session.scalars(
             select(ChatEnvironmentModel)
-            .where(ChatEnvironmentModel.id == environment.id, ChatEnvironmentModel.username == self.username)
+            .where(ChatEnvironmentModel.id == claim.environment.id, ChatEnvironmentModel.username == self.username)
             .with_for_update()
         ).one_or_none()
-        return row if row is not None and (row.setup or {}).get("token") == token else None
+        return row if row is not None and (row.setup or {}).get("token") == claim.token else None
 
-    def _sign(self, environment: ChatEnvironment, token: str, output: _Output) -> None:
+    def _sign(self, claim: _Claim) -> None:
         """Show that the setup still runs, with its output so far.
 
         Args:
-            environment: The environment.
-            token: This caller's claim.
-            output: The output so far.
+            claim: This caller's claim.
         """
         with Session(self.engine) as session:
-            if (row := self._row(session, environment, token)) is not None:
-                row.setup = {**(row.setup or {}), "output": output.tail, "at": self.now().isoformat()}
+            if (row := self._row(session, claim)) is not None:
+                row.setup = {**(row.setup or {}), "output": claim.output.tail, "at": self.now().isoformat()}
                 session.commit()
 
-    def _finish(
-        self, environment: ChatEnvironment, token: str, *, state: str, reason: str, output: _Output, key: str
-    ) -> dict[str, Any]:
+    def _finish(self, claim: _Claim, *, state: str, reason: str, key: str) -> dict[str, Any]:
         """Record a setup that made no copy.
 
         Args:
-            environment: The environment.
-            token: This caller's claim.
+            claim: This caller's claim.
             state: ``failed`` or ``stopped``.
             reason: Why, for the user.
-            output: The script's output.
             key: The key of the inputs that failed.
 
         Returns:
@@ -604,13 +671,13 @@ class EnvironmentSetup:
         setup = {
             "state": state,
             "reason": reason,
-            "output": output.tail,
+            "output": claim.output.tail,
             "key": key,
             "at": self.now().isoformat(),
         }
         try:
             with Session(self.engine) as session:
-                if (row := self._row(session, environment, token)) is not None:
+                if (row := self._row(session, claim)) is not None:
                     row.setup = setup
                     session.commit()
         except Exception as error:
@@ -618,33 +685,29 @@ class EnvironmentSetup:
             logger.warning("The end of a chat setup was not recorded: %s", type(error).__name__)
         return setup
 
-    def _store(
-        self, environment: ChatEnvironment, image: BoxImage, token: str, copy: dict[str, Any], output: _Output
-    ) -> dict[str, Any] | None:
+    def _store(self, image: BoxImage, claim: _Claim, copy: dict[str, Any]) -> dict[str, Any] | None:
         """Put the copy on the row when it still stands for the environment.
 
         Args:
-            environment: The environment as the script saw it.
             image: The machine image that the script ran on.
-            token: This caller's claim.
+            claim: This caller's claim, with the environment as the script saw it.
             copy: The new copy.
-            output: The script's output.
 
         Returns:
             The copy that this one replaced, None for none, or ``copy`` itself when it was not stored.
         """
         with Session(self.engine) as session:
-            row = self._row(session, environment, token)
+            row = self._row(session, claim)
             if row is None:
                 return copy
-            current = loaded_environment(row)
+            current, environment = loaded_environment(row), claim.environment
             same_image = (current.image, current.dockerfile) == (environment.image, environment.dockerfile)
             if not same_image or current.copy_key(image.reference) != copy["key"]:
                 row.setup = None
                 session.commit()
                 return copy
             old, row.saved_copy = row.saved_copy, copy
-            row.setup = {"state": "done", "output": output.tail, "at": self.now().isoformat()}
+            row.setup = {"state": "done", "output": claim.output.tail, "at": self.now().isoformat()}
             session.commit()
             return old
 

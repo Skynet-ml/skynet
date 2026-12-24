@@ -8,15 +8,18 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
+import httpx
 import pytest
 from sqlalchemy.orm import Session
+from vercel.sandbox import SandboxApiError
 
 from core.service_gateway.agents import attachment_sandbox, chat_workspace
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, WorkspaceStore
 from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, open_holds
+from core.service_gateway.tests.chat_shell_box import ShellBox, box_cents, open_holds
 from core.storage.models import AgentConversationModel
 
 EDIT = (
@@ -472,6 +475,21 @@ def test_a_gone_image_restores_the_saved_files(chat: RepoChat) -> None:
     assert _files(chat) == before
     assert len(chat.open_boxes) == 1
     assert chat.downloads == 2
+
+
+def test_an_outage_of_the_provider_keeps_the_image(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that one failed start does not lose what the user installed, which only the image holds."""
+    chat.run("echo x > ../tool.txt")
+    chat.advance(IDLE_CLOSE_SECONDS)
+    [image] = chat.snapshots.root.glob("snap-*")
+    with monkeypatch.context() as outage:
+        outage.setattr(ShellBox, "start", Mock(side_effect=SandboxApiError(httpx.Response(503), "busy")))
+        failed = chat.run("cat ../tool.txt")
+
+    assert "rror" in failed
+    assert image.is_dir()
+    assert "x" in chat.run("cat ../tool.txt").splitlines()
+    assert chat.boxes[-1].image == image
 
 
 def test_no_image_still_closes_the_sandbox(chat: RepoChat) -> None:

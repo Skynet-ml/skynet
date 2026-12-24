@@ -147,12 +147,27 @@ def test_a_second_end_charges_nothing_more(engine: Engine) -> None:
     assert wallet_charges(engine) == [box_cents(100)]
 
 
-def test_time_above_the_hold_is_not_charged(engine: Engine) -> None:
-    """Check that the user never pays for time that no reserve covered."""
+@pytest.mark.parametrize(
+    ("credit", "paid"), [(100, box_cents(1200)), (box_cents(HOLD_SECONDS), box_cents(HOLD_SECONDS))]
+)
+def test_time_above_the_hold_is_paid_as_far_as_the_balance_goes(tmp_path: Path, credit: int, paid: int) -> None:
+    """The user pays the real time of the box, never more than the credit, and Skynet pays the rest."""
+    engine = chat_database(tmp_path)
+    fund(engine, credit)
     hold = _hold(engine)
+    hold.end(1200)
+
+    assert sum(wallet_charges(engine)) == paid
+    assert open_holds(engine) == 0
+
+
+def test_no_time_after_the_lifetime_is_paid(engine: Engine) -> None:
+    """The provider ends the box at its lifetime, so a late end costs nothing more."""
+    hold = BoxHold(engine, "alice", 2, 400)
+    hold.open()
     hold.end(5000)
 
-    assert sum(wallet_charges(engine)) == box_cents(HOLD_SECONDS)
+    assert sum(wallet_charges(engine)) == box_cents(400)
 
 
 def test_a_box_that_did_not_start_costs_nothing(engine: Engine) -> None:

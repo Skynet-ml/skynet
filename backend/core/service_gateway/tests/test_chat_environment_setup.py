@@ -14,15 +14,18 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import update
 from sqlalchemy.orm import Session
+from vercel.sandbox import SandboxApiError
 
 from core.billing.vercel_usage import snapshot_storage_cents
 from core.config import settings
 from core.sandbox.environment import ExecResult
+from core.sandbox.errors import SandboxTransientError
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment, start_docker
@@ -84,16 +87,16 @@ class RootBox(ShellBox):
         super().__init__(root, image)
         self.docker = docker
         self.as_root: list[str] = []
-        self.refuses_start = False
+        self.start_error: Exception | None = None
 
     async def start(self) -> None:
         """Make the folder and the pretended tools.
 
         Raises:
-            ConnectionError: When the test wants no start.
+            Exception: The error that the test wants in place of a start.
         """
-        if self.refuses_start:
-            raise ConnectionError("no such snapshot")
+        if self.start_error is not None:
+            raise self.start_error
         await super().start()
         if not self.docker:
             return
@@ -151,6 +154,7 @@ class Rig:
         self.today = datetime(2026, 12, 24, tzinfo=UTC)
         self.docker = ""
         self.broken_starts = 0
+        self.start_error: Exception = ConnectionError("no answer")
         # The transfer of each new box: what the provider counts while it runs, and what it adds after the stop.
         self.transferred = 0
         self.late = 0
@@ -201,7 +205,7 @@ class Rig:
         self.boxes[-1].transferred, self.boxes[-1].late = self.transferred, self.late
         if self.broken_starts:
             self.broken_starts -= 1
-            self.boxes[-1].refuses_start = True
+            self.boxes[-1].start_error = self.start_error
         return self.boxes[-1]
 
     def setup(self, **changes: Any) -> EnvironmentSetup:
@@ -808,18 +812,52 @@ def test_another_users_copy_is_out_of_reach(tmp_path: Path) -> None:
     assert len(rig.boxes) == 1
 
 
-def test_a_copy_that_does_not_start_is_made_again(tmp_path: Path) -> None:
-    """A copy that the provider lost does not stop the environment."""
+def _answer(status: int) -> SandboxApiError:
+    """Build an error answer of the sandbox provider.
+
+    Args:
+        status: The HTTP status.
+
+    Returns:
+        The SDK's error.
+    """
+    return SandboxApiError(httpx.Response(status), "refused")
+
+
+@pytest.mark.parametrize(
+    ("error", "kept"),
+    [
+        (_answer(400), False),
+        (_answer(404), False),
+        (_answer(410), False),
+        (_answer(422), False),
+        (_answer(401), True),
+        (_answer(403), True),
+        (_answer(429), True),
+        (_answer(500), True),
+        (_answer(503), True),
+        (ConnectionError("no answer"), True),
+        (TimeoutError(), True),
+        (SandboxTransientError("busy"), True),
+    ],
+    ids=lambda value: str(getattr(value, "status_code", "") or type(value).__name__) if value is not True else "kept",
+)
+def test_only_a_copy_that_is_gone_or_unusable_is_made_again(tmp_path: Path, error: Exception, kept: bool) -> None:
+    """The user does not pay a second setup because the provider had an outage at one start."""
     rig = Rig(tmp_path)
-    rig.setup().prepare()
+    first = rig.setup().prepare().snapshot_id
     runner = rig.runner()
-    rig.broken_starts = 1
+    rig.broken_starts, rig.start_error = 1, error
 
-    run(runner, "cat tool.txt")
+    failed = run(runner, "cat tool.txt")
 
+    assert "made" not in failed
     wait_for_deletes()
-    assert rig.row().saved_copy is None
+    assert ((rig.row().saved_copy or {}).get("id") == first) is kept
+    assert (tmp_path / str(first)).is_dir() is kept
     assert "made" in run(runner, "cat tool.txt")
+    setups = [box for box in rig.boxes if any(".skynet-setup.sh" in command for command in box.as_root)]
+    assert len(setups) == (1 if kept else 2)
     runner.close()
 
 

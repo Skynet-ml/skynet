@@ -34,6 +34,7 @@ from ...billing.operation_pricing import ChargePolicy, OperationQuote
 from ...billing.runtime import BudgetRuntime, PaidResult, UsagePendingError
 from ...config import settings
 from ...sandbox.bridge import metered_copier
+from ...sandbox.errors import is_temporary_provider_error
 from ...sandbox.image_build import ImageBuildCancelledError, ImageBuilder
 from ...sandbox.image_registry import ImageRegistry, image_registry
 from ...sandbox.providers.vercel import ImageCopier, ImageCopyError
@@ -459,7 +460,7 @@ class ChatBoxImages:
             image: The image of the failed start.
             error: The failure.
         """
-        if image.repository_key and not isinstance(error, BoxHoldError):
+        if image.repository_key and not isinstance(error, BoxHoldError) and not is_temporary_provider_error(error):
             reason = str(error) if isinstance(error, WorkspaceError) else type(error).__name__
             self._failed[image.repository_key] = (self._clock(), f"No sandbox started from it: {reason}")
 

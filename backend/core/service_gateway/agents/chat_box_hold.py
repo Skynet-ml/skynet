@@ -12,9 +12,12 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from sqlalchemy import and_, or_, select
@@ -24,6 +27,7 @@ from ...billing.budgets import (
     CHAT_BOX_KEY_PREFIX,
     CHAT_IMAGE_KEY_PREFIX,
     CHAT_IMAGE_LOST_AFTER,
+    CHAT_STORAGE_KEY_PREFIX,
     AccountFundsError,
     BudgetConflictError,
     BudgetError,
@@ -34,7 +38,12 @@ from ...billing.budgets import (
 )
 from ...billing.operation_pricing import ChargePolicy
 from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP, sandbox_hold_cents
-from ...storage.models import ExecutionBudgetModel, ExecutionOperationModel
+from ...storage.models import (
+    ChatEnvironmentModel,
+    ChatWorkspaceModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+)
 from .chat_workspace import WorkspaceError
 
 logger = logging.getLogger(__name__)
@@ -46,6 +55,8 @@ HOLD_MARGIN_SECONDS = 60
 CHAT_BOX_PROVIDER = "vercel_chat"
 # A live box moves its hold each interval, so an older one belongs to a backend process that is gone.
 _LOST_AFTER = timedelta(seconds=3 * HOLD_SECONDS)
+# A lost hold waits this long for the provider to tell which image its box left.
+_IMAGE_SEARCH = timedelta(days=1)
 LIVE_STATES = ("dispatched", "pending")
 
 UNPAID_TEXT = "The wallet balance cannot pay for more sandbox time. Tell the user to add credit."
@@ -57,6 +68,30 @@ class BoxHoldError(WorkspaceError):
 
 class BoxUnpaidError(BoxHoldError):
     """The wallet cannot pay for the next interval."""
+
+
+def in_thread(work: Callable[[], Any]) -> Future[Any]:
+    """Start blocking work in its own thread, so the caller can pay for its box meanwhile.
+
+    Args:
+        work: The work.
+
+    Returns:
+        Its result.
+    """
+    future: Future[Any] = Future()
+    # A caller that leaves cannot cancel work that runs.
+    future.set_running_or_notify_cancel()
+
+    def run() -> None:
+        """Do the work and give its result."""
+        try:
+            future.set_result(work())
+        except BaseException as error:
+            future.set_exception(error)
+
+    threading.Thread(target=run, name="chat-box-work", daemon=True).start()
+    return future
 
 
 class BoxHold:
@@ -146,11 +181,12 @@ class BoxHold:
             self._transferred > self.network_covered - SANDBOX_NETWORK_BYTES_CAP // 2
         )
 
-    def open(self, *, network: bool = False) -> None:
+    def open(self, *, network: bool = False, builder: str = "") -> None:
         """Hold the first interval, before the box starts.
 
         Args:
             network: Whether the box can reach any host, so its transfer costs too.
+            builder: The provider's name of the box, which finds an image that a stopped process left.
 
         Raises:
             BoxUnpaidError: When the balance cannot pay for it.
@@ -177,6 +213,7 @@ class BoxHold:
                     "version": "chat-box-v1",
                     "provider": CHAT_BOX_PROVIDER,
                     "vcpus": self._vcpus,
+                    "builder": builder,
                     "policy": ChargePolicy("sandbox").snapshot(),
                 },
                 max_cents=self._price(first, self.network_covered),
@@ -323,11 +360,16 @@ class BoxHold:
             # The image copy or the wallet failed first, so there is nothing to pay or release.
             return
         if self._end is None:
-            if seconds > 0 and self.overrun() and self._live():
-                # The box moved more than its funds cover between two looks. The user pays as far as the
-                # balance goes, and Skynet pays the rest.
+            seconds = min(seconds, self._lifetime)
+            if seconds > 0 and (seconds > self.covered or self.overrun()) and self._live():
+                # The box lived longer or moved more than its funds cover, for example while the wallet did not
+                # answer. The user pays as far as the balance goes, and Skynet pays the rest.
                 with contextlib.suppress(BoxUnpaidError):
-                    self._extend(self.covered, self._transferred, up_to_funds=True)
+                    self._extend(
+                        max(seconds, self.covered),
+                        max(self._transferred, self.network_covered) if self.network_covered else 0,
+                        up_to_funds=True,
+                    )
             # A retry sends the same amount, so an answer that was lost cannot make a second charge.
             self._end = self._cents(seconds)
         if self._live():
@@ -360,14 +402,85 @@ def write_off(service: BudgetService, operation_id: str, username: str) -> None:
     service.settle(operation_id, username, evidence_key="lost", actual_cents=paid, evidence={"lost": True})
 
 
-def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
+class LostImages(Protocol):
+    """Find and delete the image of a box whose backend process is gone."""
+
+    def find(self, builder: str) -> dict[str, Any] | None:
+        """Return the image that a box left, or None.
+
+        Args:
+            builder: The provider's name of the box.
+        """
+        ...
+
+    def drop(self, snapshot: Mapping[str, Any]) -> bool:
+        """Delete an image.
+
+        Args:
+            snapshot: What :meth:`find` returned.
+        """
+        ...
+
+
+def _has_owner(engine: Any, snapshot_id: str) -> bool:
+    """Tell whether a workspace, an environment or a storage hold knows an image.
+
+    Args:
+        engine: The database.
+        snapshot_id: The image.
+
+    Returns:
+        True when another path uses, charges or deletes it.
+    """
+    with Session(engine) as session:
+        return any(
+            session.scalar(query.limit(1)) is not None
+            for query in (
+                select(ChatWorkspaceModel.id).where(ChatWorkspaceModel.snapshot["id"].as_string() == snapshot_id),
+                select(ChatEnvironmentModel.id).where(ChatEnvironmentModel.saved_copy["id"].as_string() == snapshot_id),
+                select(ExecutionOperationModel.id)
+                .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
+                .where(
+                    ExecutionOperationModel.operation_key == snapshot_id,
+                    ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
+                ),
+            )
+        )
+
+
+def _left_no_image(engine: Any, images: LostImages, builder: str) -> bool:
+    """Delete the image that a process made and did not record before it stopped.
+
+    Args:
+        engine: The database.
+        images: The provider's images.
+        builder: The provider's name of the lost box.
+
+    Returns:
+        Whether no image without an owner is left.
+    """
+    try:
+        image = images.find(builder)
+        if image is None or _has_owner(engine, str(image["id"])):
+            return True
+        images.drop(image)
+        # A failed delete is only logged there, so the provider is asked again.
+        return images.find(builder) is None
+    except Exception as error:
+        logger.warning("The image of a lost chat sandbox was not checked: %s", type(error).__name__)
+        return False
+
+
+def settle_lost_holds(engine: Any, now: datetime | None = None, images: LostImages | None = None) -> int:
     """End the holds of boxes and image builds whose backend process is gone, so none keeps the user's funds.
 
-    Nobody knows how long such work ran after its last settle, so Skynet pays that part.
+    Nobody knows how long such work ran after its last settle, so Skynet pays that part. The hold is the only
+    record of an image that the process made and did not store, so it ends after that image is gone.
 
     Args:
         engine: The SQLAlchemy engine of the wallet.
         now: The time now.
+        images: Finds and deletes the images of lost boxes; None on a server without the provider.
 
     Returns:
         How many holds ended.
@@ -378,6 +491,8 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
             select(
                 ExecutionOperationModel.id,
                 ExecutionOperationModel.state,
+                ExecutionOperationModel.price_snapshot,
+                ExecutionOperationModel.updated_at,
                 ExecutionBudgetModel.id,
                 ExecutionBudgetModel.username,
             )
@@ -397,11 +512,18 @@ def settle_lost_holds(engine: Any, now: datetime | None = None) -> int:
                     )
                 ),
             )
+            # A hold that waits for the provider must not keep a newer one out of the page.
+            .order_by(ExecutionOperationModel.updated_at.desc())
             .limit(100)
         ).all()
     service = BudgetService(engine=engine)
     ended = 0
-    for operation_id, state, budget_id, username in lost:
+    for operation_id, state, price, moved, budget_id, username in lost:
+        builder = str((price or {}).get("builder") or "")
+        # SQLite gives a time with no zone.
+        searched = at - (moved if moved.tzinfo else moved.replace(tzinfo=UTC)) >= _IMAGE_SEARCH
+        if builder and images is not None and not _left_no_image(engine, images, builder) and not searched:
+            continue
         try:
             if state == "reserved":
                 service.release(operation_id, username)

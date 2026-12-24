@@ -10,6 +10,7 @@ from typing import Any
 
 from ...sandbox import sync_bridge
 from ...sandbox.environment import SandboxEnvironment
+from ...sandbox.errors import is_snapshot_unusable
 from .chat_box_hold import BoxHoldError
 from .chat_box_image import BoxImage
 from .chat_environment import ChatEnvironment
@@ -125,7 +126,9 @@ class ChatBoxEnvironment:
         return options
 
     def start_failed(self, error: Exception) -> None:
-        """Drop the saved copy or the repository's image that the sandbox did not start from.
+        """Drop the repository's image that the sandbox did not start from, or a saved copy that is gone.
+
+        A new copy costs the user a new setup, so an outage of the provider keeps the copy for the next try.
 
         Args:
             error: The failure of the start.
@@ -136,6 +139,8 @@ class ChatBoxEnvironment:
         if self._copy_id is None:
             if self._image is not None:
                 self._setup.images.start_failed(self._image, error)
+            return
+        if not is_snapshot_unusable(error):
             return
         try:
             self._setup.forget_copy(self._copy_id)
