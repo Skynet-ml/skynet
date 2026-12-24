@@ -13,6 +13,7 @@ const stubs: Record<string, string> = {
     "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = () => {};" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
     "export const pickedCliAccount = () => undefined;" +

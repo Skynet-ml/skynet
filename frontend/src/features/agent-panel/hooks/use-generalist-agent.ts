@@ -9,7 +9,9 @@ import {
   localAgentModel,
   ModelNotSentError,
   localModelRefusalMessage,
+  noteTurnRefusal,
   pickedCliAccount,
+  type TurnLists,
   useLocalStatus,
 } from "@/features/local-runtime";
 import { composerSeed, rememberComposerPick } from "@/features/settings";
@@ -1058,7 +1060,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
-      const resolved = localAgentModel(turnModel, hosted, false, { chat: saved?.id ?? null, picks: cliAccounts }).then(
+      let turnLists: TurnLists | null = null;
+      const listed = (lists: TurnLists) => (turnLists = lists);
+      const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
+      const resolved = localAgentModel(turnModel, hosted, false, of).then(
         (model) => ({ model, refusal: null }),
         (error: Error) => ({ model: null, refusal: error.message }),
       );
@@ -1479,6 +1484,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onError: (message, code, params) => {
               if (ended()) return;
+              noteTurnRefusal(turnLists, code, params);
+              // The text for this code names the account, and the first account has no name.
+              const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
               // The server can still hold the stream open for the title.
               settled = true;
               openTailsRef.current.add(controller);
@@ -1503,7 +1511,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         : code === "model_tools_unsupported"
                           ? // The host's own words name the real cause.
                             `${msg("agent.error.model_tools_unsupported")} ${message}`
-                          : ((params && knownErrorCodeMessage(code, params)) ?? message)),
+                          : ((params && !unnamed && knownErrorCodeMessage(code, params)) || message)),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools

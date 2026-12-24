@@ -14,8 +14,10 @@ const stubs: Record<string, string> = {
     "export const localAgentEffort = () => null;" +
     "export class ModelNotSentError extends Error {}" +
     "export const localAgentModel = async (...args) => { (globalThis.modelAsks ??= []).push(args);" +
+    " args[3]?.listed?.(globalThis.turnLists ?? null);" +
     " return globalThis.modelAnswer ? globalThis.modelAnswer() : globalThis.cliModel ?? null; };" +
     "export const localModelRefusalMessage = () => null;" +
+    "export const noteTurnRefusal = (...args) => { (globalThis.turnRefusals ??= []).push(args); };" +
     "export const pickedCliAccount = (picks, model) => picks[model?.split('/')[0]];" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
@@ -24,9 +26,11 @@ const stubs: Record<string, string> = {
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const rememberComposerPick = () => {};",
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
-  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds' };",
+  "@/shared/lib/i18n": "export const I18N_KEY = { BILLING_INSUFFICIENT_FUNDS: 'funds'," +
+    " AGENT_CLI_ACCOUNT_SIGNED_OUT: 'agent.cli.account_signed_out' };",
   "@/shared/lib/user-error":
-    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` : undefined);",
+    "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
+    " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
   "@/shared/lib/api":
@@ -135,7 +139,8 @@ test("a turn whose model is not known starts nothing, and keeps its message with
     globals.modelAsks = [];
     await act(() => agent().send("go"));
     // The turn asks for the models of its own chat and account.
-    assert.deepEqual(globals.modelAsks.at(-1), ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
+    const [model, hosted, web, { listed: _, ...of }] = globals.modelAsks.at(-1) as [string, boolean, boolean, object & { listed: unknown }];
+    assert.deepEqual([model, hosted, web, of], ["codex-cli/a", false, false, { chat: null, picks: { "codex-cli": "work" } }]);
     await act(() => refuse(new Error("this account does not have it")));
     assert.equal(calls.length, 0);
     assert.equal(agent().error, "this account does not have it");
@@ -190,12 +195,36 @@ test("a refusal shows the translation of its code, or the server's text", async 
       [["Codex is updating now.", "agent.cli.updating"], "Codex is updating now."],
       [["Something else.", "agent.cli.unknown", {}], "Something else."],
       [["No credit.", "funds", {}], "agent.error.insufficient_funds"],
+      [["Signed out.", "agent.cli.account_signed_out", { name: "Work" }], "agent.cli.account_signed_out:Work"],
+      // The first account has no name, so the CLI's own text stays.
+      [["No login.", "agent.cli.account_signed_out", { provider: "codex-cli", account: "first" }], "No login."],
     ] as const) {
       await act(() => agent().send("go"));
       await act(() => calls.at(-1)!.handlers.onError!(...args));
       assert.equal(agent().error, shown);
     }
   } finally {
+    await unmount();
+  }
+});
+
+test("a failed turn hands its code and its own lists to the model list once, and a stopped turn never", async () => {
+  const globals = globalThis as { turnLists?: object; turnRefusals?: unknown[][] };
+  const { agent, calls, act, unmount } = await mount();
+  const params = { provider: "codex-cli", account: "first" };
+  try {
+    const lists = (globals.turnLists = { accounts: "codex_account=first", at: 7 });
+    globals.turnRefusals = [];
+    await act(() => agent().send("go"));
+    globals.turnLists = { accounts: "", at: 9 };
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.deepEqual(globals.turnRefusals, [[lists, "agent.cli.account_signed_out", params]]);
+    await act(() => agent().send("again"));
+    await act(() => agent().stop());
+    await act(() => calls.at(-1)!.handlers.onError!("No login.", "agent.cli.account_signed_out", params));
+    assert.equal(globals.turnRefusals.length, 1);
+  } finally {
+    delete globals.turnLists;
     await unmount();
   }
 });

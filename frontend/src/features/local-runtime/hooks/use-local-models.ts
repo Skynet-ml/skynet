@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { fetchWithAuthRetry, getByokModels } from "@/shared/lib/api";
-import { tI18n } from "@/shared/lib/i18n";
+import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { msg } from "@/shared/lib/messages";
 import { modelDisplayName } from "@/shared/lib/model-provider";
 import {
@@ -16,6 +16,8 @@ import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
   ANTIGRAVITY,
+  ANTIGRAVITY_DEFAULT,
+  HOST_CLI_PROVIDERS,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
@@ -276,6 +278,33 @@ export function listPickedCli(model: string | null): void {
   if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY) listAntigravity();
 }
 
+/** The lists that a turn's model came from: their accounts, and the last load or new record before the turn. */
+export interface TurnLists {
+  accounts: string;
+  at: number;
+}
+
+/**
+ * Mark a CLI as signed out when a turn's error says so, as its next list would. This loads nothing.
+ * A record from after the turn's start is of a newer list or sign-in, so it stays.
+ */
+export function noteTurnRefusal(turn: TurnLists | null, code?: string, params?: Record<string, unknown>): void {
+  if (!turn || code !== I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT) return;
+  const cli = String(params?.provider);
+  const key = recordKey(cli, turn.accounts);
+  const record = hostCliRecords.get(key);
+  if (record?.state !== "ready" || record.since > turn.at || !record.rows.length) return;
+  // A list without an account name is of the CLI's one account.
+  if (![`${cli}@`, `${cli}@${params?.account}`].includes(key)) return;
+  hostCliRecords.set(key, {
+    ...newRecord(++hostCliNumber),
+    state: "ready",
+    rows: cli === ANTIGRAVITY ? record.rows.filter((row) => row.value === ANTIGRAVITY_DEFAULT) : record.rows,
+    signedOut: [{ provider: cli, provider_label: record.rows[0]!.provider_label ?? HOST_CLI_PROVIDERS[cli] ?? cli }],
+  });
+  tellHostCliListeners();
+}
+
 /** Stop the Antigravity list that a pick started, and its sign-in. */
 async function cancelAntigravityList(): Promise<void> {
   // The list that runs then ends by itself.
@@ -320,13 +349,14 @@ export function hostCliTurnModel(pick: string | null): string | null {
  * resolves it against the rows of the accounts that `of` names: the turn's own chat
  * and picks, which need not be the chat on screen. A CLI model that those accounts do not
  * have, or whose list did not load, throws `ModelNotSentError`: the turn never moves to
- * another CLI by itself. Hosted builds send the composer's choice unchanged.
+ * another CLI by itself. `listed` gets the lists that the model came from, for `noteTurnRefusal`.
+ * Hosted builds send the composer's choice unchanged.
  */
 export async function localAgentModel(
   model: string | null,
   web = false,
   openRouterOnly = false,
-  of?: { chat: string | null; picks: Readonly<Record<string, string>> },
+  of?: { chat: string | null; picks: Readonly<Record<string, string>>; listed?: (lists: TurnLists) => void },
 ): Promise<string | null> {
   if (!isLocalMode()) return model;
   const catalog = await getHostedModelCatalog().catch(() => null);
@@ -341,7 +371,9 @@ export async function localAgentModel(
       )
     : "";
   if (accounts === null) throw new ModelNotSentError("cli_models.load_failed");
-  const rows = localMenuModels(await awaitHostCliRows(accounts), keys, catalog?.models, model);
+  const cliRows = await awaitHostCliRows(accounts);
+  of?.listed?.({ accounts, at: hostCliNumber });
+  const rows = localMenuModels(cliRows, keys, catalog?.models, model);
   if (isHostCliModelId(model) && !rows.some((row) => row.value === model)) throw modelNotAvailable(model!);
   return localRequestModel(model, rows);
 }

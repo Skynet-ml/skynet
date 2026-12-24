@@ -116,7 +116,7 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
 
 export const ANTIGRAVITY = "antigravity";
 // The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
-const ANTIGRAVITY_DEFAULT = "antigravity/default";
+export const ANTIGRAVITY_DEFAULT = "antigravity/default";
 
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {

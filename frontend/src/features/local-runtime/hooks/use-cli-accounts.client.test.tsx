@@ -60,7 +60,9 @@ dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode
 
 const { createRoot: createReactRoot } = await import("react-dom/client");
 const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accounts");
-const { listPickedCli, localAgentModel, ModelNotSentError, useLocalAgentMenuModels } = await import("./use-local-models");
+const { listPickedCli, localAgentModel, ModelNotSentError, noteTurnRefusal, useLocalAgentMenuModels } = await import(
+  "./use-local-models"
+);
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
 const { SETUP_POLL_MS, setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
 const { runUpdate } = await import("@/features/local-usage/lib/update-store");
@@ -1284,6 +1286,104 @@ void test("a send does not fail for a failure from before it", async () => {
   await assert.rejects(send(), refused("load_failed"));
   models = async (account, only) => json({ models: cliModels(account, only) });
   assert.equal(await send(), "codex-cli/again-model");
+  await m.unmount();
+});
+
+const SIGNED_OUT = "agent.cli.account_signed_out";
+
+/** Send a message with `model`; the result ends its turn as the server's error does. */
+async function sendTurn(model: string, picks: Record<string, string> = {}) {
+  let lists: Parameters<typeof noteTurnRefusal>[0] = null;
+  await localAgentModel(model, false, false, { chat: null, picks, listed: (used) => (lists = used) });
+  return async (code: string | undefined, params?: Record<string, unknown>) => {
+    await act(async () => noteTurnRefusal(lists, code, params));
+    await flush();
+  };
+}
+const codexAccounts = (...ids: string[]) => () =>
+  json({ accounts: { ...two, "codex-cli": [row("first", true), ...ids.map((id) => row(id))] }, chat: {} });
+
+void test("a turn that meets a sign-out marks its own account in the open menu, until a new sign-in", async () => {
+  const b = backend();
+  answer = codexAccounts("turn-out", "turn-other");
+  const m = await openMenu("turn-other");
+  await b.all(NEW);
+  await m.account("codex_account=turn-out");
+  await b.codex(NEW);
+  await m.open();
+  const good = { ...QUIET, list: [NEW] };
+  const failTurn = await sendTurn(NEW, { "codex-cli": "turn-out" });
+  const params = { provider: "codex-cli", account: "turn-out" };
+
+  // Another failure, or one that names another account, says nothing about this sign-in.
+  await failTurn(undefined);
+  await failTurn("agent.cli.updating", params);
+  await failTurn(SIGNED_OUT, {});
+  await failTurn(SIGNED_OUT, { ...params, account: "turn-other" });
+  assert.deepEqual(m.view("codex-cli"), good);
+
+  // A list from before the failure ends after it and must not undo the mark.
+  await m.account("codex_account=turn-other");
+  await m.account("codex_account=turn-out");
+  modelCalls = [];
+  await failTurn(SIGNED_OUT, params);
+  assert.deepEqual(m.view("codex-cli"), { ...good, signedOut: true });
+  while (b.waits("codex-cli")) await b.codex(NEW);
+  assert.deepEqual(m.view("codex-cli"), { ...good, signedOut: true });
+  assert.deepEqual(m.view("kiro"), { ...QUIET, list: ["kiro/auto"] });
+  assert.deepEqual(m.view("antigravity"), { ...QUIET, list: [AGY] });
+  assert.deepEqual(modelCalls, []);
+  await m.account("codex_account=turn-other");
+  while (b.waits("codex-cli")) await b.codex(NEW);
+  assert.deepEqual(m.view("codex-cli"), good);
+
+  await m.account("codex_account=turn-out");
+  while (b.waits("codex-cli")) await b.codex(NEW);
+  const late = await sendTurn(NEW, { "codex-cli": "turn-out" });
+  await tell("codex-cli", true);
+  await b.codex(OLD);
+  assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [OLD] });
+  // This turn ran on the old sign-in.
+  await late(SIGNED_OUT, params);
+  assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [OLD] });
+  await m.unmount();
+});
+
+void test("a CLI with one account, which the list does not name, is marked too", async () => {
+  const b = backend();
+  answer = () => json({ accounts: { ...two, "claude-code": [row("first", true)] }, chat: { "claude-code": "first" } });
+  const m = await openMenu("one-claude");
+  await b.reply("", b.ok(["claude-code/opus", NEW, AGY]));
+  const failTurn = await sendTurn("claude-code/opus", { "codex-cli": "one-claude" });
+  await failTurn(SIGNED_OUT, { provider: "claude-code", account: "first" });
+  assert.deepEqual(m.view("claude-code"), { ...QUIET, list: ["claude-code/opus"], signedOut: true });
+  assert.equal(m.view("codex-cli").signedOut, false);
+  await m.unmount();
+});
+
+void test("a turn that meets Antigravity's sign-out leaves its one row, and only a pick starts it again", async () => {
+  const b = backend();
+  answer = codexAccounts("agy-out");
+  const m = await openMenu("agy-out");
+  await b.all(NEW);
+  await pickAntigravity();
+  await b.antigravity(PRO);
+  await m.open();
+  const send = () => sendTurn(PRO, { "codex-cli": "agy-out" });
+  const params = { provider: "antigravity", account: "first" };
+  const late = await send();
+  modelCalls = [];
+  await (await send())(SIGNED_OUT, params);
+  assert.deepEqual(m.view("antigravity"), { ...QUIET, list: [AGY], signedOut: true });
+  assert.deepEqual(m.view("codex-cli"), { ...QUIET, list: [NEW] });
+  assert.deepEqual(modelCalls, []);
+
+  await pickAntigravity();
+  await b.antigravity(PRO);
+  assert.deepEqual(m.view("antigravity"), { ...QUIET, list: [AGY, PRO] });
+  await late(SIGNED_OUT, params);
+  assert.deepEqual(m.view("antigravity"), { ...QUIET, list: [AGY, PRO] });
+  assert.deepEqual(modelCalls, ["provider=antigravity"]);
   await m.unmount();
 });
 
