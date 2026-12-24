@@ -34,7 +34,7 @@ from ...service_gateway.agents.chat_environment import (
 )
 from ...service_gateway.agents.chat_environment_setup import ended_copy, setup_is_running
 from ...service_gateway.agents.chat_workspace import WorkspaceError
-from ...storage.models import ChatEnvironmentModel
+from ...storage.models import AgentConversationModel, ChatEnvironmentModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
@@ -270,6 +270,30 @@ def usable_environment(session: Session, username: str, environment_id: str) -> 
     return row
 
 
+def _delete_unused_archived(session: Session, username: str) -> None:
+    """Delete the archived environments that no chat can use, so a user's rows have a limit.
+
+    Args:
+        session: An open session; the caller commits it.
+        username: The user.
+    """
+    used = select(AgentConversationModel.id).where(AgentConversationModel.environment_id == ChatEnvironmentModel.id)
+    archived = session.scalars(
+        select(ChatEnvironmentModel)
+        .where(
+            ChatEnvironmentModel.username == username,
+            ChatEnvironmentModel.archived_at.is_not(None),
+            ~used.exists(),
+        )
+        .with_for_update()
+    )
+    now = datetime.now(UTC)
+    for row in archived:
+        # The sweep finds a stored copy by its row, and a running setup still has to store its result.
+        if not row.saved_copy and not setup_is_running(row.setup, now):
+            session.delete(row)
+
+
 def create_chat_environments_router(*, job_store: Any) -> APIRouter:
     """Build the caller-scoped router of the chat environments.
 
@@ -327,11 +351,20 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
         Raises:
             DomainError: 409 at the most environments of one user, 422 for a value that cannot be used.
         """
+        default_id = default_environment_id(user.username)
         with Session(job_store.engine) as session:
+            # The default row always exists after this, and its lock lets one request of the user count at a time.
+            usable_environment(session, user.username, default_id)
+            session.get_one(ChatEnvironmentModel, default_id, with_for_update=True)
+            _delete_unused_archived(session, user.username)
             count = session.scalar(
                 select(func.count())
                 .select_from(ChatEnvironmentModel)
-                .where(ChatEnvironmentModel.username == user.username, ChatEnvironmentModel.archived_at.is_(None))
+                .where(
+                    ChatEnvironmentModel.username == user.username,
+                    ChatEnvironmentModel.id != default_id,
+                    ChatEnvironmentModel.archived_at.is_(None),
+                )
             )
             if (count or 0) >= ENVIRONMENTS_MAX:
                 raise DomainError("agent.environment.limit", status=409, limit=ENVIRONMENTS_MAX)

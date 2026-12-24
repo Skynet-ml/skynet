@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -20,17 +23,20 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...service_gateway.agents import chat_storage_hold
+from ...sandbox.providers import vercel
+from ...service_gateway.agents import chat_environment_setup, chat_storage_hold
 from ...service_gateway.agents.chat_environment import (
     DOCKERFILE_MAX_BYTES,
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
+    ChatEnvironment,
     VariablesError,
     default_environment_id,
     environment_of_chat,
     read_variables,
 )
 from ...service_gateway.agents.chat_environment_setup import COPY_LIFE, SetupFailedError
+from ...service_gateway.agents.chat_workspace import WorkspaceError
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatEnvironmentModel
 from .. import observability
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -152,7 +158,7 @@ def test_variables_come_back_as_written_and_are_encrypted_at_rest(app: SimpleNam
 
     assert created["variables"] == text
     with Session(app.engine) as session:
-        stored = session.scalars(select(ChatEnvironmentModel.variables)).one() or ""
+        stored = session.get_one(ChatEnvironmentModel, created["id"]).variables or ""
     assert stored
     assert "TOKEN" not in stored
     assert "abc" not in stored
@@ -378,13 +384,80 @@ def test_a_user_has_a_limited_number_of_environments(app: SimpleNamespace) -> No
     assert app.client.post(_PATH, json={"name": "Web"}).status_code == 201
 
 
-def test_variables_reach_a_command_as_literal_text(app: SimpleNamespace) -> None:
-    """A value with shell signs is data in the command, and the values never show in the repr."""
-    environment_id = _create(app, variables="A='$(touch x); `id`'")["id"]
-    loaded = environment_of_chat(app.engine, _ALICE, _chat(app, _ALICE, environment_id))
+def _stored_ids(app: SimpleNamespace) -> set[str]:
+    """Read the ids of all stored environments, archived ones too.
 
-    assert loaded.export_variables("env") == "export A='$(touch x); `id`'\nenv"
-    assert "touch" not in repr(loaded)
+    Args:
+        app: The served routes.
+
+    Returns:
+        The ids.
+    """
+    with Session(app.engine) as session:
+        return set(session.scalars(select(ChatEnvironmentModel.id)))
+
+
+def test_create_and_archive_in_a_loop_leaves_no_rows(app: SimpleNamespace) -> None:
+    """An archived environment goes at the next create, but not one that a chat, a copy or a setup still needs."""
+    kept = {name: _create(app, name=name)["id"] for name in ("chat", "copy", "setup")}
+    _chat(app, _ALICE, kept["chat"])
+    now = datetime.now(UTC).isoformat()
+    _store_setup(app, kept["setup"], state="running", output="", key="k", token="claim", at=now)
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, kept["copy"]).saved_copy = {"id": "c", "key": "k", "created_at": now}
+        session.commit()
+    app.user = _BOB
+    other = _create(app)["id"]
+    app.client.post(f"{_PATH}/{other}/archive")
+    app.user = _ALICE
+    for environment_id in kept.values():
+        app.client.post(f"{_PATH}/{environment_id}/archive")
+
+    for _ in range(3):
+        assert app.client.post(f"{_PATH}/{_create(app)['id']}/archive").status_code == 204
+    last = _create(app)["id"]
+
+    defaults = {default_environment_id(_ALICE), default_environment_id(_BOB)}
+    assert _stored_ids(app) == {*kept.values(), other, last, *defaults}
+
+
+_ODD_VALUES = {
+    "SIGNS": '$(touch x); `id` \\ "',
+    "QUOTES": "it's 'so'",
+    "LINES": "one\ntwo\n",
+    "EMPTY": "",
+    "EQUALS": "a=b=c",
+    "HEBREW": "שלום",
+    "SPACES": "  x  ",
+}
+
+
+def test_variables_reach_a_command_as_literal_text() -> None:
+    """A value with shell signs is data in the command, and the values never show in the repr."""
+    environment = ChatEnvironment("e", _ALICE, "Web", variables=_ODD_VALUES)
+    code = "import json, os; print(json.dumps(dict(os.environ)))"
+    command = environment.export_variables(f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}")
+
+    ran = subprocess.run(
+        ["/bin/bash", "--noprofile", "--norc", "-c", command], capture_output=True, text=True, timeout=30, check=True
+    )
+
+    seen = json.loads(ran.stdout)
+    assert {name: seen.get(name) for name in _ODD_VALUES} == _ODD_VALUES
+    assert not [name for name in seen if name.startswith("SKYNET_VARIABLE")]
+    assert "touch" not in repr(environment)
+    assert ChatEnvironment("e", _ALICE, "Web").export_variables("env") == "env"
+
+
+@pytest.mark.parametrize("sign", ["'", "a"])
+def test_the_most_variables_fit_in_one_argument(sign: str) -> None:
+    """Linux refuses an argument over 128 KB, and the provider quotes the command two times in one."""
+    environment = ChatEnvironment("e", _ALICE, "Web", variables={"A": sign * (VARIABLES_MAX_BYTES - 2)})
+    inner = f"/bin/bash -c {shlex.quote(environment.export_variables('env'))}"
+
+    script, *_ = vercel._wrapper(inner, "0" * 32, sudo=False)
+
+    assert len(script.encode()) < 64 * 1024
 
 
 def _store_setup(app: SimpleNamespace, environment_id: str, **setup: Any) -> None:
@@ -467,6 +540,34 @@ def test_a_setup_test_shows_the_run_and_then_its_output(app: SimpleNamespace, mo
     setup = next(item["setup"] for item in listed if item["id"] == environment_id)
     assert (setup["state"], setup["reason"], setup["output"]) == ("failed", "exit 3", "no pkg")
     assert set(setup) == {"state", "reason", "output", "at"}
+
+
+def test_a_setup_test_shows_a_slow_image_and_then_its_failure(
+    app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run shows while the image is built, no second one starts, and a bad image is not a success."""
+    environment_id = _create(app, setup_script="echo", image="no.example/image")["id"]
+    release = threading.Event()
+
+    def build(*_: Any) -> None:
+        """Take long, then fail like a registry that has no such image."""
+        release.wait(10)
+        raise WorkspaceError("The image was not found.")
+
+    monkeypatch.setattr(chat_environment_setup.ChatBoxImages, "resolve", build)
+
+    started = app.client.post(f"{_PATH}/{environment_id}/setup")
+    second = app.client.post(f"{_PATH}/{environment_id}/setup")
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "chat-environment-setup":
+            thread.join(10)
+    listed = app.client.get(_PATH).json()["environments"]
+
+    assert (started.status_code, (started.json()["setup"] or {}).get("state")) == (202, "running")
+    assert (second.status_code, second.json().get("code")) == (409, "agent.environment.setup_running")
+    setup = next(item["setup"] for item in listed if item["id"] == environment_id)
+    assert (setup["state"], setup["reason"]) == ("stopped", "The image was not found.")
 
 
 @pytest.mark.parametrize(

@@ -8,10 +8,10 @@ wrong id, gives the new owner's default and never another user's environment.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
-import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -111,9 +111,18 @@ class ChatEnvironment:
             command: The agent's shell command.
 
         Returns:
-            The command, after one ``export`` for each variable.
+            The command, after the text that sets the variables.
         """
-        return "".join(f"export {name}={shlex.quote(value)}\n" for name, value in self.variables.items()) + command
+        if not self.variables:
+            return command
+        # The provider quotes the command twice in one argument, and Linux limits an argument to 128 KB.
+        # A quoted value can grow five times there. Base64 has no sign that a quote makes longer.
+        values = "".join(f"{name}={value}\0" for name, value in self.variables.items())
+        packed = base64.b64encode(values.encode()).decode("ascii")
+        return (
+            'while IFS= read -r -d "" SKYNET_VARIABLE; do export "$SKYNET_VARIABLE"; done '
+            f"< <(printf %s {packed} | base64 -d)\nunset SKYNET_VARIABLE\n{command}"
+        )
 
 
 def default_environment_id(username: str) -> str:
