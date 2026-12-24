@@ -8,6 +8,7 @@
 
 import {
   Bell,
+  BookOpenText,
   BracketsCurly,
   ChartBar,
   ChatText,
@@ -43,6 +44,7 @@ const SETTINGS_TAB_ORDER = [
   "wizard",
   "chat",
   "code",
+  "skills",
   "providers",
   "connectors",
   "secrets",
@@ -158,6 +160,13 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.terminal.scrollback",
       "settings.terminal.copy",
     ],
+    group: "workflows",
+  },
+  skills: {
+    icon: BookOpenText,
+    labelKey: "settings.tab.skills",
+    keywordsKey: "app.shell.search.kw.skills",
+    rowKeys: ["settings.skills.title"],
     group: "workflows",
   },
   mods: {

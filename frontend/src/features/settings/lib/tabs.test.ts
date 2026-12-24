@@ -80,6 +80,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/SecurityTab.tsx": ["security"],
   "settings/components/SettingsModal.tsx": ["account", "privacy", "api", "admin"],
   "settings/components/SetupBillingSetting.tsx": ["wizard"],
+  "settings/components/SkillsTab.tsx": ["skills"],
   "settings/components/SlackConnectionSection.tsx": ["notifications"],
 };
 

@@ -122,6 +122,8 @@ import { CustomThemeNote } from "./CustomThemeNote";
 import { PrefSwitch } from "./PrefRows";
 import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
+import { prefetchAccountSkills } from "@/shared/lib/account-skills";
+import { SkillsTab } from "./SkillsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
@@ -1302,6 +1304,7 @@ export function SettingsModal() {
       track(TelemetryEvent.SettingsOpened);
       // Read the tabs' data now, so each tab shows it at once when it opens.
       if (tabs.includes("mods")) prefetchMods();
+      if (tabs.includes("skills")) prefetchAccountSkills();
       if (tabs.includes("security")) prefetchSecurity();
       if (tabs.includes("secrets")) prefetchSavedSecrets();
       // The signed-out tabs read nothing, so they need no read ahead.
@@ -1464,6 +1467,9 @@ export function SettingsModal() {
               </TabsContent>
               <TabsContent value="mods">
                 <ModsTab />
+              </TabsContent>
+              <TabsContent value="skills">
+                <SkillsTab />
               </TabsContent>
               <TabsContent value="secrets">
                 <SavedSecretsSection />

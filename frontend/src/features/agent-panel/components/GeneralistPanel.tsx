@@ -1009,6 +1009,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           : null;
   const localSkills = useLocalSkills(
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+    setupChat,
   );
   const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   const changeWorkspace = (workspace: ChatWorkspace | null) => {

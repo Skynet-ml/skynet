@@ -1503,6 +1503,43 @@ export function deleteMod(name: string) {
   });
 }
 
+/** One skill of the account, without its files (SKY-1404). */
+export interface AccountSkill {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** False when the agent loads the skill only after the user types `$name`. */
+  listed: boolean;
+}
+
+/** List the skills of the account, by name. */
+export function listAccountSkills() {
+  return request<{ skills: AccountSkill[] }>("/agent/skills");
+}
+
+/** Add one skill from its files; each path starts with the skill's folder, or is `SKILL.md`. */
+export function addAccountSkill(files: ReadonlyArray<{ path: string; file: File }>) {
+  const body = new FormData();
+  for (const { file } of files) body.append("files", file);
+  // A multipart filename keeps only its last part, so the paths go apart.
+  body.append("paths", JSON.stringify(files.map(({ path }) => path)));
+  return request<AccountSkill>("/agent/skills", { method: "POST", body });
+}
+
+/** Turn a skill on or off. */
+export function setAccountSkillEnabled(id: string, enabled: boolean) {
+  return request<AccountSkill>(`/agent/skills/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Delete a skill with its files. */
+export function deleteAccountSkill(id: string) {
+  return request<void>(`/agent/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
 export type ByokKeyMode = "prefer" | "required" | "exclusive";
 

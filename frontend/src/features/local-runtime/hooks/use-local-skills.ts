@@ -1,17 +1,30 @@
 "use client";
 
 import * as React from "react";
-import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { useCachedResource } from "@/shared/hooks/use-cached-resource";
+import { ACCOUNT_SKILLS_KEY } from "@/shared/lib/account-skills";
+import { fetchWithAuthRetry, listAccountSkills, type AccountSkill } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { SkillMention } from "@/shared/ui/agent/file-mentions";
 
+const noAccountSkills = () => Promise.resolve({ skills: [] as AccountSkill[] });
+
 /**
- * The installed skills for the composer's "@" menu, as Codex lists them.
- * `folder` is the chat's local folder, whose project skills join the list.
- * Hosted builds never call the route (it 404s there) and get undefined.
+ * The skills for the composer's "@" menu, as Codex lists them. The Mac app
+ * lists the installed ones; `folder` is the chat's local folder, whose project
+ * skills join the list. The web lists the account's skills that are on, except
+ * in a setup chat, whose agent loads no skills.
  */
-export function useLocalSkills(folder: string | null): SkillMention[] | undefined {
+export function useLocalSkills(
+  folder: string | null,
+  setupChat: boolean,
+): SkillMention[] | undefined {
   const local = isLocalMode();
+  const { data } = useCachedResource(
+    ACCOUNT_SKILLS_KEY,
+    local ? noAccountSkills : listAccountSkills,
+  );
+  const accountSkills = React.useMemo(() => data?.skills.filter((skill) => skill.enabled), [data]);
   const [skills, setSkills] = React.useState<SkillMention[] | undefined>(undefined);
   React.useEffect(() => {
     if (!local) return;
@@ -28,5 +41,6 @@ export function useLocalSkills(folder: string | null): SkillMention[] | undefine
       active = false;
     };
   }, [local, folder]);
-  return local ? skills : undefined;
+  if (local) return skills;
+  return setupChat ? undefined : accountSkills;
 }
