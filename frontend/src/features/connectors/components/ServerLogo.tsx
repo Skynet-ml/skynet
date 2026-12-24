@@ -7,12 +7,12 @@ import { Plug } from "@/shared/ui/icons";
 
 // The browser opens few connections to one host, so a slow site's logo must not hold them all.
 const MAX_LOADS = 3;
-const found = new Map<string, string | null>();
+const found = new Map<string, string>();
 const loading = new Map<string, Promise<string | null>>();
 const waiting: Array<() => void> = [];
 let loads = 0;
 
-/** Read one logo, at most once for each key; a failed read tries again on the next mount. */
+/** Read one logo, at most once at a time for each key; a missing logo is asked for again on the next mount. */
 function loadLogo(key: string, server: { name: string } | { host: string }) {
   const started = loading.get(key);
   if (started) return started;
@@ -21,7 +21,7 @@ function loadLogo(key: string, server: { name: string } | { host: string }) {
     else loads += 1;
     try {
       const { icon } = await getMcpServerIcon(server);
-      found.set(key, icon);
+      if (icon) found.set(key, icon);
       return icon;
     } catch {
       return null;

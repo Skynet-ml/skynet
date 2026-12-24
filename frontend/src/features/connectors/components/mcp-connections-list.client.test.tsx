@@ -149,6 +149,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     });
   if (method === "GET" && call.path === "/mcp/connections/directory") return reply({ presets });
   if (method === "GET" && call.path === "/connectors") return reply({ connectors: links });
+  // No server has a logo, unless a test says so.
+  if (call.path === "/local/mcp/icon") return reply({ icon: null });
   throw new Error(`unexpected request ${method} ${call.path}`);
 }) as typeof fetch;
 
@@ -1348,6 +1350,19 @@ void test("mac: a retired local dataset row hides once its preset connects on ho
     !document.querySelector('[data-mcp-connection="44444444-4444-4444-8444-444444444444"]'),
   );
   assert.ok(row("55555555-5555-4555-8555-555555555555"));
+});
+
+void test("mac: a connection row shows the logo of its server's host", async () => {
+  fakeMac();
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  connections = [connection({ status: "connected", server_url: "https://logo.acme.com/mcp?k=v" })];
+  extra = (call) => (call.path === "/local/mcp/icon" ? { body: { icon } } : undefined);
+  await mount();
+  assert.equal(row(LINEAR_ID).querySelector("img")?.getAttribute("src"), icon);
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/local/mcp/icon").map((c) => [...new URL(c.url).searchParams]),
+    [[["host", "logo.acme.com"]]],
+  );
 });
 
 // Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys.

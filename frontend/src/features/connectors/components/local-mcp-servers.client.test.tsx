@@ -116,6 +116,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
+  // No server has a logo, unless a test says so.
+  if (call.path.startsWith("/local/mcp/") && call.path.endsWith("/icon"))
+    return reply({ icon: null });
   // This Mac has no linked account, so the account part of the list is empty.
   if (call.path.endsWith("/mcp/connections/directory")) return reply({ presets: [] });
   if (call.path.endsWith("/mcp/connections")) return reply({ connections: [] });
@@ -296,6 +299,18 @@ void test("the list shows each server with its status, command or URL, and error
   assert.ok(!row("off").querySelector('[aria-label="Reconnect off"]'));
   assert.ok(row("notes").querySelector('[aria-label="Sign out of notes"]'));
   assert.ok(!row("files").querySelector('[aria-label="Sign out of files"]'));
+});
+
+void test("each row shows the logo of its server, or a plug", async () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  servers = [server({ name: "with-logo" }), server({ name: "without-logo" })];
+  extra = (call) =>
+    call.path === "/local/mcp/servers/with-logo/icon" ? { body: { icon } } : undefined;
+  await mount();
+  await settle();
+  assert.equal(row("with-logo").querySelector("img")?.getAttribute("src"), icon);
+  assert.equal(row("without-logo").querySelector("img"), null);
+  assert.ok(row("without-logo").querySelector('svg[aria-hidden="true"]'));
 });
 
 void test("add a stdio server sends the command, arguments and variable names, then connects", async () => {

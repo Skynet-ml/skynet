@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from mcp.types import Implementation
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -34,7 +35,7 @@ from ...billing.model_gateway import ModelGateway
 from ...billing.runtime import BudgetRuntime
 from ...config import settings
 from ...storage.models import Base, BillingCustomerModel
-from .. import keychain, local_mcp
+from .. import keychain, local_mcp, server_icons
 from .test_keychain import FakeSecurity
 
 MCP_URL = "http://mcp.test/mcp"
@@ -1504,3 +1505,111 @@ def test_an_edit_between_the_list_read_and_the_probe_records_no_state(
 
     assert edited
     assert "a" not in manager._states
+
+
+# Logos
+
+
+def _subjects(monkeypatch: pytest.MonkeyPatch) -> list[server_icons.IconSubject]:
+    """Replace the logo search with a record of what it gets.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The subjects, in order.
+    """
+    seen: list[server_icons.IconSubject] = []
+
+    def find(state_dir: Path, subject: server_icons.IconSubject, environ: Any = None) -> str:
+        """Record one search.
+
+        Args:
+            state_dir: The state folder.
+            subject: The server.
+            environ: The app's environment.
+
+        Returns:
+            A logo.
+        """
+        seen.append(subject)
+        return "data:image/png;base64,AAAA"
+
+    monkeypatch.setattr(local_mcp, "find_icon", find)
+    return seen
+
+
+def test_a_stdio_logo_uses_the_server_info_of_the_last_probe(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The icons and the website of ``serverInfo`` count after a connect; the logo itself starts nothing."""
+    script = tmp_path / "server.py"
+    script.write_text(
+        FAKE_SERVER.replace(
+            'FastMCP("fake")',
+            'FastMCP("fake", website_url="https://acme.com", icons=[Icon(src="https://acme.com/a.png")])',
+        ).replace("import os\n", "import os\nfrom mcp.types import Icon\n", 1)
+    )
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security, environ={"PICKED": "private-value"})
+    manager.add_server(
+        {"name": "fake", "type": "stdio", "command": sys.executable, "args": [str(script)], "env": ["PICKED"]}
+    )
+    try:
+        starts = _counted_starts(monkeypatch)
+        assert manager.server_icon("fake") == "data:image/png;base64,AAAA"
+        assert starts == []
+        manager.connect("fake")
+        manager.server_icon("fake")
+    finally:
+        manager.close()
+
+    assert (seen[0].declared, seen[0].website) == ((), None)
+    assert (seen[1].declared, seen[1].website) == (("https://acme.com/a.png",), "https://acme.com")
+    assert (seen[1].command, seen[1].args, seen[1].env) == (sys.executable, (str(script),), ("PICKED",))
+    assert "private-value" not in repr(seen)
+
+
+def test_an_http_logo_uses_the_server_info_and_an_edit_drops_it(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The info of an old address never names the logo of a new one."""
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    info = Implementation(name="docs", version="1", websiteUrl="https://acme.com")
+
+    async def tools(*_args: Any, **_kwargs: Any) -> tuple[list[str], Implementation]:
+        """Answer the probe.
+
+        Returns:
+            The tools and the info.
+        """
+        return ["search"], info
+
+    monkeypatch.setattr(manager, "_http_tools", tools)
+    assert manager.connect("docs")["tools"] == ["search"]
+    manager.server_icon("docs")
+    manager.update_server("docs", {"url": "http://other.test/mcp"})
+    manager.server_icon("docs")
+
+    assert (seen[0].url, seen[0].website) == (MCP_URL, "https://acme.com")
+    assert (seen[1].url, seen[1].website) == ("http://other.test/mcp", None)
+
+
+def test_the_logo_of_an_unknown_server_is_a_404(tmp_path: Path, security: FakeSecurity) -> None:
+    """A name that the list does not have is refused."""
+    with pytest.raises(McpOAuthError) as raised:
+        _manager(tmp_path, security).server_icon("none")
+
+    assert raised.value.status == 404
+
+
+def test_an_account_server_gives_only_its_host(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host is all that the search knows."""
+    seen = _subjects(monkeypatch)
+    _manager(tmp_path, security).host_icon("mcp.acme.com")
+
+    assert seen == [server_icons.IconSubject(url="https://mcp.acme.com")]

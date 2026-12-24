@@ -1111,6 +1111,7 @@ class LocalMcpManager:
             url=config.url,
             command=config.command,
             args=tuple(config.args),
+            env=tuple(config.env),
         )
         return find_icon(self.store.path.parent, subject, self.environ)
 

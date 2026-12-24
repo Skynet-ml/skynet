@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from ...config import settings
-from ...local import keychain, local_mcp
+from ...local import keychain, local_mcp, server_icons
 from ...local.tests.test_keychain import FakeSecurity
 from ...local.tests.test_local_mcp import FAKE_SERVER
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -26,6 +27,8 @@ _PATHS = (
     ("delete", "/local/mcp/servers/fake"),
     ("post", "/local/mcp/servers/fake/connect"),
     ("post", "/local/mcp/servers/fake/logout"),
+    ("get", "/local/mcp/servers/fake/icon"),
+    ("get", "/local/mcp/icon?host=mcp.acme.com"),
 )
 
 
@@ -130,3 +133,42 @@ def test_an_invalid_body_gets_the_localized_code(client: TestClient, monkeypatch
 
     assert answer.status_code == 422
     assert answer.json()["code"] == "mcp_connection.invalid_name"
+
+
+def test_the_logo_routes(
+    client: TestClient, manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each route answers with the logo or null, from the logo threads."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    threads: list[str] = []
+
+    def find(_state_dir: Path, subject: server_icons.IconSubject, _environ: object = None) -> str | None:
+        """Give a logo to one host only.
+
+        Args:
+            subject: The server.
+
+        Returns:
+            The logo.
+        """
+        threads.append(threading.current_thread().name)
+        return "data:image/png;base64,AAAA" if subject.url == "https://mcp.acme.com" else None
+
+    monkeypatch.setattr(local_mcp, "find_icon", find)
+    manager.add_server({"name": "fake", "type": "stdio", "command": "x"})
+
+    assert client.get("/local/mcp/icon", params={"host": "mcp.acme.com"}).json() == {
+        "icon": "data:image/png;base64,AAAA"
+    }
+    assert client.get("/local/mcp/servers/fake/icon").json() == {"icon": None}
+    assert client.get("/local/mcp/servers/none/icon").status_code == 404
+    assert len(threads) == 2
+    assert all(name.startswith("mcp-icon") for name in threads)
+
+
+@pytest.mark.parametrize("host", ["", "a.com/path", "user@a.com", "a.com:80", "a b.com", "a.com?x=1", "a" * 254])
+def test_the_host_route_takes_only_a_host(client: TestClient, monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    """An address with a path, a login or a query is refused before a search."""
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    assert client.get("/local/mcp/icon", params={"host": host}).status_code == 422

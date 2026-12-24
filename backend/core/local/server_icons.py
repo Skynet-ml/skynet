@@ -6,23 +6,25 @@ icon of the server's own site, and the site or GitHub owner that the package
 of the command names. This Mac reads each icon itself, so no icon service
 learns which servers the user has. A request carries only a public host or a
 public package name: never the server's path, query, headers or token. Nothing
-here starts a server.
+here starts a server. A package of an own registry is never named to the public one.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
-import binascii
 import concurrent.futures
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import plistlib
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -30,10 +32,13 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
+from xml.parsers.expat import ExpatError
 
 import httpx
 
-from ..billing.mcp_broker import _pinned_address, _PinnedTransport
+from ..billing.mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
+
+logger = logging.getLogger(__name__)
 
 ICON_FOLDER = "mcp_icons"
 # A small pool of its own: slow sites must not hold the threads that serve the API.
@@ -41,39 +46,138 @@ POOL = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="mcp-icon")
 
 _FOUND_SECONDS = 30 * 86_400
 _MISSING_SECONDS = 86_400
+# A search that the network or the time limit cut short says nothing about the logo.
+_FAILED_SECONDS = 300
+_FAILED = "failed"
 _MAX_BYTES = 512 * 1024
 _MAX_REDIRECTS = 4
 _SEARCH_SECONDS = 15.0
 _TIMEOUT = httpx.Timeout(5.0)
 # Some sites refuse a client that does not name itself as a browser.
-_HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "text/html,image/*,application/json;q=0.9,*/*;q=0.5"}
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "text/html,image/*,application/json;q=0.9,*/*;q=0.5",
+    # A small compressed answer can grow to gigabytes before a limit sees it.
+    "Accept-Encoding": "identity",
+}
 _NPM_RUNNERS = frozenset({"npx", "bunx", "pnpx"})
 _PYPI_RUNNERS = frozenset({"uvx", "pipx"})
-_INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*)$")
+# A package manager runs a script of the user's folder, so its own package is not the server.
+_INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn)$")
+# Commands that forward to the remote server that their first argument names.
+_BRIDGES = frozenset({"mcp-proxy", "mcp-remote"})
+# The options that can stand before the package. --prefix, --project and the like
+# are not here, because their folder can name an own registry.
+_NPM_FLAGS = frozenset(
+    [
+        "-q",
+        "-y",
+        "--bun",
+        "--no",
+        "--no-install",
+        "--offline",
+        "--prefer-offline",
+        "--prefer-online",
+        "--quiet",
+        "--silent",
+        "--verbose",
+        "--yes",
+    ]
+)
+_NPM_VALUES = frozenset({"--cache", "--loglevel"})
+_NPM_PACKAGE = frozenset({"-p", "--package"})
+_PYPI_FLAGS = frozenset(
+    [
+        "-q",
+        "-U",
+        "-v",
+        "--isolated",
+        "--managed-python",
+        "--native-tls",
+        "--no-cache",
+        "--no-config",
+        "--no-progress",
+        "--offline",
+        "--quiet",
+        "--refresh",
+        "--upgrade",
+        "--verbose",
+    ]
+)
+_PYPI_VALUES = frozenset({"-p", "--cache-dir", "--python", "--with", "--with-editable", "--with-requirements"})
+_PYPI_PACKAGE = frozenset({"--from", "--spec"})
+_NPM_REGISTRY_NAME = re.compile(r"^(npm_config_(.*:)?|bun_config_)registry$", re.IGNORECASE)
+_PYPI_REGISTRY_NAME = re.compile(r"^(uv|pip)_.*(index|find_links|config_file)", re.IGNORECASE)
+_NPM_REGISTRY_LINE = re.compile(r"^\s*(?:(@[\w.-]+):)?registry\s*=(.*)$", re.MULTILINE)
+_PYPI_REGISTRY_LINE = re.compile(r"^\s*\[*(extra-|default-)?(index|find-links)", re.MULTILINE)
 _NPM_NAME = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*$", re.IGNORECASE)
 _PYPI_NAME = re.compile(r"^[a-z0-9][\w.-]*$", re.IGNORECASE)
-_GITHUB_OWNER = re.compile(r"github(?:\.com[/:]|:)([A-Za-z0-9-]+)/")
+_GITHUB_OWNER = re.compile(
+    r"^(?:(?:[a-z+]+://)?(?:[^@/\s]+@)?(?:www\.)?github\.com[/:]|github:)(?!(?:apps|orgs|sponsors)/)"
+    r"([A-Za-z0-9-]+)(?:[/#?]|$)"
+)
 _SHORT_REPOSITORY = re.compile(r"^([A-Za-z0-9-]+)/[\w.-]+$")
+# A project's page here shows the logo of the code host, not of the project.
+_CODE_HOSTS = frozenset({"bitbucket.org", "github.com", "gitlab.com", "npmjs.com", "pypi.org"})
+# A name on the public internet: an address has a number as its last label.
+_PUBLIC_NAME = re.compile(r"^([a-z0-9_-]+\.)+[a-z][a-z0-9-]*$")
+_PRIVATE_NAME = re.compile(r"\.(corp|home|home\.arpa|internal|intranet|lan|local|localdomain|localhost|private|test)$")
 # "co.uk" and the like are registries, not a site of the server's owner.
-_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+_REGISTRY_LABELS = frozenset({"ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"})
 # A subdomain of these belongs to a customer, so the host's own logo would be wrong.
-_SHARED_HOSTS = frozenset(
-    {
-        "amazonaws.com",
-        "azurewebsites.net",
-        "fly.dev",
-        "github.io",
-        "herokuapp.com",
-        "netlify.app",
-        "ngrok.app",
-        "ngrok.io",
-        "onrender.com",
-        "pages.dev",
-        "railway.app",
-        "run.app",
-        "vercel.app",
-        "workers.dev",
-    }
+_SHARED_HOSTS = (
+    ".amazonaws.com",
+    ".appspot.com",
+    ".azure-api.net",
+    ".azurecontainerapps.io",
+    ".azurestaticapps.net",
+    ".azurewebsites.net",
+    ".cloudapp.net",
+    ".cloudflareaccess.com",
+    ".cloudfront.net",
+    ".cloudfunctions.net",
+    ".convex.site",
+    ".deno.dev",
+    ".devtunnels.ms",
+    ".fastmcp.app",
+    ".firebaseapp.com",
+    ".fly.dev",
+    ".gitbook.io",
+    ".github.io",
+    ".gitlab.io",
+    ".glitch.me",
+    ".herokuapp.com",
+    ".hf.space",
+    ".koyeb.app",
+    ".loca.lt",
+    ".lovable.app",
+    ".modal.run",
+    ".myshopify.com",
+    ".netlify.app",
+    ".ngrok-free.app",
+    ".ngrok-free.dev",
+    ".ngrok.app",
+    ".ngrok.dev",
+    ".ngrok.io",
+    ".now.sh",
+    ".on.aws",
+    ".ondigitalocean.app",
+    ".onrender.com",
+    ".pages.dev",
+    ".railway.app",
+    ".readthedocs.io",
+    ".repl.co",
+    ".replit.app",
+    ".replit.dev",
+    ".run.app",
+    ".supabase.co",
+    ".surge.sh",
+    ".trycloudflare.com",
+    ".ts.net",
+    ".val.run",
+    ".vercel.app",
+    ".web.app",
+    ".workers.dev",
 )
 
 
@@ -86,6 +190,24 @@ class IconSubject:
     url: str | None = None
     command: str | None = None
     args: tuple[str, ...] = ()
+    # The names of the server's own variables, never their values.
+    env: tuple[str, ...] = ()
+
+
+@dataclass
+class _Limit:
+    """The end of one search, and whether a read failed before the site could answer."""
+
+    end: float
+    failed: bool = False
+
+    def left(self) -> float:
+        """Return the time that is left.
+
+        Returns:
+            The seconds, never below zero.
+        """
+        return max(0.0, self.end - time.monotonic())
 
 
 class _IconLinks(HTMLParser):
@@ -140,7 +262,8 @@ def _image_type(data: bytes) -> str | None:
     if data.startswith(b"\x00\x00\x01\x00"):
         return "image/x-icon"
     head = data[:2048].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    if head.startswith((b"<svg", b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head:
+    page = b"<html" in head or b"<!doctype html" in head
+    if head.startswith((b"<svg", b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head and not page:
         return "image/svg+xml"
     return None
 
@@ -158,47 +281,112 @@ def _data_url(data: bytes) -> str | None:
     return f"data:{kind};base64,{base64.b64encode(data).decode()}" if kind else None
 
 
-def _fetch(url: str, deadline: float) -> tuple[str, bytes] | None:
+def _is_public_name(host: str) -> bool:
+    """Tell whether a host can be a public site, before any lookup of it.
+
+    Args:
+        host: The host.
+
+    Returns:
+        False for an address, a bare name and a name of a private network.
+    """
+    name = host.lower().rstrip(".")
+    return bool(_PUBLIC_NAME.match(name)) and not _PRIVATE_NAME.search(name)
+
+
+def _resolve(url: str, limit: _Limit) -> str:
+    """Check an address and pin its public IP, with a limit that the system's lookup does not have.
+
+    Args:
+        url: The address.
+        limit: The end of the search.
+
+    Returns:
+        The IP.
+
+    Raises:
+        TimeoutError: The lookup did not end in time.
+        ValueError: The address is not public.
+    """
+    answer: concurrent.futures.Future[str] = concurrent.futures.Future()
+
+    def look_up() -> None:
+        """Give the answer or its error to the waiting thread."""
+        try:
+            answer.set_result(_pinned_address(url, allow_private=False, label="icon address"))
+        except Exception as error:
+            answer.set_exception(error)
+
+    # A daemon thread: a lookup that hangs must hold neither the search nor the app's exit.
+    threading.Thread(target=look_up, name="mcp-icon-dns", daemon=True).start()
+    return answer.result(timeout=limit.left())
+
+
+async def _read(url: str, address: str) -> tuple[str, bytes] | None:
+    """Read one file from its pinned IP, without following a redirect.
+
+    Args:
+        url: The address.
+        address: The pinned IP.
+
+    Returns:
+        The redirect's target with no body, or the address with at most ``_MAX_BYTES``; ``None`` for an error answer.
+
+    Raises:
+        httpx.HTTPStatusError: The site is busy or broken for now.
+    """
+    async with (
+        httpx.AsyncClient(transport=_PinnedTransport(url, address), timeout=_TIMEOUT, trust_env=False) as client,
+        client.stream("GET", url, headers=_HEADERS) as response,
+    ):
+        if response.is_redirect:
+            return urljoin(url, response.headers.get("location", "")).split("#")[0], b""
+        if response.status_code == 429 or response.status_code >= 500:
+            response.raise_for_status()
+        if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+            return None
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            body.extend(chunk)
+            if len(body) >= _MAX_BYTES:
+                break
+        return url, bytes(body[:_MAX_BYTES])
+
+
+def _fetch(url: str, limit: _Limit) -> tuple[str, bytes] | None:
     """Read one public HTTPS file, and check each redirect as a new address.
 
     Args:
         url: The address.
-        deadline: The ``time.monotonic`` moment when the search ends.
+        limit: The end of the search.
 
     Returns:
         The final address and at most ``_MAX_BYTES`` of the body, or ``None``.
     """
     for _ in range(_MAX_REDIRECTS + 1):
-        if not url.startswith("https://") or time.monotonic() > deadline:
-            return None
         try:
-            address = _pinned_address(url, allow_private=False, label="icon address")
-            with (
-                httpx.Client(transport=_PinnedTransport(url, address), timeout=_TIMEOUT, trust_env=False) as client,
-                client.stream("GET", url, headers=_HEADERS) as response,
-            ):
-                if response.is_redirect:
-                    url = urljoin(url, response.headers.get("location", "")).split("#")[0]
-                    continue
-                if response.status_code != 200:
-                    return None
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) >= _MAX_BYTES or time.monotonic() > deadline:
-                        break
-                return url, bytes(body[:_MAX_BYTES])
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError):
+            if not url.startswith("https://") or not _is_public_name(urlsplit(url).hostname or ""):
+                return None
+            address = _resolve(url, limit)
+            # The read timeout restarts at each byte, so the whole read gets the search's own limit.
+            answer = asyncio.run(asyncio.wait_for(_read(url, address), limit.left()))
+        except (EndpointResolutionError, httpx.HTTPError, OSError):
+            limit.failed = True
             return None
+        except (httpx.InvalidURL, ValueError):
+            return None
+        if answer is None or answer[0] == url:
+            return answer
+        url = answer[0]
     return None
 
 
-def _image(url: str, deadline: float) -> str | None:
+def _image(url: str, limit: _Limit) -> str | None:
     """Read one icon.
 
     Args:
         url: An ``https:`` or ``data:`` address.
-        deadline: The moment when the search ends.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
@@ -209,9 +397,9 @@ def _image(url: str, deadline: float) -> str | None:
             return None
         try:
             return _data_url(base64.b64decode(payload, validate=True))
-        except binascii.Error:
+        except ValueError:
             return None
-    answer = _fetch(url, deadline)
+    answer = _fetch(url, limit)
     # A file that fills the cap is cut, so it would not show.
     return _data_url(answer[1]) if answer and len(answer[1]) < _MAX_BYTES else None
 
@@ -225,60 +413,67 @@ def _sites(host: str) -> Iterator[str]:
     Yields:
         The hosts, most specific first.
     """
-    labels = host.lower().rstrip(".").split(".")
+    name = host.lower().rstrip(".")
+    if not _is_public_name(name) or f".{name}" in _SHARED_HOSTS:
+        return
+    if name.endswith(_SHARED_HOSTS):
+        yield name
+        return
+    labels = name.split(".")
     while len(labels) >= 2:
-        site = ".".join(labels)
-        registry = len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _REGISTRY_LABELS
-        if registry or site in _SHARED_HOSTS:
+        if len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _REGISTRY_LABELS:
             return
-        yield site
+        yield ".".join(labels)
         labels = labels[1:]
 
 
-def _site_icon(host: str, deadline: float) -> str | None:
+def _site_icon(host: str, limit: _Limit) -> str | None:
     """Find the icon of a host's site.
 
     Args:
         host: The host.
-        deadline: The moment when the search ends.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
     """
     for site in _sites(host):
-        page = _fetch(f"https://{site}/", deadline)
+        page = _fetch(f"https://{site}/", limit)
         links: list[tuple[int, str]] = []
         base = f"https://{site}/"
         if page:
             base = page[0]
             parser = _IconLinks()
-            parser.feed(page[1].decode("utf-8", "replace"))
+            # The parser raises an AssertionError for some malformed declarations.
+            with contextlib.suppress(AssertionError):
+                parser.feed(page[1].decode("utf-8", "replace"))
             links = sorted(parser.links)
         for address in [*(href for _, href in links[:3]), "/favicon.ico"]:
             with contextlib.suppress(ValueError):
-                icon = _image(urljoin(base, address), deadline)
+                icon = _image(urljoin(base, address), limit)
                 if icon:
                     return icon
     return None
 
 
-def _link_icon(link: str, deadline: float) -> str | None:
+def _link_icon(link: str, limit: _Limit) -> str | None:
     """Find the icon behind a project link: a GitHub owner's picture, or the site's icon.
 
     Args:
         link: A homepage or repository link.
-        deadline: The moment when the search ends.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
     """
     owner = _GITHUB_OWNER.search(link) or _SHORT_REPOSITORY.match(link)
     if owner:
-        return _image(f"https://github.com/{owner.group(1)}.png?size=64", deadline)
+        return _image(f"https://github.com/{owner.group(1)}.png?size=64", limit)
     with contextlib.suppress(ValueError):
         parts = urlsplit(link)
-        if parts.scheme in {"http", "https"} and parts.hostname:
-            return _site_icon(parts.hostname, deadline)
+        host = parts.hostname or ""
+        if parts.scheme in {"http", "https"} and host.removeprefix("www.") not in _CODE_HOSTS:
+            return _site_icon(host, limit)
     return None
 
 
@@ -316,45 +511,126 @@ def _pypi_links(answer: Any) -> list[str]:
     return [link for link in links if isinstance(link, str) and link]
 
 
-def _package(args: Sequence[str]) -> str | None:
+def _package(runner: str, args: Sequence[str]) -> tuple[str, list[str]]:
     """Find the package in a runner's arguments.
 
-    Args:
-        args: The arguments of ``npx``, ``uvx`` or the like.
-
-    Returns:
-        The package with its version, or ``None``.
-    """
-    for index, arg in enumerate(args):
-        if arg in {"-p", "--package", "--from"}:
-            return args[index + 1] if index + 1 < len(args) else None
-        for option in ("--package=", "--from="):
-            if arg.startswith(option):
-                return arg.removeprefix(option)
-    return next((arg for arg in args if not arg.startswith("-") and arg != "run"), None)
-
-
-def _registry_links(runner: str, args: Sequence[str], deadline: float) -> list[str]:
-    """Ask the public registry which project a package belongs to.
+    An option that is not known can take a private value or name an own
+    registry, so it ends the search: no later word is taken as a package.
 
     Args:
         runner: The runner's name.
         args: Its arguments.
-        deadline: The moment when the search ends.
+
+    Returns:
+        The package with its version, or an empty text, and the arguments of the server itself.
+    """
+    rest = list(args)
+    if runner == "pipx" and (not rest or rest.pop(0) != "run"):
+        return "", []
+    npm = runner in _NPM_RUNNERS
+    names = _NPM_PACKAGE if npm else _PYPI_PACKAGE
+    flags, values = (_NPM_FLAGS, _NPM_VALUES) if npm else (_PYPI_FLAGS, _PYPI_VALUES)
+    package = ""
+    while rest:
+        arg = rest.pop(0)
+        if not arg.startswith("-"):
+            return package or arg, rest
+        if arg in flags or arg == "--":
+            continue
+        option, equals, value = arg.partition("=")
+        if option not in names | values:
+            return "", []
+        if not equals:
+            value = rest.pop(0) if rest else ""
+        if option in names:
+            package = package or value
+    return package, []
+
+
+def _package_name(runner: str, package: str) -> str:
+    """Drop the version of a package.
+
+    Args:
+        runner: The runner's name.
+        package: The package with its version.
+
+    Returns:
+        The name, not checked.
+    """
+    if runner in _NPM_RUNNERS:
+        return package[0:1] + package[1:].split("@")[0]
+    return re.split(r"[@=<>~!\[ ]", package)[0]
+
+
+def _has_own_registry(runner: str, package: str, env: Sequence[str], environ: Mapping[str, str]) -> bool:
+    """Tell whether this Mac's settings can send a package to another registry than the public one.
+
+    Args:
+        runner: The runner's name.
+        package: The package.
+        env: The names of the server's own variables.
+        environ: The app's environment.
+
+    Returns:
+        True when a variable or a settings file names another registry.
+    """
+    npm = runner in _NPM_RUNNERS
+    variable = _NPM_REGISTRY_NAME if npm else _PYPI_REGISTRY_NAME
+    public = "//registry.npmjs.org" if npm else "//pypi.org/"
+    if any(variable.match(name) or name.lower() == "npm_config_userconfig" for name in env):
+        return True
+    if any(variable.match(name) and public not in value for name, value in environ.items()):
+        return True
+    home = Path(environ.get("HOME") or Path.home())
+    config = Path(environ.get("XDG_CONFIG_HOME") or home / ".config")
+    user = {name.lower(): value for name, value in environ.items()}.get("npm_config_userconfig")
+    files = (
+        [Path(user or home / ".npmrc"), home / ".bunfig.toml"]
+        if npm
+        else [
+            config / "uv" / "uv.toml",
+            config / "pip" / "pip.conf",
+            home / ".pip" / "pip.conf",
+            home / "Library" / "Application Support" / "pip" / "pip.conf",
+        ]
+    )
+    for file in files:
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if not npm:
+            if _PYPI_REGISTRY_LINE.search(text):
+                return True
+        elif "[install.scopes" in text or any(
+            public not in address and (not scope or package.startswith(f"{scope}/"))
+            for scope, address in _NPM_REGISTRY_LINE.findall(text)
+        ):
+            return True
+    return False
+
+
+def _registry_links(runner: str, package: str, limit: _Limit) -> list[str]:
+    """Ask the public registry which project a package belongs to.
+
+    Args:
+        runner: The runner's name.
+        package: The package with its version.
+        limit: The end of the search.
 
     Returns:
         The project's links.
     """
-    package = _package(args) or ""
+    name = _package_name(runner, package)
     if runner in _NPM_RUNNERS:
-        name = package[0:1] + package[1:].split("@")[0]
         address = f"https://registry.npmjs.org/{name.replace('/', '%2F')}/latest"
         valid, read = _NPM_NAME.match(name), _npm_links
     else:
-        name = re.split(r"[@=<>~!\[ ]", package)[0]
         address = f"https://pypi.org/pypi/{name}/json"
         valid, read = _PYPI_NAME.match(name), _pypi_links
-    answer = _fetch(address, deadline) if valid else None
+    answer = _fetch(address, limit) if valid else None
     if answer is None:
         return []
     with contextlib.suppress(ValueError):
@@ -373,7 +649,7 @@ def _app_icon(bundle: Path) -> str | None:
     """
     try:
         info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
-        name = str(info.get("CFBundleIconFile") or "")
+        name = str(info.get("CFBundleIconFile") or "") if isinstance(info, dict) else ""
         source = bundle / "Contents" / "Resources" / (name if name.endswith(".icns") else f"{name}.icns")
         if not name or not source.is_file():
             return None
@@ -386,7 +662,7 @@ def _app_icon(bundle: Path) -> str | None:
                 timeout=10,
             )
             return _data_url(target.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
+    except (OSError, ValueError, ExpatError, plistlib.InvalidFileException, subprocess.SubprocessError):
         return None
 
 
@@ -408,30 +684,30 @@ def _program(subject: IconSubject, path: str | None) -> Path | None:
     return Path(found).resolve() if found else None
 
 
-def _command_icon(subject: IconSubject, path: str | None, deadline: float) -> str | None:
+def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limit) -> str | None:
     """Find the logo of a command server, without a start of the command.
 
     Args:
         subject: The server.
-        path: The ``PATH`` to search.
-        deadline: The moment when the search ends.
+        environ: The app's environment.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
     """
-    # A bridge such as mcp-remote gets the real server's address as an argument.
-    for arg in subject.args:
-        with contextlib.suppress(ValueError):
-            parts = urlsplit(arg)
-            icon = _site_icon(parts.hostname, deadline) if parts.scheme == "https" and parts.hostname else None
-            if icon:
-                return icon
     runner = Path(subject.command or "").name
+    package, args = _package(runner, subject.args) if runner in _NPM_RUNNERS | _PYPI_RUNNERS else ("", subject.args)
+    if args and (_package_name(runner, package) or runner) in _BRIDGES:
+        parts = urlsplit(args[0])
+        icon = _site_icon(parts.hostname, limit) if parts.scheme == "https" and parts.hostname else None
+        if icon:
+            return icon
     links: list[str] = []
     if runner in _NPM_RUNNERS | _PYPI_RUNNERS:
-        links = _registry_links(runner, subject.args, deadline)
+        if package and not _has_own_registry(runner, package, subject.env, environ):
+            links = _registry_links(runner, package, limit)
     else:
-        program = _program(subject, path)
+        program = _program(subject, environ.get("PATH"))
         for folder in program.parents if program else ():
             if folder.suffix == ".app":
                 icon = _app_icon(folder)
@@ -441,23 +717,23 @@ def _command_icon(subject: IconSubject, path: str | None, deadline: float) -> st
             if not links and manifest.is_file():
                 with contextlib.suppress(OSError, ValueError):
                     links = _npm_links(json.loads(manifest.read_text(encoding="utf-8")))
-    return next(filter(None, (_link_icon(link, deadline) for link in links[:3])), None)
+    return next(filter(None, (_link_icon(link, limit) for link in links[:3])), None)
 
 
-def _search(subject: IconSubject, path: str | None) -> str | None:
+def _search(subject: IconSubject, environ: Mapping[str, str], limit: _Limit) -> str | None:
     """Try each source in order.
 
     Args:
         subject: The server.
-        path: The ``PATH`` to search for a command.
+        environ: The app's environment.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
     """
-    deadline = time.monotonic() + _SEARCH_SECONDS
 
     def site(url: str | None) -> str | None:
-        """Find the site icon of an address; a bad address has none.
+        """Find the site icon of an address.
 
         Args:
             url: The address.
@@ -465,18 +741,26 @@ def _search(subject: IconSubject, path: str | None) -> str | None:
         Returns:
             The data URL, or ``None``.
         """
-        with contextlib.suppress(ValueError):
-            host = urlsplit(url or "").hostname
-            return _site_icon(host, deadline) if host else None
-        return None
+        host = urlsplit(url or "").hostname
+        return _site_icon(host, limit) if host else None
 
     sources: list[Callable[[], str | None]] = [
-        *(lambda address=address: _image(address, deadline) for address in subject.declared[:3]),
+        *(lambda address=address: _image(address, limit) for address in subject.declared[:3]),
         lambda: site(subject.url),
-        lambda: _command_icon(subject, path, deadline) if subject.command else None,
+        lambda: _command_icon(subject, environ, limit) if subject.command else None,
         lambda: site(subject.website),
     ]
-    return next(filter(None, (source() for source in sources)), None)
+    for source in sources:
+        try:
+            icon = source()
+        except Exception as error:
+            # The input comes from servers, sites and packages. The text of the error can hold a private value.
+            logger.info("A source of an MCP server's logo failed: %s", type(error).__name__)
+            limit.failed = True
+            continue
+        if icon:
+            return icon
+    return None
 
 
 def find_icon(state_dir: Path, subject: IconSubject, environ: Mapping[str, str] | None = None) -> str | None:
@@ -493,15 +777,17 @@ def find_icon(state_dir: Path, subject: IconSubject, environ: Mapping[str, str] 
     # Only a hash of the server goes to disk; its arguments can hold a private value.
     key = hashlib.sha256(repr(subject).encode()).hexdigest()
     cached = state_dir / ICON_FOLDER / key
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError):
         age = time.time() - cached.stat().st_mtime
-        icon = cached.read_text(encoding="ascii")
-        if age < (_FOUND_SECONDS if icon else _MISSING_SECONDS):
-            return icon or None
-    icon = _search(subject, (environ or os.environ).get("PATH"))
+        text = cached.read_text(encoding="ascii")
+        found = text.startswith("data:image/")
+        if age < (_FOUND_SECONDS if found else {"": _MISSING_SECONDS, _FAILED: _FAILED_SECONDS}.get(text, 0)):
+            return text if found else None
+    limit = _Limit(time.monotonic() + _SEARCH_SECONDS)
+    icon = _search(subject, os.environ if environ is None else environ, limit)
     with contextlib.suppress(OSError):
         cached.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         partial = cached.with_name(f"{key}.{os.getpid()}.{time.monotonic_ns()}")
-        partial.write_text(icon or "", encoding="ascii")
+        partial.write_text(icon or (_FAILED if limit.failed else ""), encoding="ascii")
         partial.replace(cached)
     return icon
