@@ -65,6 +65,10 @@ _TABLE = (
     "    lines = ['FIRST LINE', '  |', '5 |     return no_such', '  |            ^^^^^^^']\n"
     "    pytest.fail('\\n'.join(lines), pytrace=False)\n"
 )
+_TABLE_AFTER_BLANK = (
+    "import pytest\n"
+    "def test_a(): pytest.fail('the scores:\\n\\n  | alpha | 1 |\\ntoo low', pytrace=False)\n"
+)
 _GROUP_THEN_LONG_ERROR = (
     "def test_a():\n"
     "    members = []\n"
@@ -132,6 +136,35 @@ class _CommandError(RuntimeError):
         self.command = ["pytest"]
         self.stdout = run.stdout
         self.stderr = run.stderr
+
+
+def _run_pytest(folder: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """Run real pytest in a folder.
+
+    It has its own temporary folder. In the shared one, pytest can find old folders
+    that it cannot delete, and then it writes warnings that change the report.
+
+    Args:
+        folder: The folder with the tests.
+        options: More pytest options.
+
+    Returns:
+        The finished command.
+    """
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            f"--basetemp={folder / 'tmp'}",
+            *options,
+        ],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 @pytest.mark.parametrize("workers", [0, 1])
@@ -277,6 +310,12 @@ class _CommandError(RuntimeError):
             [],
             ["FIRST LINE\n|\n5 |     return no_such\n|            ^^^^^^^\n"],
             id="table-in-text",
+        ),
+        pytest.param(
+            {"a/test_a.py": _TABLE_AFTER_BLANK},
+            [],
+            ["1x the scores:\n", "| alpha | 1 |\ntoo low\n"],
+            id="table-after-blank-line",
         ),
         pytest.param(
             {"a/test_a.py": _GROUP_THEN_LONG_ERROR},
@@ -430,13 +469,7 @@ def test_each_kind_of_pytest_failure_shows_its_cause(
     if "no:xdist" not in options:
         options = [*options, "-n", str(workers)]
 
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", *options],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    run = _run_pytest(tmp_path, *options)
     report = causes.describe(_CommandError(run))
 
     assert run.returncode != 0
@@ -448,6 +481,191 @@ def test_each_kind_of_pytest_failure_shows_its_cause(
     # The limits keep the cause of another command on the screen.
     assert len(report.splitlines()) <= 40, report
     assert max(map(len, report.splitlines())) <= 600, report
+
+
+_SHAPES = {
+    "assert": ("def test_it():\n    assert 1 == 2, 'CAUSE A'\n", ["CAUSE A"]),
+    "chain": (
+        """
+def test_it():
+    try:
+        try:
+            raise ValueError('CAUSE A')
+        except ValueError as error:
+            raise KeyError('CAUSE B') from error
+    except KeyError as error:
+        raise RuntimeError('CAUSE C') from error
+""",
+        ["CAUSE A", "CAUSE B", "CAUSE C"],
+    ),
+    "cause-that-was-never-raised": (
+        """
+def test_it():
+    raise RuntimeError('CAUSE C') from KeyError('CAUSE B')
+""",
+        ["CAUSE C", "CAUSE B"],
+    ),
+    "raised-group": (
+        """
+import asyncio, helper
+async def main():
+    async with asyncio.TaskGroup() as group:
+        group.create_task(helper.fail())
+        group.create_task(helper.check(1))
+def test_it():
+    asyncio.run(main())  # test_it
+""",
+        ["2 sub-exceptions", "CAUSE A", "assert number == 2"],
+    ),
+    "group-that-was-never-raised": (
+        """
+def test_it():
+    group = ExceptionGroup('CAUSE G', [ValueError('CAUSE A'), KeyError('CAUSE B')])
+    raise RuntimeError('CAUSE C') from group
+""",
+        ["CAUSE G", "CAUSE A", "CAUSE B", "CAUSE C"],
+    ),
+    "never-raised-group-in-a-chain": (
+        """
+def test_it():
+    group = ExceptionGroup('CAUSE G\\nLINE 2', [ValueError('CAUSE A')])
+    group.__cause__ = KeyError('CAUSE B')
+    raise RuntimeError('CAUSE C') from group
+""",
+        ["CAUSE G", "LINE 2", "CAUSE A", "CAUSE C", "CAUSE B"],
+    ),
+    "group-in-group": (
+        """
+def test_it():
+    inner = ExceptionGroup('CAUSE H', [ValueError('CAUSE A')])
+    raise ExceptionGroup('CAUSE G', [inner, KeyError('CAUSE B')])
+""",
+        ["CAUSE G", "CAUSE H", "CAUSE A", "CAUSE B"],
+    ),
+    "group-after-an-error": (
+        """
+def test_it():
+    try:
+        raise ValueError('CAUSE A')
+    except ValueError as error:
+        raise ExceptionGroup('CAUSE G', [KeyError('CAUSE B')]) from error
+""",
+        ["CAUSE G", "CAUSE B", "CAUSE A"],
+    ),
+    "group-while-an-error-is-handled": (
+        """
+def test_it():
+    try:
+        raise ValueError('CAUSE A')
+    except ValueError:
+        raise ExceptionGroup('CAUSE G', [KeyError('CAUSE B')])
+""",
+        ["CAUSE G", "CAUSE B", "CAUSE A"],
+    ),
+    "missing-fixture": (
+        "def test_it(session_db): pass\n",
+        ["fixture 'session_db' not found"],
+    ),
+    "recursive-fixture": (
+        """
+import pytest
+@pytest.fixture
+def one(two): pass
+@pytest.fixture
+def two(one): pass
+def test_it(one): pass
+""",
+        ["recursive dependency involving fixture 'one'"],
+    ),
+    "recursion": (
+        "def again(): again()\ndef test_it(): again()\n",
+        ["RecursionError: maximum recursion depth exceeded"],
+    ),
+    "setup": (
+        """
+import pytest
+@pytest.fixture
+def broken(): raise OSError('CAUSE A')
+def test_it(broken): pass
+""",
+        ["CAUSE A"],
+    ),
+    "teardown-after-a-failure": (
+        """
+import pytest
+@pytest.fixture
+def broken():
+    yield
+    raise OSError('CAUSE A')
+def test_it(broken): assert 0, 'CAUSE B'
+""",
+        ["CAUSE A", "CAUSE B"],
+    ),
+    "import": ("import no_such\n", ["No module named 'no_such'"]),
+    "collection": ("raise OSError('CAUSE A')\n", ["CAUSE A"]),
+    "syntax": ("import bad_syntax\n", ["bad_syntax.py", "SyntaxError: invalid syntax"]),
+    "fail": ("import pytest\ndef test_it(): pytest.fail('CAUSE A')\n", ["CAUSE A"]),
+    "fail-with-no-traceback": (
+        "import pytest\ndef test_it(): pytest.fail('CAUSE A', pytrace=False)\n",
+        ["CAUSE A"],
+    ),
+    "captured-output": (
+        """
+import sys
+def test_it():
+    print('CAUSE B')
+    print('CAUSE C', file=sys.stderr)
+    assert 0, 'CAUSE A'
+""",
+        ["CAUSE A", "CAUSE B", "CAUSE C"],
+    ),
+}
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize(("source", "expected"), _SHAPES.values(), ids=_SHAPES)
+def test_equal_failures_count_as_one_and_hide_no_other(
+    source: str, expected: list[str], workers: int, tmp_path: Path
+) -> None:
+    """Each shape of a real pytest failure shows its cause one time, with the count.
+
+    The equal failures are in two files, on other lines and in tests with other names.
+
+    Args:
+        source: The text of a test file that fails.
+        expected: The texts of the cause, in this order.
+        workers: The number of xdist workers.
+        tmp_path: The test folder.
+    """
+    files = {
+        "pytest.ini": "[pytest]\n",
+        "bad_syntax.py": "def broken(:\n",
+        "helper.py": "async def fail(): raise ValueError('CAUSE A')\n"
+        "async def check(number):\n    assert number == 2\n",
+        "test_a.py": source,
+        "test_b.py": "\n\n" + source.replace("test_it", "test_other"),
+        "test_c.py": "def test_c(): raise OSError('SECOND CAUSE')\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+
+    run = _run_pytest(tmp_path, "-n", str(workers), "--continue-on-collection-errors")
+    lines = causes.failure_lines(run.stdout, run.stderr)
+
+    names = [
+        n for n, line in enumerate(lines) if re.match("(FAILED|ERROR) test_", line)
+    ]
+    messages = re.split(r"^(\d+)x ", "\n".join(lines[: names[0]]), flags=re.MULTILINE)
+    counts = [int(count) for count in messages[1::2]]
+    texts = messages[2::2]
+    # Each xdist worker collects each file, so an error there can count more often.
+    assert [text for count, text in zip(counts, texts, strict=True) if count == 1] == [
+        "OSError: SECOND CAUSE"
+    ], lines
+    equal = "".join(
+        text for count, text in zip(counts, texts, strict=True) if count > 1
+    )
+    assert re.search(".*".join(map(re.escape, expected)), equal, re.DOTALL), lines
 
 
 def test_node_failures_show_their_causes() -> None:
@@ -689,23 +907,21 @@ def test_equal_lines_of_different_messages_stay_apart() -> None:
 
 
 def test_a_crashed_worker_names_its_test(tmp_path: Path) -> None:
-    """A test that ends its xdist worker is a failed test in the report.
+    """A test that ends its xdist worker is a failed test, and hides no other failure.
 
     Args:
         tmp_path: The test folder.
     """
     (tmp_path / "test_a.py").write_text("import os\ndef test_crash(): os._exit(1)\n")
+    (tmp_path / "test_b.py").write_text(_BAD)
 
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-n", "1"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    run = _run_pytest(tmp_path, "-n", "1")
+    report = causes.describe(_CommandError(run))
 
     assert run.returncode != 0
-    assert "FAILED test_a.py::test_crash" in causes.describe(_CommandError(run))
+    assert "crashed while running 'test_a.py::test_crash'" in report
+    assert "FAILED test_a.py::test_crash" in report
+    assert "1x assert 1 == 2" in report
 
 
 @pytest.mark.parametrize(

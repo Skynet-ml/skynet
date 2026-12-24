@@ -30,14 +30,32 @@ _REPORT_END = re.compile(
 )
 _CAPTURED = re.compile(r"^-+ Captured .* -+$", re.MULTILINE)
 _PYTEST_ERROR = re.compile(r"(?:^E  .*\n?)+", re.MULTILINE)
-# pytest marks no line of an ``ExceptionGroup`` with ``E``. The header matters,
+# pytest marks no line of an ``ExceptionGroup`` with ``E``. The start matters,
 # because tables, code frames and source code also have lines that start with ``|``.
+# A group that was never raised has no header, only the line of its first member.
 _GROUP = re.compile(
-    r"^ +\+ Exception Group Traceback .*\n(?: +[|+].*\n?)+", re.MULTILINE
+    r"(?:^ +\+ Exception Group Traceback .*\n"
+    r"|(?:\A\n|(?<=\n\n))(?=(?: +\|.*\n)+ +\+-\+-+ 1 -+\n))"
+    r"(?: +[|+].*\n?)+",
+    re.MULTILINE,
 )
 _GROUP_LINE = re.compile(r"^ +\| .*\n?", re.MULTILINE)
-# How the report of a traceback ends: the place of the error, or a marked line.
-_TRACEBACK_END = re.compile(r"^(?:E  .*|\S.*:\d+: .*)\s*\Z", re.MULTILINE)
+# The places in a group name the test, so equal failures would look different. The
+# source of the last frame stays, because an ``assert`` often has no other text.
+_GROUP_FRAME = re.compile(
+    r"^ +\|   File .*, line \d+, in .*\n(?:(?: +\|     .*\n)*(?= +\|   File ))?",
+    re.MULTILINE,
+)
+# How the report of a traceback ends: a marked line, the place of the error, the
+# note of a recursion, or the words before a group.
+_TRACEBACK_END = re.compile(
+    r"^(?:E  .*|\S.*:\d+(?:: .*)?|!!! Recursion .*|.*\babove exception\b.*:)\s*\Z",
+    re.MULTILINE,
+)
+# The words before an error with a cause. pytest marks no line of a cause that was
+# never raised, and such a cause has no ``Traceback`` line.
+_LINK = re.compile(r"^The above exception\b.*:\n", re.MULTILINE)
+_TRACED = re.compile(r"^(?:E  |Traceback )", re.MULTILINE)
 _MARK = re.compile(r"^E  +", re.MULTILINE)
 # Lines that can tell the cause. They only add lines to the start and the end of
 # a text, so a wrong guess cannot hide the cause.
@@ -130,8 +148,9 @@ def _pytest_messages(text: str) -> list[str]:
     Returns:
         The exception groups, the marked lines and the plain text of each test.
         Each kind has its own limits, so that a long one never hides another.
-        A marked report that ends as a traceback has no plain text. Also each error
-        that comes outside the report of a test, for example from a ``conftest.py``.
+        The plain text of a marked report that ends as a traceback has only the errors
+        that were never raised. Also each error that comes outside the report of a
+        test, for example from a ``conftest.py``.
     """
     messages = []
     for part in _REPORT_END.split(text):
@@ -139,11 +158,13 @@ def _pytest_messages(text: str) -> list[str]:
         messages += [_excerpt(_MARK.sub("", e)) for e in _PYTEST_ERROR.findall(before)]
         for report in reports:
             error, *captured = _CAPTURED.split(report, maxsplit=1)
-            group = "".join(_GROUP_LINE.findall("".join(_GROUP.findall(error))))
+            group = _GROUP_FRAME.sub("", "".join(_GROUP.findall(error)))
+            group = "".join(_GROUP_LINE.findall(group))
             plain = _GROUP.sub("", error)
             marked = _MARK.sub("", "".join(_PYTEST_ERROR.findall(plain)))
             if marked and _TRACEBACK_END.search(plain):
-                plain = ""
+                links = _LINK.split(plain)
+                plain = "".join(link for link in links if not _TRACED.search(link))
             kinds = (group, marked, plain, "".join(captured))
             messages.append([line for kind in kinds for line in _excerpt(kind)])
     return ["\n".join(message) for message in messages]
