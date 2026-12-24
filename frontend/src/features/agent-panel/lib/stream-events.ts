@@ -248,6 +248,10 @@ export function dispatchGeneralistEvent(
     case "tool_pending_clear":
       handlers.onToolPendingClear?.();
       break;
+    // What the agent can call, so its text can show each name as a tool.
+    case "tool_names":
+      handlers.onToolNames?.(list(data.names).map(String));
+      break;
     case "tool_start": {
       const kind = text(data.kind);
       const parentId = text(data.parent_id);

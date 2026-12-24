@@ -122,6 +122,8 @@ export interface GeneralistAgentHandlers {
   onToolArgsPatch?: (ev: { index: number; tool: string; chunk: string }) => void;
   /** A new model step started; pending rows with no `tool_start` yet never run. */
   onToolPendingClear?: () => void;
+  /** The tools that the agent can call this turn. */
+  onToolNames?: (names: string[]) => void;
   onToolStart?: (ev: ToolStartPayload) => void;
   onToolEnd?: (ev: ToolEndPayload) => void;
   /** Work that a call of this or an earlier turn left in the background ended. */

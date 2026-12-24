@@ -268,11 +268,9 @@ export function ChatContextPopover({
 
       {panel.autoCompact && (
         <p data-testid="context-autocompact" className="text-center text-muted-foreground">
-          {panel.autoCompact.soon
-            ? msg("agent.context.compacts_soon")
-            : withIsolatedValues("agent.context.until_compact", {
-                tokens: f.sig2.format(panel.autoCompact.tokens),
-              })}
+          {withIsolatedValues("agent.context.until_compact", {
+            tokens: f.sig2.format(panel.autoCompact.tokens),
+          })}
         </p>
       )}
 

@@ -56,7 +56,7 @@ export const WARNING_FROM = 75;
 export const CRITICAL_FROM = 90;
 /** The popover offers a manual compaction from this percent. */
 export const COMPACT_FROM = 50;
-/** Within this many tokens of the threshold, auto-compaction is "soon". */
+/** Within this many tokens of the threshold, the popover hides the auto-compact line. */
 export const COMPACT_SOON_TOKENS = 30_000;
 /** The stacked bar's most segments; more rows fold into one "Other" segment. */
 export const MAX_SEGMENTS = 6;
@@ -90,8 +90,8 @@ export interface ContextPanel {
   over: number;
   /** Used rows largest first, then the autocompact buffer, then free space. */
   rows: ContextPanelRow[];
-  /** Null without a known threshold. */
-  autoCompact: { soon: true } | { soon: false; tokens: number } | null;
+  /** Null without a known threshold, or within COMPACT_SOON_TOKENS of it. */
+  autoCompact: { tokens: number } | null;
 }
 
 /** A finite count of zero or more, else null. */
@@ -176,7 +176,7 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     level: contextLevel(percent),
     over: window ? Math.max(0, used - window) : 0,
     rows,
-    autoCompact: left == null ? null : left <= COMPACT_SOON_TOKENS ? { soon: true } : { soon: false, tokens: left },
+    autoCompact: left == null || left <= COMPACT_SOON_TOKENS ? null : { tokens: left },
   };
 }
 

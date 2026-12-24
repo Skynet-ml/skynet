@@ -167,6 +167,7 @@ export function AgentBubble({
           streaming={live}
           uiBlocks
           visualizations
+          toolNames
         />
       </React.Suspense>
     </div>

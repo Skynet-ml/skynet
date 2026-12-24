@@ -12,10 +12,10 @@ import { MessageActions } from "./message-actions";
 import { minuteClockNow, separatorTimes, subscribeMinuteClock } from "./message-time";
 import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
+import { ToolNamesContext, type ToolNameLookup } from "./tool-names";
 import { TtftIndicator } from "./ttft-indicator";
-import { UserBubble, UserBubbleEditor } from "./user-bubble";
+import { UserBubble } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import { moveTags } from "./model-tags";
 import type {
   AgentMessage,
   AgentThinking,
@@ -27,22 +27,9 @@ import type {
 
 type Pair = TranscriptPair<AgentMessage>;
 
-interface EditDraft {
-  text: string;
-  tags: readonly ModelTag[];
-}
-
-const NO_EDIT: EditDraft = { text: "", tags: [] };
-
-interface ChatTranscriptState {
-  isEditingAny: boolean;
-  editingIndex: number | null;
-}
-
 interface ChatTranscriptProps {
   messages: readonly AgentMessage[];
   streaming: boolean;
-  /** Returns false when the edit was refused; the editor then stays open. */
   editAndResend: (
     index: number,
     content: string,
@@ -64,14 +51,12 @@ interface ChatTranscriptProps {
   /** What an agent message shows before its answer, while it streams too. */
   renderBeforeAnswer?: (msg: AgentMessage) => React.ReactNode;
   animatePairs?: boolean;
-  trailing?: (state: ChatTranscriptState) => React.ReactNode;
-  /** Told when an edit of an earlier message opens or closes, for UI outside the transcript. */
-  onEditingChange?: (editing: boolean) => void;
-  /** The editor of the message at `index`, in its place; `close` ends the edit. Without it, a text-only editor. */
-  renderEditor?: (index: number, close: () => void) => React.ReactNode;
+  trailing?: React.ReactNode;
+  /** Put the message at `index` back in the composer; no rewind button without it. */
+  onRewind?: (index: number) => void;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
-  /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
+  /** False hides Regenerate, as T3 does for a CLI with no rollback. */
   editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
   renderCompaction?: (entry: ChatCompaction) => React.ReactNode;
@@ -83,16 +68,17 @@ interface ChatTranscriptProps {
   answeredQuestion?: (
     userIndex: number,
   ) => { answers: AnsweredItem[]; note: string; declined?: boolean } | null;
+  /** The tools that show with their icon and readable name where the agent's text names one. */
+  toolNames?: ToolNameLookup;
 }
 
 // The server and the hydrating client both see a time of 0, so no
 // separator depends on a clock; the client's real time follows at once.
 const serverNow = () => 0;
 
-// Owns the "messages → user/agent pairs → bubbles + edit-and-resend wiring"
-// glue that was duplicated between the generalist and code-agent panels.
-// The trailing slot keeps panel-specific UI (approval cards, breadcrumb,
-// error rows) composable and aware of the editing state for gating.
+// Owns the "messages → user/agent pairs → bubbles" glue that was duplicated
+// between the generalist and code-agent panels. The trailing slot keeps
+// panel-specific UI (approval cards, breadcrumb, error rows) composable.
 export function ChatTranscript({
   messages,
   streaming,
@@ -109,25 +95,15 @@ export function ChatTranscript({
   renderBeforeAnswer,
   animatePairs,
   trailing,
-  onEditingChange,
-  renderEditor,
+  onRewind,
   onFork,
   editable = true,
   renderCompaction,
   compacting,
   renderBeforeUser,
   answeredQuestion,
+  toolNames,
 }: ChatTranscriptProps) {
-  const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
-  const [editDraft, setEditDraft] = React.useState(NO_EDIT);
-  const isEditingAny = editingIndex !== null;
-
-  React.useEffect(() => {
-    if (!isEditingAny || !onEditingChange) return;
-    onEditingChange(true);
-    return () => onEditingChange(false);
-  }, [isEditingAny, onEditingChange]);
-
   const pairs = React.useMemo(() => pairMessages(messages), [messages]);
 
   const compactionsByPair = React.useMemo(
@@ -167,38 +143,6 @@ export function ChatTranscript({
     return null;
   }, [pairs]);
 
-  // Reset editing state if the message we were editing falls off the array
-  // (e.g. agent reset). Without this, a stale editingIndex would gate the
-  // pair filter against a no-longer-existing index.
-  React.useEffect(() => {
-    if (editingIndex === null) return;
-    if (editingIndex >= messages.length || messages[editingIndex]?.role !== "user") {
-      setEditingIndex(null);
-      setEditDraft(NO_EDIT);
-    }
-  }, [editingIndex, messages]);
-
-  const startEdit = React.useCallback(({ index, msg }: NonNullable<Pair["user"]>) => {
-    setEditingIndex(index);
-    setEditDraft({ text: msg.content, tags: msg.modelTags ?? [] });
-  }, []);
-
-  const cancelEdit = React.useCallback(() => {
-    setEditingIndex(null);
-    setEditDraft(NO_EDIT);
-  }, []);
-
-  const submitEdit = React.useCallback(() => {
-    if (editingIndex === null) return;
-    const { text, tags } = editDraft;
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    const sent = moveTags(text, tags, (whole) => whole.trim());
-    if (editAndResend(editingIndex, trimmed, sent) === false) return;
-    setEditingIndex(null);
-    setEditDraft(NO_EDIT);
-  }, [editingIndex, editDraft, editAndResend]);
-
   const handleRegenerate = React.useCallback(
     (userIndex: number, userContent: string) => {
       if (streaming) return;
@@ -208,12 +152,10 @@ export function ChatTranscript({
   );
 
   const renderPairBody = (pair: Pair) => {
-    const isEditing = pair.user !== null && editingIndex === pair.user.index;
     const agentMsg = pair.agent;
     const agentText = agentMsg?.content.trim() ?? "";
     const isStreamingThisPair = streaming && pair.key === latestAgentKey;
     const showActions =
-      !isEditing &&
       agentMsg !== null &&
       !isStreamingThisPair &&
       (agentText.length > 0 || Boolean(agentMsg.model));
@@ -250,34 +192,24 @@ export function ChatTranscript({
           <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
         ));
 
-    const answered = pair.user && !isEditing ? answeredQuestion?.(pair.user.index) : null;
+    const answered = pair.user ? answeredQuestion?.(pair.user.index) : null;
     const separatorAt = separators.get(pair.key) ?? null;
+    const rewind =
+      onRewind && !streaming ? () => pair.user && onRewind(pair.user.index) : undefined;
     return (
       <>
         {separatorAt !== null && <TimestampSeparator at={separatorAt} now={now} />}
         {rows("before")}
         {pair.user && renderBeforeUser?.(pair.user.index)}
         {pair.user &&
-          (isEditing && renderEditor ? (
-            renderEditor(pair.user.index, cancelEdit)
-          ) : isEditing ? (
-            <UserBubbleEditor
-              value={editDraft.text}
-              tags={editDraft.tags}
-              onChange={(text, tags) => setEditDraft({ text, tags })}
-              onSubmit={submitEdit}
-              onCancel={cancelEdit}
-              disabled={streaming}
-            />
-          ) : answered ? (
+          (answered ? (
             <AnsweredQuestion
               answers={answered.answers}
               note={answered.note}
               modelTags={pair.user.msg.modelTags}
               declined={answered.declined}
               text={pair.user.msg.content}
-              editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user)}
+              onRewind={rewind}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
               createdAt={pair.user.msg.createdAt}
             />
@@ -287,15 +219,14 @@ export function ChatTranscript({
               createdAt={pair.user.msg.createdAt}
               media={pair.user.msg.media}
               modelTags={pair.user.msg.modelTags}
-              editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user)}
+              onRewind={rewind}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
             />
           ))}
         {rows("afterUser")}
         {compactingHere}
 
-        {agentMsg && !isEditing && (
+        {agentMsg && (
           <div className="flex">
             <div className="flex w-full min-w-0 flex-col items-start gap-1.5 pt-1">
               {isWaitingFirstToken && <TtftIndicator />}
@@ -341,15 +272,9 @@ export function ChatTranscript({
     );
   };
 
-  const visiblePairs = pairs.filter((pair) => {
-    if (!isEditingAny || editingIndex === null) return true;
-    if (pair.user === null) return true;
-    return pair.user.index <= editingIndex;
-  });
-
   const pairsNode = animatePairs ? (
     <AnimatePresence initial={false}>
-      {visiblePairs.map((pair) => (
+      {pairs.map((pair) => (
         <motion.div
           key={pair.key}
           data-user-message={pair.user?.index}
@@ -363,7 +288,7 @@ export function ChatTranscript({
       ))}
     </AnimatePresence>
   ) : (
-    visiblePairs.map((pair) => (
+    pairs.map((pair) => (
       <div key={pair.key} data-user-message={pair.user?.index} className="space-y-3">
         {renderPairBody(pair)}
       </div>
@@ -371,9 +296,9 @@ export function ChatTranscript({
   );
 
   return (
-    <>
+    <ToolNamesContext.Provider value={toolNames ?? null}>
       {pairsNode}
-      {trailing?.({ isEditingAny, editingIndex })}
-    </>
+      {trailing}
+    </ToolNamesContext.Provider>
   );
 }

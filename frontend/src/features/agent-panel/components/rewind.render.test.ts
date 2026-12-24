@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 // node --test only loads .ts, so the .tsx edit test runs in a jiti child.
-void it("EditMessageComposer client tests pass", () => {
+void it("rewind client tests pass", () => {
   const result = spawnSync(
     path.join(frontend, "node_modules/.bin/jiti"),
-    ["src/features/agent-panel/components/EditMessageComposer.client.test.tsx"],
+    ["src/features/agent-panel/components/rewind.client.test.tsx"],
     {
       cwd: frontend,
       encoding: "utf8",

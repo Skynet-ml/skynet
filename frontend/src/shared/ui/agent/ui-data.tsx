@@ -26,7 +26,7 @@ import {
 
 import { ChartTooltip } from "@/shared/charts/chart-utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 import { clean, MAX_SOURCE, parseUiSource, type UiDiagnostic, type UiElement } from "./ui-block";
 import { str, withDefaults, type UiValue } from "./ui-registry";
@@ -236,13 +236,8 @@ const AXIS_TEXT = { fontSize: 11, fill: "var(--muted-foreground)" };
 /** A small box that holds the place of a chart whose markup is still streaming. */
 export function ChartPlaceholder() {
   return (
-    <div
-      role="status"
-      className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-border text-sm text-muted-foreground"
-      style={{ height: HEIGHT }}
-    >
-      <Spinner size="sm" />
-      {msg("shared.agent.ui_chart_drawing")}
+    <div className="rounded-lg border border-dashed border-border" style={{ height: HEIGHT }}>
+      <LoadingState srLabel={msg("shared.agent.ui_chart_drawing")} className="h-full py-0" />
     </div>
   );
 }

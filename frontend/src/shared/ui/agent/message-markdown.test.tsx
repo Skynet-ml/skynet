@@ -11,11 +11,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
+import { Wrench } from "@/shared/ui/icons";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { MessageMarkdown } = await import("./message-markdown");
 const { SkillsContext } = await import("./skill-names");
+const { LiveToolText, ToolNamesContext } = await import("./tool-names");
 const { UiActionsContext } = await import("./ui-block-view");
 const REVIEW_SKILL = [{ name: "review", description: "Review the diff." }];
 
@@ -286,6 +288,79 @@ void describe("MessageMarkdown", () => {
       </SkillsContext.Provider>,
     );
     assert.equal(count(html, "data-skill-token"), 0, html);
+  });
+
+  void describe("tool names", () => {
+    const lookup = (name: string, marked: boolean) =>
+      name === "read_file" || name === "exec_command" || (marked && name === "subagent")
+        ? { title: `<${name.replace("_", " ")}>`, icon: Wrench }
+        : null;
+    const tools = (content: string, props: Partial<React.ComponentProps<typeof MessageMarkdown>> = {}) => {
+      const html = renderToStaticMarkup(
+        <ToolNamesContext.Provider value={lookup}>
+          <MessageMarkdown content={content} toolNames {...props} />
+        </ToolNamesContext.Provider>,
+      );
+      return [...html.matchAll(/data-tool-name="(\w+)"/g)].map((m) => m[1]);
+    };
+
+    void it("draws a named tool, plain or as code", () => {
+      assert.deepEqual(tools("I call read_file, then `exec_command`."), ["read_file", "exec_command"]);
+      assert.deepEqual(tools("**read_file** (exec_command)\n\n- `subagent`"), ["read_file", "exec_command", "subagent"]);
+      assert.deepEqual(tools("Then I use read_file."), ["read_file"]);
+      // Hebrew prefixes: a letter with a hyphen, and one written onto the name.
+      const bet = String.fromCharCode(0x5d1);
+      assert.deepEqual(tools(`${bet}-read_file, ${bet}exec_command.`), ["read_file", "exec_command"]);
+    });
+
+    void it("keeps the original name for a copy and shows the title", () => {
+      const html = renderToStaticMarkup(
+        <ToolNamesContext.Provider value={lookup}>
+          <MessageMarkdown content="Use read_file" toolNames />
+        </ToolNamesContext.Provider>,
+      );
+      assert.ok(/select-none">&lt;read file&gt;<\/bdi><span[^>]*text-\[length:0px\][^>]*>read_file</.test(html), html);
+    });
+
+    void it("leaves words, code, paths, links and longer names as text", () => {
+      for (const text of [
+        "a subagent helps",
+        "```py\nread_file\n```",
+        "`read_file(path)`",
+        "read_file(path)",
+        "src/read_file and read_file/x and read_file.py and ./read_file",
+        "https://example.com/read_file",
+        "[read_file](https://example.com)",
+        "my_read_file read_files pre-read_file read_file-old --read_file $read_file",
+        "foo.read_file read_file=1",
+      ])
+        assert.deepEqual(tools(text), [], text);
+    });
+
+    void it("waits for the end of a word that still streams", () => {
+      assert.deepEqual(tools("I call read_file", { streaming: true }), []);
+      assert.deepEqual(tools("I call read_file ", { streaming: true }).length <= 1, true);
+      assert.deepEqual(tools("I call read_file now", { streaming: true }), ["read_file"]);
+      assert.deepEqual(tools("I call read_file"), ["read_file"]);
+    });
+
+    void it("changes nothing in a user message or where nothing opts in", () => {
+      assert.deepEqual(tools("read_file `read_file`", { tone: "user-message" }), []);
+      assert.deepEqual(tools("read_file `read_file`", { toolNames: false }), []);
+    });
+
+    void it("draws names in the live thinking line without its ticks", () => {
+      const live = (text: string) =>
+        renderToStaticMarkup(
+          <ToolNamesContext.Provider value={lookup}>
+            <LiveToolText text={text} />
+          </ToolNamesContext.Provider>,
+        );
+      const html = live("Run `subagent` with read_file on `a.py`, then `exec");
+      assert.deepEqual([...html.matchAll(/data-tool-name="(\w+)"/g)].map((m) => m[1]), ["subagent", "read_file"]);
+      assert.ok(html.endsWith(" on a.py, then exec"), html);
+      assert.equal(count(live("a subagent and read_file"), "data-tool-name"), 0);
+    });
   });
 
   void it("strikes through only a double tilde, as Claude and Codex do", () => {

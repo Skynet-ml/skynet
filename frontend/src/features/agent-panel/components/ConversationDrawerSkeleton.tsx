@@ -1,43 +1,66 @@
 "use client";
 
+import { screenRows } from "@/shared/lib/layout-hint";
 import { Skeleton } from "@/shared/ui/skeleton";
 
-const SECTIONS = [
-  { labelWidth: 70, rows: ["90%", "75%", "82%"] },
-  { labelWidth: 56, rows: ["68%", "85%"] },
-];
+/** The chat list as it last showed: its heading kind, and the rows open under each heading. */
+export interface ChatListShape {
+  /** "group" is a folder, status or place heading, "date" a day label, "none" no heading. */
+  heading: "group" | "date" | "none";
+  groups: number[];
+}
 
-// Bones sit inside wrappers carrying the real rows' text sizes, so each bone's
-// line box matches the loaded title/preview line; the row keeps the real
-// min-h-[44px], and the menu slot grows to 44px under coarse pointers the same
-// way the real icon button does, so nothing jumps on touch screens.
-export function ConversationDrawerSkeleton() {
+const COLD_SHAPE: ChatListShape = { heading: "none", groups: [5] };
+const TITLE_WIDTHS = ["90%", "75%", "82%", "68%", "85%"];
+const ROW_PX = 34;
+
+/** The shape cut to one screen; a heading takes the place of a row, also over a closed group. */
+function fitScreen({ heading, groups }: ChatListShape): number[] {
+  const out: number[] = [];
+  let left = screenRows(ROW_PX);
+  for (const rows of groups) {
+    if (heading !== "none") left -= 1;
+    if (left < 0) break;
+    const take = Math.min(rows, left);
+    out.push(take);
+    left -= take;
+  }
+  return out;
+}
+
+// The bones keep the real rows' heights (SIDEBAR_ROW_CLASS and the group
+// headings), so nothing jumps when the chats land.
+export function ConversationDrawerSkeleton({ shape = COLD_SHAPE }: { shape?: ChatListShape }) {
   return (
     <div aria-hidden="true">
-      {SECTIONS.map((section, s) => (
-        <div key={s} className="mt-3">
-          <div className="px-2 pb-1 text-[0.625rem]">
-            <Skeleton width={section.labelWidth} />
-          </div>
-          <ul className="space-y-0.5">
-            {section.rows.map((width, r) => (
-              <li key={r}>
-                <div className="flex min-h-[44px] items-center gap-1.5 rounded-md px-2 py-1.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[0.8125rem]">
-                      <Skeleton width={width} />
-                    </div>
-                    <div className="text-[0.6875rem]">
-                      <Skeleton width="55%" />
-                    </div>
-                  </div>
-                  <div className="flex size-7 shrink-0 items-center justify-center any-pointer-coarse:size-[44px]">
-                    <Skeleton width={14} height={14} borderRadius={4} />
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
+      {fitScreen(shape).map((rows, g) => (
+        <div
+          key={g}
+          className={shape.heading === "group" ? "mt-5 first:mt-2" : "mt-2 first:mt-0"}
+        >
+          {shape.heading === "group" && (
+            <div className="mb-1 flex h-8 items-center gap-1.5 ps-2.5 pe-1 text-sm">
+              <Skeleton width={16} height={16} borderRadius={4} />
+              <Skeleton width={104} height={13} />
+            </div>
+          )}
+          {shape.heading === "date" && (
+            <div className="px-2 py-1.5 text-[0.625rem]">
+              <Skeleton width={64} />
+            </div>
+          )}
+          {Array.from({ length: rows }, (_, r) => (
+            <div
+              key={r}
+              className="flex min-h-[44px] items-center py-1.5 ps-3 pe-3.5 lg:mb-0.5 lg:min-h-8 lg:ps-2"
+            >
+              <Skeleton
+                width={TITLE_WIDTHS[r % TITLE_WIDTHS.length]}
+                height={13}
+                containerClassName="flex-1 leading-none"
+              />
+            </div>
+          ))}
         </div>
       ))}
     </div>

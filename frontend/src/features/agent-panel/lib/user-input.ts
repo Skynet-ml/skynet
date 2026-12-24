@@ -73,16 +73,16 @@ export function userInputAnswers(
 }
 
 /**
- * The CLI question whose card shows, or null. An open edit of an earlier
- * message hides the card, and the composer then sends a normal message.
+ * The CLI question whose card shows, or null. A rewind hides the
+ * card with its turn, and the composer then sends a normal message.
  *
  * Args:
  *   pending: The chat's pending CLI questions, oldest first.
- *   editing: The user edits an earlier message.
+ *   rewound: The chat is rewound to an earlier message.
  */
 export function shownInput(
   pending: readonly UserInputRequestPayload[],
-  editing: boolean,
+  rewound: boolean,
 ): UserInputRequestPayload | null {
-  return editing ? null : (pending[0] ?? null);
+  return rewound ? null : (pending[0] ?? null);
 }

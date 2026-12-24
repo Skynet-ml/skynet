@@ -506,7 +506,7 @@ test("only a 404 marks a conversation as gone", async () => {
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
-      toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
+      toSummary: (raw: any) => ({ id: raw.id }), readMessages: (raw: any) => raw.messages,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
       paneTabsLoadMark: () => "mark",
     })("c1");
@@ -1011,6 +1011,7 @@ test("Send reads the ready media and the wait reason for the draft's own file ca
     datasetDraft: {},
     modelTags: [],
     compacting: false,
+    rewoundTo: null,
     chatMedia: {
       ready: (files: { id: string }[]) => (calls.push(`ready ${cards(files)}`), null),
       blocked: (files: { id: string }[]) => (calls.push(`blocked ${cards(files)}`), "wait"),
@@ -1067,6 +1068,7 @@ function datasetSubmit(options: {
   modelTags?: { value: string; label: string; at?: [number, number][] }[];
   noCard?: boolean;
   sendFails?: boolean;
+  rewoundTo?: number;
 }) {
   const calls: unknown[][] = [];
   const toast = { info: (text: string) => calls.push(["toast", text]) };
@@ -1105,8 +1107,12 @@ function datasetSubmit(options: {
     toast,
     msg: (key: string) => key,
     compacting: options.compacting ?? false,
+    rewoundTo: options.rewoundTo ?? null,
+    editAndResend: (...args: unknown[]) => (calls.push(["editAndResend", ...args]), !options.sendFails),
+    finishRewind: () => calls.push(["finishRewind"]),
     datasetDraft: {
       staging: () => options.staging ?? false,
+      uploadOverride: () => (options.noCard ? null : { staged_dataset_id: "s1" }),
       take: () => (calls.push(["take"]), options.noCard ? null : { override: { staged_dataset_id: "s1" } }),
     },
     sendAfterRender: (...args: unknown[]) => calls.push(["sendAfterRender", ...args]),
@@ -1149,6 +1155,27 @@ test("a refused Send with media and no dataset card keeps the draft (SKY-780)", 
     ["send", "use it <card>", undefined, { media: [{ kind: "image" }] }],
     ["toast", "agent.media.wait_compact"],
   ]);
+});
+
+test("Send in a rewound chat replaces the turn, and only then takes the dataset card", () => {
+  const media = [{ kind: "image" }];
+  const edit = [
+    "editAndResend",
+    2,
+    "use it <card>",
+    undefined,
+    { media, override: { staged_dataset_id: "s1" } },
+  ];
+  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media }), [
+    edit,
+    ["take"],
+    ["finishRewind"],
+    ["setDraft", ""],
+    ["clear media"],
+  ]);
+  // A CLI that cannot take back turns refuses: the draft, its files and the rewind stay.
+  assert.deepEqual(datasetSubmit({ rewoundTo: 2, media, sendFails: true }), [edit]);
+  assert.match(source(panel), /onRewind=\{!rollbackBlocked && !uiBusy \? rewind : undefined\}/);
 });
 
 test("Send waits while the dataset rows stage and keeps the draft (SKY-780)", () => {
@@ -1683,7 +1710,7 @@ test("a tool call row gets the background shell that its call started", () => {
 function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
   const calls: unknown[][] = [];
   const make = expression(panel, "uiActions", {
-    uiBusy: options.uiBusy ?? false,
+    uiOff: options.uiBusy ?? false,
     joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
     lineComments: ["comment"],
     asked: options.asked ? { questions: ["q"] } : null,
@@ -1715,6 +1742,7 @@ test("a ui button is off while the chat shows the agent working, also while a se
   assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
   const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
   assert.equal(decl, "activeBusy || shownStreaming");
+  assert.match(source(panel), /const uiOff = uiBusy \|\| rewound;/);
   assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
 });
 

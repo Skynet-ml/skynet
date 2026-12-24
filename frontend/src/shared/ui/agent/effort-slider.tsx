@@ -268,13 +268,13 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     return (
       // Radix menus block Tab; letting it through reaches the fast button.
       <div
-        className="effort-charge flex w-full flex-col gap-0 px-3.5 pb-3.5 pt-3"
+        className="effort-charge flex w-full flex-col gap-0 rounded-[inherit] px-3.5 pb-3.5 pt-3"
         style={{ "--effort-heat": charge.heat } as React.CSSProperties}
         onKeyDown={(e) => {
           if (e.key === "Tab") e.stopPropagation();
         }}
       >
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2 rounded-[inherit]">
           {fast || ultrafast ? (
             <TooltipButton
               side="top"
@@ -320,7 +320,10 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 // The padding keeps the name centered under the panel.
                 !(fast || ultrafast) && cn("-ms-3.5 rounded-s-none", showReset ? "ps-[3.625rem]" : "ps-[1.375rem]"),
                 !showReset && cn("-me-3.5 rounded-e-none", fast || ultrafast ? "pe-[3.375rem]" : "pe-[1.375rem]"),
+                // With no slider below, the button is the whole panel, so the hover fills its height too.
+                !hasLevels && "-mb-3.5 -mt-3 pb-3.5 pt-3",
                 "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-lg"),
               )}
             >
               {hasLevels && levelLabel}

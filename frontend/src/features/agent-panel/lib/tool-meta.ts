@@ -640,6 +640,12 @@ const TOOL_TITLES: Record<string, LocaleString> = {
 // Icons for the tools that have only a title above, so every tool row and the
 // "What I can do" list show a fitting glyph in place of the wrench fallback.
 export const TOOL_ICONS: Record<string, Icon> = {
+  share_plan: ListChecks,
+  tool_search: MagnifyingGlass,
+  call_tool: Wrench,
+  write_stdin: TerminalWindow,
+  subagent_tasks: AgentRobot,
+  skynet_subagent: AgentRobot,
   list_models_for_agent: Cpu,
   get_registry_snapshot_registry_get: Package,
   get_optimization_counts_optimizations_counts_get: Hash,
@@ -984,6 +990,43 @@ function withoutRepeatedServer(tool: string): string {
   if (cut <= 0) return tool;
   const rest = tool.slice(cut + 2);
   return rest.startsWith(`${tool.slice(0, cut)}_`) ? rest : tool;
+}
+
+// In code marks these name a field, a command or a keyword far more often than a tool.
+const CODE_WORDS = new Set(["create", "delete", "find", "key", "list", "move", "replace", "type", "view"]);
+
+// Their row title says that the step is over ("Updated to-do list"), so text uses the plain name.
+const RECEIPT_TOOLS = new Set(["TodoWrite", "remember_for_later"]);
+
+/**
+ * How a tool shows where the agent's text names it.
+ *
+ * Args:
+ *   name: One word of the text.
+ *   marked: The text has it as inline code.
+ *   known: The tools the agents have: each name the text can use, with the tool's full name.
+ *
+ * Returns:
+ *   The tool's icon and title; null when the word is no exact tool name, or
+ *   an ordinary word ("search") that the text does not mark as code.
+ */
+export function toolInText(
+  name: string,
+  marked: boolean,
+  known: ReadonlyMap<string, string>,
+): { title: string; icon: Icon } | null {
+  const tool = known.get(name)?.replace(/^mcp__skynet__/, "");
+  if (!tool) return null;
+  if (marked ? CODE_WORDS.has(name) : !/[_-]|[a-z][A-Z]/.test(name)) return null;
+  const title =
+    tool === "run_code"
+      ? approvalTitle(tool)
+      : RECEIPT_TOOLS.has(tool)
+        ? prettifyToolName(tool)
+        : (TOOL_META[tool]?.title() ?? getToolTitle(tool));
+  const { icon } = getToolMeta(tool);
+  // The default check mark would read as "done" in a sentence.
+  return { title: title.charAt(0).toUpperCase() + title.slice(1), icon: icon === DEFAULT_META.icon ? Wrench : icon };
 }
 
 // Codex names a known step by what it does, in the running form while the

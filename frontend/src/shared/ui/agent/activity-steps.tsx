@@ -56,7 +56,7 @@ const ROW =
   "flex w-full min-w-0 items-center gap-2 py-0.5 text-start text-[0.8125rem] leading-5 text-muted-foreground";
 // Codex's row chevron turns on its relaxed 300ms and shows only on hover or
 // once open. Keyboard focus and touch screens have no hover, so they show it too.
-const CHEVRON = "size-3 shrink-0 transition-[transform,opacity] duration-300";
+const CHEVRON = "size-3 shrink-0 transition-[transform,opacity] duration-200";
 const CHEVRON_HIDDEN =
   "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 

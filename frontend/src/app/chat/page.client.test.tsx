@@ -328,3 +328,87 @@ void test("a computer access card opens the minimized chat", async () => {
     answer = () => undefined;
   }
 });
+
+// The real panel: rewind, undo, and a send that replaces the right one of two equal messages.
+void test("a rewind hides the turns until the send replaces the stored turn", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const chat = {
+    id: "chat-1",
+    title: "Fix it",
+    pinned: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+  };
+  const turns: Array<Record<string, unknown>> = [];
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (typeof init?.body === "string" && init.body.includes('"user_message"'))
+      turns.push(JSON.parse(init.body) as Record<string, unknown>);
+    if ((init?.method ?? "GET") !== "GET") return undefined;
+    if (pathname.endsWith("/agent/conversations/chat-1"))
+      return {
+        ...chat,
+        messages: [
+          { role: "user", content: "fix it", created_at: at },
+          { role: "assistant", content: "first answer", created_at: at },
+          {
+            role: "user",
+            content: "fix it",
+            created_at: at,
+            media: [{ id: "shot", name: "shot.png", kind: "image" }],
+          },
+          { role: "assistant", content: "second answer", created_at: at },
+        ],
+        pane_tabs: { tabs: [{ id: "changes", kind: "changes" }], active: "changes" },
+      };
+    if (pathname.endsWith("/agent/conversations")) return [chat];
+    if (pathname.endsWith("/wizard/setup-draft"))
+      return { revision: 1, changed: true, draft: null };
+    return undefined;
+  };
+  const { container, root } = await renderChat("chat=chat-1");
+  const wait = (ms: number) => React.act(async () => new Promise((r) => setTimeout(r, ms)));
+  const chatPane = () => container.querySelector('section[aria-label="Chat"]')!;
+  const text = () => chatPane().textContent ?? "";
+  const editor = () => chatPane().querySelector<HTMLElement>("form .ProseMirror")!;
+  const click = async (button: HTMLElement | null | undefined) => {
+    assert.ok(button);
+    await React.act(async () => button.click());
+    await wait(50);
+  };
+  const rewinds = () => [
+    ...chatPane().querySelectorAll<HTMLElement>('[aria-label="Rewind to here"]'),
+  ];
+  try {
+    await wait(800);
+    assert.equal(rewinds().length, 2);
+    await click(rewinds()[1]);
+    assert.equal(editor().textContent, "fix it");
+    assert.match(text(), /first answer/);
+    assert.doesNotMatch(text(), /second answer/);
+    assert.equal(chatPane().querySelector('[aria-label="Regenerate"]'), null);
+    assert.equal(turns.length, 0, "the rewind itself sends nothing");
+
+    const undo = [...chatPane().querySelectorAll("button")].find(
+      (b) => b.textContent === "Undo rewind",
+    );
+    await click(undo);
+    assert.match(text(), /second answer/);
+    assert.equal(editor().textContent, "");
+
+    await click(rewinds()[1]);
+    await click(chatPane().querySelector<HTMLElement>('form button[type="submit"]'));
+    await wait(100);
+    assert.deepEqual(
+      turns.map((t) => [t.user_message, t.edit_user_text, t.edit_user_occurrence, t.media_ids]),
+      [["fix it", "fix it", 1, ["shot"]]],
+      "the send replaces the second of the two equal messages",
+    );
+    assert.equal(editor().textContent, "");
+    assert.doesNotMatch(text(), /second answer|Undo rewind/);
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
+});

@@ -14,6 +14,7 @@ const stubs: Record<string, string> = {
     "export const localModelRefusalMessage = () => null;" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => null;" +
+    "export const hostCliChatModes = () => ['supervised', 'auto_accept_edits', 'auto', 'full_access'];" +
     "export const hostCliTurnModel = (pick) => pick;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +

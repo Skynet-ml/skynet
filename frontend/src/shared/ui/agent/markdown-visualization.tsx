@@ -14,6 +14,7 @@ import { ArrowClockwise, ArrowsOut, DownloadSimple, WarningCircle } from "@/shar
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { UiActionsContext } from "./ui-block-view";
 import {
   CHART_CSP,
@@ -248,9 +249,7 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
   return (
     <div className={className} style={ready ? undefined : { height: LOADING_HEIGHT }}>
       {!ready && (
-        <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
-          {msg("shared.agent.visualization_loading")}
-        </div>
+        <LoadingState srLabel={msg("shared.agent.visualization_loading")} className="h-full py-0" />
       )}
       {src !== null &&
         (webview ? (

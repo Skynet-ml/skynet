@@ -9,18 +9,17 @@ const NO_TAGS: readonly ModelTag[] = [];
 const typedIn = (draft: string) => splitPastes(draft).text.trim();
 
 /**
- * The models that a composer's draft tags, for a new message and for an edited one. Give
- * `modelTags` to the composer, and call `setModelTags` with each text and tags from its `onChange`.
+ * The models that a composer's draft tags. Give `modelTags` to the composer, and call
+ * `setModelTags` with each text and tags from its `onChange`.
  *
  * The tags belong to one typed text. When something else changes that text, they go away, so a
  * text that a program put in the draft tags nothing. The space around the text does not count,
  * because a card that joins or leaves the draft trims it: the tags then move with the text.
- * `openingTags` are the tags of the first draft.
  */
-export function useDraftTags(draft: string, openingTags: readonly ModelTag[] = NO_TAGS) {
+export function useDraftTags(draft: string) {
   const [record, setRecord] = React.useState<{ typed: string; tags: readonly ModelTag[] }>(() => ({
     typed: typedIn(draft),
-    tags: moveTags(draft, openingTags, typedIn),
+    tags: NO_TAGS,
   }));
   const typed = React.useMemo(() => typedIn(draft), [draft]);
   const holds = record.typed === typed;

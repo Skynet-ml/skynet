@@ -22,6 +22,7 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onToolPending: record("toolPending"),
       onToolPendingClear: record("toolPendingClear"),
       onToolArgsPatch: record("toolArgsPatch"),
+      onToolNames: record("toolNames"),
       onToolStart: record("toolStart"),
       onToolEnd: record("toolEnd"),
       onToolOutput: record("toolOutput"),
@@ -662,4 +663,10 @@ test("a report that comes while the turn works says so", () => {
     [string, { usedTokens: number }, boolean],
   ];
   assert.deepEqual([name, report.usedTokens, live], ["contextUsage", 5, true]);
+});
+
+test("the agent's tool names go to the chat's handlers", () => {
+  assert.deepEqual(dispatch([["tool_names", { names: ["Bash", "mcp__docs__fetch_page"] }]]), [
+    ["toolNames", ["Bash", "mcp__docs__fetch_page"]],
+  ]);
 });

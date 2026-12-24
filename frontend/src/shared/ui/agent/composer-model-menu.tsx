@@ -157,8 +157,11 @@ export function menuDefaultModel(
   return models.find((m) => m.available !== false) ?? available[0] ?? null;
 }
 
-/** Open the effort slider first; the model name unfolds the list above it. */
-export function ComposerModelMenu({
+/**
+ * Open the effort slider first; the model name unfolds the list above it. The
+ * whole catalog goes through it, so it draws again only when its props change.
+ */
+export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   value: rawValue,
   onChange,
   effort: savedEffort,
@@ -772,7 +775,7 @@ export function ComposerModelMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /**
  * Split rows into sections in first-seen order: one per saved key for

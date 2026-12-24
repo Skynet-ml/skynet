@@ -13,6 +13,8 @@ import type { ChatMode } from "../lib/types";
 interface ChatModeControlProps {
   mode: ChatMode;
   onChange: (mode: ChatMode) => void;
+  /** The modes the chat's CLI can run; all four by default. */
+  modes?: readonly ChatMode[];
   className?: string;
 }
 
@@ -25,8 +27,8 @@ const ICONS: Record<ChatMode, React.ComponentType<{ className?: string }>> = {
   full_access: FastForward,
 };
 
-/** The composer's permission button: a tap moves to the next mode, the tooltip lists all four. */
-export function ChatModeControl({ mode, onChange, className }: ChatModeControlProps) {
+/** The composer's permission button: a tap moves to the next mode, the tooltip lists the modes. */
+export function ChatModeControl({ mode, onChange, modes = CHAT_MODES, className }: ChatModeControlProps) {
   const Icon = ICONS[mode];
   const label = CHAT_MODE_LABEL[mode]();
   // A focused button's new name is not read reliably, so a tap also writes
@@ -41,9 +43,7 @@ export function ChatModeControl({ mode, onChange, className }: ChatModeControlPr
             type="button"
             onClick={() => {
               setAnnounce(true);
-              onChange(
-                CHAT_MODES[(CHAT_MODES.indexOf(mode) + 1) % CHAT_MODES.length] ?? "supervised",
-              );
+              onChange(modes[(modes.indexOf(mode) + 1) % modes.length] ?? "supervised");
             }}
             aria-label={formatMsg("agent.mode.trigger", { mode: label })}
             className={cn(
@@ -62,7 +62,7 @@ export function ChatModeControl({ mode, onChange, className }: ChatModeControlPr
           className="w-max max-w-[min(20rem,var(--radix-tooltip-content-available-width))] px-2 py-1.5 text-start text-wrap font-normal"
         >
           <ul className="space-y-1">
-            {CHAT_MODES.map((m) => {
+            {modes.map((m) => {
               const ModeIcon = ICONS[m];
               const active = m === mode;
               return (

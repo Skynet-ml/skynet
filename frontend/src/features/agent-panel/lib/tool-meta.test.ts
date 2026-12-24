@@ -21,8 +21,10 @@ registerHooks({
   },
 });
 
-const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeToolVerb } =
+const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon, nativeToolVerb, toolInText } =
   await import("./tool-meta.ts");
+const { knownTools, noteTools, subscribeKnownTools, withTools } = await import("./known-tools.ts");
+const inText = (name: string, marked: boolean) => toolInText(name, marked, knownTools("c1"));
 
 const catalogs = ["en", "he"].map(
   (locale) =>
@@ -222,4 +224,85 @@ test("a local CLI's tool gives the verb its step is counted under", () => {
   assert.equal(nativeToolVerb("WebSearch"), "web");
   assert.equal(nativeToolVerb("TodoWrite"), undefined);
   assert.equal(nativeToolVerb("start_optimization"), undefined);
+});
+
+test("a tool that an agent has shows its title and icon in text", () => {
+  noteTools("c1", ["read_file", "exec_command", "run_code", "TodoWrite", "mcp__skynet__fetch_url", "share_plan"]);
+  assert.deepEqual(inText("read_file", false), { title: "Read file", icon: getToolMeta("read_file").icon });
+  assert.equal(inText("exec_command", false)?.title, "Exec command");
+  // The receipt title ("Ran code") would be wrong in a sentence.
+  assert.equal(inText("run_code", false)?.title, "Agent.code_run.title");
+  assert.equal(inText("TodoWrite", false)?.title.toLowerCase(), "todo write");
+  assert.deepEqual(inText("mcp__skynet__fetch_url", false), inText("fetch_url", false));
+  assert.equal(inText("share_plan", false)?.title, "Share plan");
+});
+
+test("a connector's tool needs no entry of its own, and text can name it without its connector", () => {
+  assert.equal(inText("resolve-library-id", false), null);
+  noteTools("c1", ["mcp__docs__resolve-library-id", "tavily__tavily_extract", "mcp__docs__lookup"]);
+  assert.ok(inText("resolve-library-id", false));
+  assert.ok(inText("mcp__docs__resolve-library-id", true));
+  assert.ok(inText("tavily_extract", false));
+  // No tool gets the check mark, which reads as "done".
+  assert.notEqual(inText("tavily_extract", false)?.icon, getToolMeta("no_such_tool").icon);
+  // One plain word is too common to stand for a connector's tool.
+  assert.equal(inText("lookup", true), null);
+  assert.ok(inText("mcp__docs__lookup", true));
+});
+
+test("an ordinary word is a tool only where the text marks it as code", () => {
+  const words = ["subagent", "search", "Bash", "Read"];
+  // Even as code these mostly name a field or a command.
+  const fields = ["type", "key", "find", "delete"];
+  noteTools("c1", [...words, ...fields]);
+  for (const word of words) {
+    assert.equal(inText(word, false), null, word);
+    assert.ok(inText(word, true), word);
+  }
+  for (const word of fields) assert.equal(inText(word, true), null, word);
+});
+
+test("a word that is no tool of an agent stays text", () => {
+  for (const word of ["READ_FILE", "read_files", "click_element", "mcp__other__thing", "constructor", "toString", ""]) {
+    assert.equal(inText(word, false), null, word);
+    assert.equal(inText(word, true), null, word);
+  }
+});
+
+test("only a new tool changes a chat's known tools", () => {
+  const before = knownTools("c1");
+  noteTools("c1", ["read_file", ""]);
+  assert.equal(knownTools("c1"), before);
+  noteTools("c1", ["brand_new"]);
+  assert.notEqual(knownTools("c1"), before);
+});
+
+test("a chat never shows a tool that only another chat had", () => {
+  noteTools("a", ["mcp__docs__fetch_page"]);
+  noteTools("b", ["mcp__pay__run_payroll"]);
+  const shows = (chat: string | null, name: string) => toolInText(name, true, knownTools(chat)) !== null;
+  assert.deepEqual([shows("a", "fetch_page"), shows("a", "run_payroll")], [true, false]);
+  assert.deepEqual([shows("b", "fetch_page"), shows("b", "run_payroll")], [false, true]);
+  // A chat with no id yet, or with no noted tool, has none.
+  assert.deepEqual([shows(null, "fetch_page"), shows("c", "fetch_page")], [false, false]);
+});
+
+test("another chat's tools leave a chat's map as it is, and a known tool wakes no listener", () => {
+  noteTools("a", ["one_tool"]);
+  const before = knownTools("a");
+  let calls = 0;
+  const stop = subscribeKnownTools(() => calls++);
+  noteTools("a", ["one_tool"]);
+  assert.equal(calls, 0);
+  noteTools("b", ["other_tool"]);
+  assert.equal(calls, 1);
+  assert.equal(knownTools("a"), before);
+  stop();
+});
+
+test("the calls of a chat's messages add to its tools and not to the store", () => {
+  const noted = knownTools("a");
+  assert.equal(withTools(noted, ["one_tool"]), noted);
+  assert.ok(toolInText("old_call", false, withTools(noted, ["mcp__x__old_call"])));
+  assert.equal(knownTools("a").has("old_call"), false);
 });
