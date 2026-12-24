@@ -142,6 +142,8 @@ def schedule_view(row: ChatScheduleModel, now: datetime) -> dict[str, Any]:
         "reason": row.reason,
         "running": is_running(row, now),
         "next_at": _iso(row.next_at),
+        # The set time of a single run; a paused one has no next time.
+        "run_at": _iso(row.anchor_at) if row.kind == KIND_ONCE else None,
         "last_run_at": _iso(row.last_run_at),
         "last_conversation_id": row.last_conversation_id,
         "run_count": row.run_count,
@@ -553,11 +555,11 @@ def schedule_tools(target: ScheduleTarget) -> list[dspy.Tool]:
                 raise ScheduleRefusedError("invalid", f"The prompt can have at most {MAX_PROMPT_CHARS} characters.")
             row.prompt = prompt.strip() or row.prompt
             if run_at:
-                change_timing(row, now, run_at=_local_time(run_at, target.timezone))
+                change_timing(session, row, now, run_at=_local_time(run_at, target.timezone))
             elif repeat == "every_minutes":
-                change_timing(row, now, interval=timedelta(minutes=every))
+                change_timing(session, row, now, interval=timedelta(minutes=every))
             elif repeat in _CALENDAR_REPEATS:
-                change_timing(row, now, rule=_rule(target, repeat, every, time, weekdays or [], month_day))
+                change_timing(session, row, now, rule=_rule(target, repeat, every, time, weekdays or [], month_day))
             elif repeat:
                 raise ScheduleRefusedError("invalid", "Create a new schedule for this kind of repetition.")
             return _answer(target, row, now)

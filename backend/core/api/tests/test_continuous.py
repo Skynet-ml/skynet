@@ -35,6 +35,7 @@ from core.api import preflight_execution
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
+from core.api.routers import continuous as continuous_routes
 from core.api.routers import execution_budgets, submissions
 from core.api.routers._helpers import automated_run_ids
 from core.api.routers.continuous import _HISTORY_LIMIT, create_continuous_router
@@ -43,6 +44,7 @@ from core.billing import budgets, byok_vault
 from core.billing.budget_amounts import CENT_SCALE, budget_wallet_hold
 from core.billing.budgets import BudgetService
 from core.billing.byok_vault import ProviderKeyVault
+from core.service_gateway.agents.background_calls import as_utc
 from core.storage.models import (
     Base,
     BillingCustomerModel,
@@ -492,7 +494,9 @@ def _due(env: _Env) -> datetime:
     Returns:
         A sweep time at which the plan is due.
     """
-    return continuous.aware(env.plan().next_check_at) + timedelta(seconds=1)
+    following = env.plan().next_check_at
+    assert following is not None
+    return as_utc(following) + timedelta(seconds=1)
 
 
 def _started(env: _Env, **overrides: Any) -> tuple[str, dict[str, Any], ContinuousCycleModel]:
@@ -1834,7 +1838,7 @@ def test_a_plan_saved_before_rules_reads_as_a_rule(env: _Env) -> None:
     _enable(env, source_id)
     env.edit_plan(schedule="daily", schedule_rule=None)
     env.sweep(_due(env))
-    following = continuous.aware(env.plan().next_check_at)
+    following = _due(env) - timedelta(seconds=1)
     assert (following.hour, following.minute) == (9, 0)
     plan = env.client.get(f"/optimizations/{source_id}/continuous").json()["plan"]
     assert (plan["schedule"]["frequency"], plan["schedule"]["time"]) == ("daily", "09:00")
@@ -3116,9 +3120,13 @@ def test_a_worker_and_the_owner_lock_the_plan_before_its_check(
     if change == "schedule":
         kept = env.plan()
         assert continuous.plan_rule(kept).frequency == "daily"
-        # The worker's clock is ahead of the owner's; who comes last sets the time.
-        times = [continuous.next_check_after(kept, clock) for clock in (now, datetime.now(UTC))]
-        assert continuous.aware(kept.next_check_at) in times
+        with Session(env.store.engine) as session:
+            ran = session.scalars(select(ScheduleRunModel.created_at)).all()
+        # The worker's clock is ahead of the owner's, who also stays clear of the runs that it made; the last one
+        # sets the time.
+        times = [continuous.next_check_after(kept, as_utc(clock)) for clock in (now, *ran)]
+        assert kept.next_check_at is not None
+        assert as_utc(kept.next_check_at) in times
 
 
 @pytest.mark.parametrize("store", ["postgres"], indirect=True)
@@ -3169,7 +3177,8 @@ def test_opening_a_run_page_while_its_waiting_plan_changes(env: _Env, change: st
     shown = page.json()["plan"]
     assert (shown["status"], shown["schedule"]["frequency"]) == ("active", "daily")
     kept = env.plan()
-    assert continuous.aware(kept.next_check_at) == continuous.next_check_after(kept, datetime.now(UTC))
+    assert kept.next_check_at is not None
+    assert as_utc(kept.next_check_at) == continuous.next_check_after(kept, datetime.now(UTC))
 
 
 @pytest.mark.parametrize("store", ["postgres"], indirect=True)
@@ -3273,7 +3282,7 @@ def test_the_desktop_app_has_no_hourly_limit(env: _Env) -> None:
     _enable(env, _incumbent(env), schedule=DAILY)
     now = _due(env)
     _fill_hour(env, 100, "schedule", now)
-    env.monkeypatch.setattr(continuous.settings, "local_mode", True)
+    env.monkeypatch.setattr(submissions.settings, "local_mode", True)
     assert len(continuous._claim_due(env.store.engine, now)) == 1
 
 
@@ -3535,3 +3544,136 @@ def test_a_plan_that_checks_more_than_hourly_keeps_its_times_until_an_edit(env: 
     assert _due(env) - now <= timedelta(minutes=30)
     env.sweep(_due(env))
     assert len(env.cycles()) == 2
+
+
+def _at(env: _Env, now: datetime) -> None:
+    """Set the clock of the routes.
+
+    Args:
+        env: Test environment.
+        now: The time they see.
+    """
+
+    class _Clock(datetime):
+        """A clock that stands still."""
+
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            """Return the set time.
+
+            Args:
+                tz: Not used.
+
+            Returns:
+                The time.
+            """
+            return now
+
+    env.monkeypatch.setattr(continuous_routes, "datetime", _Clock)
+
+
+@_both_databases
+def test_a_single_check_that_waits_for_room_survives_pause_and_resume(env: _Env) -> None:
+    """Its time passed while the hour was full, so Resume starts it now and does not refuse.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.better()
+    due = _due(env)
+    _fill_hour(env, 100, "schedule", due - timedelta(minutes=5))
+    assert env.sweep(due) == []
+    _at(env, due + timedelta(hours=1))
+
+    assert env.client.post(f"/continuous/{plan['id']}/pause").status_code == 200
+    resumed = env.client.post(f"/continuous/{plan['id']}/resume")
+
+    assert (resumed.status_code, resumed.json()["status"]) == (200, "active")
+    env.sweep(_due(env))
+    assert [cycle.status for cycle in env.cycles()] == ["optimizing"]
+    assert (env.plan().status, env.plan().pause_reason) == ("ended", "completed")
+
+
+def test_a_single_check_too_old_to_catch_up_ends_as_missed(env: _Env) -> None:
+    """It never ran, so it is not completed; the customer can give it a new time or run it.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    env.better()
+    late = _due(env) + timedelta(days=9)
+    env.sweep(late)
+    assert [(cycle.status, cycle.detail_code) for cycle in env.cycles()] == [("skipped", "continuous.skip_missed")]
+    assert (env.plan().status, env.plan().pause_reason) == ("ended", "missed")
+
+    _at(env, late)
+    moved = env.client.put(f"/continuous/{plan['id']}/schedule", json=_once(late + timedelta(days=1)))
+    assert (moved.status_code, moved.json()["status"]) == (200, "active")
+    env.sweep(late + timedelta(days=30))
+    assert env.plan().pause_reason == "missed"
+    assert env.client.post(f"/continuous/{plan['id']}/run").status_code == 200
+
+
+def test_edits_after_each_check_never_give_two_in_an_hour(env: _Env) -> None:
+    """A new time inside the hour after the last check is passed over, also after pause and resume.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=DAILY)
+    ran = _due(env)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    soon = ran + timedelta(minutes=5)
+
+    path = f"/continuous/{plan['id']}"
+    moved = env.client.put(f"{path}/schedule", json={**DAILY, "time": soon.strftime("%H:%M")})
+    assert moved.status_code == 200
+    next_day = (soon + timedelta(days=1)).replace(second=0, microsecond=0)
+    assert _due(env) - timedelta(seconds=1) == next_day
+    env.client.post(f"{path}/pause")
+    assert env.client.post(f"{path}/resume").status_code == 200
+    assert _due(env) - timedelta(seconds=1) == next_day
+
+    refused = env.client.put(f"{path}/schedule", json=_once(soon))
+    assert (refused.status_code, refused.json()["code"]) == (422, "continuous.invalid_schedule")
+    assert _due(env) - timedelta(seconds=1) == next_day
+    assert env.client.put(f"{path}/schedule", json=_once(ran + timedelta(hours=1, minutes=1))).status_code == 200
+
+
+def test_a_finished_single_check_may_run_again_within_the_hour(env: _Env) -> None:
+    """A new time for it counts as a start by hand, as for a chat, so the hour does not hold it back.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env), schedule=_once(datetime.now(UTC) + timedelta(days=1)))
+    ran = _due(env)
+    env.sweep(ran)
+    _at(env, ran + timedelta(minutes=1))
+    soon = ran.replace(second=0, microsecond=0) + timedelta(minutes=10)
+    again = env.client.put(f"/continuous/{plan['id']}/schedule", json=_once(soon))
+    assert (again.status_code, datetime.fromisoformat(again.json()["next_check_at"])) == (200, soon)
+
+
+@pytest.mark.parametrize(("delay", "resumed"), [(timedelta(seconds=55), 1), (timedelta(minutes=30), 2)])
+def test_a_saved_edit_keeps_the_next_hourly_check(env: _Env, delay: timedelta, resumed: int) -> None:
+    """The check of 9:00 started late; saving the same hourly rule does not drop the one of 10:00.
+
+    Args:
+        env: Test environment.
+        delay: How late the check started.
+        resumed: Hours to the next check after a pause and a resume, which keep the full hour.
+    """
+    hourly = {"frequency": "hourly", "timezone": "UTC"}
+    plan = _enable(env, _incumbent(env), schedule=hourly)
+    slot = _due(env) - timedelta(seconds=1)
+    env.sweep(slot + delay)
+    _at(env, slot + delay + timedelta(minutes=1))
+    for hours in (1, resumed):
+        env.client.put(f"/continuous/{plan['id']}/schedule", json=hourly)
+        assert _due(env) - timedelta(seconds=1) == slot + timedelta(hours=hours)
+        env.client.post(f"/continuous/{plan['id']}/pause")
+        env.client.post(f"/continuous/{plan['id']}/resume")

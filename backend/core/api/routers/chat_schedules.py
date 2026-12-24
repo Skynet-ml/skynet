@@ -117,7 +117,7 @@ def _set_rule(session: Session, row: ChatScheduleModel, rule: ScheduleRule, now:
         if row.status == ENDED:
             run_again(session, row, run_at, now)
         else:
-            change_timing(row, now, run_at=run_at)
+            change_timing(session, row, now, run_at=run_at)
         return
     if row.status == ENDED:
         raise ScheduleRefusedError("finished", "The schedule ended.")
@@ -125,7 +125,7 @@ def _set_rule(session: Session, row: ChatScheduleModel, rule: ScheduleRule, now:
         raise ScheduleRefusedError("invalid", "This loop sets its own times.")
     if runs_too_close(rule, now, MIN_GAP):
         raise ScheduleRefusedError("invalid", "Two runs must be at least 1 hour apart.")
-    change_timing(row, now, rule=rule)
+    change_timing(session, row, now, rule=rule)
 
 
 def create_chat_schedules_router(*, job_store: Any) -> APIRouter:

@@ -2857,6 +2857,8 @@ class ChatScheduleModel(LeaseMixin, Base):
     last_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     run_now_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When a calendar schedule became a loop; the life of the loop starts then.
+    loop_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

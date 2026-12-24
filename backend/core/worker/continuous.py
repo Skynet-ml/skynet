@@ -29,7 +29,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
-from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -52,7 +51,6 @@ from ..billing.operation_pricing import json_fingerprint
 from ..billing.protected_credentials import scrub_execution_credentials
 from ..billing.provider_routing import provider_body
 from ..billing.service import StripeBillingService
-from ..config import settings
 from ..constants import PAYLOAD_OVERVIEW_NAME
 from ..models import BlackboxRunRequest
 from ..models.blackbox import STORED_PAYLOAD_CONTEXT
@@ -73,6 +71,7 @@ from .schedule_core import (
     free_lease,
     lock_account,
     missed_too_long,
+    new_lease,
     next_room,
     record_run,
     start_lease,
@@ -101,6 +100,10 @@ PAUSE_FAILING = "failing"
 END_NO_TEST_SPLIT = "no_test_split"
 # A one-time plan whose run was claimed; the customer can set a new time.
 END_COMPLETED = "completed"
+# Its one-time check is too old to catch up.
+END_MISSED = "missed"
+# The customer may give such a plan a new time.
+ONE_TIME_ENDS = frozenset({END_COMPLETED, END_MISSED})
 # No check sets these now either. A plan paused so by an earlier version turns active at its next check.
 SYSTEM_PAUSES = frozenset({PAUSE_ALLOWANCE, PAUSE_FUNDS})
 # A waiting plan whose first run did not succeed, kept so the owner sees why it never started, or a completed one.
@@ -126,20 +129,6 @@ _TERMINAL_JOB = {
     OptimizationStatus.cancelled.value,
     OptimizationStatus.stopped.value,
 }
-
-
-def aware(moment: datetime | None) -> datetime | None:
-    """Treat a naive database timestamp as UTC.
-
-    Args:
-        moment: A timestamp as read back from the database.
-
-    Returns:
-        The same instant with a UTC timezone, or ``None``.
-    """
-    if moment is None or moment.tzinfo is not None:
-        return moment
-    return moment.replace(tzinfo=UTC)
 
 
 def month_key(moment: datetime) -> str:
@@ -1134,8 +1123,8 @@ def plan_anchor(plan: ContinuousPlanModel) -> datetime | None:
     """
     stored = (plan.schedule_rule or {}).get("anchor")
     if isinstance(stored, str):
-        return aware(datetime.fromisoformat(stored))
-    return aware(plan.created_at)
+        return as_utc(datetime.fromisoformat(stored))
+    return as_utc(plan.created_at) if plan.created_at else None
 
 
 def next_check_after(plan: ContinuousPlanModel, after: datetime) -> datetime | None:
@@ -1165,7 +1154,7 @@ def run_check_now(session: Session, plan: ContinuousPlanModel, now: datetime) ->
     Raises:
         DomainError: 409 when the plan never started or something of it is still open; 429 at the hourly limit.
     """
-    if plan.status == PLAN_ENDED and plan.pause_reason != END_COMPLETED:
+    if plan.status == PLAN_ENDED and plan.pause_reason not in ONE_TIME_ENDS:
         raise DomainError("continuous.not_eligible", status=409)
     still_open = select(ContinuousCycleModel.id).where(
         ContinuousCycleModel.plan_id == plan.id,
@@ -1288,27 +1277,29 @@ def _claim_due(engine: Any, now: datetime) -> list[tuple[str, str]]:
                     continue
                 plan = session.get_one(ContinuousPlanModel, plan_id)
                 missed = missed_too_long(slot_at, partial(next_check_after, plan), now)
-                if not missed and not settings.local_mode:
-                    lock_account(session, plan.username)
-                    room = next_room(session, plan.username, now)
-                    if room is not None:
-                        plan.next_check_at = room
-                        continue
+                lock_account(session, plan.username)
+                room = None if missed else next_room(session, plan.username, now)
+                if room is not None:
+                    plan.next_check_at = room
+                    continue
                 plan.next_check_at = next_check_after(plan, now)
                 if plan.next_check_at is None:
-                    plan.status, plan.pause_reason = PLAN_ENDED, END_COMPLETED
+                    plan.status, plan.pause_reason = PLAN_ENDED, END_MISSED if missed else END_COMPLETED
                 cycle = ContinuousCycleModel(
-                    plan_id=plan_id, slot=as_utc(slot_at).isoformat(), month=month_key(now), status=CYCLE_CHECKING
+                    plan_id=plan_id,
+                    slot=as_utc(slot_at).isoformat(),
+                    month=month_key(now),
+                    status=CYCLE_CHECKING,
                 )
                 session.add(cycle)
                 if missed:
                     _finish_cycle(session, cycle, CYCLE_SKIPPED, "continuous.skip_missed")
                     continue
-                token = str(uuid4())
-                cycle.lease_token, cycle.lease_until = token, now + CYCLE_LEASE
-                record_run(session, plan.username, plan_id, TRIGGER_SCHEDULE, now, token)
+                lease = new_lease(CYCLE_LEASE, now)
+                cycle.lease_token, cycle.lease_until = lease["lease_token"], lease["lease_until"]
+                record_run(session, plan.username, plan_id, TRIGGER_SCHEDULE, now, lease["lease_token"])
                 session.flush()
-                claimed.append((cycle.id, token))
+                claimed.append((cycle.id, lease["lease_token"]))
         except IntegrityError:
             continue
     return claimed

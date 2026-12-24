@@ -34,6 +34,7 @@ from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..service_gateway.agents.background_calls import as_utc
 from ..storage.models import LeaseMixin, ScheduleRunModel, UserModel
 
@@ -54,6 +55,8 @@ RUNS_PER_HOUR = 100
 RUN_NOW_PER_SCHEDULE = 30
 RUN_NOW_PER_ACCOUNT = 100
 _HOUR = timedelta(hours=1)
+# A run may start this long after its time; the next hourly time still counts as an hour later.
+_START_DELAY = timedelta(minutes=2)
 _HISTORY_LIFE = timedelta(days=30)
 # A time missed longer ago than this is not caught up.
 MISSED_LIFE = timedelta(days=7)
@@ -80,6 +83,9 @@ def next_room(session: Session, username: str, now: datetime) -> datetime | None
     Returns:
         ``None`` when it may start one now, or the time at which the hourly limit has room again.
     """
+    # The Mac app spends the user's own machine, not a shared service.
+    if settings.local_mode:
+        return None
     starts = session.scalars(
         select(ScheduleRunModel.created_at)
         .where(
@@ -91,6 +97,35 @@ def next_room(session: Session, username: str, now: datetime) -> datetime | None
         .limit(RUNS_PER_HOUR)
     ).all()
     return as_utc(starts[-1]) + _HOUR if len(starts) >= RUNS_PER_HOUR else None
+
+
+def earliest_next(session: Session, schedule_id: str, now: datetime, pending: datetime | None = None) -> datetime:
+    """Return the moment after which an edited or resumed schedule may run by itself again.
+
+    Without it, an edit after each run would start a run every few minutes.
+
+    Args:
+        session: The open session.
+        schedule_id: The schedule.
+        now: The current time.
+        pending: The next time that the schedule had before; it may keep it.
+
+    Returns:
+        An hour after its last run, or ``now`` when that is over or the schedule runs on a Mac.
+    """
+    last = session.scalar(
+        select(func.max(ScheduleRunModel.created_at)).where(
+            ScheduleRunModel.schedule_id == schedule_id,
+            # The runs of a loop may come every minute, so they hold nothing back.
+            ScheduleRunModel.trigger == TRIGGER_SCHEDULE,
+        )
+    )
+    if last is None or settings.local_mode:
+        return now
+    earliest = as_utc(last) + MIN_GAP - _START_DELAY
+    if pending is not None:
+        earliest = min(earliest, as_utc(pending) - timedelta(microseconds=1))
+    return max(now, earliest)
 
 
 def may_run_now(session: Session, username: str, schedule_id: str, now: datetime) -> bool:
@@ -119,10 +154,10 @@ def may_run_now(session: Session, username: str, schedule_id: str, now: datetime
 def record_run(
     session: Session, username: str, schedule_id: str, trigger: str, now: datetime, token: str | None = None
 ) -> ScheduleRunModel:
-    """Write down one start under the account lock, and forget the account's old ones.
+    """Write down one start, and forget the account's old ones.
 
     Args:
-        session: The open session, which locks no owner or schedule row after this.
+        session: The open session, with the account locked.
         username: The account.
         schedule_id: The schedule.
         trigger: What started the run.
@@ -132,7 +167,6 @@ def record_run(
     Returns:
         The new row.
     """
-    lock_account(session, username)
     session.execute(
         delete(ScheduleRunModel)
         .where(ScheduleRunModel.username == username, ScheduleRunModel.created_at < now - _HISTORY_LIFE)
@@ -203,6 +237,19 @@ def write_if(session: Session, model: type[Any], row_id: str, *conditions: Colum
     return cast(CursorResult[Any], session.execute(change)).rowcount == 1
 
 
+def new_lease(length: timedelta, now: datetime) -> dict[str, Any]:
+    """Return the column values of a lease that did not start its run yet.
+
+    Args:
+        length: How long the lease lasts.
+        now: The current time.
+
+    Returns:
+        The values, with a new token.
+    """
+    return {"lease_token": str(uuid4()), "lease_until": now + length, "started_at": None}
+
+
 def take_lease(
     session: Session,
     model: type[LeaseMixin],
@@ -226,11 +273,10 @@ def take_lease(
     Returns:
         The new lease, or ``None`` when another worker was first.
     """
-    token = str(uuid4())
     free, ran_out = model.lease_token.is_(None), (model.lease_token == seen_token, model.lease_until <= now)
     seen = (free,) if seen_token is None else ran_out
-    values = {"lease_token": token, "lease_until": now + length, "started_at": None}
-    return token if write_if(session, model, row_id, *seen, *conditions, **values) else None
+    lease = new_lease(length, now)
+    return lease["lease_token"] if write_if(session, model, row_id, *seen, *conditions, **lease) else None
 
 
 def start_lease(

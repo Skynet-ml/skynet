@@ -814,7 +814,7 @@ def test_a_resumed_single_run_keeps_its_changed_time(engine: Engine) -> None:
     """The time that the user set last counts, not the first one."""
     at = _START + timedelta(days=3)
     schedule_id = _add(engine, kind="once", interval=None, first_at=_START + timedelta(hours=1))
-    _change(engine, schedule_id, lambda _session, row: change_timing(row, _START, run_at=at))
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, run_at=at))
     _change(engine, schedule_id, lambda session, row: pause_schedule(session, row, _START))
     _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, _START + timedelta(minutes=5)))
     assert _next(engine, schedule_id) == at
@@ -850,7 +850,7 @@ def test_a_finished_single_run_never_runs_again(engine: Engine, how: str) -> Non
             _change(
                 engine,
                 schedule_id,
-                lambda _session, row: change_timing(row, soon, run_at=at + timedelta(days=1)),
+                lambda session, row: change_timing(session, row, soon, run_at=at + timedelta(days=1)),
             )
     _settle(engine, run, at + timedelta(minutes=2), cents=40)
     row = _row(engine, schedule_id)
@@ -1272,7 +1272,7 @@ def test_a_schedule_runs_at_most_once_an_hour(engine: Engine) -> None:
     schedule_id = _add(engine, **_hourly())
     minute = timedelta(minutes=1)
     with pytest.raises(ScheduleRefusedError):
-        _change(engine, schedule_id, lambda _session, row: change_timing(row, _START, interval=minute))
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, _START, interval=minute))
     assert _next(engine, schedule_id) == _START + timedelta(hours=1)
     assert _claim(engine, _add(engine, interval=minute), _START + minute) is not None
 
@@ -1446,3 +1446,138 @@ def test_the_history_forgets_after_thirty_days(engine: Engine) -> None:
     _fill_hour(engine, "loop", now - timedelta(days=29), 2)
     assert _claim(engine, schedule_id, now) is not None
     assert len(_history(engine, "other")) == 2
+
+
+def _daily(at: datetime) -> ScheduleRule:
+    """Return a daily rule.
+
+    Args:
+        at: Its time of the day, in UTC.
+
+    Returns:
+        The rule.
+    """
+    return ScheduleRule(frequency="daily", time=at.strftime("%H:%M"), timezone="UTC")
+
+
+def test_a_calendar_schedule_changed_to_a_loop_counts_as_one(engine: Engine) -> None:
+    """The limit of loops in a chat holds for a change as for a new loop; a loop may still change itself."""
+    calendar_id = _add(engine, kind="calendar", interval=None, rule=_daily(_START + timedelta(hours=1)))
+    loops = [_add(engine) for _ in range(MAX_LOOPS_PER_CHAT)]
+    minute = timedelta(minutes=1)
+    with pytest.raises(ScheduleRefusedError):
+        _change(engine, calendar_id, lambda session, row: change_timing(session, row, _START, interval=minute))
+    assert _row(engine, calendar_id).kind == "calendar"
+    # A paused one does not count until it goes on.
+    _change(engine, calendar_id, lambda session, row: pause_schedule(session, row, _START))
+    _change(engine, calendar_id, lambda session, row: change_timing(session, row, _START, interval=minute))
+    with pytest.raises(ScheduleRefusedError):
+        _change(engine, calendar_id, lambda session, row: resume_schedule(session, row, _START))
+    _change(engine, loops[0], lambda session, row: change_timing(session, row, _START, interval=minute))
+    _change(engine, loops[0], lambda session, row: pause_schedule(session, row, _START))
+    _change(engine, calendar_id, lambda session, row: resume_schedule(session, row, _START))
+    assert _next(engine, calendar_id) == _START + minute
+
+
+def test_an_old_calendar_schedule_changed_to_a_loop_lives_30_days_more(engine: Engine) -> None:
+    """The life of the loop starts at the change; a later change of the loop does not make it longer."""
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(_START + timedelta(hours=1)))
+    changed = _START + timedelta(days=31)
+    minute = timedelta(minutes=1)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, changed, interval=minute))
+    run = _claim(engine, schedule_id, changed + minute)
+    assert run is not None
+    _settle(engine, run, changed + minute)
+    assert _row(engine, schedule_id).status == "active"
+
+    late = changed + LOOP_LIFE - minute
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, late, interval=2 * minute))
+    run = _claim(engine, schedule_id, late + 2 * minute)
+    assert run is not None
+    _settle(engine, run, late + 2 * minute)
+    assert _row(engine, schedule_id).status != "active"
+
+
+def test_run_now_at_the_due_time_does_not_break_the_hourly_limit(engine: Engine) -> None:
+    """The click runs and counts as a run by hand; the due time waits until the hour has room."""
+    due = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=due)
+    oldest = due - timedelta(minutes=20)
+    _fill_hour(engine, "schedule", oldest, 100)
+    _run_now(engine, schedule_id, due - timedelta(seconds=5))
+    run = _claim(engine, schedule_id, due)
+    assert run is not None
+    assert [trigger for trigger, _ in _history(engine, schedule_id)] == ["manual"]
+    _settle(engine, run, due + timedelta(minutes=1))
+    row = _row(engine, schedule_id)
+    assert (row.status, row.reason) == ("active", "hour_limit")
+    assert _next(engine, schedule_id) == oldest + timedelta(hours=1)
+
+
+def test_edits_after_each_run_never_give_two_in_an_hour(engine: Engine) -> None:
+    """A new time inside the hour after the last run is passed over, also after pause and resume."""
+    ran = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(ran))
+    run = _claim(engine, schedule_id, ran)
+    assert run is not None
+    _settle(engine, run, ran)
+    now, soon = ran + timedelta(minutes=1), ran + timedelta(minutes=5)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, now, rule=_daily(soon)))
+    assert _next(engine, schedule_id) == soon + timedelta(days=1)
+    _change(engine, schedule_id, lambda session, row: pause_schedule(session, row, now))
+    _change(engine, schedule_id, lambda session, row: resume_schedule(session, row, now))
+    assert _next(engine, schedule_id) == soon + timedelta(days=1)
+    minute = timedelta(minutes=1)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, now, interval=minute))
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, now, rule=_daily(soon)))
+    assert _next(engine, schedule_id) == soon + timedelta(days=1), "a loop in between does not help"
+
+
+@pytest.mark.usefixtures("on_the_mac")
+def test_an_edit_on_the_mac_may_run_soon_again(engine: Engine) -> None:
+    """The hour between runs is a rule of the web."""
+    ran = _START + timedelta(hours=1)
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=_daily(ran))
+    run = _claim(engine, schedule_id, ran)
+    assert run is not None
+    _settle(engine, run, ran)
+    soon = ran + timedelta(minutes=5)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, ran, rule=_daily(soon)))
+    assert _next(engine, schedule_id) == soon
+
+
+def test_the_runs_of_a_loop_do_not_hold_back_its_new_times(engine: Engine) -> None:
+    """A loop may run every minute, so the hour between runs starts with the first run at a set time."""
+    schedule_id = _add(engine)
+    ran = _next(engine, schedule_id)
+    run = _claim(engine, schedule_id, ran)
+    assert run is not None
+    _settle(engine, run, ran)
+    soon = ran + timedelta(minutes=5)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, ran, rule=_daily(soon)))
+    assert _next(engine, schedule_id) == soon
+
+
+@pytest.mark.parametrize("delay", [timedelta(seconds=55), timedelta(minutes=30)])
+def test_a_saved_edit_keeps_the_next_hourly_run(engine: Engine, delay: timedelta) -> None:
+    """The run started late; saving the same hourly rule does not drop the next one."""
+    hourly = ScheduleRule(frequency="hourly", timezone="UTC")
+    schedule_id = _add(engine, kind="calendar", interval=None, rule=hourly)
+    slot = _next(engine, schedule_id)
+    late = slot + delay
+    run = _claim(engine, schedule_id, late)
+    assert run is not None
+    _settle(engine, run, late)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, late, rule=hourly))
+    assert _next(engine, schedule_id) == slot + timedelta(hours=1)
+
+
+@pytest.mark.parametrize("halt", [pause_schedule, stop_schedule])
+def test_a_halted_single_run_still_shows_its_time(engine: Engine, halt: Callable[..., Any]) -> None:
+    """The clients show and edit the time that Resume uses, although no run is due."""
+    at = _START + timedelta(days=3)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    _change(engine, schedule_id, lambda session, row: halt(session, row, _START))
+    shown = _view(engine, schedule_id, _START)
+    assert (shown["next_at"], datetime.fromisoformat(shown["run_at"])) == (None, at)
+    assert _view(engine, _add(engine), _START)["run_at"] is None

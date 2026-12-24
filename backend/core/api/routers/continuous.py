@@ -31,11 +31,12 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import BudgetError, BudgetService
 from ...config import settings
 from ...models.common import OptimizationStatus
+from ...service_gateway.agents.background_calls import as_utc
 from ...storage.models import ContinuousCycleModel, ContinuousPlanModel
 from ...worker import continuous as engine_mod
 from ...worker.continuous_schedule import ScheduleRule, drop_past_slots, next_runs, runs_too_close
 from ...worker.repo_staging import is_repo_payload
-from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual
+from ...worker.schedule_core import MIN_GAP, TRIGGER_RERUN, count_manual, earliest_next
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import job_owner
 from ..errors import DomainError
@@ -277,7 +278,7 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
         status=plan.status,
         pause_reason=plan.pause_reason,
         schedule=engine_mod.plan_rule(plan),
-        next_check_at=engine_mod.aware(plan.next_check_at),
+        next_check_at=as_utc(plan.next_check_at) if plan.next_check_at else None,
         upcoming_checks=_upcoming(plan),
         permitted=ContinuousPermitted.model_validate(engine_mod.upgrade_switches(plan.permitted or {})),
         cycle_budget_cents=plan.cycle_budget_cents,
@@ -301,7 +302,7 @@ def _plan_item(session: Session, plan: ContinuousPlanModel) -> ContinuousPlanIte
                 incumbent_score=cycle.incumbent_score,
                 candidate_score=cycle.candidate_score,
                 spent_cents=cycle.spent_cents,
-                created_at=engine_mod.aware(cycle.created_at),
+                created_at=as_utc(cycle.created_at),
             )
             for cycle in cycles
         ],
@@ -317,16 +318,16 @@ def _upcoming(plan: ContinuousPlanModel) -> list[datetime]:
     Returns:
         Up to three check times, earliest first.
     """
-    first = engine_mod.aware(plan.next_check_at)
-    if first is None:
+    if plan.next_check_at is None:
         return []
+    first = as_utc(plan.next_check_at)
     later = next_runs(
         engine_mod.plan_rule(plan), first, anchor=engine_mod.plan_anchor(plan), count=_UPCOMING_CHECKS - 1
     )
     return [first, *later]
 
 
-def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime) -> None:
+def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime, earliest: datetime) -> None:
     """Store a new rule and, for a plan that still checks, its first check after now.
 
     The rule's intervals count from now, so "every 2 weeks" starts this week.
@@ -338,6 +339,7 @@ def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime) 
         plan: The plan.
         rule: The new rule.
         now: Current time.
+        earliest: The moment after which the plan may check again.
 
     Raises:
         DomainError: 422 when the rule has no later check or two checks less than an hour apart.
@@ -350,7 +352,9 @@ def _set_schedule(plan: ContinuousPlanModel, rule: ScheduleRule, now: datetime) 
     if plan.status == engine_mod.PLAN_ACTIVE or (
         plan.status == engine_mod.PLAN_PAUSED and plan.pause_reason in engine_mod.SYSTEM_PAUSES
     ):
-        plan.next_check_at = engine_mod.next_check_after(plan, now)
+        plan.next_check_at = engine_mod.next_check_after(plan, earliest)
+        if plan.next_check_at is None:
+            raise DomainError("continuous.invalid_schedule", status=422)
     plan.updated_at = now
 
 
@@ -488,7 +492,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             cycle_budget_cents=cycle_budget,
             created_at=now,
         )
-        _set_schedule(plan, body.schedule, now)
+        _set_schedule(plan, body.schedule, now, now)
         with _session() as session:
             if _plan_for_run(session, optimization_id) is not None:
                 raise DomainError("continuous.already_enabled", status=409)
@@ -535,7 +539,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
         summary="Resume a paused continuous plan",
     )
     def resume_continuous(plan_id: str, current_user: AuthenticatedUserDep) -> ContinuousPlanItem:
-        """Resume checks; the next one is the schedule's first time after now.
+        """Resume checks; the next one is the schedule's first time after now, or now when its one time passed.
 
         An allowance or funds limit still applies at that check.
 
@@ -547,7 +551,7 @@ def create_continuous_router(*, job_store) -> APIRouter:
             The resumed plan.
 
         Raises:
-            DomainError: 409 for a plan that waits or ended; 422 when its one time passed.
+            DomainError: 409 for a plan that waits or ended; 422 when its rule has no later time.
         """
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
@@ -556,7 +560,11 @@ def create_continuous_router(*, job_store) -> APIRouter:
             now = datetime.now(UTC)
             plan.status = engine_mod.PLAN_ACTIVE
             plan.pause_reason = None
-            plan.next_check_at = engine_mod.next_check_after(plan, now)
+            earliest = earliest_next(session, plan.id, now)
+            plan.next_check_at = engine_mod.next_check_after(plan, earliest)
+            if plan.next_check_at is None and engine_mod.plan_rule(plan).frequency == "once":
+                # Its check never ran: a one-time plan ends when it runs.
+                plan.next_check_at = earliest
             if plan.next_check_at is None:
                 raise DomainError("continuous.invalid_schedule", status=422)
             plan.updated_at = now
@@ -630,10 +638,13 @@ def create_continuous_router(*, job_store) -> APIRouter:
         with _session() as session:
             plan = _owned_plan(session, plan_id, current_user, lock=True)
             now = datetime.now(UTC)
-            again = plan.status == engine_mod.PLAN_ENDED and plan.pause_reason == engine_mod.END_COMPLETED
+            again = plan.status == engine_mod.PLAN_ENDED and plan.pause_reason in engine_mod.ONE_TIME_ENDS
             if again:
                 plan.status, plan.pause_reason = engine_mod.PLAN_ACTIVE, None
-            _set_schedule(plan, body, now)
+            # A single check that starts again counts as a start by hand below, so it may come at any time.
+            by_hand = again and body.frequency == "once"
+            earliest = now if by_hand else earliest_next(session, plan.id, now, plan.next_check_at)
+            _set_schedule(plan, body, now, earliest)
             if again and not count_manual(session, plan.username, plan.id, TRIGGER_RERUN, now):
                 raise DomainError("continuous.hour_limit", status=429)
             item = _plan_item(session, plan)

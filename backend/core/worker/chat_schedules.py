@@ -50,6 +50,7 @@ from .schedule_core import (
     TRIGGER_RERUN,
     TRIGGER_SCHEDULE,
     count_manual,
+    earliest_next,
     free_lease,
     leased_row,
     lock_account,
@@ -222,7 +223,7 @@ def loop_end(row: ChatScheduleModel) -> datetime | None:
     Returns:
         The time, or ``None`` for a schedule without an end.
     """
-    return as_utc(row.created_at) + LOOP_LIFE if is_loop(row) else None
+    return as_utc(row.loop_from or row.created_at) + LOOP_LIFE if is_loop(row) else None
 
 
 def _next_slot(row: ChatScheduleModel, after: datetime) -> datetime | None:
@@ -385,7 +386,7 @@ def wider_mode(mode: str, than: str) -> bool:
 
 
 def _check_loop_count(session: Session, row: ChatScheduleModel) -> None:
-    """Refuse one more active loop in a chat over the limit.
+    """Refuse one more active loop in a chat over the limit; the loop itself does not count.
 
     Args:
         session: The open session.
@@ -400,6 +401,7 @@ def _check_loop_count(session: Session, row: ChatScheduleModel) -> None:
     lock_account(session, row.username)
     active = select(func.count()).where(
         ChatScheduleModel.conversation_id == row.conversation_id,
+        ChatScheduleModel.id != row.id,
         ChatScheduleModel.status == ACTIVE,
         ChatScheduleModel.target == TARGET_CHAT,
         ChatScheduleModel.kind.in_((KIND_INTERVAL, KIND_SELF_PACED)),
@@ -728,7 +730,8 @@ def resume_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> 
             raise ScheduleRefusedError("finished", "The run is done. The user can set a new time on its card.")
         next_at: datetime | None = max(as_utc(row.anchor_at), now + MIN_WAIT)
     else:
-        next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, now)
+        earliest = now if is_loop(row) else earliest_next(session, row.id, now)
+        next_at = now + MIN_WAIT if row.kind == KIND_SELF_PACED else _next_slot(row, earliest)
     if next_at is None:
         raise ScheduleRefusedError("finished", "The schedule has no later run time. The user can set new times.")
     _check_loop_count(session, row)
@@ -791,6 +794,7 @@ def stop_schedule(session: Session, row: ChatScheduleModel, now: datetime) -> No
 
 
 def change_timing(
+    session: Session,
     row: ChatScheduleModel,
     now: datetime,
     *,
@@ -801,6 +805,7 @@ def change_timing(
     """Change when an existing schedule runs, within its kind or between interval and calendar.
 
     Args:
+        session: The open session.
         row: The schedule.
         now: The current time.
         interval: The new time between runs.
@@ -808,7 +813,7 @@ def change_timing(
         run_at: The new time of a single run.
 
     Raises:
-        ScheduleRefusedError: When the change does not fit the schedule.
+        ScheduleRefusedError: When the change does not fit the schedule, or the chat has too many loops.
     """
     if rule is not None and rule.frequency == "once":
         raise ScheduleRefusedError("invalid", "A repeating schedule cannot become a single run.")
@@ -822,12 +827,19 @@ def change_timing(
             raise ScheduleRefusedError("running", "The run goes on.")
         row.anchor_at = run_at
     else:
+        was_loop = is_loop(row)
+        # A loop may come sooner than an hour, so its next time says nothing about the new rule.
+        earliest = earliest_next(session, row.id, now, None if was_loop else row.next_at)
         row.kind = KIND_INTERVAL if interval is not None else KIND_CALENDAR
         row.interval_seconds = _check_interval(interval) if interval is not None else None
         row.rule = rule.model_dump() if rule is not None else None
         row.timezone = rule.timezone if rule is not None else row.timezone
         row.anchor_at = now
-        slot = _next_slot(row, now)
+        if is_loop(row) and not was_loop:
+            row.loop_from = now
+            if row.status == ACTIVE:
+                _check_loop_count(session, row)
+        slot = _next_slot(row, now if is_loop(row) else earliest)
     if slot is None:
         raise ScheduleRefusedError("invalid", "This schedule has no later run time.")
     _check_gap(row)
@@ -1215,6 +1227,7 @@ def _skip_missed(session: Session, row: ChatScheduleModel, now: datetime) -> Non
         row: The due schedule.
         now: The current time.
     """
+    lock_account(session, row.username)
     missed = record_run(session, row.username, row.id, TRIGGER_SCHEDULE, now)
     missed.outcome, missed.created_at = "skipped", as_utc(cast(datetime, row.next_at))
     _move_on(row, _next_slot(row, now), "missed")
@@ -1245,8 +1258,7 @@ def _wait_for_room(session: Session, row: ChatScheduleModel, now: datetime) -> b
     Returns:
         Whether it waits.
     """
-    # The Mac app spends the user's own machine, not a shared service.
-    room = None if settings.local_mode else next_room(session, row.username, now)
+    room = next_room(session, row.username, now)
     if room is not None:
         row.next_at, row.reason = room, "hour_limit"
     return room is not None
@@ -1279,13 +1291,15 @@ def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> 
         return False
     row = session.get_one(ChatScheduleModel, schedule_id, populate_existing=True)
     manual, slot_due, loop = _manual_due(row, now), _slot_due(row, now), is_loop(row)
-    if slot_due and not manual and not loop:
-        # Before the count, so that two workers cannot both take the last run of the hour.
-        lock_account(session, row.username)
-        if _wait_for_room(session, row, now):
-            free_lease(row)
-            row.updated_at = now
-            return False
+    # Before the count, so that two workers cannot both take the last run of the hour.
+    lock_account(session, row.username)
+    waits = slot_due and not loop and _wait_for_room(session, row, now)
+    if waits and not manual:
+        free_lease(row)
+        row.updated_at = now
+        return False
+    # The user's click runs all the same, and leaves the slot to the next hour.
+    slot_due = slot_due and not waits
     record = _waiting_run(session, row) if manual else None
     if record is None:
         record = record_run(session, row.username, row.id, TRIGGER_LOOP if loop else TRIGGER_SCHEDULE, now)
@@ -1299,7 +1313,7 @@ def start_run(session: Session, schedule_id: str, token: str, now: datetime) -> 
     if slot_due:
         end = loop_end(row)
         row.next_at = None if end is not None and now >= end else _next_slot(row, now)
-    row.reason = None if row.status == ACTIVE else row.reason
+    row.reason = None if row.status == ACTIVE and not waits else row.reason
     row.updated_at = now
     return True
 
