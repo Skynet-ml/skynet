@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -44,95 +44,26 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 ENVIRONMENTS_MAX = 50
 ALLOWED_HOSTS_MAX = 200
+NAME_MAX_CHARS = 100
+IMAGE_MAX_CHARS = 512
+# An error repeats at most this much of a host that is not valid.
+_HOST_SHOWN_CHARS = 100
 # How long the request waits until the new setup is visible in the list.
 _CLAIM_WAIT_SECONDS = 15.0
 
 
-def _within(text: str, limit: int) -> str:
-    """Refuse a text that is too long in bytes.
-
-    Args:
-        text: The text.
-        limit: The most bytes.
-
-    Returns:
-        The text unchanged.
-
-    Raises:
-        ValueError: When the text is longer.
-    """
-    if len(text.encode()) > limit:
-        raise ValueError(f"The text must have at most {limit} bytes.")
-    return text
-
-
 # What the user writes. The setup script does not get the variables, and the agent can read them.
+# ``_checked`` holds the limits: a Pydantic error has no code, so the form could not translate it.
 class ChatEnvironmentBody(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: str
     setup_script: str = Field(default="", description="Bash that runs as root before the agent starts.")
     variables: str = Field(default="", description="Environment variables in .env format. The agent can read them.")
     allowed_hosts: list[str] = Field(
         default_factory=list,
-        max_length=ALLOWED_HOSTS_MAX,
         description="Hosts that the sandbox may reach: exact names or *.suffix. Empty means no network.",
     )
-    image: str | None = Field(default=None, max_length=512, description="An image that replaces the default machine.")
+    image: str | None = Field(default=None, description="An image that replaces the default machine.")
     dockerfile: str | None = Field(default=None, description="Dockerfile text, built in place of an image.")
-
-    @field_validator("name")
-    @classmethod
-    def _trim_name(cls, name: str) -> str:
-        """Drop the outer whitespace of the name.
-
-        Args:
-            name: The name as given.
-
-        Returns:
-            The trimmed name.
-
-        Raises:
-            ValueError: When nothing is left.
-        """
-        if not name.strip():
-            raise ValueError("The name must not be blank.")
-        return name.strip()
-
-    @field_validator("allowed_hosts")
-    @classmethod
-    def _clean_hosts(cls, hosts: list[str]) -> list[str]:
-        """Normalize the hosts. The sandbox firewall takes no regular expression.
-
-        Args:
-            hosts: The hosts as given.
-
-        Returns:
-            The cleaned hosts, in order, without repeats.
-
-        Raises:
-            ValueError: For a host that is not a name or ``*.suffix``.
-        """
-        if any(host.strip().startswith(SECRET_HOST_REGEX_PREFIX) for host in hosts):
-            raise ValueError("An allowed host must be a name or *.suffix.")
-        return clean_allowed_hosts(hosts)
-
-    @model_validator(mode="after")
-    def _check_sizes(self) -> ChatEnvironmentBody:
-        """Check the byte limits, and take a blank image or Dockerfile as none.
-
-        Returns:
-            The checked body.
-
-        Raises:
-            ValueError: For a text that is too long, or both an image and a Dockerfile.
-        """
-        _within(self.setup_script, SETUP_SCRIPT_MAX_BYTES)
-        _within(self.variables, VARIABLES_MAX_BYTES)
-        _within(self.dockerfile or "", DOCKERFILE_MAX_BYTES)
-        self.image = (self.image or "").strip() or None
-        self.dockerfile = self.dockerfile if (self.dockerfile or "").strip() else None
-        if self.image and self.dockerfile:
-            raise ValueError("Give an image or a Dockerfile, not both.")
-        return self
 
 
 # The last setup: running, done, failed (the script's fault) or stopped (any other cause).
@@ -169,6 +100,7 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         # Its backend is gone, so nothing will ever end it.
         setup.state = "stopped"
     copy = row.saved_copy or {}
+    saved_at = copy.get("created_at") if "ended" not in copy else None
     # ``model_construct`` keeps a stored value that a later, stricter rule would refuse.
     return ChatEnvironmentView.model_construct(
         id=row.id,
@@ -179,25 +111,115 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         allowed_hosts=list(row.allowed_hosts),
         image=row.image,
         dockerfile=row.dockerfile,
-        saved_at=None if "ended" in copy else copy.get("created_at"),
+        saved_at=datetime.fromisoformat(saved_at) if saved_at else None,
         setup=setup,
     )
 
 
-def _write(row: ChatEnvironmentModel, body: ChatEnvironmentBody) -> None:
+def _invalid(code: str, **params: Any) -> DomainError:
+    """Build the refusal of a value that the form shows in the user's language.
+
+    Args:
+        code: The end of the message code.
+        **params: The values in the message.
+
+    Returns:
+        The error.
+    """
+    return DomainError(f"agent.environment.{code}", status=422, **params)
+
+
+def _can_be_stored(text: str) -> bool:
+    """Tell whether PostgreSQL can store a text.
+
+    Args:
+        text: The text.
+
+    Returns:
+        False for a NUL, and for half of a surrogate pair, which JSON can carry and UTF-8 cannot.
+    """
+    try:
+        return b"\0" not in text.encode()
+    except UnicodeEncodeError:
+        return False
+
+
+def _clean_host(host: str) -> str:
+    """Normalize one allowed host. The sandbox firewall takes no regular expression.
+
+    Args:
+        host: The host as given.
+
+    Returns:
+        The exact name or ``*.suffix``.
+
+    Raises:
+        DomainError: 422 for any other text.
+    """
+    try:
+        if not host.strip().startswith(SECRET_HOST_REGEX_PREFIX):
+            return clean_allowed_hosts([host])[0]
+    except ValueError:
+        pass
+    raise _invalid("host_invalid", host=host[:_HOST_SHOWN_CHARS])
+
+
+def _checked(body: ChatEnvironmentBody) -> ChatEnvironmentBody:
+    """Check the user's values, and take a blank image or Dockerfile as none.
+
+    Args:
+        body: The values as given.
+
+    Returns:
+        The cleaned values.
+
+    Raises:
+        DomainError: 422 for a value that a sandbox or the database cannot use.
+    """
+    name, image, dockerfile = body.name.strip(), (body.image or "").strip(), body.dockerfile or ""
+    if not all(map(_can_be_stored, (name, body.setup_script, body.variables, image, dockerfile, *body.allowed_hosts))):
+        raise _invalid("character_invalid")
+    if not 1 <= len(name) <= NAME_MAX_CHARS:
+        raise _invalid("name_invalid", limit=NAME_MAX_CHARS)
+    for field, text, limit in (
+        ("script", body.setup_script, SETUP_SCRIPT_MAX_BYTES),
+        ("variables", body.variables, VARIABLES_MAX_BYTES),
+        ("dockerfile", dockerfile, DOCKERFILE_MAX_BYTES),
+    ):
+        if len(text.encode()) > limit:
+            raise _invalid(f"{field}_too_long", limit=limit // 1024)
+    if len(body.allowed_hosts) > ALLOWED_HOSTS_MAX:
+        raise _invalid("hosts_limit", limit=ALLOWED_HOSTS_MAX)
+    hosts = list(dict.fromkeys(_clean_host(host) for host in body.allowed_hosts))
+    if len(image) > IMAGE_MAX_CHARS:
+        raise _invalid("image_too_long", limit=IMAGE_MAX_CHARS)
+    if image and dockerfile.strip():
+        raise _invalid("image_or_dockerfile")
+    try:
+        read_variables(body.variables)
+    except VariablesError as exc:
+        raise _invalid("variables_invalid", line=exc.line) from exc
+    return ChatEnvironmentBody(
+        name=name,
+        setup_script=body.setup_script,
+        variables=body.variables,
+        allowed_hosts=hosts,
+        image=image or None,
+        dockerfile=dockerfile if dockerfile.strip() else None,
+    )
+
+
+def _write(row: ChatEnvironmentModel, given: ChatEnvironmentBody) -> None:
     """Put the user's values on a row.
 
     Args:
         row: The row; the caller commits it.
-        body: The checked values.
+        given: The values as the user wrote them.
 
     Raises:
-        DomainError: 422 when a line of the variables cannot be read.
+        DomainError: 422 when a value cannot be used.
     """
-    try:
-        read_variables(body.variables)
-    except VariablesError as exc:
-        raise DomainError("agent.environment.variables_invalid", status=422, line=exc.line) from exc
+    body = _checked(given)
     before = _setup_inputs(row)
     row.name = body.name
     row.setup_script = body.setup_script
@@ -303,7 +325,7 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
             The stored environment.
 
         Raises:
-            DomainError: 409 at the most environments of one user, 422 for bad variables.
+            DomainError: 409 at the most environments of one user, 422 for a value that cannot be used.
         """
         with Session(job_store.engine) as session:
             count = session.scalar(
@@ -338,7 +360,7 @@ def create_chat_environments_router(*, job_store: Any) -> APIRouter:
             The stored environment.
 
         Raises:
-            DomainError: 404 when the caller has no such environment, 422 for bad variables.
+            DomainError: 404 when the caller has no such environment, 422 for a value that cannot be used.
         """
         with Session(job_store.engine) as session:
             row = usable_environment(session, user.username, environment_id)

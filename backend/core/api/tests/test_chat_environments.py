@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...service_gateway.agents import chat_storage_hold
 from ...service_gateway.agents.chat_environment import (
+    DOCKERFILE_MAX_BYTES,
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
     VariablesError,
@@ -35,7 +37,13 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import chat_environments as routes
 from ..routers.agent_history import create_agent_history_router
-from ..routers.chat_environments import ENVIRONMENTS_MAX, create_chat_environments_router
+from ..routers.chat_environments import (
+    ALLOWED_HOSTS_MAX,
+    ENVIRONMENTS_MAX,
+    IMAGE_MAX_CHARS,
+    NAME_MAX_CHARS,
+    create_chat_environments_router,
+)
 from ..routers.generalist_agent import _ensure_conversation
 
 _ALICE = "alice@example.com"
@@ -201,20 +209,74 @@ def test_a_bad_line_is_refused_with_its_number(app: SimpleNamespace, text: str, 
 
 
 @pytest.mark.parametrize(
-    "values",
+    ("values", "code", "params"),
     [
-        {"name": "  "},
-        {"setup_script": "x" * (SETUP_SCRIPT_MAX_BYTES + 1)},
-        {"setup_script": "א" * (SETUP_SCRIPT_MAX_BYTES // 2 + 1)},
-        {"variables": "A=" + "x" * VARIABLES_MAX_BYTES},
-        {"allowed_hosts": ["re:.*"]},
-        {"allowed_hosts": ["https://example.com/path"]},
-        {"image": "node:22", "dockerfile": "FROM node:22"},
+        ({"name": "  "}, "name_invalid", {"limit": NAME_MAX_CHARS}),
+        ({"name": "x" * (NAME_MAX_CHARS + 1)}, "name_invalid", {"limit": NAME_MAX_CHARS}),
+        ({"setup_script": "x" * (SETUP_SCRIPT_MAX_BYTES + 1)}, "script_too_long", {"limit": 64}),
+        ({"setup_script": "א" * (SETUP_SCRIPT_MAX_BYTES // 2 + 1)}, "script_too_long", {"limit": 64}),
+        ({"variables": "A=" + "x" * VARIABLES_MAX_BYTES}, "variables_too_long", {"limit": 32}),
+        ({"dockerfile": "x" * (DOCKERFILE_MAX_BYTES + 1)}, "dockerfile_too_long", {"limit": 64}),
+        ({"allowed_hosts": ["a.example"] * (ALLOWED_HOSTS_MAX + 1)}, "hosts_limit", {"limit": ALLOWED_HOSTS_MAX}),
+        ({"allowed_hosts": ["pypi.org", "re:.*"]}, "host_invalid", {"host": "re:.*"}),
+        ({"allowed_hosts": ["https://a.example/b"]}, "host_invalid", {"host": "https://a.example/b"}),
+        ({"allowed_hosts": ["/" * 5000]}, "host_invalid", {"host": "/" * 100}),
+        ({"image": "x" * (IMAGE_MAX_CHARS + 1)}, "image_too_long", {"limit": IMAGE_MAX_CHARS}),
+        ({"image": "node:22", "dockerfile": "FROM node:22"}, "image_or_dockerfile", {}),
+        # PostgreSQL stores neither a NUL nor half of a surrogate pair.
+        *(
+            ({field: f"A=x{bad}"}, "character_invalid", {})
+            for field in ("name", "setup_script", "variables", "image", "dockerfile")
+            for bad in ("\0", "\ud800")
+        ),
+        ({"allowed_hosts": ["a\0.example"]}, "character_invalid", {}),
     ],
 )
-def test_values_that_a_sandbox_cannot_use_are_refused(app: SimpleNamespace, values: dict[str, Any]) -> None:
-    """Limits count bytes, and the firewall takes only names and ``*.suffix``."""
-    assert app.client.post(_PATH, json={"name": "Web", **values}).status_code == 422
+def test_values_that_a_sandbox_cannot_use_are_refused(
+    app: SimpleNamespace, values: dict[str, Any], code: str, params: dict[str, Any]
+) -> None:
+    """Each limit has a code that the form can translate, on a new and on a stored environment."""
+    body = json.dumps({"name": "Web", **values})
+    path = f"{_PATH}/{_create(app)['id']}"
+    as_json = {"Content-Type": "application/json"}
+
+    for response in (
+        app.client.post(_PATH, content=body, headers=as_json),
+        app.client.put(path, content=body, headers=as_json),
+    ):
+        assert (response.status_code, response.json()) == (
+            422,
+            {"code": f"agent.environment.{code}", "params": params},
+        )
+
+
+def test_the_hosts_and_the_image_are_stored_clean(app: SimpleNamespace) -> None:
+    """Outer spaces, repeats and blank machine fields do not reach the sandbox."""
+    created = _create(
+        app, name=" Web ", allowed_hosts=[" PyPI.org", "pypi.org", "*.npmjs.org"], image=" node:22 ", dockerfile="\n"
+    )
+
+    assert (created["name"], created["allowed_hosts"]) == ("Web", ["pypi.org", "*.npmjs.org"])
+    assert (created["image"], created["dockerfile"]) == ("node:22", None)
+
+
+@pytest.mark.filterwarnings("error::UserWarning")
+def test_a_saved_copy_shows_when_it_was_made(app: SimpleNamespace) -> None:
+    """The answer holds a real time, so the serializer has nothing to warn about."""
+    environment_id = _create(app)["id"]
+    made = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, environment_id).saved_copy = {
+            "id": "copy",
+            "key": "k",
+            "created_at": made.isoformat(),
+        }
+        session.commit()
+
+    listed = app.client.get(_PATH).json()["environments"]
+
+    shown = next(item["saved_at"] for item in listed if item["id"] == environment_id)
+    assert datetime.fromisoformat(shown) == made
 
 
 def test_a_user_reaches_only_their_own_environments(app: SimpleNamespace) -> None:
