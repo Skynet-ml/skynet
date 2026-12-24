@@ -98,7 +98,7 @@ class StartLine:
         with self._lock:
             if not self._is_next(user, ticket):
                 return False
-        # The first read can ask ECS over the network, so it holds neither the event loop nor the lock.
+        # A read of files, so it holds neither the event loop nor the lock.
         memory = await asyncio.to_thread(self._read_memory)
         with self._lock:
             if not self._is_next(user, ticket):

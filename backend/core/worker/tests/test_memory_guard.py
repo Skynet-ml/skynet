@@ -6,12 +6,16 @@ limit is readable, because ``None`` is what keeps the gate inert on dev
 machines and unlimited pods.
 """
 
+import http.client
 import io
 import json
 import threading
+import time
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.error import URLError
 
 import pytest
 
@@ -115,23 +119,46 @@ def _container(tmp_path: Path, **files: str) -> tuple[int, int] | None:
     return container_memory(**kwargs, stat_path=tmp_path / "stat", v1_stat_path=tmp_path / "v1_stat")
 
 
-@pytest.fixture
-def ecs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Run in an ECS task whose metadata answers are the list's items; an error is raised."""
-    answers: list[Any] = []
+class _Ecs:
+    """The task metadata address: gives its answers in order, and can keep a caller waiting."""
 
-    def urlopen(url: str, timeout: float) -> io.BytesIO:
-        """Give the next answer."""
+    def __init__(self) -> None:
+        """Start with no answer, and hold nobody."""
+        self.answers: list[Any] = []
+        self.calls = 0
+        self.open = threading.Event()
+        self.open.set()
+
+    def urlopen(self, url: str, timeout: float) -> io.BytesIO:
+        """Give the next answer: raise an error, send bytes as they are, or send the limit in an answer."""
         assert url == "http://169.254.170.2/v4/x/task"
-        answer = answers.pop(0)
+        assert timeout <= 2
+        self.calls += 1
+        assert self.open.wait(10)
+        answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return io.BytesIO(json.dumps(answer).encode())
+        return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps({"Limits": {"Memory": answer}}).encode())
 
-    memory_guard._task_limit.cache_clear()
+
+def _settle() -> None:
+    """Wait until no read of the task's limit runs."""
+    end = time.monotonic() + 10
+    while memory_guard._TASK_LIMIT._reading:
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+@pytest.fixture
+def ecs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Ecs]:
+    """Run in an ECS task that asked for no limit yet."""
+    made = _Ecs()
+    monkeypatch.setattr(memory_guard, "_TASK_LIMIT", memory_guard._TaskLimit())
     monkeypatch.setenv("ECS_CONTAINER_METADATA_URI_V4", "http://169.254.170.2/v4/x")
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    return answers
+    monkeypatch.setattr(urllib.request, "urlopen", made.urlopen)
+    yield made
+    made.open.set()
+    _settle()
 
 
 def test_the_container_memory_leaves_out_idle_file_cache(tmp_path, monkeypatch):
@@ -145,22 +172,118 @@ def test_the_container_memory_leaves_out_idle_file_cache(tmp_path, monkeypatch):
     assert _container(v1, **files) == (700, 2000)
 
 
+_NO_LIMIT = {"current": "100", "max": "max"}
+
+
 def test_a_container_without_a_limit_uses_the_ecs_tasks_limit(tmp_path, ecs):
-    """Fargate can limit only the task. A failed answer is asked again; a good one is kept."""
-    files = {"current": "100", "max": "max"}
-    ecs += [OSError("no answer"), {"Limits": {"CPU": 0.5}}, {"Limits": {"CPU": 0.5, "Memory": 3072}}]
-    assert _container(tmp_path, **files) is None
-    assert _container(tmp_path, **files) is None
-    assert _container(tmp_path, **files) == (100, 3072 * 1024 * 1024)
-    assert _container(tmp_path, **files) == (100, 3072 * 1024 * 1024)
+    """Fargate can limit only the task. A good answer is kept."""
+    ecs.answers = [3072]
+    assert _container(tmp_path, **_NO_LIMIT) is None
+    _settle()
+    assert _container(tmp_path, **_NO_LIMIT) == (100, 3072 * 1024 * 1024)
     v1 = tmp_path / "v1"
     v1.mkdir()
     assert _container(v1, v1_usage="50", v1_limit=str(1 << 62)) == (50, 3072 * 1024 * 1024)
+    assert ecs.calls == 1
+
+
+def test_nobody_waits_for_ecs_and_all_share_one_read(tmp_path, ecs):
+    """While ECS does not answer, the limit is unknown, and nothing asks a second time."""
+    ecs.open.clear()
+    ecs.answers = [3072]
+    start = time.monotonic()
+    assert [_container(tmp_path, **_NO_LIMIT) for _ in range(20)] == [None] * 20
+    assert time.monotonic() - start < 1
+    ecs.open.set()
+    _settle()
+    assert _container(tmp_path, **_NO_LIMIT) == (100, 3072 * 1024 * 1024)
+    assert ecs.calls == 1
+
+
+def test_a_failed_read_is_tried_again_only_after_a_while(tmp_path, ecs, monkeypatch):
+    """One early failure neither asks at every start nor turns the guard off for good."""
+    ecs.answers = [OSError("no answer"), 3072]
+    for _ in range(5):
+        assert _container(tmp_path, **_NO_LIMIT) is None
+        _settle()
+    assert ecs.calls == 1
+    clock = time.monotonic
+    monkeypatch.setattr(memory_guard.time, "monotonic", lambda: clock() + 61)
+    assert _container(tmp_path, **_NO_LIMIT) is None
+    _settle()
+    assert _container(tmp_path, **_NO_LIMIT) == (100, 3072 * 1024 * 1024)
+
+
+def test_a_process_with_no_thread_left_knows_no_limit(tmp_path, ecs, monkeypatch):
+    """The start goes on, and a later one asks again."""
+
+    def refuse(_thread: threading.Thread) -> None:
+        """Fail as the system does."""
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    assert _container(tmp_path, **_NO_LIMIT) is None
+    assert not memory_guard._TASK_LIMIT._reading
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        URLError("refused"),
+        TimeoutError("late"),
+        ConnectionResetError("cut"),
+        http.client.BadStatusLine("x"),
+        http.client.IncompleteRead(b"{"),
+        ValueError("unknown url type"),
+        b"",
+        b'{"Limits": {"Memory": 30',
+        b"\xff\xfe",
+        b"[" * 100_000,
+        b"null",
+        b"[]",
+        b'"text"',
+        b"{}",
+        b'{"Limits": null}',
+        b'{"Limits": []}',
+        b'{"Limits": {"CPU": 0.5}}',
+        b'{"Limits": {"Memory": Infinity}}',
+        b'{"Limits": {"Memory": -Infinity}}',
+        b'{"Limits": {"Memory": NaN}}',
+        b'{"Limits": {"Memory": 1e999}}',
+        0,
+        0.0,
+        0.5,
+        -5,
+        "3072",
+        True,
+        None,
+        [3072],
+        {"MiB": 3072},
+    ],
+    ids=lambda answer: repr(answer)[:40],
+)
+def test_a_bad_ecs_answer_means_no_known_limit(tmp_path, ecs, answer):
+    """No start fails or waits because of it, and the reader is ready to ask again."""
+    ecs.answers = [answer]
+    assert _container(tmp_path, **_NO_LIMIT) is None
+    _settle()
+    assert ecs.calls == 1
+    assert _container(tmp_path, **_NO_LIMIT) is None
+
+
+@pytest.mark.parametrize(("answer", "mib"), [(512, 512), (3072.0, 3072), (30720, 30720)])
+def test_a_good_ecs_answer_is_the_limit(tmp_path, ecs, answer, mib):
+    """ECS gives MiB."""
+    ecs.answers = [answer]
+    _container(tmp_path, **_NO_LIMIT)
+    _settle()
+    assert _container(tmp_path, **_NO_LIMIT) == (100, mib * 1024 * 1024)
 
 
 def test_the_containers_own_limit_wins_over_the_tasks(tmp_path, ecs):
     """ECS is not asked at all then."""
     assert _container(tmp_path, current="100", max="1000") == (100, 1000)
+    assert ecs.calls == 0
 
 
 def test_unknown_container_memory_reads_as_none(tmp_path, monkeypatch):

@@ -9,11 +9,17 @@ The API's line of waiting subagents (``start_line``) reads the same numbers.
 
 from __future__ import annotations
 
+import http.client
 import json
+import logging
+import math
 import os
+import threading
+import time
 import urllib.request
-from functools import lru_cache
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _CGROUP_V2_CURRENT = Path("/sys/fs/cgroup/memory.current")
 _CGROUP_V2_MAX = Path("/sys/fs/cgroup/memory.max")
@@ -23,6 +29,8 @@ _CGROUP_V2_STAT = Path("/sys/fs/cgroup/memory.stat")
 _CGROUP_V1_STAT = Path("/sys/fs/cgroup/memory/memory.stat")
 _TASK_METADATA_ENV = "ECS_CONTAINER_METADATA_URI_V4"
 _TASK_METADATA_TIMEOUT_SECONDS = 2.0
+_TASK_METADATA_RETRY_SECONDS = 60.0
+_TASK_METADATA_MAX_BYTES = 1024 * 1024
 
 # cgroup v1 reports "no limit" as a huge page-aligned sentinel rather than a
 # token; anything this large means the container is effectively unlimited.
@@ -91,39 +99,92 @@ def _idle_file_bytes(path: Path, key: str) -> int:
         return 0
 
 
-@lru_cache(maxsize=4)
-def _task_limit(url: str) -> int:
-    """Ask ECS for the memory limit of this task.
+def _limit_in(body: bytes) -> int | None:
+    """Read the memory limit in an ECS task metadata answer.
 
     Args:
-        url: The task metadata address that ECS gives to the container.
+        body: The answer.
 
     Returns:
-        The limit in bytes. Only an answer is cached, because the limit never changes.
-
-    Raises:
-        OSError: When the address does not answer.
-        ValueError: When the answer is not JSON.
-        KeyError: When the task has no limit.
-        TypeError: When the answer has another shape.
+        The limit in bytes, or ``None`` for every answer without a finite positive number of MiB.
     """
-    with urllib.request.urlopen(f"{url}/task", timeout=_TASK_METADATA_TIMEOUT_SECONDS) as answer:
-        return int(json.load(answer)["Limits"]["Memory"]) * 1024 * 1024
+    try:
+        memory = json.loads(body)["Limits"]["Memory"]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return None
+    if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not 0 < memory < math.inf:
+        return None
+    return int(memory) * 1024 * 1024 or None
+
+
+class _TaskLimit:
+    """The ECS task's memory limit, read in the background so that nobody waits for it."""
+
+    def __init__(self) -> None:
+        """Start with no known limit."""
+        self._lock = threading.Lock()
+        self._bytes: int | None = None
+        self._reading = False
+        self._next_read = 0.0
+
+    def get(self, url: str) -> int | None:
+        """Return the limit, and start a read when it is unknown.
+
+        Args:
+            url: The task metadata address that ECS gives to the container.
+
+        Returns:
+            The limit in bytes, or ``None`` until ECS gives a good one. A good one is kept: it never changes.
+        """
+        with self._lock:
+            if self._bytes is not None or self._reading or time.monotonic() < self._next_read:
+                return self._bytes
+            self._reading = True
+        try:
+            threading.Thread(target=self._read, args=(url,), name="ecs-task-limit", daemon=True).start()
+        except RuntimeError:
+            # The process has no thread left.
+            self._store(None)
+        return None
+
+    def _read(self, url: str) -> None:
+        """Ask ECS once.
+
+        Args:
+            url: The task metadata address.
+        """
+        limit = None
+        try:
+            with urllib.request.urlopen(f"{url}/task", timeout=_TASK_METADATA_TIMEOUT_SECONDS) as answer:
+                limit = _limit_in(answer.read(_TASK_METADATA_MAX_BYTES))
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            logger.warning("ECS gave no task metadata: %s", type(error).__name__)
+        finally:
+            self._store(limit)
+
+    def _store(self, limit: int | None) -> None:
+        """Keep the result of a read. After a failure, the next read waits.
+
+        Args:
+            limit: The limit in bytes, or ``None``.
+        """
+        with self._lock:
+            self._bytes = limit
+            self._reading = False
+            self._next_read = time.monotonic() + _TASK_METADATA_RETRY_SECONDS
+
+
+_TASK_LIMIT = _TaskLimit()
 
 
 def _ecs_task_limit() -> int | None:
     """Return the ECS task's memory limit, for a container that has no limit of its own.
 
     Returns:
-        The limit in bytes, or ``None`` outside ECS or when ECS does not say.
+        The limit in bytes, or ``None`` outside ECS or while no good answer came.
     """
     url = os.environ.get(_TASK_METADATA_ENV)
-    if not url:
-        return None
-    try:
-        return _task_limit(url)
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    return _TASK_LIMIT.get(url) if url else None
 
 
 def container_memory(

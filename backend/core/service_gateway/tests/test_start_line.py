@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import threading
+import urllib.request
 from collections.abc import Generator
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +20,7 @@ from core.service_gateway.agents.start_line import RESERVE_BYTES, START_BYTES, S
 from core.service_gateway.agents.subagent_runs import SUBAGENT_BEGAN_EVENT, SUBAGENT_WAITING_EVENT, run_state
 from core.service_gateway.agents.subagents import SubagentPickError, _HeldHeadroom, get_subagent_stops
 from core.service_gateway.tests.test_model_tags import _WIDE, _Helpers, _until_true
+from core.worker import memory_guard
 
 _LIMIT = 100 * START_BYTES
 
@@ -156,6 +161,39 @@ async def test_unreadable_memory_blocks_nothing(server: _Server) -> None:
     assert server.waited == []
     end.set()
     await asyncio.gather(*tasks)
+
+
+async def test_a_silent_ecs_address_holds_no_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The starts of all users go at once while one read waits for the task's limit."""
+    answer = threading.Event()
+    calls: list[str] = []
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        """Hold the caller, then fail."""
+        calls.append(url)
+        answer.wait(10)
+        raise OSError("no answer")
+
+    usage, limit = tmp_path / "current", tmp_path / "max"
+    usage.write_text("100")
+    limit.write_text("max")
+    monkeypatch.setattr(memory_guard, "_TASK_LIMIT", memory_guard._TaskLimit())
+    monkeypatch.setenv("ECS_CONTAINER_METADATA_URI_V4", "http://169.254.170.2/v4/x")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    server = _Server()
+    server.line = StartLine(partial(memory_guard.container_memory, current_path=usage, max_path=limit))
+    end = asyncio.Event()
+    tasks = [server.start(f"user {index}", str(index), end) for index in range(8)]
+    try:
+        await _until_true(lambda: len(server.started) == 8)
+        assert not answer.is_set()
+        assert len(calls) == 1
+        assert not server.waited
+    finally:
+        answer.set()
+        end.set()
+        await asyncio.gather(*tasks)
+        await _until_true(lambda: not memory_guard._TASK_LIMIT._reading)
 
 
 async def test_a_cancelled_wait_leaves_the_line(server: _Server) -> None:
