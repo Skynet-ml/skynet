@@ -663,12 +663,23 @@ def _delete_member_account(engine: Engine) -> int:
     return 204
 
 
-@pytest.mark.parametrize("other", [_member_turn, _as_member("POST /sharing/members", username=_GUEST, role="editor")])
+@pytest.mark.parametrize(
+    "other",
+    [
+        _member_turn,
+        _as_member("POST /sharing/members", username=_GUEST, role="editor"),
+        _as_member("PUT /sharing", general_access="restricted"),
+    ],
+)
 def test_a_given_chat_is_free_while_its_old_owners_account_goes(
     database: Engine, monkeypatch: pytest.MonkeyPatch, other: _Act
 ) -> None:
-    """The new owner works in the chat while the account delete waits for the image registry (SCH-n-1)."""
+    """The new owner works in the chat while the account delete waits for the image registry (SCH-n-1, SCH-q-1)."""
     assert _transfer(database) == 200
+    with Session(database) as session:
+        # The old owner made the chat's link, so it goes with the account.
+        session.add(ChatShareLinkModel(token="old", conversation_id=_CHAT, created_by=_OWNER))
+        session.commit()
     asked, answer = threading.Event(), threading.Event()
 
     def delete_repository(_owner_name: str) -> None:
@@ -694,6 +705,7 @@ def test_a_given_chat_is_free_while_its_old_owners_account_goes(
         try:
             assert asked.wait(30)
             assert pool.submit(other, database).result(timeout=5) == 200
+            assert pool.submit(_member_turn, database).result(timeout=5) == 200
             assert not deleting.done()
         finally:
             answer.set()
@@ -860,6 +872,18 @@ def _open_link(engine: Engine) -> int:
     return _call(engine, "PUT", f"/{_CHAT}/sharing", general_access="anyone")
 
 
+def _restrict_link(engine: Engine) -> int:
+    """Set the link access that the chat has already.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The status code.
+    """
+    return _call(engine, "PUT", f"/{_CHAT}/sharing", general_access="restricted")
+
+
 @pytest.mark.parametrize("account_first", [True, False])
 @pytest.mark.parametrize(
     ("change", "after"), [(_invite_member, 200), (_promote, 404), (_remove, 404), (_transfer, 404), (_open_link, 200)]
@@ -883,3 +907,35 @@ def test_a_sharing_change_and_the_members_account_delete_do_not_fail(
 def test_a_member_is_removed_once(database: Engine) -> None:
     """The second of two equal requests finds no member (SCH-p-1)."""
     assert _together(database, _remove, _remove, _GRANT) == (200, 404)
+
+
+@pytest.mark.parametrize(
+    ("change", "waits"),
+    [
+        (_invite, False),
+        (_invite_member, False),
+        (_promote, False),
+        (_remove, False),
+        (_transfer, False),
+        (_turn, False),
+        (_restrict_link, False),
+        (_open_link, True),
+    ],
+)
+def test_only_a_change_of_the_link_locks_it(database: Engine, change: _Act, waits: bool) -> None:
+    """An invite needs a link but does not write it, so it must not wait for one that goes (SCH-q-1)."""
+    with Session(database) as session:
+        session.add(ChatShareLinkModel(token="old", conversation_id=_CHAT, created_by=_MEMBER))
+        session.commit()
+    with ThreadPoolExecutor(1) as pool, Session(database) as holder:
+        holder.execute(select(ChatShareLinkModel.token).with_for_update())
+        changing = pool.submit(change, database)
+        try:
+            if waits:
+                with pytest.raises(TimeoutError):
+                    changing.result(timeout=1)
+            else:
+                assert changing.result(timeout=5) == 200
+        finally:
+            holder.rollback()
+        assert changing.result(timeout=30) == 200
