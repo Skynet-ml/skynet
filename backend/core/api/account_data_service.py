@@ -65,9 +65,11 @@ from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
 from ..sandbox.vcr_copy import delete_copies
+from ..service_gateway.agents.web_skills import exported_files
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AccountSkillModel,
     AgentConversationModel,
     AgentEnginePreferenceModel,
     AgentFeedbackReportModel,
@@ -250,6 +252,9 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         select(ChatEnvironmentModel)
         .where(ChatEnvironmentModel.username == username)
         .order_by(ChatEnvironmentModel.created_at)
+    )
+    skill_rows = session.scalars(
+        select(AccountSkillModel).where(AccountSkillModel.username == username).order_by(AccountSkillModel.name_key)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -714,6 +719,17 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for row in environment_rows
         ],
+        "skills": [
+            {
+                "name": row.name,
+                "description": row.description,
+                "enabled": row.enabled,
+                "files": exported_files(row.archive),
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in skill_rows
+        ],
     }
 
 
@@ -985,6 +1001,7 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
     # The saved sandbox files go after the commit, with the snapshots of the chats.
     trees.snapshots.extend(
         copy

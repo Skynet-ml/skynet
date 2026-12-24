@@ -2074,6 +2074,40 @@ class ChatEnvironmentModel(Base):
     )
 
 
+class AccountSkillModel(Base):
+    """A skill that a user added for the web chat (SKY-1404).
+
+    ``name_key`` is the case-folded name, so two names cannot meet in one
+    folder on a Mac. ``archive`` is a gzip tar that the backend built from the
+    checked files, ``SKILL.md`` included. ``digest`` names the paths and the
+    contents of those files. ``listed`` is false for a skill that only the
+    user may start.
+    """
+
+    __tablename__ = "account_skills"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    instructions: Mapped[str] = mapped_column(Text, nullable=False)
+    archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "name_key", name="uq_account_skills_name"),)
+
+
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.
 CHAT_OWNER_PREFIX = "chat:"
 

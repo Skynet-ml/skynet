@@ -166,6 +166,7 @@ from .routers.setup_billing import create_setup_billing_router
 from .routers.setup_draft import create_setup_draft_router
 from .routers.share import create_share_router
 from .routers.shared_with_me import create_shared_with_me_router
+from .routers.skills import create_skills_router
 from .routers.submissions import create_submissions_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
@@ -1501,6 +1502,7 @@ def create_app(
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_chat_environments_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_skills_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])

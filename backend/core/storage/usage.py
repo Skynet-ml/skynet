@@ -28,6 +28,7 @@ from ..constants import PAYLOAD_OVERVIEW_NAME
 from .models import (
     CHAT_OWNER_PREFIX,
     EMBEDDING_DIM,
+    AccountSkillModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentStagedDatasetModel,
@@ -325,6 +326,11 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         chat_media = scalar(
             select(func.coalesce(func.sum(ChatMediaModel.byte_size), 0)).where(ChatMediaModel.username == normalized)
         )
+        account_skills = scalar(
+            select(func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
+                AccountSkillModel.username == normalized
+            )
+        )
         staged_uploads = scalar(
             select(func.coalesce(func.sum(_byte_size(AgentStagedDatasetModel.rows, dialect)), 0)).where(
                 AgentStagedDatasetModel.username == normalized
@@ -382,7 +388,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         + trees
         + optimization_embeddings,
         "datasets": datasets,
-        "agent_chats": agent_chats + chat_embeddings + chat_media + chat_files,
+        "agent_chats": agent_chats + chat_embeddings + chat_media + chat_files + account_skills,
         "staged_uploads": staged_uploads + setup_draft,
     }
     return StorageUsage(total=sum(breakdown.values()), breakdown=breakdown, counts=counts)

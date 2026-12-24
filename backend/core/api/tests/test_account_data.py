@@ -46,9 +46,11 @@ from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_workspace
+from ...service_gateway.agents.web_skills import read_upload, store_skill
 from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
 from ...storage.models import (
+    AccountSkillModel,
     AgentConversationModel,
     AgentFeedbackReportModel,
     AgentStepModel,
@@ -608,6 +610,25 @@ def test_delete_drops_only_the_account_sandbox_images(
     (environment,) = exported["chat_environments"]
     assert (environment["setup_script"], environment["has_variables"]) == ("make", True)
     assert "sealed" not in str(environment)
+
+
+def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) -> None:
+    """The export holds each file of the caller's skills, and the deletion leaves other accounts alone (SKY-1404).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    upload = read_upload([("ברכה/SKILL.md", "Say שלום.".encode()), ("ברכה/logo.bin", b"\xff\x00")])
+    store_skill(harness.engine, _EMAIL, upload)
+    store_skill(harness.engine, _OTHER, upload)
+
+    (skill,) = harness.client.get("/account/export").json()["skills"]
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert (skill["name"], skill["enabled"]) == ("ברכה", True)
+    assert skill["files"] == [{"path": "SKILL.md", "text": "Say שלום."}, {"path": "logo.bin", "base64": "/wA="}]
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AccountSkillModel.username)).all() == [_OTHER]
 
 
 def test_delete_drops_the_sandbox_images_when_no_thread_starts(

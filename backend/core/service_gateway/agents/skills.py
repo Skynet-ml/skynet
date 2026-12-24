@@ -10,18 +10,20 @@ frontmatter. The first source wins a name clash.
 
 The system prompt lists each skill as ``- name: description``. The ``Skill``
 tool returns the skill body with its arguments filled in, as Claude Code
-sends it. Skills load only in local mode: a hosted server must never read its
-own home folder as if it were the user's.
+sends it. :func:`discover_skills` is for local mode only: a hosted server must
+never read its own home folder as if it were the user's. ``web_skills`` finds
+the skills of a hosted chat.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 import dspy
@@ -50,8 +52,6 @@ _UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
-# A skill the user picks from the composer's @ menu arrives as `$name`, as in Codex.
-_MENTION_RE = re.compile(r"(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)")
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ class Skill:
 
     name: str
     description: str
-    path: Path
+    path: PurePath
     body: str
     arguments: tuple[str, ...] = ()
     model_invocable: bool = True
@@ -79,7 +79,7 @@ class Skill:
     conditional: bool = False
 
     @property
-    def base_dir(self) -> Path:
+    def base_dir(self) -> PurePath:
         """Return the folder that holds the skill."""
         return self.path.parent
 
@@ -218,6 +218,19 @@ def _fallback_description(body: str) -> str:
     return ""
 
 
+def frontmatter_name(text: str) -> str:
+    """Read the ``name`` field of a skill file.
+
+    Args:
+        text: The file text.
+
+    Returns:
+        The name, or an empty string without one.
+    """
+    fields = _split_frontmatter(text)[0] or {}
+    return str(fields.get("name") or "").strip()
+
+
 def _argument_names(value: Any) -> tuple[str, ...]:
     """Read the ``arguments`` frontmatter field.
 
@@ -258,7 +271,7 @@ def _load_skill(name: str, path: Path, overrides: Mapping[str, Any]) -> Skill | 
     return parse_skill(name, path, text, override)
 
 
-def parse_skill(name: str, path: Path, text: str, override: Any = None) -> Skill:
+def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> Skill:
     """Read the text of one skill file.
 
     Args:
@@ -759,13 +772,13 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         Each named skill once, in message order.
     """
     by_name = {skill.name: skill for skill in skills}
-    picked: dict[str, Skill] = {}
-    for match in _MENTION_RE.finditer(message):
-        # A name can end a sentence, so a trailing period is not part of it.
-        name = match.group(1).rstrip(".:")
-        if name in by_name:
-            picked.setdefault(name, by_name[name])
-    return list(picked.values())
+    if not by_name:
+        return []
+    # A skill picked from the composer's @ menu arrives as `$name`, as in Codex. A name can hold any letter and
+    # a space, and it can end a sentence.
+    names = "|".join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
+    found = re.findall(rf"(?<![\w$])\$({names})(?![\w-]|[.:]+\w)", message)
+    return [by_name[name] for name in dict.fromkeys(found)]
 
 
 def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
@@ -785,12 +798,15 @@ def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
     return "\n\n".join([header, *parts])
 
 
-def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
+def skill_tool(
+    skills: Iterable[Skill], session_id: str, load: Callable[[Skill], Skill | None] | None = None
+) -> dspy.Tool:
     """Build the ``Skill`` tool over the listed skills.
 
     Args:
         skills: The skills the model may call.
         session_id: The chat id.
+        load: Reads a skill again when it is called; ``None`` from it means that the skill is gone or off now.
 
     Returns:
         The unwrapped tool.
@@ -809,6 +825,8 @@ def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
         """
         name = skill.strip().lstrip("/")
         found = by_name.get(name)
+        if found is not None and load is not None:
+            found = await asyncio.to_thread(load, found)
         if found is None:
             return {"error": f"Unknown skill: {name}. Use a name from the skill list."}
         return {"result": f"Launching skill: {name}", "instructions": skill_text(found, args or "", session_id)}

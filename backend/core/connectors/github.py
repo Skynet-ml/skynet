@@ -393,6 +393,28 @@ def tree_entries(token: str | None, full_name: str, branch: str) -> dict[str, An
     return {"entries": entries, "truncated": bool(body.get("truncated"))}
 
 
+def folder_names(token: str | None, full_name: str, ref: str, path: str) -> list[str]:
+    """List the folders in one folder of a repository, without the links to folders.
+
+    Args:
+        token: Bearer token with read access to the repository; ``None`` for
+            an anonymous read of a public repository.
+        full_name: The repository as ``owner/name``.
+        ref: Branch name or commit id.
+        path: Folder path inside the repository.
+
+    Returns:
+        The folder names; empty when ``path`` is a file.
+    """
+    owner, name = _split_repo(full_name)
+    body = get_json(_contents_url(owner, name, path), provider=PROVIDER, headers=_headers(token), params={"ref": ref})
+    return [
+        str(item["name"])
+        for item in (body if isinstance(body, list) else [])
+        if isinstance(item, dict) and item.get("type") == "dir" and item.get("name")
+    ]
+
+
 def read_text_file(token: str | None, full_name: str, branch: str, path: str, max_bytes: int) -> tuple[str, bool]:
     """Read one file of a repository at a branch as text, up to a byte cap.
 
