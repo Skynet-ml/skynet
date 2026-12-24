@@ -374,17 +374,25 @@ def _command(call_id: str = "w", **end: str) -> dict[str, Any]:
     ],
 )
 def test_a_bad_file_beside_the_crash_records_breaks_no_chat(
-    chat: tuple[TestClient, _MemStore], caplog: pytest.LogCaptureFixture, name: str, content: bytes | None, logs: int
+    chat: tuple[TestClient, _MemStore],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    content: bytes | None,
+    logs: int,
 ) -> None:
     """A chat reads the good records and the good lines, and the log names a damaged record one time (BA-e-1).
 
     Args:
         chat: The chat's owner and database.
+        monkeypatch: Forgets the records that the log named before.
         caplog: Records the logs.
         name: The bad file's name.
         content: Its bytes, or None for a file that nobody may read.
         logs: How often the log names it.
     """
+    # Pytest can give a passed case's folder to the next case, so the same path names two different records.
+    monkeypatch.setattr(command_groups, "_told_damaged", set())
     client, store = chat
     _store_call(store, _command())
     bad = _crash_with(store, "w").with_name(name)

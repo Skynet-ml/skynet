@@ -82,7 +82,7 @@ import httpx
 import openascent
 
 from ....billing.budgets import BudgetError, BudgetInsufficientError
-from ....billing.env_connectors import _DECODE_PASSES, _misplaced_secret, relay_request
+from ....billing.env_connectors import _DECODE_PASSES, SendTrace, _misplaced_secret, relay_request
 from ....billing.mcp_broker import _pinned_address, _PinnedTransport
 from ....billing.model_dispatch import ModelHTTPResult
 from ....billing.model_gateway import _tool_target
@@ -1955,6 +1955,7 @@ class _StageRelay:
         body = base64.b64decode(frame.get("body") or "", validate=True)
         record_target = _tool_target(server, origin, _json_object(body)) if server else ""
         status: list[int] = []
+        trace = SendTrace()
 
         def send(address: str, filled: dict[str, str], content: bytes) -> bytes | Generator[bytes, None, None]:
             """Send the filled request once and return its header lines and body together.
@@ -1989,7 +1990,13 @@ class _StageRelay:
                     )
                 )
                 response = stack.enter_context(
-                    client.stream(method, address, headers=[*guest, *filled.items()], content=content)
+                    client.stream(
+                        method,
+                        address,
+                        headers=[*guest, *filled.items()],
+                        content=content,
+                        extensions={"trace": trace},
+                    )
                 )
                 head = (
                     b"".join(
@@ -2032,6 +2039,7 @@ class _StageRelay:
                 target=record_target,
                 # Box code can put its model route key into a tool call or a request body (SKY-637).
                 record_secrets=self._stage_secrets,
+                trace=trace,
             )
         except _AnswerTooLargeError:
             return {"status": 502, "error": f"{label} answered with more than 4 MiB."}

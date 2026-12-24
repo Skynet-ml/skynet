@@ -15,6 +15,7 @@ Without that env var the module is skipped.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -24,8 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, delete, make_url, select
-from sqlalchemy.engine import Engine
+from sqlalchemy import create_engine, delete, event, make_url, select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
 from core.config import app_env, settings
@@ -156,11 +157,24 @@ def _state(engine: Engine, notification_id: str) -> str:
 
 
 def test_concurrent_claims_never_hand_one_row_to_two_windows(engine: Engine, user: str) -> None:
-    """Eight windows poll at once; every queued row goes to exactly one of them."""
+    """Eight windows poll at once; every queued row goes to exactly one of them.
+
+    No window commits its first claim before all eight made theirs. Without that, one fast window can
+    take every row while the others still connect.
+    """
     now = datetime.now(UTC)
     seeded = set(_seed(user, CLAIM_BATCH * 4, now))
     windows = 8
-    start = threading.Barrier(windows)
+    overlap = threading.Barrier(windows, timeout=20)
+    first = threading.local()
+
+    def hold_first_commit(_: Connection) -> None:
+        """Keep the row locks of each window's first claim until every window has claimed."""
+        if not getattr(first, "done", False):
+            first.done = True
+            # An error here would leave the transaction, and so its locks, open. The assert below reports it.
+            with contextlib.suppress(threading.BrokenBarrierError):
+                overlap.wait()
 
     def window(_: int) -> list[str]:
         """Claim until several polls in a row come back empty.
@@ -168,7 +182,6 @@ def test_concurrent_claims_never_hand_one_row_to_two_windows(engine: Engine, use
         Returns:
             The ids this window claimed.
         """
-        start.wait()
         got: list[str] = []
         empty = 0
         while empty < 5:
@@ -181,10 +194,15 @@ def test_concurrent_claims_never_hand_one_row_to_two_windows(engine: Engine, use
             got.extend(item.id for item in batch)
         return got
 
-    with ThreadPoolExecutor(max_workers=windows) as pool:
-        results = list(pool.map(window, range(windows)))
+    event.listen(engine, "commit", hold_first_commit)
+    try:
+        with ThreadPoolExecutor(max_workers=windows) as pool:
+            results = list(pool.map(window, range(windows)))
+    finally:
+        event.remove(engine, "commit", hold_first_commit)
 
     claimed = [notification_id for batch in results for notification_id in batch]
+    assert not overlap.broken, "A window's claim waited for another window's."
     assert len(claimed) == len(set(claimed)), "A row was handed to two windows."
     assert set(claimed) == seeded
     assert sum(1 for batch in results if batch) > 1, "Only one window claimed; the test did not run concurrently."

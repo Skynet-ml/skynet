@@ -3058,6 +3058,8 @@ async def test_a_command_of_a_script_is_recorded_under_its_own_row(
         monkeypatch: Turns the Mac app's records on.
         tmp_path: Holds the records and the chat's folder.
     """
+    # The default shell is the Mac's zsh, which the CI image does not have.
+    monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(command_groups, "_own_folder", None)

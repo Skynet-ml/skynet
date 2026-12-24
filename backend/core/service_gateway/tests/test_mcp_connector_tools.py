@@ -384,7 +384,7 @@ async def test_a_stop_during_the_listing_leaves_no_lost_listing(
     monkeypatch.setattr(module, "_in_pool", slow_listing)
     monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear")])
     async with quiet_background(caplog):
-        turn = asyncio.create_task(module.account_connector_tools(None, "bob"))
+        turn = asyncio.create_task(module.account_connector_tools(None, "bob", "chat-1"))
         await listing.wait()
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):

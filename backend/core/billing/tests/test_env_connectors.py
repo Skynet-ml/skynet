@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import logging
 import socket
@@ -13,8 +14,10 @@ from collections.abc import Callable, Iterator
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, quote_plus, urlsplit
 
+import httpcore
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -26,6 +29,7 @@ from core.billing import env_connectors
 from core.billing.budgets import BudgetFencedError, BudgetInsufficientError, BudgetService
 from core.billing.env_connectors import (
     CONNECTORS,
+    SendTrace,
     encoded_forms,
     host_allowed,
     relay_request,
@@ -36,9 +40,11 @@ from core.billing.runtime import BudgetRuntime
 from core.billing.signals import BudgetReached
 from core.config import settings
 from core.models.blackbox import BlackboxRepoSecret
+from core.service_gateway.optimization.blackbox.repo_constraints import McpServer, RoleEnvironment
+from core.service_gateway.optimization.blackbox.repo_scorer import _StageRelay, _UnreachableError
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from core.storage.run_call_store import PostgresRunCallStore
-from core.worker.scoped_relay import CallRecorder
+from core.worker.scoped_relay import CallRecorder, McpRelay
 
 MAPS_KEY = "maps-parent-only-key"
 BROWSERBASE_KEY = "bb-parent-only-key"
@@ -752,7 +758,7 @@ def test_relay_keeps_short_base64_text_for_a_three_character_secret() -> None:
     assert json.loads(answer) == {"echo": "[REDACTED]", "note": "azN5"}
 
 
-def _judge_relay(secret: str, send: Callable[..., bytes | Iterator[bytes]], **extra: object) -> bytes | Iterator[bytes]:
+def _judge_relay(secret: str, send: Callable[..., bytes | Iterator[bytes]], **extra: Any) -> bytes | Iterator[bytes]:
     """Relay one call to the judge host with ``secret`` as its bearer key.
 
     Args:
@@ -1342,3 +1348,182 @@ def test_relay_records_a_failed_stream_as_failed_and_a_closed_stream_as_ok(calls
     assert (second["status"], second["failure_reason"]) == ("ok", None)
     assert "[REDACTED]" in second["response"]
     _assert_no_secret([second], secret)
+
+
+def _provider(monkeypatch: pytest.MonkeyPatch, mode: str) -> tuple[str, list[bytes], list[object]]:
+    """Put a local socket behind the Browserbase endpoint and make it behave as ``mode`` says.
+
+    Only the DNS answer and the dialled port are fake: the address check, the
+    dial, the TLS handshake and the request run for real.
+
+    Args:
+        monkeypatch: Pytest patcher.
+        mode: What goes wrong, from the test's table.
+
+    Returns:
+        The declared url, the bytes each connection got, and the dialled addresses.
+    """
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    got: list[bytes] = []
+    dialled: list[object] = []
+
+    def serve() -> None:
+        """Answer each connection as the mode says."""
+        while True:
+            try:
+                connection = listener.accept()[0]
+            except OSError:
+                return
+            with connection:
+                data = b""
+                while mode not in ("tls", "drop") and b"tools/call" not in data and (part := connection.recv(65536)):
+                    data += part
+                got.append(data)
+                if mode == "ok":
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                if mode == "redirect":
+                    connection.sendall(
+                        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://other.example/\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+
+    if mode == "refused":
+        listener.close()
+    else:
+        threading.Thread(target=serve, daemon=True).start()
+    connector = CONNECTORS[BROWSERBASE]
+    if mode != "tls":
+        # Plain http needs no certificate; the relay treats the two schemes the same.
+        connector = dataclasses.replace(connector, url=connector.url.replace("https://", "http://"))
+        monkeypatch.setattr(env_connectors, "CONNECTORS", {**CONNECTORS, BROWSERBASE: connector})
+    resolve, connect = socket.getaddrinfo, socket.create_connection
+    answer = "10.0.0.1" if mode == "address" else "93.184.216.34"
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        """Resolve the provider's host to the mode's address."""
+        return resolve(answer if host == BROWSERBASE else host, *args, **kwargs)
+
+    def create_connection(address: object, *args: Any, **kwargs: Any) -> socket.socket:
+        """Dial the local provider instead of the pinned address."""
+        dialled.append(address)
+        return connect(("127.0.0.1", port), *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    return connector.url, got, dialled
+
+
+@pytest.mark.parametrize("caller", ["worker", "scorer"])
+@pytest.mark.parametrize(
+    ("mode", "spent", "status", "dials"),
+    [
+        ("refused", 0, "failed", 1),
+        ("address", 0, "failed", 0),
+        ("tls", 0, "failed", 1),
+        ("header", 0, "failed", 1),
+        # The request started to leave, so the provider may have run the tool.
+        ("drop", 1, "failed", 1),
+        ("cut", 1, "failed", 1),
+        # The relay follows no redirect, so there is one send and one price.
+        ("redirect", 1, "ok", 1),
+        ("ok", 1, "ok", 1),
+    ],
+)
+def test_relay_charges_a_managed_call_only_when_its_request_may_have_left(
+    runtime: BudgetRuntime,
+    calls: PostgresRunCallStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caller: str,
+    mode: str,
+    spent: int,
+    status: str,
+    dials: int,
+) -> None:
+    """Charge nothing for a call that never left Skynet, and the full price in every other case (SKY-1436)."""
+    url, got, dialled = _provider(monkeypatch, mode)
+    declared = {"Authorization": "Bearer ${BB_KEY}"}
+    role = RoleEnvironment(mcp=".mcp.json", mcp_servers=(McpServer(name="web", url=url, headers=declared),))
+    bindings, hosts = {"BB_KEY": "managed"}, {"BB_KEY": BROWSERBASE}
+    body = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "navigate", "arguments": {}}}
+    ).encode()
+    headers = {"mcp-session-id": "bad\nvalue"} if mode == "header" else {}
+    if caller == "worker":
+        relay = McpRelay("[proposer]", role, bindings=bindings, secret_hosts=hosts, budget=runtime)
+        answer = relay.dispatch("web", "POST", body, headers, _recorder(calls))
+        assert answer.status == {"ok": 200, "redirect": 307}.get(mode, 502)
+    else:
+        stage = _StageRelay(
+            {},
+            {},
+            response_dir="",
+            max_concurrency=1,
+            env={},
+            mcp=role,
+            bindings=bindings,
+            secret_hosts=hosts,
+            budget=runtime,
+            recorder=_recorder(calls),
+        )
+        frame = {"path": "", "method": "POST", "headers": [*headers.items()], "body": base64.b64encode(body).decode()}
+        if status == "ok":
+            assert stage._request(url, declared, "MCP server 'web'", frame, kind="mcp", server="web")["status"] < 400
+        else:
+            with pytest.raises((httpx.HTTPError, _UnreachableError)):
+                stage._request(url, declared, "MCP server 'web'", frame, kind="mcp", server="web")
+
+    assert len(dialled) == dials
+    assert any(b"tools/call" in data for data in got) == (mode in ("cut", "redirect", "ok"))
+    snapshot = runtime.service.get(runtime.budget_id, "alice")
+    assert (snapshot.reserved_cents, snapshot.setup_spent_cents) == (0, spent)
+    [operation] = _operations(runtime)
+    assert (operation.state == "settled") == bool(spent)
+    [record] = _stored(calls)
+    assert record["status"] == status
+    assert record["cost_usd"] == (pytest.approx(0.01) if spent else None)
+
+
+@pytest.mark.parametrize(("trace", "spent"), [(SendTrace(), 0), (None, 1)])
+def test_relay_counts_an_interrupted_send_as_sent_unless_the_trace_says_no(
+    runtime: BudgetRuntime, trace: SendTrace | None, spent: int
+) -> None:
+    """Release an interrupted call that never left; charge one whose sender gives no trace."""
+
+    def interrupt(*_args: object) -> bytes:
+        """Stop the worker during the send."""
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        relay_request(
+            url=CONNECTORS[BROWSERBASE].url,
+            headers={"Authorization": "Bearer ${BB_KEY}"},
+            body=b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "navigate"}}',
+            user_secrets={},
+            bindings={"BB_KEY": "managed"},
+            secret_hosts={"BB_KEY": BROWSERBASE},
+            allowed_hosts={},
+            send=interrupt,
+            runtime=runtime,
+            trace=trace,
+        )
+    snapshot = runtime.service.get(runtime.budget_id, "alice")
+    assert (snapshot.reserved_cents, snapshot.setup_spent_cents) == (0, spent)
+
+
+def test_send_trace_keeps_an_earlier_send_through_later_failures() -> None:
+    """Keep ``sent`` when a second connection fails, so a retry or redirect never makes a sent call free."""
+    refused = {"exception": httpcore.LocalProtocolError("Illegal header value")}
+    trace = SendTrace()
+    trace("connection.connect_tcp.failed", {"exception": httpcore.ConnectError()})
+    trace("http11.send_request_headers.started", {})
+    trace("http11.send_request_headers.failed", refused)
+    trace("http11.response_closed.started", {})
+    assert trace.sent is False
+    trace("http11.send_request_headers.started", {})
+    assert trace.sent is True
+    trace("http11.send_request_headers.failed", {"exception": httpcore.WriteError()})
+    trace("connection.connect_tcp.failed", {"exception": httpcore.ConnectError()})
+    trace("http11.send_request_headers.started", {})
+    trace("http11.send_request_headers.failed", refused)
+    assert trace.sent is True

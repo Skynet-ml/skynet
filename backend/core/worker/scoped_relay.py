@@ -22,7 +22,7 @@ from urllib.parse import quote, quote_plus, unquote, urlsplit
 import httpx
 
 from ..billing.budgets import BudgetError
-from ..billing.env_connectors import CONNECTOR_ROUTES_KEY, _misplaced_secret, escaped_forms, relay_request
+from ..billing.env_connectors import CONNECTOR_ROUTES_KEY, SendTrace, _misplaced_secret, escaped_forms, relay_request
 from ..billing.guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult
@@ -518,6 +518,7 @@ class McpRelay:
             and key.lower() not in overrides
         ]
         status: list[int] = []
+        trace = SendTrace()
 
         def send(address: str, filled: dict[str, str], content: bytes) -> bytes | Generator[bytes, None, None]:
             """Send the filled request once and return its header lines and body together.
@@ -552,7 +553,13 @@ class McpRelay:
                     )
                 )
                 response = stack.enter_context(
-                    client.stream(method, address, headers=[*guest, *filled.items()], content=content)
+                    client.stream(
+                        method,
+                        address,
+                        headers=[*guest, *filled.items()],
+                        content=content,
+                        extensions={"trace": trace},
+                    )
                 )
                 head = (
                     b"".join(
@@ -592,6 +599,7 @@ class McpRelay:
                 target=_tool_target(name, url, _json_object(body)) if kind == "mcp" else "",
                 # Box code can put its model route token into a tool call or a request body (SKY-640).
                 record_secrets=self._record_secrets(),
+                trace=trace,
             )
         except _AnswerTooLargeError:
             return _mcp_error(502, f"{label} answered with more than 4 MiB.")

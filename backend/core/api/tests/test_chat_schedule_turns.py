@@ -30,11 +30,11 @@ from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_busy, cli_update
 from ...local.chat_providers.base import ProviderEvent, SessionConfig, TurnCompleted
 from ...models import ModelConfig
-from ...service_gateway.agents import generalist, schedule_tools
+from ...service_gateway.agents import generalist, pi_react, schedule_tools
 from ...service_gateway.agents.subagents import SubagentCatalog
 from ...service_gateway.tests.test_cli_turn import _events as _fake_cli_events
 from ...service_gateway.tests.test_cli_turn import _install as _install_fake_cli
-from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session
+from ...service_gateway.tests.test_pi_react import _ScriptedLM, _Session, _simulated_pi
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -237,6 +237,18 @@ def _tools(model: _ScriptedLM) -> set[str]:
     """
     names = {tool["function"]["name"] for tool in model.requests[0]["tools"]}
     return names & schedule_tools.SCHEDULE_TOOLS
+
+
+@pytest.fixture(autouse=True)
+def _simulated_pi_harness(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run these turns on the in-process Pi stand-in, so no ``pi`` binary is needed.
+
+    The real-Pi check lives in ``test_pi_bridge.py``.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
 
 
 @pytest.fixture
