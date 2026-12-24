@@ -76,7 +76,9 @@ and ``extensions.refStorage = reftable`` closes ``reftable``, because that value
 a git config gives a text that the app cannot know (``$(...)``, a variable that the command sets) to a program, each
 folder that a word of the command names is closed: ``for d in docs; do prog $d`` closes ``docs``. The same goes for a
 program after a pipe: ``cat docs | prog`` closes ``docs``. Only the programs in ``_READERS`` and ``_READER_COMMANDS``
-and the words that git itself adds are free of this. The value of a variable that a program can read is closed too
+and the words that git itself adds are free of this, but not when they write a file and another command follows: a
+credential helper that writes a log and then runs ``test "$1" = get`` closes ``test`` and ``get``. The ``>=`` of awk
+counts as such a write. The value of a variable that a program can read is closed too
 (``TOOLS=tools prog``). A remote whose URL git may not see closes a folder with its name too: that folder counts as the
 repository.
 
@@ -363,6 +365,10 @@ _WRITES_FILE = re.compile(
     r"[>|&]?(?:\\?\s)*[\"'\\]*[^\s\"'\\;|&<>)]"
 )
 _NEXT_COMMAND = re.compile(r"[;\n`]|\$\(|\|\||(?<![<>])&(?!>)")
+# The group is no folder: the name of a variable that the shell replaces, and the command in a last "; test $? -eq 0".
+_NO_FOLDER = re.compile(r"\\.|\$\{?(\w+)|[;&|]\s*(test)\s+\$\?[^\"]{0,20}$", re.DOTALL)
+# The shell keeps a $ in these, so another command can take it away: echo '$tools' | tr -d '$'.
+_KEEPS_DOLLAR = re.compile(r"'|<<")
 # These change what the name of a reader starts, or what less and delta start.
 _NEW_READER = re.compile(
     rf"(?<![\w-])(?:{'|'.join(sorted(map(re.escape, _READERS)))}|git|op|openssl|pass|sed|vault)\s*\(\s*\)"
@@ -1321,7 +1327,7 @@ def _is_harmless(command: str, names: set[str], is_piped: bool) -> bool:
             start += 1
         program = words[start].strip("\"'") if start < len(words) else ""
         # The shell reads py\thon3, py''thon3 and pytho?3 as python3, which no later check knows.
-        if program not in _READERS and re.search(r"[\\?*\[]|[\w/$][\"']+\w", program):
+        if program not in _READERS and re.search(r"\\[^ \t]|[?*\[]|[\w/$][\"']+\w", program):
             return False
         rest = " ".join(words[start + 1 :])
         name = _SYSTEM_PROGRAM.sub("", program).removeprefix(_DEFAULT)
@@ -1460,13 +1466,16 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         is_any = is_any or _NEXT_COMMAND.search(command, written.end()) is not None
     is_sure = is_sure and not is_any
     pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
-    parts = {
-        value[start:end].replace("\\", "")
+    texts = {
+        (start, end): value[start:end].replace("\\", "")
         for at, (start, _) in enumerate(pieces)
         for _, end in pieces[at : at + _MAX_PATH_PIECES]
     }
     lists: set[str] = set()
-    folders = set() if is_sure else set(parts)
+    no_folders = set()
+    if not _KEEPS_DOLLAR.search(value):
+        no_folders = {match.span(match.lastindex or 0) for match in _NO_FOLDER.finditer(value)}
+    folders = set() if is_sure else {text for span, text in texts.items() if span not in no_folders}
     for word in words:
         name, text = match.groups() if (match := _ASSIGNMENT.fullmatch(word)) else ("", word)
         for part in re.split(f"[:{_CUT}]", text):
@@ -1474,7 +1483,12 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
                 lists.add(part)
             elif _FOLDER_VARIABLE.search(name) or name in names or (not is_sure and (name or _CUT in word)):
                 folders.add(part)
-    return frozenset(word for word in words if _CUT not in word), frozenset(parts), frozenset(lists), frozenset(folders)
+    return (
+        frozenset(word for word in words if _CUT not in word),
+        frozenset(texts.values()),
+        frozenset(lists),
+        frozenset(folders),
+    )
 
 
 def _key_kind(key: str) -> str:

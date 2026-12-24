@@ -3224,7 +3224,7 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         # A program that only reads puts its text into a file, and a later command starts the file.
         ("echo bin | awk '{print $1 \"/prog\"}' > f; sh f", {"bin"}),
         ('echo bin | awk \'{print $1 "/prog"}\' >>"f" && sh f', {"bin"}),
-        ("echo bin | awk '{print $1 \"/prog\"}' &>f\\nsh f", {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' &>f\nsh f", {"bin"}),
         ("echo bin | awk '{print $1 \"/prog\"}' 2>/dev/null >f & wait; sh f", {"bin"}),
         ("echo bin | awk '{print $1 \"/prog\"}' | sort -o f; sh f", {"bin"}),
         ("echo bin | awk '{print $1 \"/prog\"}' | sort -uof; sh f", {"bin"}),
@@ -3232,10 +3232,16 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         ('f() { test -n "$1" || exit; find bin -name prog > f; sh f; }; f', {"bin"}),
         ('d=bin; awk -v d=$d \'BEGIN{print d "/prog" > "f"}\'; sh f', {"bin"}),
         # The shell reads python3 here.
-        ("f() { py\\\\thon3 bin $1; false; }; f", {"bin"}),
-        ('test -n "$1" || py\\\\thon3 bin', {"bin"}),
+        ("f() { py\\thon3 bin $1; false; }; f", {"bin"}),
+        ('test -n "$1" || py\\thon3 bin', {"bin"}),
         ("f() { py''thon3 bin $1; false; }; f", {"bin"}),
         ("f() { /usr/bin/pytho?3 bin $1; false; }; f", {"bin"}),
+        # The shell keeps a $ in single quotes and after a backslash, so another command can take it away.
+        ("d=$(echo '$bin' | tr -d '$'); python3 $d", {"bin"}),
+        ("echo \"it's\"; d=$(echo '$bin' | tr -d '$'); python3 $d", {"bin"}),
+        ('d=$(cat <<"E" | tr -d "$"\n$bin\nE\n); python3 $d', {"bin"}),
+        ("echo \\$bin | cut -c2- | xargs python3", {"bin"}),
+        ("echo 'my tools' | (read -r d; python3 \"$d\")", {"my tools"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
@@ -3287,6 +3293,7 @@ def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: s
         'test -n "$1" && git log --author="$1" -1 --format="%aN <%aE>" bin || true',
         'f() { test -n "$1" >/dev/null 2>&1 || exit; find bin -name x 2>/dev/null; echo no >&2; }; f',
         "echo bin | awk '{print $1}' | sort -u -k1,1 > f",
+        "cd .; awk '{print $1}' bin > f",
     ],
 )
 def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> None:
@@ -3294,7 +3301,57 @@ def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> No
     names = {"bin", "base", "local", "merged", "remote", "path"}
     for name in names:
         (chat.folder / name).mkdir()
-    assert not names & _closed(chat, ("mergetool.x.cmd", value))
+    assert not names & {place.casefold() for place in _closed(chat, ("mergetool.x.cmd", value))}
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("mergetool.x.cmd", value)
+        for value in (
+            r"/Applications/Visual\ Studio\ Code.app/Contents/Resources/app/bin/code --wait --merge $REMOTE $LOCAL $BASE $MERGED",
+            r'/Applications/Sublime\ Merge.app/Contents/SharedSupport/bin/smerge mergetool "$BASE" "$LOCAL" "$REMOTE" -o "$MERGED"',
+            r'/Applications/IntelliJ\ IDEA.app/Contents/MacOS/idea merge "$LOCAL" "$REMOTE" "$BASE" "$MERGED"',
+            r'/Applications/PyCharm\ CE.app/Contents/MacOS/pycharm merge "$LOCAL" "$REMOTE" "$BASE" "$MERGED"',
+            r'/Applications/IntelliJ\ IDEA.app/Contents/MacOS/idea merge $(cd $(dirname "$LOCAL") && pwd)/$(basename "$LOCAL") $(cd $(dirname "$REMOTE") && pwd)/$(basename "$REMOTE") $(cd $(dirname "$BASE") && pwd)/$(basename "$BASE") $(cd $(dirname "$MERGED") && pwd)/$(basename "$MERGED")',
+            'diff3 -m "$LOCAL" "$BASE" "$REMOTE" > "$MERGED" || true',
+            'git merge-file -p "$LOCAL" "$BASE" "$REMOTE" > "$MERGED"; test $? -eq 0',
+            '/Applications/kdiff3.app/Contents/MacOS/kdiff3 "$BASE" "$LOCAL" "$REMOTE" -o "$MERGED"',
+            'kdiff3 --auto --L1 "$MERGED (Base)" --L2 "$MERGED (Local)" --L3 "$MERGED (Remote)" -o "$MERGED" "$BASE" "$LOCAL" "$REMOTE" >/dev/null 2>&1',
+            'meld "$LOCAL" "$BASE" "$REMOTE" --output "$MERGED"',
+            'open -W -a Meld --args --auto-merge "$LOCAL" "$BASE" "$REMOTE" --output="$MERGED"',
+            'vimdiff "$LOCAL" "$BASE" "$REMOTE" "$MERGED"',
+            'nvim -d -c "wincmd J" "$MERGED" "$LOCAL" "$BASE" "$REMOTE"',
+            'nvim -f -c "Gdiffsplit!" "$MERGED"',
+            '/usr/local/bin/bcomp "$LOCAL" "$REMOTE" "$BASE" "$MERGED"',
+            r'/Applications/Beyond\ Compare.app/Contents/MacOS/bcomp "$LOCAL" "$REMOTE" "$BASE" -mergeoutput="$MERGED"',
+            '/Applications/p4merge.app/Contents/Resources/launchp4merge "$PWD/$BASE" "$PWD/$REMOTE" "$PWD/$LOCAL" "$PWD/$MERGED"',
+            r'/Applications/Araxis\ Merge.app/Contents/Utilities/compare -wait -merge -3 -a1 "$BASE" "$LOCAL" "$REMOTE" "$MERGED"',
+            'opendiff "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" | cat',
+            "/usr/bin/opendiff $LOCAL $REMOTE -merge ${MERGED}; sleep 1",
+        )
+    ]
+    + [
+        (
+            "difftool.x.cmd",
+            r"/Applications/Visual\ Studio\ Code.app/Contents/Resources/app/bin/code --wait --diff $LOCAL $REMOTE",
+        ),
+        ("difftool.x.cmd", r'/Applications/IntelliJ\ IDEA.app/Contents/MacOS/idea diff "$LOCAL" "$REMOTE"'),
+        ("difftool.x.cmd", 'difft "$MERGED" "$LOCAL" "abcdef1" "100644" "$REMOTE" "abcdef2" "100644"'),
+        ("difftool.x.cmd", 'delta "$LOCAL" "$REMOTE"'),
+        ("diff.external", "difft --display inline"),
+        ("interactive.diffFilter", "delta --color-only"),
+        ("core.pager", "delta --side-by-side"),
+    ],
+)
+def test_the_usual_merge_tools_close_no_folder(chat: Chat, key: str, value: str) -> None:
+    """Check the documented settings of merge and diff tools against the usual folders of a project."""
+    names = set("base local remote merged merge test tests docs tools scripts src".split())  # noqa: SIM905
+    for name in names:
+        (chat.folder / name).mkdir()
+    # The Mac disk ignores case: BASE is base.
+    assert not names & {place.casefold() for place in _closed(chat, (key, value))}
 
 
 @on_mac
