@@ -421,7 +421,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: Key,
   },
-  // Asks in every chat mode; its detail is the diff that leaves the sandbox.
+  // Asks in every chat mode; its card shows the exact change.
   open_draft_pull_request: {
     title: () => msg("agent.tool.open_draft_pull_request.title"),
     description: () => msg("agent.tool.open_draft_pull_request.description"),
