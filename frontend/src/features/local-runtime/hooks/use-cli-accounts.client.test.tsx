@@ -628,6 +628,7 @@ async function openMenu(account: string, pick = "kiro/auto") {
       cancel: buttons("Cancel").length,
       signedOut: !!now.signedOut?.some((out) => out.provider === cli),
     }),
+    signedOutNames: () => now.signedOut?.map((out) => out.provider_label),
     unmount: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -1318,7 +1319,11 @@ void test("a turn that meets a sign-out marks its own account in the open menu, 
   // Another failure, or one that names another account, says nothing about this sign-in.
   await failTurn(undefined);
   await failTurn("agent.cli.updating", params);
+  await failTurn(SIGNED_OUT);
   await failTurn(SIGNED_OUT, {});
+  // Claude Code has no models in this list, so it has no row to mark.
+  await failTurn(SIGNED_OUT, { provider: "claude-code", account: "first" });
+  assert.deepEqual(m.signedOutNames(), []);
   await failTurn(SIGNED_OUT, { ...params, account: "turn-other" });
   assert.deepEqual(m.view("codex-cli"), good);
 
@@ -1358,6 +1363,22 @@ void test("a CLI with one account, which the list does not name, is marked too",
   await failTurn(SIGNED_OUT, { provider: "claude-code", account: "first" });
   assert.deepEqual(m.view("claude-code"), { ...QUIET, list: ["claude-code/opus"], signedOut: true });
   assert.equal(m.view("codex-cli").signedOut, false);
+  await m.unmount();
+});
+
+void test("the mark names the CLI, also when the backend gave no name, and a turn with no list marks none", async () => {
+  const b = backend();
+  answer = codexAccounts("turn-names");
+  const m = await openMenu("turn-names");
+  const rows = [{ ...cliModel("kiro/auto"), provider_label: "Kiro CLI" }, cliModel(NEW), cliModel("acp:own/auto")];
+  await b.reply("", json({ models: rows, signed_out: [] }));
+  await act(async () => noteTurnRefusal(null, SIGNED_OUT, { provider: "kiro", account: "first" }));
+  assert.deepEqual(m.signedOutNames(), []);
+  const failTurn = await sendTurn(NEW, { "codex-cli": "turn-names" });
+  await failTurn(SIGNED_OUT, { provider: "kiro", account: "first" });
+  await failTurn(SIGNED_OUT, { provider: "codex-cli", account: "turn-names" });
+  await failTurn(SIGNED_OUT, { provider: "acp:own", account: "first" });
+  assert.deepEqual(m.signedOutNames()?.sort(), ["Codex", "Kiro CLI", "acp:own"]);
   await m.unmount();
 });
 

@@ -59,6 +59,8 @@ for line in sys.stdin:
         answer["error"] = {{"code": -32602, "message": "No such session"}}
     elif message["method"] == "session/resume" and state == "resume_signed_out":
         answer["error"] = {{"code": -32000, "message": "Authentication required"}}
+    elif message["method"] == "session/prompt" and state == "prompt_signed_out":
+        answer["error"] = {{"code": -32000, "message": "Authentication required"}}
     elif message["method"] == "session/prompt":
         answer["result"] = {{"stopReason": "end_turn"}}
     else:
@@ -496,8 +498,10 @@ async def test_a_sign_out_that_a_turn_meets_leaves_no_cached_antigravity(clis: _
     assert clis.starts == 2
 
 
-@pytest.mark.parametrize(("state", "answers"), [("session_gone", True), ("resume_signed_out", False)])
-async def test_a_session_that_cannot_resume_starts_no_second_process(
+@pytest.mark.parametrize(
+    ("state", "answers"), [("session_gone", True), ("resume_signed_out", False), ("prompt_signed_out", False)]
+)
+async def test_a_session_that_cannot_go_on_starts_no_second_process(
     clis: _Clis, tmp_path: Path, state: str, answers: bool
 ) -> None:
     """One message starts ``agy`` once, also when its old session is gone or it asks for a sign-in.
@@ -505,7 +509,7 @@ async def test_a_session_that_cannot_resume_starts_no_second_process(
     Args:
         clis: The fake CLIs.
         tmp_path: The chat's folder.
-        state: How ``agy`` answers the resume.
+        state: How ``agy`` answers the resume or the prompt.
         answers: Whether the message then runs in a new session.
     """
     clis.sign("signed_in")

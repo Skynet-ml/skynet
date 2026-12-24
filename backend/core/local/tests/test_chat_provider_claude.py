@@ -494,13 +494,23 @@ elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
 elif scenario.startswith("auth_"):
-    # "auth_main" is the turn's own failure; the others are a subagent's, an older message's and another error's.
+    # "auth_main" is the turn's own failure; the others are a subagent's, an older message's, another error's
+    # and that of a turn which the CLI ends before it starts the prompt.
+    prompt = {"type": "command_lifecycle", "session_id": "sess-1", "command_uuid": _first_message["uuid"]}
+    if scenario == "auth_subagent":
+        assistant([{"type": "tool_use", "id": "toolu_bg", "name": "Agent", "input": {"prompt": "look"}}])
+    if scenario == "auth_queued":
+        out({**prompt, "state": "queued"})
     for parent, error in {"auth_main": [(None, "authentication_failed")],
                           "auth_subagent": [("toolu_bg", "authentication_failed")],
                           "auth_earlier": [(None, "authentication_failed"), (None, None)],
+                          "auth_queued": [(None, "authentication_failed")],
                           "auth_other": [(None, "server_error")]}[scenario]:
         out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": parent,
              "message": {"role": "assistant", "content": []}, **({"error": error} if error else {})})
+    if scenario == "auth_queued":
+        result(is_error=True, text="Please run /login")
+        out({**prompt, "state": "started"})
     result(is_error=True, text="Please run /login")
     finish()
 elif scenario == "crash":
@@ -606,7 +616,13 @@ async def _collect(
 
 @pytest.mark.parametrize(
     ("scenario", "signed_out"),
-    [("auth_main", True), ("auth_subagent", False), ("auth_earlier", False), ("auth_other", False)],
+    [
+        ("auth_main", True),
+        ("auth_subagent", False),
+        ("auth_earlier", False),
+        ("auth_other", False),
+        ("auth_queued", False),
+    ],
 )
 async def test_only_the_turns_own_authentication_error_says_signed_out(
     tmp_path: Path, fake_cli: Path, scenario: str, signed_out: bool
@@ -3456,6 +3472,8 @@ for line in sys.stdin:
 """
 _INIT = {"type": "system", "subtype": "init", "session_id": "sess-1"}
 _RESULT = {"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": "sess-1"}
+_FAILED = {**_RESULT, "is_error": True, "result": "It failed."}
+_SAID_NOTHING = {"type": "assistant", "session_id": "sess-1", "message": {"role": "assistant", "content": []}}
 _SUGGESTION = {"type": "prompt_suggestion", "suggestion": "Next"}
 _REPLY_LOST = "Claude Code may not have replied to a background task that ended."
 
@@ -3687,6 +3705,34 @@ async def test_the_cap_stops_an_idle_cli_before_one_that_owes_a_reply(
             assert list(claude._live) == ["owed", "idle"]
     # The third CLI was over the cap when its turn ended.
     assert list(claude._live) == ["owed", "newest"]
+
+
+async def test_a_sign_out_in_the_clis_own_turn_says_nothing_about_the_message_after_it(fed: _Fed) -> None:
+    """The kept CLI's own turn meets the sign-out, and the message then fails for another reason.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("begun")
+    session = claude.PROVIDER.create()
+    turn = asyncio.create_task(_collect(session, replace(fed.config, resume_id="sess-1")))
+    fed.feed({**_SAID_NOTHING, "error": "authentication_failed"}, _FAILED)
+    await _until(lambda: fed.prompts() == 2)
+    fed.feed(_INIT, _FAILED)
+    events = await asyncio.wait_for(turn, 10)
+    await session.close()
+    assert events[-1] == TurnCompleted("sess-1", "error", "It failed.")
+
+
+async def test_a_wake_turn_that_fails_with_no_message_is_no_sign_out(fed: _Fed) -> None:
+    """A wake turn sends no prompt, so it starts with nothing known about the sign-in.
+
+    Args:
+        fed: The chat.
+    """
+    await fed.reach("begun")
+    events = await fed.turn(_FAILED, resume_id="sess-1", wake=True)
+    assert events[-1] == TurnCompleted("sess-1", "error", "It failed.")
 
 
 @pytest.mark.parametrize("state", ["owed", "used", "begun"])
