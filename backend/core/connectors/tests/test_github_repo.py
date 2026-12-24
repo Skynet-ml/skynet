@@ -8,8 +8,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import tempfile
 import threading
+import time
 import zipfile
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +37,7 @@ from ..github_repo import (
     RepoFetchError,
     RepoRateLimitError,
     RepoSubmoduleError,
+    RepoTooLargeError,
     clone_snapshot,
     commit_diff,
     commit_summary,
@@ -1347,3 +1351,68 @@ def test_a_failed_listing_is_not_an_empty_one(tmp_path: Path) -> None:
     blob = _git(repository, "rev-parse", "HEAD:a")
     with pytest.raises(RepoFetchError, match="ls-tree failed"):
         github_repo.commit_files("acme/app", blob, None, remote=repository.as_uri())
+
+
+def test_git_that_writes_too_large_a_file_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process that writes the pack is a child of git fetch, so the limit must reach it."""
+    names = {f"{hashlib.sha256(str(index).encode()).hexdigest()}/f": "x" for index in range(400)}
+    repository, commit = _repository(tmp_path / "app", names)
+    before = set(Path(tempfile.gettempdir()).glob("app-*"))
+    assert len(github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())) == 400
+
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 8 * 1024)
+    with pytest.raises(RepoTooLargeError, match="more memory or disk"):
+        github_repo.commit_files("acme/app", commit, None, remote=repository.as_uri())
+    assert set(Path(tempfile.gettempdir()).glob("app-*")) <= before
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Only Linux enforces an address space limit.")
+def test_git_that_needs_too_much_memory_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tree of 94 MB is a small pack, and both git and a git that it starts hold all of it."""
+    repository, _ = _repository(tmp_path / "app", {"a": "x"})
+    rows = "".join(f"160000 commit {'1' * 40}\t{'n' * 200}{index:07d}\n" for index in range(400_000))
+    made = subprocess.run(
+        [*_GIT, "mktree", "--missing"], cwd=repository, input=rows, check=True, capture_output=True, text=True
+    )
+    tree = made.stdout.strip()
+    pack = subprocess.run(
+        [*_GIT, "pack-objects", "--stdout"],
+        cwd=repository,
+        input=f"{tree}\n".encode(),
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "tree.pack").write_bytes(pack.stdout)
+    assert len(pack.stdout) < 10 * 1024 * 1024
+    commands = [["ls-tree", tree], ["-c", f"alias.child=!git index-pack '{tmp_path / 'tree.pack'}'", "child"]]
+    for command in reversed(commands):
+        github_repo.limited_git(command, repository, dict(os.environ), limit=200 * 1024 * 1024)
+
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_MEMORY_BYTES", 64 * 1024 * 1024)
+    for command in commands:
+        with pytest.raises(RepoTooLargeError, match="more memory or disk"):
+            github_repo.limited_git(command, repository, dict(os.environ), limit=200 * 1024 * 1024)
+
+
+def test_only_a_few_limited_git_processes_run_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full set of slots gives a clear error that is not permanent, and an ended command frees its slot."""
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_SLOTS", slots)
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_WAIT_SECONDS", 0.05)
+    with slots, pytest.raises(RepoFetchError, match="busy with other repositories") as raised:
+        github_repo.limited_git(["version"], tmp_path, dict(os.environ))
+    assert not isinstance(raised.value, RepoTooLargeError)
+
+    with pytest.raises(RepoFetchError, match="git rev-parse failed"):
+        github_repo.limited_git(["rev-parse", "HEAD"], tmp_path, {**os.environ, "GIT_DIR": str(tmp_path / "none")})
+    assert github_repo.limited_git(["version"], tmp_path, dict(os.environ)).startswith(b"git version")
+
+
+def test_a_stopped_git_leaves_no_child(tmp_path: Path) -> None:
+    """The time limit ends the processes that git started too."""
+    late = tmp_path / "late"
+    alias = f"alias.wait=!(sleep 2; touch '{late}') & wait"
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        github_repo.limited_git(["-c", alias, "wait"], tmp_path, dict(os.environ), seconds=0.5)
+    time.sleep(2)
+    assert not late.exists()

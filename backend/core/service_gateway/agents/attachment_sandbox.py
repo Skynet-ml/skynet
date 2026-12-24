@@ -50,7 +50,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...connectors.github_repo import RepoFetchError
+from ...connectors.github_repo import RepoFetchError, RepoTooLargeError
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.factory import create_environment
@@ -1038,6 +1038,9 @@ class SandboxCommandRunner(SessionTable):
         if choice.gaps is not None:
             try:
                 copy.tell_gaps(choice.gaps(copy.saved.commit, archive))
+            except RepoTooLargeError as error:
+                self._unfit = (*key, f"The repository could not be copied: {error}")
+                raise WorkspaceError(self._unfit[2]) from error
             except RepoFetchError as error:
                 # The pull request checks this again, so the agent can work without the list.
                 logger.info("No list of missing paths for %s: %s", self._conversation_id, type(error).__name__)

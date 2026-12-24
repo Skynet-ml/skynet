@@ -280,7 +280,7 @@ class RepoChat:
         monkeypatch.setattr(chat_repo_publish, "github_token", token)
         monkeypatch.setattr(chat_repo_publish, "resolve_commit", lambda *_args: self.commit)
         monkeypatch.setattr(
-            chat_repo_publish, "push_version", partial(github_publish.push_version, remote=self.remote.as_uri())
+            chat_repo_publish, "push_edits", partial(github_publish.push_edits, remote=self.remote.as_uri())
         )
         monkeypatch.setattr(
             repo_browser, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri())

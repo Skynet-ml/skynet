@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ from ..api.errors import DomainError
 from ..brand import APP_NAME
 from ..storage.effect_store import StepEffects
 from .github import API_URL, PROVIDER, _headers
-from .github_repo import RepoFetchError, _git, git_auth_env, git_host
+from .github_repo import GITHUB_HOST, RepoFetchError, _git, fetch_trees, git_auth_env, git_host, limited_git
 from .repo_drafts import DraftFileError, write_to_checkout
 from .transport import get_json, request
 
@@ -47,10 +48,6 @@ class RepoPublishError(RuntimeError):
 
 class BranchConflictError(RepoPublishError):
     """The branch already holds other content, so a push would replace it."""
-
-
-class PatchConflictError(RepoPublishError):
-    """The patch does not apply to its commit. A chat catches it, because it has no run or best version."""
 
 
 @dataclass(frozen=True)
@@ -156,8 +153,7 @@ def push_version(
 
     Raises:
         BranchConflictError: When the branch already holds other content.
-        PatchConflictError: When the patch does not apply to the commit.
-        RepoPublishError: When the clone, a draft file or the push fails.
+        RepoPublishError: When the clone, a draft file, the patch or the push fails.
     """
     if effects is not None:
         return effects.once(
@@ -196,7 +192,7 @@ def push_version(
             check=False,
         )
         if applied.returncode != 0:
-            raise PatchConflictError("The best version no longer applies to the commit the run started from.")
+            raise RepoPublishError("The best version no longer applies to the commit the run started from.")
         _git([*COMMIT_AUTHOR, *_NO_LFS, "commit", "--quiet", "--no-verify", "-m", message], workdir, environment)
         head = _git(["rev-parse", "HEAD"], workdir, environment).strip()
         ref = f"refs/heads/{branch}"
@@ -210,6 +206,73 @@ def push_version(
         raise RepoPublishError(f"Could not push the branch: {error}") from error
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def push_edits(
+    repository: str, commit: str, patch: str, branch: str, message: str, token: str | None, *, remote: str | None = None
+) -> str:
+    """Commit a chat's patch on top of ``commit`` and push it to GitHub as a new branch, within fixed limits.
+
+    Unlike :func:`push_version`, this writes no file of the repository to the disk:
+    a small repository can hold any number of large files. Git reads only the folders
+    and the files that the patch changes. When the branch already holds the same
+    content, nothing is pushed.
+
+    Args:
+        repository: ``owner/name``.
+        commit: The commit that the patch was made against.
+        patch: ``git diff --binary`` output.
+        branch: The new branch's name.
+        message: The commit message.
+        token: GitHub token; ``None`` for a local remote.
+        remote: Push URL override, used by tests with a local repository.
+
+    Returns:
+        The commit id on the branch.
+
+    Raises:
+        BranchConflictError: When the branch already holds other content.
+        RepoPublishError: When the fetch, the patch or the push fails.
+    """
+    environment = {**os.environ, **git_auth_env(token)}
+    ref = f"refs/heads/{branch}"
+    with tempfile.TemporaryDirectory(prefix="app-edits-") as folder:
+        root = Path(folder)
+
+        def git(*arguments: str, stdin: bytes = b"", accept: tuple[int, ...] = (0,)) -> str:
+            """Run git in the temporary repository.
+
+            Args:
+                *arguments: Arguments after ``git``.
+                stdin: Standard input.
+                accept: The exit codes that are not failures.
+
+            Returns:
+                Its output.
+            """
+            return limited_git(list(arguments), root, environment, stdin=stdin, accept=accept).decode().strip()
+
+        try:
+            fetch_trees(root, remote or f"{GITHUB_HOST}/{repository}.git", commit, environment)
+            base = git("rev-parse", "FETCH_HEAD^{commit}")
+            git("read-tree", base)
+            # Git exits with 1 when the patch does not apply, and then it changes nothing.
+            git("apply", "--cached", "--binary", "--whitespace=nowarn", "-", stdin=patch.encode(), accept=(0, 1))
+            # The contents of the other files are not here.
+            tree = git("write-tree", "--missing-ok")
+            if tree == git("rev-parse", f"{base}^{{tree}}"):
+                raise RepoPublishError("The change does not apply to the commit it started from.")
+            existing = dict(line.split("\t")[::-1] for line in git("ls-remote", "origin", ref).splitlines()).get(ref)
+            if existing is not None:
+                git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref)
+                if git("rev-parse", "FETCH_HEAD^{tree}") != tree:
+                    raise BranchConflictError(f"The branch '{branch}' already holds other content.")
+                return existing
+            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", base, "-m", message)
+            git("push", "--quiet", "origin", f"{head}:{ref}")
+            return head
+        except RepoFetchError as error:
+            raise RepoPublishError(f"Could not push the branch: {error}") from error
 
 
 def _effect_name(function: str, *arguments: str) -> str:

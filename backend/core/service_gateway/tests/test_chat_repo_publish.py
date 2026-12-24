@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import subprocess
 import sys
 import tarfile
 import unicodedata
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 import regex
 
+from core.connectors import github_publish, github_repo
 from core.connectors.github_repo import RepoFetchError
 from core.service_gateway.agents import chat_repo_publish, repo_browser
 from core.service_gateway.agents.chat_repo_publish import (
@@ -26,6 +28,7 @@ from core.service_gateway.agents.chat_repo_publish import (
 )
 from core.service_gateway.agents.chat_workspace import SavedFile, SavedWorkspace, WorkspaceStore
 from core.service_gateway.tests.chat_repo_rig import TOKEN, RepoChat, git
+from core.service_gateway.tests.chat_shell_box import open_holds
 
 
 @pytest.fixture
@@ -420,7 +423,7 @@ def test_a_sandbox_that_dies_while_the_branch_is_made_changes_nothing(
     """Check that the push and the pull request go on, and that the next command sees the edits in a new sandbox."""
     chat.run("echo x > repo/new.txt")
     change = chat.prepare()
-    push = chat_repo_publish.push_version
+    push = chat_repo_publish.push_edits
 
     def dying_push(*args: Any, **kwargs: Any) -> Any:
         """Lose the sandbox just before the push.
@@ -431,7 +434,7 @@ def test_a_sandbox_that_dies_while_the_branch_is_made_changes_nothing(
         chat.boxes[0].lost = True
         return push(*args, **kwargs)
 
-    monkeypatch.setattr(chat_repo_publish, "push_version", dying_push)
+    monkeypatch.setattr(chat_repo_publish, "push_edits", dying_push)
 
     assert chat.send(change)["url"]
 
@@ -755,3 +758,144 @@ def test_a_commit_that_cannot_be_checked_gets_no_card(odd: RepoChat, monkeypatch
     assert "code 0" in odd.run("cd repo && echo new > app.py")
     with pytest.raises(chat_repo_publish.ChangeRefusedError, match="no answer"):
         odd.prepare()
+
+
+def test_every_git_process_on_the_users_data_has_limits(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check each git command from the first copy to the pull request, so a new one cannot skip the limits (WC-c-1)."""
+    commands: list[list[str]] = []
+    popen = subprocess.Popen
+
+    class Recorder(popen):  # type: ignore[type-arg, valid-type, misc]
+        """Keep each command that starts."""
+
+        def __init__(self, command: Any, *arguments: Any, **options: Any) -> None:
+            """Record and start.
+
+            Args:
+                command: The command.
+                *arguments: Other arguments.
+                **options: Other options.
+            """
+            if options.get("cwd") and "box-" not in str(options["cwd"]):
+                commands.append([str(part) for part in command])
+            super().__init__(command, *arguments, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorder)
+    chat.run("echo x > repo/new.txt")
+    change = chat.prepare()
+    opened = len(commands)
+    # The test's own GitHub runs git too, and it is not a part of the server.
+    monkeypatch.setattr(
+        chat_repo_publish,
+        "open_pull_request",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RepoFetchError("stop here")),
+    )
+    assert "stop here" in chat.send(change)["error"]
+
+    used = " ".join(" ".join(command) for command in commands)
+    for name in ("fetch", "ls-tree", "check-ignore", "write-tree", "diff", "read-tree", "apply", "commit-tree", "push"):
+        assert f" {name} " in f"{used} ", name
+    assert len(commands) > opened > 0
+    for command in commands:
+        assert command[:2] == ["/bin/sh", "-c"], command
+        assert "ulimit -f" in command[2]
+        assert ("ulimit -v" in command[2]) == (sys.platform == "linux")
+
+
+def test_a_repository_above_gits_limits_opens_nothing(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Check the clear error, and that no box, hold, charge or saved file stays and the commit is not read again."""
+    monkeypatch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+
+    assert "could not be copied: The repository is too large" in chat.run("true")
+    assert "could not be copied: The repository is too large" in chat.run("true")
+
+    assert chat.downloads == 1
+    assert chat.boxes == []
+    assert open_holds(chat.engine) == 0
+    assert chat.charges == []
+    assert not [path for path in (tmp_path / "objects").rglob("*") if path.is_file()]
+
+
+def test_a_repository_above_gits_limits_gets_no_card(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the check before the card has the same limits, and that the edits stay."""
+    chat.run("echo x > repo/new.txt")
+    with monkeypatch.context() as patch:
+        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+        with pytest.raises(ChangeRefusedError, match="too large"):
+            chat.prepare()
+    assert chat.branches() == ["dev"]
+    assert chat.prepare().card["files"]
+
+
+def test_a_push_above_gits_limits_changes_nothing_on_github(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the error after the approval, and that the same card works later."""
+    chat.run("echo x > repo/new.txt")
+    change = chat.prepare()
+    with monkeypatch.context() as patch:
+        patch.setattr(github_repo, "_LIMITED_GIT_FILE_BYTES", 512)
+        assert "too large" in chat.send(change)["error"]
+    assert chat.branches() == ["dev"]
+    assert chat.pulls == []
+    assert chat.send(change)["url"]
+
+
+def test_the_push_reads_only_the_files_that_the_patch_changes(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Check that a small repository with many large files cannot fill the disk, also when the base moved on."""
+    git(chat.remote, "config", "uploadpack.allowFilter", "true")
+    chat.run("cd repo && echo new > app.py && rm logo.bin && chmod +x run.sh")
+    change = chat.prepare()
+    source = tmp_path / "source"
+    (source / "app.py").write_text("moved on\n")
+    git(source, "commit", "--quiet", "-am", "later")
+    git(source, "push", "--quiet", chat.remote.as_uri(), "dev")
+    seen: list[str] = []
+    limited = github_repo.limited_git
+
+    def watch(arguments: list[str], cwd: Path, *rest: Any, **options: Any) -> bytes:
+        """List the objects that the push has, just before it pushes.
+
+        Args:
+            arguments: The git command.
+            cwd: Its folder.
+            *rest: Other arguments.
+            **options: Other options.
+
+        Returns:
+            Git's output.
+        """
+        if arguments[0] == "push":
+            seen.extend(git(cwd, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
+            seen.extend(path.name for path in cwd.iterdir())
+        return limited(arguments, cwd, *rest, **options)
+
+    monkeypatch.setattr(github_publish, "limited_git", watch)
+    assert chat.send(change)["url"]
+
+    blobs = {path: git(chat.remote, "rev-parse", f"{chat.commit}:{path}").strip() for path in ("app.py", "win.txt")}
+    assert blobs["app.py"] in seen
+    assert blobs["win.txt"] not in seen
+    assert "app.py" not in seen
+    assert git(chat.remote, "rev-parse", f"{change.branch}^").strip() == chat.commit
+    raw = git(chat.remote, "diff", "--raw", "--abbrev=1", chat.commit, change.branch).splitlines()
+    assert [(line.split()[0], line.split()[1], line.split("\t")[1]) for line in raw] == [
+        (":100644", "100644", "app.py"),
+        (":100644", "000000", "logo.bin"),
+        (":100644", "100755", "run.sh"),
+    ]
+
+
+def test_a_patch_for_another_commit_is_not_pushed(chat: RepoChat, tmp_path: Path) -> None:
+    """Check the clear error, and that nothing reaches GitHub."""
+    chat.run("echo new > repo/app.py")
+    change = chat.prepare()
+    source = tmp_path / "source"
+    (source / "app.py").write_text("moved on\n")
+    git(source, "commit", "--quiet", "-am", "later")
+    git(source, "push", "--quiet", chat.remote.as_uri(), "dev")
+    result = chat.send(replace(change, commit=git(source, "rev-parse", "HEAD").strip()))
+    assert result == {"error": "The change does not apply to the commit it started from."}
+    assert chat.branches() == ["dev"]

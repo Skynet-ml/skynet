@@ -10,10 +10,13 @@ it stays out of process listings and error messages.
 from __future__ import annotations
 
 import base64
+import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -47,6 +50,30 @@ _GIT_TIMEOUT_SECONDS = 900.0
 _LIST_TIMEOUT_SECONDS = 60.0
 # Far above what FOLDER_ENTRIES_MAX normal paths need; a commit's own path lengths have no useful limit.
 _MAX_LIST_BYTES = 32 * 1024 * 1024
+# For each git process on data that a user controls. The backend has 3 GB, and a normal repository needs far less.
+_LIMITED_GIT_MEMORY_BYTES = 512 * 1024 * 1024
+_LIMITED_GIT_FILE_BYTES = 256 * 1024 * 1024
+_LIMITED_GIT_SLOTS = threading.BoundedSemaphore(2)
+_LIMITED_GIT_WAIT_SECONDS = 60.0
+# One thread and small windows keep git's use of address space near its use of memory. All objects stay in one pack,
+# so the file limit covers a whole fetch. Git's own maintenance would run on after the command, outside the slot.
+_LIMITED_GIT_SETTINGS = tuple(
+    part
+    for setting in (
+        "pack.threads=1",
+        "index.threads=1",
+        "core.packedGitWindowSize=16m",
+        "core.packedGitLimit=64m",
+        "core.deltaBaseCacheLimit=16m",
+        "fetch.unpackLimit=1",
+        "maintenance.auto=false",
+        "gc.auto=0",
+    )
+    for part in ("-c", setting)
+)
+_GIT_ERROR_BYTES = 64 * 1024
+# How git, its helpers and the loader say that a limit stopped them.
+_GIT_LIMIT_ERROR = re.compile(r"out of memory|cannot allocate memory|failed to map|file too large", re.IGNORECASE)
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
 # A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub
 # paths are only owner/name.
@@ -68,6 +95,10 @@ class RepoRateLimitError(RepoFetchError):
 
 class RepoContentError(RepoFetchError):
     """Git read the repository, but its content cannot become a snapshot, so sign-in advice does not apply."""
+
+
+class RepoTooLargeError(RepoFetchError):
+    """The repository needs more than Skynet's fixed limits, so the same commit fails each time."""
 
 
 class RepoSubmoduleError(RepoContentError):
@@ -293,54 +324,129 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: 
     return result.stdout
 
 
-def _list_tree(root: Path) -> bytes:
-    """List every path of the fetched commit, within fixed limits of entries, bytes and time.
+def limited_git(
+    arguments: list[str],
+    cwd: Path,
+    environment: Mapping[str, str],
+    *,
+    seconds: float | None = None,
+    limit: int | None = None,
+    entries: int | None = None,
+    stdin: bytes = b"",
+    accept: tuple[int, ...] = (0,),
+    cut: bool = False,
+) -> bytes:
+    """Run one git command on data that a user controls, within fixed limits.
 
-    A few KB of trees that name each other many times list as gigabytes, or keep git
-    busy for hours with no output.
+    A few hundred bytes of repository can make git hold gigabytes, fill the disk or
+    run for hours. The limits hold for git and for each process that it starts, and
+    only :data:`_LIMITED_GIT_SLOTS` commands run at a time in this process.
 
     Args:
-        root: The repository, with the commit at ``FETCH_HEAD``.
+        arguments: Arguments after ``git``.
+        cwd: Working directory.
+        environment: The whole environment of the command.
+        seconds: The most time it may run; ``None`` for :data:`_LIST_TIMEOUT_SECONDS`.
+        limit: The most bytes of output; ``None`` for :data:`_MAX_LIST_BYTES`.
+        entries: The most NUL characters of output, for a list; ``None`` for no limit.
+        stdin: Standard input.
+        accept: The exit codes that are not failures.
+        cut: Whether a longer output comes back as its first ``limit`` bytes and one more, not as an error.
 
     Returns:
-        The NUL-separated rows of ``git ls-tree``. Bytes, because a path can hold any
-        byte; the tar reader decodes its names in the same way.
+        Standard output.
 
     Raises:
-        RepoFetchError: When a limit is passed, or git fails.
+        RepoTooLargeError: When the command needs more memory, disk or output than the limits.
+        RepoFetchError: When it fails, runs out of time, or finds no free slot.
     """
-    listing = bytearray()
-    entries = 0
+    limit = _MAX_LIST_BYTES if limit is None else limit
+    name = next(part for part in arguments if part != "-c" and "=" not in part)
+    # The shell sets the limits, because Python code between fork and exec can hang a process with threads.
+    # macOS refuses an address space limit, and there the memory belongs to the user's own computer.
+    memory = f"ulimit -v {_LIMITED_GIT_MEMORY_BYTES // 1024} && " if sys.platform == "linux" else ""
+    # Without the signal, git names the file limit as its error; a killed child looks like a lost connection.
+    ignore = f"trap '' {signal.SIGXFSZ.value} && "
+    script = f'{ignore}{memory}ulimit -f {_LIMITED_GIT_FILE_BYTES // 512} && exec "$@"'
+    command = ["/bin/sh", "-c", script, "sh", "git", *_LIMITED_GIT_SETTINGS, *arguments]
+    if not _LIMITED_GIT_SLOTS.acquire(timeout=_LIMITED_GIT_WAIT_SECONDS):
+        raise RepoFetchError("Skynet is busy with other repositories. Try again in a minute.")
+    output = bytearray()
+    ends = 0
     expired = threading.Event()
-    with subprocess.Popen(
-        ["git", "ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"],
-        cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    ) as process:
+    too_long = False
+    try:
+        with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as errors:
+            source.write(stdin)
+            source.seek(0)
+            with subprocess.Popen(
+                command,
+                cwd=cwd,
+                env={**environment, "LC_ALL": "C"},
+                stdin=source,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                start_new_session=True,
+            ) as process:
 
-        def expire() -> None:
-            """Stop git, which also ends the read below."""
-            expired.set()
-            process.kill()
+                def stop() -> None:
+                    """Stop git and each process that it started."""
+                    # macOS gives a permission error for a group that has only ended processes.
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(process.pid, signal.SIGKILL)
 
-        timer = threading.Timer(_LIST_TIMEOUT_SECONDS, expire)
-        timer.start()
-        try:
-            while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
-                entries += chunk.count(b"\0")
-                listing += chunk
-                if entries > FOLDER_ENTRIES_MAX or len(listing) > _MAX_LIST_BYTES:
-                    raise RepoFetchError("The repository has too many files for this check.")
-            process.wait()
-        finally:
-            timer.cancel()
-            process.kill()
+                def expire() -> None:
+                    """Stop git at its time limit, which also ends the read below."""
+                    expired.set()
+                    stop()
+
+                timer = threading.Timer(_LIST_TIMEOUT_SECONDS if seconds is None else seconds, expire)
+                timer.start()
+                try:
+                    while process.stdout is not None and (chunk := process.stdout.read(64 * 1024)):
+                        output += chunk
+                        ends += chunk.count(b"\0")
+                        too_long = len(output) > limit or (entries is not None and ends > entries)
+                        if too_long:
+                            break
+                    else:
+                        process.wait()
+                finally:
+                    timer.cancel()
+                    stop()
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - _GIT_ERROR_BYTES))
+            detail = errors.read().decode("utf-8", "replace").strip()
+    finally:
+        _LIMITED_GIT_SLOTS.release()
+    if too_long:
+        if cut:
+            return bytes(output[: limit + 1])
+        raise RepoTooLargeError("The repository has too many files for this check.")
     if expired.is_set():
-        raise RepoFetchError("git ls-tree ran out of time.")
-    if process.returncode != 0:
-        raise RepoFetchError("git ls-tree failed.")
-    return bytes(listing)
+        raise RepoFetchError(f"git {name} ran out of time.")
+    if process.returncode and _GIT_LIMIT_ERROR.search(detail):
+        raise RepoTooLargeError("The repository is too large: git needs more memory or disk than Skynet allows.")
+    if process.returncode not in accept:
+        raise RepoFetchError(f"git {name} failed: {detail.splitlines()[-1] if detail else 'no output'}")
+    return bytes(output)
+
+
+def fetch_trees(root: Path, remote: str, commit: str, environment: Mapping[str, str]) -> None:
+    """Fetch one commit and its folders, but no file contents, into a new repository.
+
+    Args:
+        root: An empty folder.
+        remote: The fetch URL.
+        commit: The commit id, which becomes ``FETCH_HEAD``.
+        environment: The whole environment of git, the auth header included.
+
+    Raises:
+        RepoFetchError: When the commit cannot be read, or is too large.
+    """
+    limited_git(["init", "--quiet", "--bare"], root, environment)
+    limited_git(["remote", "add", "origin", remote], root, environment)
+    fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit]
+    limited_git(fetch, root, environment)
 
 
 def commit_files(
@@ -358,16 +464,17 @@ def commit_files(
         Each file, link and submodule: its git mode and its git object id.
 
     Raises:
-        RepoFetchError: When the commit cannot be read, or lists too many files.
+        RepoTooLargeError: When the commit lists too many files, or is too large for git's limits.
+        RepoFetchError: When the commit cannot be read.
     """
-    environment = git_auth_env(token)
+    environment = {**os.environ, **git_auth_env(token)}
     with tempfile.TemporaryDirectory(prefix="app-commit-") as folder:
         root = Path(folder)
-        _git(["init", "--quiet", "--bare"], root, environment)
-        _git(["remote", "add", "origin", remote or f"{GITHUB_HOST}/{repository}.git"], root, environment)
-        fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit]
-        _git(fetch, root, environment, _LIST_TIMEOUT_SECONDS)
-        listing = _list_tree(root)
+        fetch_trees(root, remote or f"{GITHUB_HOST}/{repository}.git", commit, environment)
+        # Bytes, because a path can hold any byte; the tar reader decodes its names in the same way.
+        listing = limited_git(
+            ["ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"], root, environment, entries=FOLDER_ENTRIES_MAX
+        )
     files: dict[str, tuple[str, str]] = {}
     for row in listing.decode("utf-8", "surrogateescape").split("\0"):
         if row:

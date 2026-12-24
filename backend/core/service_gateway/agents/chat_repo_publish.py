@@ -20,7 +20,6 @@ import logging
 import os
 import posixpath
 import re
-import subprocess
 import tarfile
 import tempfile
 import tomllib
@@ -34,14 +33,13 @@ from typing import Any, cast
 import dspy
 
 from ...connectors.github_publish import (
-    PatchConflictError,
     RepoPublishError,
     find_open_pull_request,
     open_pull_request,
-    push_version,
+    push_edits,
     target_branch,
 )
-from ...connectors.github_repo import RepoFetchError, github_token, resolve_commit
+from ...connectors.github_repo import RepoFetchError, RepoTooLargeError, github_token, limited_git, resolve_commit
 from ...models.blackbox import REPO_COMMIT_PATTERN
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
@@ -337,32 +335,30 @@ def _git(
     Raises:
         ChangeRefusedError: When git failed, or its output is too large.
     """
-    configured = ("core.autocrlf=false", "core.safecrlf=false", "core.fileMode=true")
-    with tempfile.TemporaryFile() as output:
-        result = subprocess.run(
-            ["git", *(part for setting in configured for part in ("-c", setting)), *arguments],
-            cwd=root,
-            env={
-                "PATH": os.environ.get("PATH", os.defpath),
-                "HOME": str(root),
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CEILING_DIRECTORIES": str(root.parent),
-            },
-            input=stdin,
-            stdout=output,
-            stderr=subprocess.DEVNULL,
-            timeout=_READ_SECONDS,
-            check=False,
+    settings = ("core.autocrlf=false", "core.safecrlf=false", "core.fileMode=true")
+    environment = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(root),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CEILING_DIRECTORIES": str(root.parent),
+    }
+    try:
+        return limited_git(
+            [*(part for setting in settings for part in ("-c", setting)), *arguments],
+            root,
+            environment,
+            seconds=_READ_SECONDS,
+            limit=limit,
+            stdin=stdin,
+            accept=accept,
+            cut=cut,
         )
-        output.seek(0)
-        text = output.read(limit + 1)
-    if result.returncode not in accept:
-        logger.warning("git %s failed for a chat's change with exit code %s", arguments[0], result.returncode)
-        raise ChangeRefusedError("Skynet could not compare the edited files with the repository.")
-    if len(text) > limit and not cut:
-        raise ChangeRefusedError("The change is too large to compare. Remove large files and try again.")
-    return text
+    except RepoTooLargeError as error:
+        raise ChangeRefusedError("The change is too large to compare. Remove large files and try again.") from error
+    except RepoFetchError as error:
+        logger.warning("git %s failed for a chat's change", arguments[0])
+        raise ChangeRefusedError("Skynet could not compare the edited files with the repository.") from error
 
 
 def _write(root: Path, files: dict[str, bytes], executable: set[str]) -> None:
@@ -734,7 +730,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
     try:
         # Read again after the approval: the user can disconnect GitHub while the card waits.
         token = github_token(engine, username)
-        push_version(change.repository, change.commit, change.patch, change.branch, change.title, token)
+        push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
         pushed = True
         pull = open_pull_request(
             token,
@@ -744,8 +740,6 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             title=change.title,
             body=change.body,
         )
-    except PatchConflictError:
-        return {"error": "The change does not apply to the commit it started from."}
     except (RepoFetchError, RepoPublishError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}
