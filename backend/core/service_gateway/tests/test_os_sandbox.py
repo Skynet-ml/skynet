@@ -3221,6 +3221,21 @@ def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.
         # Quotes that only look like the text of awk or sed.
         ('for d in bin; do echo "awk \'a"; python3 $d; echo "b\'"; done', {"bin"}),
         ('for d in bin; do echo "sed \'s/a"; python3 $d; echo "/b/\'"; done', {"bin"}),
+        # A program that only reads puts its text into a file, and a later command starts the file.
+        ("echo bin | awk '{print $1 \"/prog\"}' > f; sh f", {"bin"}),
+        ('echo bin | awk \'{print $1 "/prog"}\' >>"f" && sh f', {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' &>f\\nsh f", {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' 2>/dev/null >f & wait; sh f", {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' | sort -o f; sh f", {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' | sort -uof; sh f", {"bin"}),
+        ("echo bin | awk '{print $1 \"/prog\"}' | sort --output=f; sh f", {"bin"}),
+        ('f() { test -n "$1" || exit; find bin -name prog > f; sh f; }; f', {"bin"}),
+        ('d=bin; awk -v d=$d \'BEGIN{print d "/prog" > "f"}\'; sh f', {"bin"}),
+        # The shell reads python3 here.
+        ("f() { py\\\\thon3 bin $1; false; }; f", {"bin"}),
+        ('test -n "$1" || py\\\\thon3 bin', {"bin"}),
+        ("f() { py''thon3 bin $1; false; }; f", {"bin"}),
+        ("f() { /usr/bin/pytho?3 bin $1; false; }; f", {"bin"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
@@ -3269,6 +3284,9 @@ def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: s
         "prog x | while read -r d; do echo $d bin; done",
         "${PAGER:-/usr/bin/less} bin",
         "`command -v bin` x",
+        'test -n "$1" && git log --author="$1" -1 --format="%aN <%aE>" bin || true',
+        'f() { test -n "$1" >/dev/null 2>&1 || exit; find bin -name x 2>/dev/null; echo no >&2; }; f',
+        "echo bin | awk '{print $1}' | sort -u -k1,1 > f",
     ],
 )
 def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> None:

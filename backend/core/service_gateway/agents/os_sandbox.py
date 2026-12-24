@@ -34,9 +34,14 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
   ``make``, a script that calls a script.
 - A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
   ``tools/x.js``, a folder name with a space, a folder with a plain name after another program (``cd tools && ./x.sh``,
-  ``make -C tools``), a pattern (``./too*/x``), a name that is only a part of a word (``${D#x}/y``,
-  ``${X/a/tools}/y``), a file that the command writes and then starts (``echo tools | sed 's,$,/x,' >f; sh f``), or the
-  repository itself or a folder above it (``python3 .``).
+  ``make -C tools``), a pattern (``./too*/x``, ``t{ools,no}/x``), a name that is only a part of a word (``${D#x}/y``,
+  ``${X/a/tools}/y``) or that another program makes or uses (``$(dirname tools/a)/x``, ``printf -vd tools; $d/x``,
+  ``system`` in awk, ``find tools -name x -exec {} \\;``), a name with a part that the shell takes away
+  (``python3 to'ol's``, ``nice py\\thon3 tools``, ``py${X}thon3 tools``), a file that curl writes and that a later
+  command starts (``curl -o f``, ``curl -K -``), a file whose name starts with a space (``>" f"; sh " f"``), a file that
+  one setting writes (``echo tools | awk '{print $1 "/x"}' >f``) and that another setting starts (``sh f``), code that
+  ``less -k tools`` loads, a short or rare option that starts a program (``delta --pag x``, ``delta --config=tools``,
+  ``age -j x``, ``security -i``), or the repository itself or a folder above it (``python3 .``).
   After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
   no dot and no slash is closed only when it is a file.
 - A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a missing
@@ -343,14 +348,21 @@ _READER_COMMANDS = {
     "pass": {"show"},
     "vault": {"kv", "read"},
 }
-# What makes a reader start a program or load code: an option, or a script of sed that is more than a plain change.
+# What makes a reader start a program, load code or write a file: an option, or a script of sed that is more than a
+# plain change.
 _READER_STARTS = {
     "delta": re.compile(r"--pager"),
     "less": re.compile(r"\+[^+]*[|!]"),
-    "openssl": re.compile(r"-(?:engine|provider)"),
+    "openssl": re.compile(r"-(?:engine|out|provider)"),
     "sed": re.compile(r"(?:^|\s)(?!-[nErlu]+(?:\s|$)|[\d,$]*[pqd](?:\s|$)|s([/|#,])[^\s;]*\1[gIp\d]*(?:\s|$))\S"),
-    "sort": re.compile(r"--co"),
+    "sort": re.compile(r"--c?o|(?:^|\s)-\S*o"),
 }
+# A command puts text into a file, but not into /dev/null or another output, and a next command follows.
+_WRITES_FILE = re.compile(
+    r">(?!&\s*[\d-]+(?![^\s;|&)])|[>|&]?\s*[\"']?/dev/(?:null|stdout|stderr|tty)(?![^\s;|&)\"']))"
+    r"[>|&]?(?:\\?\s)*[\"'\\]*[^\s\"'\\;|&<>)]"
+)
+_NEXT_COMMAND = re.compile(r"[;\n`]|\$\(|\|\||(?<![<>])&(?!>)")
 # These change what the name of a reader starts, or what less and delta start.
 _NEW_READER = re.compile(
     rf"(?<![\w-])(?:{'|'.join(sorted(map(re.escape, _READERS)))}|git|op|openssl|pass|sed|vault)\s*\(\s*\)"
@@ -1308,6 +1320,9 @@ def _is_harmless(command: str, names: set[str], is_piped: bool) -> bool:
                 break
             start += 1
         program = words[start].strip("\"'") if start < len(words) else ""
+        # The shell reads py\thon3, py''thon3 and pytho?3 as python3, which no later check knows.
+        if program not in _READERS and re.search(r"[\\?*\[]|[\w/$][\"']+\w", program):
+            return False
         rest = " ".join(words[start + 1 :])
         name = _SYSTEM_PROGRAM.sub("", program).removeprefix(_DEFAULT)
         is_reader = (
@@ -1440,6 +1455,9 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[
         except ValueError:
             is_sure = is_sure and text != command
     is_any, names = _find_folder_words(command)
+    # Only the first file counts, so that this stays one pass.
+    if written := _WRITES_FILE.search(command):
+        is_any = is_any or _NEXT_COMMAND.search(command, written.end()) is not None
     is_sure = is_sure and not is_any
     pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
     parts = {
