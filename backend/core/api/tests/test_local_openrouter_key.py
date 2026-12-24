@@ -51,7 +51,8 @@ from .test_agent_engine import local_settings
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
 _USER = "alice@example.com"
-_FAKE_KEY = "sk-or-v1-FAKE0000000000000000000000000000000000000000000000000000001"
+# The end is no plain number: a logged cost such as 8.000000000000001e-06 would hold a tail of zeros and a 1.
+_FAKE_KEY = "sk-or-v1-FAKE00000000000000000000000000000000000000000000FAKEKEYTAIL1"
 _MODEL = "openrouter/anthropic/claude-haiku-4.5"
 _CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 # The fixture replaces this with a fake; the empty-pick test needs the real one.

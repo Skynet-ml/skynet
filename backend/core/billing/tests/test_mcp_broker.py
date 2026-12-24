@@ -7,6 +7,7 @@ import json
 import socket
 import time
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -426,28 +427,22 @@ def test_a_tool_call_shares_one_deadline_with_its_roster_listing(
 ) -> None:
     """Stop a tools/call at one total deadline when its roster listing used part of it."""
     original_list = mcp_broker.ClientSession.list_tools
-    original_call = mcp_broker.ClientSession.call_tool
+    now = [1000.0]
 
     async def slow_list(self: Any) -> Any:
-        """List the tools after most of the deadline passes."""
-        await asyncio.sleep(0.9)
-        return await original_list(self)
-
-    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
-        """Call the tool after a wait shorter than the deadline."""
-        await asyncio.sleep(0.9)
-        return await original_call(self, *args, **kwargs)
+        """List the tools, and let the whole deadline pass on the broker's clock."""
+        result = await original_list(self)
+        now[0] += 60.0
+        return result
 
     monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
-    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
-    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=1.0)
+    monkeypatch.setattr(mcp_broker, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=60.0)
 
-    started = time.monotonic()
     with pytest.raises(ValueError, match="could not complete the tool request") as raised:
         broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "late"}}))
 
-    # Each session alone fits in the deadline; only a shared clock stops the pair.
-    assert time.monotonic() - started < 1.5
+    # The call's own session would fit in a deadline of its own; only a shared clock stops the pair.
     assert isinstance(raised.value.__cause__, TimeoutError)
     methods = [json.loads(request.content)["method"] for request in remote if request.method == "POST"]
     assert "tools/list" in methods
@@ -545,13 +540,15 @@ def _session_server(monkeypatch: pytest.MonkeyPatch, stall: set[str]) -> list[st
 def test_a_stalled_session_sends_no_delete_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Return at the deadline when tools/list stalls, with no slow session DELETE after it."""
     seen = _session_server(monkeypatch, {"tools/list"})
+    # A DELETE after the deadline would wait this long, so the bound below leaves room for a loaded machine.
+    monkeypatch.setattr(mcp_broker, "_END_SESSION_SECONDS", 20.0)
     broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=0.5)
 
     started = time.monotonic()
     with pytest.raises(ValueError, match="could not complete the tool request"):
         broker.dispatch(_rpc("tools/list"))
 
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 10
     assert not any(step.startswith("DELETE") for step in seen)
 
 
@@ -559,12 +556,13 @@ def test_a_finished_session_ends_with_a_capped_delete(monkeypatch: pytest.Monkey
     """End the server's session after a success, and stop waiting for a slow DELETE answer."""
     seen = _session_server(monkeypatch, set())
     monkeypatch.setattr(mcp_broker, "_END_SESSION_SECONDS", 0.2)
-    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=5)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=30)
 
     started = time.monotonic()
     listing = json.loads(broker.dispatch(_rpc("tools/list")).body)
 
-    assert time.monotonic() - started < 1.5
+    # The server holds the DELETE for 30 s.
+    assert time.monotonic() - started < 10
     assert listing["result"]["tools"] == []
     assert seen[-1] == "DELETE s-1"
 
@@ -605,4 +603,5 @@ def test_a_stream_without_a_result_ends_on_the_run_path(monkeypatch: pytest.Monk
         broker.dispatch(_rpc("tools/list"))
 
     assert broker.deadline_seconds is None
-    assert time.monotonic() - started < 3
+    # The server holds the stream for 30 s.
+    assert time.monotonic() - started < 10
