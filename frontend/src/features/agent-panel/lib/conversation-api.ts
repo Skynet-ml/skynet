@@ -42,8 +42,6 @@ export interface ConversationSummary {
   createdAt: string;
   updatedAt: string;
   preview: string | null;
-  /** "hosted" for a chat on the linked web account; its id is a hosted key. */
-  source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
@@ -109,7 +107,6 @@ interface RawDetail extends RawSummary {
 export function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
   return {
     id: sourceKey(source, raw.id),
-    ...(source === "hosted" ? { source } : {}),
     title: raw.title,
     pinned: Boolean(raw.pinned),
     archivedAt: raw.archived_at,

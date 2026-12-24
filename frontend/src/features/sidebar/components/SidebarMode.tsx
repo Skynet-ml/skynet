@@ -9,6 +9,7 @@ import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
   forkConversation,
+  isHostedConversation,
   listSharedChats,
   newChatHref,
   SchedulesDialog,
@@ -118,6 +119,7 @@ import {
 } from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 
@@ -137,10 +139,13 @@ type ChatRow = ReturnType<typeof useConversationStore>["conversations"][number];
 interface ChatGroup {
   key: string;
   items: ChatRow[];
-  folder?: ChatRow["workspace"] | null;
+  folder?: ChatRow["workspace"];
   status?: ChatStatus;
   environment?: ChatEnvironment;
 }
+/** Where a chat runs. The id tells it, also for a row that the client just made. */
+const chatPlace = (row: ChatRow): ChatEnvironment =>
+  isLocalMode() && !isHostedConversation(row.id) ? "local" : "cloud";
 // The order the user gave the groups with Move up, Move down and Sort A to Z.
 const CHAT_GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
 
@@ -407,12 +412,18 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           rows,
           (row) => (row.workspace ? workspaceKey(row.workspace) : null),
           (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
-        ).map((group) => ({
-          // The key without a prefix keeps the project groups that a user closed before "Group by".
-          key: group.key ?? "none",
-          items: group.items,
-          folder: group.items[0]?.workspace ?? null,
-        }));
+        ).flatMap((group): ChatGroup[] =>
+          group.key !== null
+            ? // The key without a prefix keeps the project groups that a user closed before "Group by".
+              [{ key: group.key, items: group.items, folder: group.items[0]?.workspace }]
+            : // As in the Claude app, the chats with no folder go under the place where they run.
+              // The stored key "none" stays with this computer, and with the one place of the web app.
+              bucketChats(group.items, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+                key: isLocalMode() && bucket.key === "cloud" ? "none:cloud" : "none",
+                items: bucket.items,
+                environment: bucket.key,
+              })),
+        );
         break;
       case "status":
         natural = bucketChats(rows, CHAT_STATUS_ORDER, (row) =>
@@ -420,10 +431,9 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         ).map((bucket) => ({ key: `status:${bucket.key}`, items: bucket.items, status: bucket.key }));
         break;
       case "environment":
-        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, (row) =>
-          row.source === "hosted" ? "cloud" : "local",
-        ).map((bucket) => ({
-          key: `environment:${bucket.key}`,
+        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+          // The web app stored its one group as "local"; the key stays, so a closed group stays closed.
+          key: `environment:${isLocalMode() ? bucket.key : "local"}`,
           items: bucket.items,
           environment: bucket.key,
         }));
@@ -603,9 +613,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       ? statusLabels[group.status]
       : group.environment
         ? environmentLabels[group.environment]
-        : group.folder
-          ? workspaceShortName(group.folder)
-          : msg("sidebar.chats.no_folder");
+        : workspaceShortName(group.folder!);
   const isDefaultView = isDefaultChatView(view, unreadGroups) && groupOrder.length === 0;
 
   /**
@@ -853,7 +861,6 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
           onNew={() => startChat(group.folder ?? null)}
           filter={filter}
           onFilterChange={onFilterChange}
-          noneLabel={msg("sidebar.chats.no_folder")}
           menu={menu}
         />
       );
