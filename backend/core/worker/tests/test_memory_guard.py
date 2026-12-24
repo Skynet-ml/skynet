@@ -262,13 +262,18 @@ def test_a_process_with_no_thread_left_knows_no_limit(tmp_path, ecs, monkeypatch
     ],
     ids=lambda answer: repr(answer)[:40],
 )
-def test_a_bad_ecs_answer_means_no_known_limit(tmp_path, ecs, answer):
-    """No start fails or waits because of it, and the reader is ready to ask again."""
-    ecs.answers = [answer]
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_bad_ecs_answer_means_no_known_limit(tmp_path, ecs, monkeypatch, answer):
+    """No start fails or waits because of it, and a good answer later still counts."""
+    ecs.answers = [answer, 3072]
     assert _container(tmp_path, **_NO_LIMIT) is None
     _settle()
     assert ecs.calls == 1
     assert _container(tmp_path, **_NO_LIMIT) is None
+    monkeypatch.setattr(memory_guard._TASK_LIMIT, "_next_read", 0.0)
+    _container(tmp_path, **_NO_LIMIT)
+    _settle()
+    assert _container(tmp_path, **_NO_LIMIT) == (100, 3072 * 1024 * 1024)
 
 
 @pytest.mark.parametrize(("answer", "mib"), [(512, 512), (3072.0, 3072), (30720, 30720)])

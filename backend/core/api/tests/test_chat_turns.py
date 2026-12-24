@@ -95,7 +95,14 @@ def _ends(chat: _Row, one: datetime, two: datetime) -> None:
     chat.row.activity, chat.row.activity_at = None, chat._tick() + _STALE
 
 
-@pytest.mark.parametrize("case", [_during, _after, _ends])
+def _released(chat: _Row, one: datetime, two: datetime) -> None:
+    """Another process's turn starts before a refused turn gives its claim back, which then writes no mark."""
+    chat.end(one)
+    chat.other_process()
+    chat.turns.end(chat.row, two)
+
+
+@pytest.mark.parametrize("case", [_during, _after, _ends, _released])
 def test_a_turn_of_another_process_keeps_the_shared_rule(case: Callable[[_Row, datetime, datetime], None]) -> None:
     """Its end is not visible here."""
     chat = _Row()
