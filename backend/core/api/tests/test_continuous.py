@@ -3504,6 +3504,18 @@ def test_run_now_is_refused_for_a_plan_that_never_started(env: _Env) -> None:
     assert (answer.status_code, answer.json()["code"], env.cycles()) == (409, "continuous.not_eligible", [])
 
 
+def test_a_new_time_does_not_start_a_plan_that_never_started(env: _Env) -> None:
+    """Only a one-time plan that is over takes a new time; a plan without a first version stays ended.
+
+    Args:
+        env: Test environment.
+    """
+    plan = _enable(env, _incumbent(env))
+    env.edit_plan(status="ended", pause_reason="failed", next_check_at=None)
+    answer = env.client.put(f"/continuous/{plan['id']}/schedule", json=DAILY)
+    assert (answer.status_code, answer.json()["code"], env.plan().status) == (409, "continuous.not_eligible", "ended")
+
+
 @pytest.mark.parametrize(("own", "count"), [(True, 30), (False, 100)])
 @pytest.mark.parametrize("action", ["run", "schedule"])
 def test_run_now_and_a_new_one_time_run_share_the_hourly_limits(env: _Env, own: bool, count: int, action: str) -> None:

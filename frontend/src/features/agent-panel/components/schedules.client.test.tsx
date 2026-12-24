@@ -526,6 +526,23 @@ void test("only repeating times that still run can change", async () => {
   }
 });
 
+void test("a one-time run takes a new time also while it goes on", async () => {
+  const schedule = {
+    ...loop,
+    kind: "once",
+    interval_seconds: null,
+    ends_at: null,
+    next_at: null,
+    last_run_at: "2099-01-02T10:00:00Z",
+    running: true,
+  } as ChatSchedule;
+  server = [schedule];
+  await refreshSchedules("local");
+  const { container, unmount } = await mount(<ScheduleCard call={call({ schedule })} />);
+  assert.ok(button(container, "Edit"));
+  await unmount();
+});
+
 void test("a running schedule offers Stop, and a finished one-time run neither", async () => {
   const at = async (state: Partial<ChatSchedule>) => {
     const schedule = { ...loop, ...state } as ChatSchedule;

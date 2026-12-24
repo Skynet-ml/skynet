@@ -1418,6 +1418,33 @@ def test_a_single_run_gets_a_new_time(engine: Engine) -> None:
         assert [(record.trigger, record.outcome) for record in shown] == [("schedule", "ok")] * 2
 
 
+def test_a_shared_chat_restarts_no_single_run(engine: Engine) -> None:
+    """A new time starts an ended single run again, so it needs a chat in which nobody else may write."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    _settle(engine, run, at)
+    _grant(engine, "editor")
+    again = at + timedelta(days=2)
+    with pytest.raises(ScheduleRefusedError) as refused:
+        _change(engine, schedule_id, lambda session, row: change_timing(session, row, at, run_at=again, by_user=True))
+    assert refused.value.code == "shared"
+    assert _row(engine, schedule_id).status == "ended"
+
+
+def test_a_new_time_stays_when_the_turn_never_began(engine: Engine) -> None:
+    """A busy chat gives the claim back, but the time that the user set meanwhile is the one that counts."""
+    at = _START + timedelta(minutes=5)
+    schedule_id = _add(engine, kind="once", interval=None, first_at=at)
+    run = _claim(engine, schedule_id, at)
+    assert run is not None
+    later, again = at + timedelta(seconds=5), at + timedelta(days=2)
+    _change(engine, schedule_id, lambda session, row: change_timing(session, row, later, run_at=again, by_user=True))
+    assert _settle(engine, run, later, outcome="busy")
+    assert (_row(engine, schedule_id).status, _next(engine, schedule_id)) == ("active", again)
+
+
 def test_a_stopping_run_takes_no_new_time(engine: Engine) -> None:
     """Stop ends the schedule, so a time set before the run is over would be lost."""
     at = _START + timedelta(minutes=5)
@@ -1448,7 +1475,8 @@ def test_the_agent_switches_a_schedule_but_never_restarts_one(engine: Engine) ->
     run = _claim(engine, schedule_id, single)
     assert run is not None
     _settle(engine, run, single)
-    for timing in ({"rule": daily}, {"run_at": single + timedelta(days=1)}):
+    timings: list[dict[str, Any]] = [{"rule": daily}, {"run_at": single + timedelta(days=1)}]
+    for timing in timings:
         with pytest.raises(ScheduleRefusedError) as refused:
             _change(engine, schedule_id, lambda session, row, new=timing: change_timing(session, row, single, **new))
         assert refused.value.code == "finished"
