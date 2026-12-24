@@ -2884,7 +2884,7 @@
   "share.transfer.action": "Sahipliği devret",
   "share.transfer.cancel": "İptal",
   "share.transfer.confirm_body": "Sahiplik {name} kullanıcısına devredilsin mi? Düzenleyici olacaksınız ve sahip ayrıcalıklarını kaybedeceksiniz.",
-  "share.transfer.chat_note": "Aktarım, sohbetin geçici dosyalarını siler ve projeyle bağlantısını kaldırır.",
+  "share.transfer.chat_note": "Aktarım, sohbetin geçici dosyalarını siler ve projeyle bağlantısını kaldırır. Bir pull request içinde olmayan depo değişikliklerini de siler.",
   "share.transfer.confirm_cta": "Sahipliği devret",
   "share.transfer.confirm_title": "Sahiplik devredilsin mi?",
   "share.transfer.success": "Sahiplik {name} kullanıcısına devredildi",

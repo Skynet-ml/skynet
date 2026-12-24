@@ -762,13 +762,19 @@ class WorkspaceStore:
 
         Raises:
             WorkspaceError: When there is no commit to open.
-            SupersededError: When the chat is gone.
+            SupersededError: When the chat is gone, or another account owns it now.
         """
         for _ in range(2):
             with Session(self._engine) as session:
-                owned = select(AgentConversationModel.id).where(
-                    AgentConversationModel.id == self._conversation_id,
-                    AgentConversationModel.username == self._username,
+                # The lock waits for a delete or a transfer of the chat, so no workspace appears behind it. The
+                # chat comes before the workspace, as in tree_purge.
+                owned = (
+                    select(AgentConversationModel.id)
+                    .where(
+                        AgentConversationModel.id == self._conversation_id,
+                        AgentConversationModel.username == self._username,
+                    )
+                    .with_for_update(read=True, key_share=True)
                 )
                 if session.scalar(owned) is None:
                     raise SupersededError("This chat was deleted.")

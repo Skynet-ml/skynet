@@ -2884,7 +2884,7 @@
   "share.transfer.action": "Передати право власності",
   "share.transfer.cancel": "Скасувати",
   "share.transfer.confirm_body": "Передати право власності {name}? Ви станете редактором і втратите права власника.",
-  "share.transfer.chat_note": "Перенесення видаляє тимчасові файли чату та його зв’язок із проєктом.",
+  "share.transfer.chat_note": "Перенесення видаляє тимчасові файли чату та його зв’язок із проєктом. Воно також видаляє зміни в репозиторії, яких немає в pull request.",
   "share.transfer.confirm_cta": "Передати право власності",
   "share.transfer.confirm_title": "Передати право власності?",
   "share.transfer.success": "Право власності передано {name}",

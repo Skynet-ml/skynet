@@ -33,6 +33,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -42,6 +43,7 @@ from ...storage.models import (
     ChatShareLinkModel,
     ConversationEmbeddingModel,
 )
+from ...storage.tree_purge import purge_chats
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import (
     get_active_link,
@@ -415,7 +417,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         becomes an ``editor`` grant, and the new owner's grant is dropped.
         The previous owner's environment stays private: the transfer clears
         the repository or local-folder binding and the pane tabs, deletes
-        the chat's scratch files, and stops the chat's sandbox.
+        the chat's scratch files and saved repository files with their
+        sandbox images, and stops the chat's sandbox on the previous owner's
+        account.
 
         Args:
             conversation_id: Chat whose ownership moves.
@@ -438,10 +442,10 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # reads the new owner. Each running turn rewrites the mark at each
             # beat, and a turn that overlapped another one ends with a future
             # ``activity_at``, so an earlier end never clears a running turn.
+            # purge_chats below needs the full lock; to raise a weaker one
+            # could deadlock with a delete of the chat.
             session.execute(
-                select(AgentConversationModel.id)
-                .where(AgentConversationModel.id == conversation_id)
-                .with_for_update(key_share=True)
+                select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
             )
             owner = require_owner(session, conversation_id, current_user)
             if owner is not None and new_owner == owner:
@@ -468,6 +472,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.execute(
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
+            _, _, snapshots = purge_chats(session, [conversation_id])
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
@@ -491,6 +496,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # A new owner's turn that runs before this stop closes the old box
             # and caches its own, which this stop leaves running.
             stop_chat_runner(conversation_id, previous_owner)
+            drop_snapshots(snapshots)
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:

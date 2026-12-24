@@ -16,8 +16,10 @@ The locks follow one global order. First come the account's ``jobs`` rows,
 in key order. Then :func:`delete_run_rows` deletes the run rows and takes the
 wallet and budget locks; ``account_data_service.delete_account``,
 ``remote.delete_job`` and ``remote.delete_jobs`` call it first. Then come the
-``storage_packs`` rows, in key order, and last the step and tree object
-deletes. :meth:`StepLogStore._apply` locks the jobs first too, so no flush of
+chats that go and their ``chat_workspaces`` rows (SKY-1403), then the
+``storage_packs`` rows of all of them, in one key order, and last the step
+and tree object deletes. A save of a chat's files locks its workspace and then
+the packs, so it never waits for a purge that waits for it. :meth:`StepLogStore._apply` locks the jobs first too, so no flush of
 the account's runs writes a row behind the purge. The compactor takes the
 pack locks with NOWAIT, so a merge of these packs gives up instead of
 waiting. A merge that commits between the key read and the pack lock moves
@@ -211,12 +213,12 @@ def _lock_packs(session: Session, keys: set[str]) -> None:
         ).all()
 
 
-def _read_pack_keys(session: Session, username: str | None, run_ids: list[str]) -> set[str]:
+def _read_pack_keys(session: Session, owners: list[str], run_ids: list[str]) -> set[str]:
     """Read the keys of the packs that the account's step and tree object rows point at.
 
     Args:
         session: The purge transaction.
-        username: The account; ``None`` reads only the step rows of the runs.
+        owners: The owners of the tree objects: the account, and each of its chat workspaces.
         run_ids: The account's job ids.
 
     Returns:
@@ -225,14 +227,14 @@ def _read_pack_keys(session: Session, username: str | None, run_ids: list[str]) 
     keys: set[str] = set()
     for chunk in _chunks(run_ids):
         keys.update(session.scalars(select(AgentStepModel.pack_key).where(AgentStepModel.run_id.in_(chunk)).distinct()))
-    if username is not None:
+    for chunk in _chunks(owners):
         keys.update(
-            session.scalars(select(TreeObjectModel.pack_key).where(TreeObjectModel.username == username).distinct())
+            session.scalars(select(TreeObjectModel.pack_key).where(TreeObjectModel.username.in_(chunk)).distinct())
         )
     return keys
 
 
-def _lock_account_packs(session: Session, username: str | None, run_ids: list[str]) -> set[str]:
+def _lock_account_packs(session: Session, owners: list[str], run_ids: list[str]) -> set[str]:
     """Lock every pack that the account's rows point at, in key order, before any delete.
 
     A compactor merge can move rows to a new pack between the key read and the lock. The read after
@@ -241,7 +243,7 @@ def _lock_account_packs(session: Session, username: str | None, run_ids: list[st
 
     Args:
         session: The purge transaction, with the account's jobs locked.
-        username: The account; ``None`` locks only the packs of the runs' steps.
+        owners: The owners of the tree objects: the account, and each of its chat workspaces.
         run_ids: The account's job ids.
 
     Returns:
@@ -251,11 +253,11 @@ def _lock_account_packs(session: Session, username: str | None, run_ids: list[st
     Raises:
         TreePurgeError: When the keys still change after ``PACK_LOCK_TRIES`` tries; a retry can succeed.
     """
-    keys = _read_pack_keys(session, username, run_ids)
+    keys = _read_pack_keys(session, owners, run_ids)
     for _ in range(PACK_LOCK_TRIES):
         savepoint = session.begin_nested()
         _lock_packs(session, keys)
-        found = _read_pack_keys(session, username, run_ids)
+        found = _read_pack_keys(session, owners, run_ids)
         if found <= keys:
             savepoint.commit()
             return found
@@ -319,12 +321,12 @@ def _check_run_shards(session: Session, shards: ShardMap, run_ids: list[str]) ->
                 )
 
 
-def _shards_have_rows(shards: ShardMap, username: str | None, run_ids: list[str]) -> bool:
+def _shards_have_rows(shards: ShardMap, owners: list[str], run_ids: list[str]) -> bool:
     """Return whether any shard other than the main database has a step or tree object row of the account.
 
     Args:
         shards: The shard map.
-        username: The account; ``None`` reads only the step rows of the runs.
+        owners: The owners of the tree objects; none reads only the step rows of the runs.
         run_ids: The account's job ids.
 
     Returns:
@@ -336,7 +338,7 @@ def _shards_have_rows(shards: ShardMap, username: str | None, run_ids: list[str]
     for name, engine in _other_shards(shards):
         try:
             with Session(engine) as shard_session:
-                if _read_pack_keys(shard_session, username, run_ids):
+                if _read_pack_keys(shard_session, owners, run_ids):
                     return True
         except Exception as exc:
             raise TreePurgeError(f"could not read the tree rows on step log shard {name!r}: {exc}") from exc
@@ -344,7 +346,7 @@ def _shards_have_rows(shards: ShardMap, username: str | None, run_ids: list[str]
 
 
 def _purge_database(
-    session: Session, username: str | None, run_ids: list[str], grace_seconds: float
+    session: Session, owners: list[str], run_ids: list[str], grace_seconds: float
 ) -> tuple[int, list[str]]:
     """Delete the account's step and tree object rows in one database, and mark or list their packs.
 
@@ -353,7 +355,7 @@ def _purge_database(
 
     Args:
         session: An open transaction on the database; the caller commits.
-        username: The account whose tree objects go; ``None`` deletes only the runs' steps.
+        owners: The owners whose tree objects go; none deletes only the runs' steps.
         run_ids: The account's job ids, sorted.
         grace_seconds: An unused pack is listed only when its ``created_at`` is older than this.
 
@@ -363,16 +365,16 @@ def _purge_database(
     Raises:
         TreePurgeError: When the packs keep moving for ``PACK_LOCK_TRIES`` tries.
     """
-    pointed = _lock_account_packs(session, username, run_ids)
+    pointed = _lock_account_packs(session, owners, run_ids)
     deleted_rows = 0
     for chunk in _chunks(run_ids):
         deleted_rows += _delete_rows(session, delete(AgentStepModel).where(AgentStepModel.run_id.in_(chunk)))
     late: set[str] = set()
-    if username is not None:
+    for chunk in _chunks(owners):
         # A run created after the job snapshot is not locked, and its flush can point rows at a pack outside
         # the locked set. The pack is only marked, never deleted at once, so the compactor drops those bytes.
         for pack_key in session.scalars(
-            delete(TreeObjectModel).where(TreeObjectModel.username == username).returning(TreeObjectModel.pack_key),
+            delete(TreeObjectModel).where(TreeObjectModel.username.in_(chunk)).returning(TreeObjectModel.pack_key),
             execution_options={"synchronize_session": False},
         ):
             deleted_rows += 1
@@ -410,13 +412,13 @@ def _purge_database(
 
 
 def _purge_shards(
-    shards: ShardMap, username: str | None, run_ids: list[str], grace_seconds: float
+    shards: ShardMap, owners: list[str], run_ids: list[str], grace_seconds: float
 ) -> tuple[int, dict[str, Engine]]:
     """Run :func:`_purge_database` on each shard other than the main database, each in its own committed transaction.
 
     Args:
         shards: The shard map.
-        username: The account whose tree objects go; ``None`` deletes only the runs' steps.
+        owners: The owners whose tree objects go; none deletes only the runs' steps.
         run_ids: The account's job ids, sorted.
         grace_seconds: An unused pack is listed only when its ``created_at`` is older than this.
 
@@ -431,7 +433,7 @@ def _purge_shards(
     for name, engine in _other_shards(shards):
         try:
             with Session(engine) as shard_session:
-                deleted, unused = _purge_database(shard_session, username, run_ids, grace_seconds)
+                deleted, unused = _purge_database(shard_session, owners, run_ids, grace_seconds)
                 shard_session.commit()
         except Exception as exc:
             raise TreePurgeError(f"could not purge the tree rows on step log shard {name!r}: {exc}") from exc
@@ -593,38 +595,88 @@ def purge_user(
     # commit, so they also cover the other shards' transactions.
     _lock_jobs(session, run_ids)
     _check_run_shards(session, shards, run_ids)
-    deleted_rows, unused = _purge_database(session, username, run_ids, grace_seconds)
-    chats = select(AgentConversationModel.id).where(AgentConversationModel.username == username)
-    chat_rows, chat_packs, snapshots = purge_chats(session, session.scalars(chats).all(), grace_seconds=grace_seconds)
-    deleted_rows += chat_rows
-    # A pack that the account's own rows and a chat both used shows as unused only in the last purge.
-    unused = sorted({*unused, *chat_packs})
+    chats = sorted(
+        session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.username == username))
+    )
+    owners, snapshots = _lock_chats(session, chats)
+    deleted_rows, unused = _purge_database(session, [username, *owners], run_ids, grace_seconds)
+    deleted_rows += _delete_workspaces(session, chats)
     deleted_rows += _delete_rows(session, delete(WorkspaceModel).where(WorkspaceModel.username == username))
     deleter = None
     # The bucket decision comes before any shard deletes a row, so a missing bucket fails the deletion
     # while every shard still has its rows. A shard row can leave an unused pack, so it needs the bucket.
-    if unused or _shards_have_rows(shards, username, run_ids):
+    if unused or _shards_have_rows(shards, [username], run_ids):
         deleter = _build_deleter(delete_objects)
     return TreePurgeSummary(
         deleted_rows=deleted_rows,
         unused_packs=unused,
         delete_objects=deleter,
-        shard_purge=partial(_purge_shards, shards, username, run_ids, grace_seconds),
+        shard_purge=partial(_purge_shards, shards, [username], run_ids, grace_seconds),
         snapshots=snapshots,
+    )
+
+
+def _lock_chats(session: Session, conversation_ids: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Lock chats and then their workspaces, before any pack lock (SKY-1403).
+
+    Args:
+        session: The deletion's open session.
+        conversation_ids: The chats, sorted.
+
+    Returns:
+        The owner names of the workspaces' tree objects, and the provider's images of the chats' sandboxes.
+    """
+    # The lock on the chat makes a sandbox that opens now wait, so no new workspace appears before the commit.
+    for chunk in _chunks(conversation_ids):
+        session.execute(
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id.in_(chunk))
+            .order_by(AgentConversationModel.id)
+            .with_for_update()
+        )
+    # The row locks make a save of the same chat wait and then find no row, so it writes nothing behind this. An
+    # image that a sandbox adds is committed before the lock and read here, or finds no row and is deleted there.
+    owners, snapshots = [], []
+    for chunk in _chunks(conversation_ids):
+        for workspace_id, snapshot in session.execute(
+            select(ChatWorkspaceModel.id, ChatWorkspaceModel.snapshot)
+            .where(ChatWorkspaceModel.conversation_id.in_(chunk))
+            .order_by(ChatWorkspaceModel.id)
+            .with_for_update()
+        ):
+            owners.append(chat_owner(workspace_id))
+            if snapshot:
+                snapshots.append(snapshot)
+    return owners, snapshots
+
+
+def _delete_workspaces(session: Session, conversation_ids: list[str]) -> int:
+    """Delete the workspace rows of locked chats.
+
+    Args:
+        session: The deletion's open session.
+        conversation_ids: The chats.
+
+    Returns:
+        The count of deleted rows.
+    """
+    return sum(
+        _delete_rows(session, delete(ChatWorkspaceModel).where(ChatWorkspaceModel.conversation_id.in_(chunk)))
+        for chunk in _chunks(conversation_ids)
     )
 
 
 def purge_chats(
     session: Session, conversation_ids: Iterable[str], *, grace_seconds: float = GRACE_SECONDS
 ) -> tuple[int, list[str], list[dict[str, Any]]]:
-    """Delete the saved files of chats: their workspace rows and tree objects (SKY-1403).
+    """Delete the saved files of chats that go, or that move to another account (SKY-1403).
 
     Chat workspaces are on the main database only. The compactor deletes the unused packs that the caller
     does not delete.
 
     Args:
         session: The deletion's open session; the caller commits.
-        conversation_ids: The chats that go.
+        conversation_ids: The chats.
         grace_seconds: An unused pack is listed only when its ``created_at`` is older than this.
 
     Returns:
@@ -634,33 +686,10 @@ def purge_chats(
     Raises:
         TreePurgeError: When the packs keep moving for ``PACK_LOCK_TRIES`` tries.
     """
-    deleted_rows, unused, snapshots = 0, set(), []
-    for chunk in _chunks(sorted(conversation_ids)):
-        # The lock on the chat makes a sandbox that opens now wait, so no new workspace appears before the chat goes.
-        session.execute(
-            select(AgentConversationModel.id)
-            .where(AgentConversationModel.id.in_(chunk))
-            .order_by(AgentConversationModel.id)
-            .with_for_update()
-        )
-        # The row locks make a save of the same chat wait and then find no row, so it writes nothing behind this. An
-        # image that a sandbox adds is committed before the lock and read here, or finds no row and is deleted there.
-        workspaces = session.execute(
-            select(ChatWorkspaceModel.id, ChatWorkspaceModel.snapshot)
-            .where(ChatWorkspaceModel.conversation_id.in_(chunk))
-            .order_by(ChatWorkspaceModel.id)
-            .with_for_update()
-        ).all()
-        for workspace_id, snapshot in workspaces:
-            if snapshot:
-                snapshots.append(snapshot)
-            rows, packs = _purge_database(session, chat_owner(workspace_id), [], grace_seconds)
-            deleted_rows += rows
-            unused.update(packs)
-        deleted_rows += _delete_rows(
-            session, delete(ChatWorkspaceModel).where(ChatWorkspaceModel.conversation_id.in_(chunk))
-        )
-    return deleted_rows, sorted(unused), snapshots
+    chats = sorted(conversation_ids)
+    owners, snapshots = _lock_chats(session, chats)
+    deleted_rows, unused = _purge_database(session, owners, [], grace_seconds)
+    return deleted_rows + _delete_workspaces(session, chats), unused, snapshots
 
 
 def drop_unused_objects(session: Session, workspace_id: str, keep: set[str]) -> None:
@@ -679,7 +708,7 @@ def drop_unused_objects(session: Session, workspace_id: str, keep: set[str]) -> 
     gone = sorted(set(owned) - keep)
     if not gone:
         return
-    _lock_account_packs(session, owner, [])
+    _lock_account_packs(session, [owner], [])
     packs: set[str] = set()
     for chunk in _chunks(gone):
         packs.update(
@@ -873,4 +902,4 @@ def purge_run_shards(run_ids: list[str], shards: ShardMap) -> int:
         TreePurgeError: When a step log shard fails; the message names the shard.
     """
     # The compactor deletes the shard packs that no row points at any more, so the unused list is not needed.
-    return _purge_shards(shards, None, sorted(set(run_ids)), GRACE_SECONDS)[0]
+    return _purge_shards(shards, [], sorted(set(run_ids)), GRACE_SECONDS)[0]

@@ -2612,7 +2612,7 @@
   "share.transfer.action": "轉讓擁有權",
   "share.transfer.cancel": "取消",
   "share.transfer.confirm_body": "將擁有權轉移畀 {name}？你將會變成編輯者，並失去擁有者權限。",
-  "share.transfer.chat_note": "轉移會刪除對話嘅臨時檔案，同移除佢同專案嘅連結。",
+  "share.transfer.chat_note": "轉移會刪除對話嘅臨時檔案，同移除佢同專案嘅連結。未放入拉取請求嘅儲存庫改動亦會刪除。",
   "share.transfer.confirm_cta": "轉移擁有權",
   "share.transfer.confirm_title": "轉移擁有權？",
   "share.transfer.success": "擁有權已轉讓畀 {name}",

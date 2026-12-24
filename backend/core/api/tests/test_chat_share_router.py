@@ -13,7 +13,9 @@ import json
 import threading
 import time
 from collections.abc import AsyncIterator, MutableMapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,6 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents.chat_workspace import RepoChoice, SavedWorkspace, SupersededError, WorkspaceStore
 from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...storage.models import (
     AgentConversationModel,
@@ -33,8 +36,12 @@ from ...storage.models import (
     Base,
     ChatMediaModel,
     ChatShareLinkModel,
+    ChatWorkspaceModel,
+    TreeObjectModel,
 )
+from ...storage.object_store import LocalObjectStore
 from ...storage.remote import RemoteDBJobStore
+from ...storage.tree_store import TreeEntry, TreeStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
@@ -364,6 +371,54 @@ def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
     assert stopped_runners == []
     assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
     assert stopped_runners == [chat_id]
+
+
+def test_transfer_deletes_the_saved_repository_files(
+    monkeypatch: pytest.MonkeyPatch, stopped_runners: list[str], tmp_path: Path
+) -> None:
+    """The new owner gets nothing of the old owner's repository copy: no state, no files, no sandbox image.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        stopped_runners: The chats whose sandbox the router stopped.
+        tmp_path: Pytest's temporary folder.
+    """
+    dropped: list[tuple[list[dict[str, Any]], list[str]]] = []
+    monkeypatch.setattr(
+        chat_share_mod, "drop_snapshots", lambda images: dropped.append((images, list(stopped_runners))), raising=False
+    )
+    store = _MemStore()
+    chat_id = _chat(store)
+    objects = LocalObjectStore(tmp_path)
+    mine = WorkspaceStore(store.engine, objects, "alice", chat_id)
+    choice = RepoChoice("acme/shop", "dev", "ok", commit="c" * 40)
+    saved = mine.claim(choice, "box")
+
+    def write(trees: TreeStore) -> tuple[SavedWorkspace, set[str]]:
+        """Store one file.
+
+        Args:
+            trees: The tree store.
+
+        Returns:
+            The new state and its objects.
+        """
+        blob = trees.put_blob(saved.id, b"private")
+        tree = trees.put_tree(saved.id, [TreeEntry("a.txt", "file", blob)])
+        return replace(saved, tree_id=tree), {blob, tree}
+
+    mine.save(saved, "box", write, list)
+    mine.set_snapshot(saved.id, "box", {"id": "snap"})
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert WorkspaceStore(store.engine, objects, "bob", chat_id).load("acme/shop", "dev") is None
+    with Session(store.engine) as session:
+        assert session.scalars(select(ChatWorkspaceModel)).all() == []
+        assert session.scalars(select(TreeObjectModel)).all() == []
+    assert dropped == [([{"id": "snap"}], [chat_id])]
+    with pytest.raises(SupersededError):
+        mine.set_snapshot(saved.id, "box", {"id": "late"})
 
 
 @pytest.mark.parametrize("activity", ["working", "approval"])

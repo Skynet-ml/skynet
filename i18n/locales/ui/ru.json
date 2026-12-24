@@ -2884,7 +2884,7 @@
   "share.transfer.action": "Передать владение",
   "share.transfer.cancel": "Отмена",
   "share.transfer.confirm_body": "Передать владение пользователю {name}? Вы станете редактором и потеряете права владельца.",
-  "share.transfer.chat_note": "Перенос удаляет временные файлы чата и его связь с проектом.",
+  "share.transfer.chat_note": "Перенос удаляет временные файлы чата и его связь с проектом. Он также удаляет изменения в репозитории, которых нет в pull request.",
   "share.transfer.confirm_cta": "Передать владение",
   "share.transfer.confirm_title": "Передать владение?",
   "share.transfer.success": "Владение передано пользователю {name}",
