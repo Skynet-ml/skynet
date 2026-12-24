@@ -710,7 +710,9 @@ async def test_a_turn_by_itself_takes_no_result_of_an_editor_who_left(
     monkeypatch.setattr(agent_mod, "wake_permit", permit)
     chat.gates["one"].set()
     await _until(lambda: "report of one" in chat.prompts[-1])
-    assert waiting == [1]
+    # A wake that finds another turn at its start checks again.
+    assert set(waiting) == {1}
+    assert sum("report of one" in prompt for prompt in chat.prompts) == 1
     assert task not in chat.prompts[-1]
     tasks, _ = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice", away=True)
     assert [done.task for done in tasks] == ["one"]

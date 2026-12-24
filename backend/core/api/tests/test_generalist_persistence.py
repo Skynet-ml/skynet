@@ -40,6 +40,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.requests import ClientDisconnect
 
+from core.api.routers import late_subagents
+
 from ...config import settings
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
@@ -2281,7 +2283,11 @@ def test_steer_is_stored_before_the_agent_reads_it_and_feedback_keys_on_it(
     assert resp.status_code == 200
     assert _stored_contents(engine) == ["hi", "also the score is wrong", "ok"]
     with Session(engine) as session:
-        ids = {m.content: m.id for m in session.query(AgentMessageModel).all()}
+        rows = session.query(AgentMessageModel).all()
+        ids = {m.content: m.id for m in rows}
+        authors = [(m.router_metadata or {}).get(late_subagents.AUTHOR_KEY) for m in rows if m.role == "user"]
+    # Both name their sender, so a turn that Skynet starts knows whose results it may read.
+    assert authors == [late_subagents.author_mark("alice@example.com")] * 2
     assert seen["first_id"] == ids["hi"]
     assert seen["feedback_target"].user_message_id == ids["also the score is wrong"]
 
