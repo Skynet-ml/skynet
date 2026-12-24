@@ -146,6 +146,7 @@ import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover"
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
+import { CloudCostNotice } from "./CloudCostNotice";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
@@ -2464,6 +2465,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         streaming={streaming}
         className={CHAT_COLUMN}
       />
+      {webChat && !setupChat && (
+        <div className={CHAT_COLUMN}>
+          <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
+        </div>
+      )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}
