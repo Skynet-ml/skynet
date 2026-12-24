@@ -374,7 +374,7 @@ class SkynetCi:
                 ]
             )
         )
-        # Both suites use the same database, so they run one after the other.
+        # The suites use the same server, so they run one after the other.
         postgres_tests = (
             backend.with_service_binding("postgres", postgres)
             .with_env_variable(
@@ -404,6 +404,22 @@ class SkynetCi:
                     "-c",
                     "set -euo pipefail\n"
                     "files=$(grep -rl --include='test_*.py' APP_TEST_DB_URL core | sort)\n"
+                    'test -n "$files"\n'
+                    "uv run pytest $files -q -rs",
+                ]
+            )
+            # The schedule tests skip in the core shards too. They need a second
+            # database, and "postgres" exists in every PostgreSQL server.
+            .with_env_variable(
+                "SKYNET_SCHEDULE_TEST_DB_URL",
+                "postgresql+psycopg2://budget_test:budget_test@postgres:5432/postgres",
+            )
+            .with_exec(
+                [
+                    "bash",
+                    "-c",
+                    "set -euo pipefail\n"
+                    "files=$(grep -rl --include='test_*.py' SKYNET_SCHEDULE_TEST_DB_URL core | sort)\n"
                     'test -n "$files"\n'
                     "uv run pytest $files -q -rs",
                 ]

@@ -1,7 +1,7 @@
 """Run two transactions on one chat and its schedules at the same moment on a real PostgreSQL (SCH-m-1).
 
-Runs only against a disposable database with pgvector, named by
-``SKYNET_SCHEDULE_TEST_DB_URL``; each test works in its own schema.
+Runs only against a disposable database, named by ``SKYNET_SCHEDULE_TEST_DB_URL``;
+each test works in its own schema.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, delete, event, select, text, update
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import Engine, MetaData, Text, create_engine, delete, event, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -95,13 +96,21 @@ def database() -> Iterator[Engine]:
     schema = f"chat_locks_{uuid4().hex[:12]}"
     admin = create_engine(_DB_URL)
     with admin.begin() as connection:
-        # Two test workers cannot create the extension at the same moment.
-        connection.execute(text("SELECT pg_advisory_xact_lock(1)"))
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         connection.execute(text(f"CREATE SCHEMA {schema}"))
-    engine = create_engine(_DB_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    engine = create_engine(_DB_URL, connect_args={"options": f"-csearch_path={schema}"})
     try:
-        Base.metadata.create_all(engine)
+        # A disposable PostgreSQL can lack the vector extension. The delete of an account needs the
+        # embedding tables, but not the type of their columns.
+        tables = Base.metadata.sorted_tables
+        vectors = [table for table in tables if any(isinstance(column.type, Vector) for column in table.columns)]
+        Base.metadata.create_all(engine, tables=[table for table in tables if table not in vectors])
+        plain = MetaData()
+        copies = {table.name: table.to_metadata(plain) for table in tables}
+        for table in vectors:
+            for column in copies[table.name].columns:
+                if isinstance(column.type, Vector):
+                    column.type = Text()
+        plain.create_all(engine, tables=[copies[table.name] for table in vectors])
         now = datetime.now(UTC)
         with Session(engine) as session:
             session.add_all([UserModel(email=name, name=name, password_hash="x") for name in (_OWNER, _MEMBER, _GUEST)])
@@ -303,7 +312,7 @@ def _together(engine: Engine, first: _Act, second: _Act, locks: re.Pattern[str] 
         Returns:
             Its result.
         """
-        own = create_engine(engine.url, connect_args={"options": f"-csearch_path={_schema(engine)},public"})
+        own = create_engine(engine.url, connect_args={"options": f"-csearch_path={_schema(engine)}"})
         event.listen(own, "connect", lambda _raw, record: record.info.update(side=name))
         event.listen(own, "after_cursor_execute", after)
         try:
