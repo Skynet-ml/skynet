@@ -39,6 +39,13 @@ test("a CLI offers Auto only when it has a review of its own", () => {
       true,
       cli,
     );
+  // The list loads, or an older backend sends none: the server then asks about each call.
+  assert.equal(autoReviewAvailable(source({ cli: "claude-code", capabilities: undefined })), true);
+});
+
+test("Auto stays on offer until the model's row loads", () => {
+  const balance = { available: true, status: "empty", linkNeeded: true } as const;
+  assert.equal(autoReviewAvailable(source({ row: undefined, balance })), true);
 });
 
 test("a CLI whose plan is used up hides Auto until the limit resets", () => {
@@ -90,6 +97,12 @@ test("a used-up key stays marked until a later turn ends without that error", ()
     { code: "provider_quota", key: "openrouter", busy: false },
   );
   assert.equal(budget.spentKey, "openrouter");
+  for (const code of ["capacity", "billing.insufficient_funds"])
+    assert.equal(
+      nextKeyBudget({ code: null, spentKey: null }, { code, key: "openrouter", busy: false }).spentKey,
+      null,
+      code,
+    );
   // Another model on another key does not take over the mark.
   assert.equal(nextKeyBudget(budget, { code: "provider_quota", key: "openai", busy: false }), budget);
   budget = nextKeyBudget(budget, { code: null, key: "openrouter", busy: true });

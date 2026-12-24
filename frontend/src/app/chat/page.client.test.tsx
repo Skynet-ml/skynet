@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
+import type { EditorView } from "prosemirror-view";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 // An error thrown in a page event handler does not reach the test; jsdom only
@@ -93,8 +94,9 @@ Object.assign(globalThis, {
 // An API call that a test does not answer fails as a network drop: /chat must still render.
 let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const body = answer(String(input), init);
+  const body = await answer(String(input), init);
   if (body === undefined) throw new TypeError("offline");
+  if (body instanceof Response) return body;
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "Content-Type": "application/json" },
@@ -373,5 +375,124 @@ void test("the approval mode leaves Auto with an empty wallet and returns with t
     await React.act(async () => root.unmount());
     dom.window.localStorage.removeItem("app.prefs.agent.trust-mode");
     answer = () => undefined;
+  }
+});
+
+/** Read the approval mode that the chat's chip names, after the app settled. */
+const shownMode = async (container: HTMLElement, ms = 300) => {
+  await React.act(async () => new Promise((r) => setTimeout(r, ms)));
+  return container
+    .querySelector('[aria-label^="Permissions: "]')
+    ?.getAttribute("aria-label")
+    ?.replace("Permissions: ", "");
+};
+
+// SKY-1405: on the Mac the source that pays for the review is the CLI's plan or the user's own key.
+void test("the Mac chat offers Auto by the model's CLI, the CLI's plan and the user's key", async () => {
+  const appWindow = dom.window as unknown as { __APP_ENV__?: unknown };
+  const auto = CHAT_MODE_LABEL.auto();
+  const storage = dom.window.localStorage;
+  storage.setItem("app.prefs.agent.trust-mode", JSON.stringify("auto"));
+  const plan = (used_percent: number) => ({
+    clis: [
+      {
+        cli: "claude",
+        quota: {
+          status: "ok",
+          windows: [{ window: "5h", used_percent, resets_at: "2099-01-01T00:00:00Z" }],
+        },
+      },
+    ],
+  });
+  // The report of an earlier app start.
+  storage.setItem("skynet.localCliUsage", JSON.stringify(plan(100)));
+  appWindow.__APP_ENV__ = { localMode: true };
+  const cliRow = (value: string, capabilities: string[]) => ({
+    value,
+    label: value,
+    provider: value.split("/")[0],
+    reasoning_efforts: [],
+    capabilities,
+  });
+  let cliRows = [cliRow("claude-code/m", ["auto_review"])];
+  let turn: Promise<Response> | null = null;
+  const sentModes: string[] = [];
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/local/host-cli/models")) return { models: cliRows, signed_out: [] };
+    if (pathname.endsWith("/local/cli-usage")) return plan(10);
+    if (pathname.endsWith("/billing/byok/models"))
+      return {
+        providers: [{ slug: "openrouter", label: "OpenRouter" }],
+        models: [{ ...managedModel, byok_provider: "openrouter" }],
+      };
+    if (typeof init?.body === "string" && init.body.includes('"user_message"') && turn) {
+      sentModes.push(String((JSON.parse(init.body) as { trust_mode?: unknown }).trust_mode));
+      return turn;
+    }
+    return undefined;
+  };
+  const { container, root } = await renderChat();
+  const { useLocalCliUsage } = await import("@/features/local-usage/hooks/use-local-cli-usage");
+  const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime/lib/add-provider");
+  const UsageTab = () => (useLocalCliUsage(), null);
+  const usageRoot = createRoot(document.createElement("div"));
+  const setCliRows = (rows: typeof cliRows) => {
+    cliRows = rows;
+    dom.window.dispatchEvent(new dom.window.Event(PROVIDERS_CHANGED_EVENT));
+  };
+  const reply = (event: string, data: unknown) =>
+    new Response(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  const send = async (next: Promise<Response>) => {
+    turn = next;
+    const box = container.querySelector<HTMLElement & { pmView: EditorView }>(".ProseMirror")!;
+    await React.act(async () => box.pmView.dispatch(box.pmView.state.tr.insertText("hello")));
+    await React.act(async () =>
+      box.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    );
+  };
+  try {
+    assert.equal(await shownMode(container, 800), "Supervised", "the stored report: plan used up");
+    await React.act(async () => usageRoot.render(<UsageTab />));
+    assert.equal(await shownMode(container), auto, "a new read shows budget");
+    setCliRows([cliRow("opencode/m", ["steer"])]);
+    assert.equal(await shownMode(container), "Supervised", "a CLI with no review of its own");
+
+    setCliRows([]);
+    assert.equal(await shownMode(container), auto, "the user's own key");
+    await send(Promise.resolve(reply("error", { error: "used up", code: "provider_quota" })));
+    assert.equal(await shownMode(container), "Supervised", "the key is used up");
+    let finish!: (response: Response) => void;
+    await send(new Promise((resolve) => (finish = resolve)));
+    assert.equal(await shownMode(container), "Supervised", "a running turn proves nothing yet");
+    finish(reply("done", { assistant_message: "ok", model: "m" }));
+    assert.equal(await shownMode(container), auto, "a later turn ran on the key");
+    assert.deepEqual(sentModes, ["auto", "supervised"]);
+
+    // The button steps past Auto where the source cannot review.
+    setCliRows([cliRow("opencode/m", ["steer"])]);
+    await shownMode(container);
+    const tap = async () => {
+      await React.act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label^="Permissions: "]')!.click(),
+      );
+      return shownMode(container);
+    };
+    assert.equal(await tap(), CHAT_MODE_LABEL.auto_accept_edits());
+    assert.equal(await tap(), CHAT_MODE_LABEL.full_access());
+  } finally {
+    await React.act(async () => {
+      root.unmount();
+      usageRoot.unmount();
+    });
+    delete appWindow.__APP_ENV__;
+    storage.removeItem("app.prefs.agent.trust-mode");
+    storage.removeItem("skynet.localCliUsage");
+    answer = () => undefined;
+    pageErrors.splice(0);
   }
 });

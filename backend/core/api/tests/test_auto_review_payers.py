@@ -84,6 +84,7 @@ class _World:
         self.choice: Any = "allow"
         self.confidence: Any = 0.9
         self.linked = True
+        self.hosted_status: int | None = None
         self.posts: list[httpx.Request] = []
         self.chats: list[list[dict[str, Any]]] = []
 
@@ -99,10 +100,9 @@ class _World:
         if request.method == "GET":
             return httpx.Response(200, json={"data": CATALOG})
         self.posts.append(request)
-        if self.status >= 400:
-            return httpx.Response(self.status, json={"error": {"message": "provider failed"}})
+        # An error status keeps a readable verdict, so only the status can refuse it.
         return httpx.Response(
-            200, content=_decision(self.choice, self.confidence), headers={"content-type": "application/json"}
+            self.status, content=_decision(self.choice, self.confidence), headers={"content-type": "application/json"}
         )
 
     def chat(self, *, messages: list[dict[str, Any]]) -> list[str]:
@@ -203,7 +203,9 @@ def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> _World:
         if not made.linked:
             raise RuntimeError("no linked account")
         reply = hosted.request(method, f"/{path}", headers=headers, content=body)
-        return SimpleNamespace(status=reply.status_code, chunks=lambda: iter([reply.content]), close=lambda: None)
+        return SimpleNamespace(
+            status=made.hosted_status or reply.status_code, chunks=lambda: iter([reply.content]), close=lambda: None
+        )
 
     monkeypatch.setattr(review_mod.hosted_proxy, "forward", forward)
     return made
@@ -434,6 +436,22 @@ async def test_a_mac_with_no_linked_account_asks_the_user(world: _World, monkeyp
     assert prompt is not None
     assert ran == []
     assert world.posts == []
+
+
+async def test_a_hosted_error_with_a_readable_verdict_asks_the_user(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac trusts no verdict from a hosted answer with an error status.
+
+    Args:
+        world: The synthetic world.
+        monkeypatch: Sets the host kind.
+    """
+    world.hosted_status = 502
+    prompt, ran = await _call(await _turn_reviewer(world, monkeypatch, "mac-managed"))
+    assert prompt is not None
+    assert "auto_review" not in prompt
+    assert ran == []
 
 
 async def test_a_key_with_no_usable_review_model_asks_the_user(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
