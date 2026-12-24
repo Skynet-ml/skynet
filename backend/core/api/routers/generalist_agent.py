@@ -3568,7 +3568,9 @@ def _close_call(call: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     if stopped:
         payload["stopped"] = True
     payload |= _card_end(data)
-    payload.pop("waiting", None)
+    # A reply that leaves the subagent open ends only its call, and the wait is told one time.
+    if not payload.get("background"):
+        payload.pop("waiting", None)
     call["payload"] = payload
     return payload
 

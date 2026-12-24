@@ -64,6 +64,7 @@ class _Chat(_Turn):
         Base.metadata.create_all(self.engine)
         self.user = "alice"
         self.nested = False
+        self.before_reply: Callable[[], bool] = lambda: True
         with Session(self.engine) as session:
             for email in ("alice", "bob"):
                 session.add(UserModel(email=email, name=email, password_hash="x"))
@@ -127,6 +128,7 @@ class _Chat(_Turn):
             self.gates[task] = asyncio.Event()
             answer = await asyncio.to_thread(tools["subagent"], task=task, model=self.child)
             assert "works on this task" in answer
+            await _until(self.before_reply)
         return f"answer {len(self.prompts)}"
 
     async def _main_on_pi(self, react: Any, *args: Any, **kwargs: Any) -> str:
@@ -1300,15 +1302,29 @@ async def test_working_subagents_hold_no_database_connection(chat: _Chat) -> Non
     assert held < 10
 
 
-@pytest.fixture
-async def full(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> tuple[_Chat, list[int], StartLine]:
-    """Give a chat whose second reply left one subagent that waits for free memory; the list holds the used bytes."""
+@pytest.fixture(params=["wait before reply", "reply at once"])
+async def full(request: Any, chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> tuple[_Chat, list[int], StartLine]:
+    """Give a chat whose second reply left one subagent that waits for free memory; the list holds the used bytes.
+
+    The turn can store the wait before its reply goes out, or the late subagent stores it after that.
+    """
     if chat.cli:
         pytest.skip("a host CLI's subagent never waits")
     used = [8 * START_BYTES]
     line = StartLine(lambda: (used[0], 8 * START_BYTES))
     monkeypatch.setattr(start_line, "_POLL_SECONDS", 0.02)
     monkeypatch.setattr(generalist, "get_start_line", lambda: line)
+    if request.param == "wait before reply":
+        stored: list[dict[str, Any]] = []
+        set_waiting = agent_mod._set_waiting
+
+        def note_wait(call: dict[str, Any], data: dict[str, Any]) -> None:
+            """Note that the turn stored the wait."""
+            set_waiting(call, data)
+            stored.append(data)
+
+        monkeypatch.setattr(agent_mod, "_set_waiting", note_wait)
+        chat.before_reply = lambda: bool(stored)
     chat.nested = True
     assert "answer 2" in await chat.send("One more.")
     chat.nested = False
