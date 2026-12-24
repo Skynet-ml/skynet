@@ -595,7 +595,7 @@ def test_delete_drops_only_the_account_sandbox_images(
 def test_delete_drops_the_sandbox_images_when_no_thread_starts(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The request deletes the images itself, because the account's holds are gone and no job knows them (SKY-1403).
+    """Without the delete thread, the request calls the provider itself: no job knows these images (SKY-1403).
 
     Args:
         harness: The test client and its engine.

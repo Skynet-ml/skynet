@@ -776,7 +776,7 @@ def test_an_image_that_the_chat_could_not_forget_shows_its_cost_once(
 def test_a_delete_that_cannot_start_changes_no_step(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, step: str, size: int
 ) -> None:
-    """Check that the step works as usual and deletes the image itself.
+    """Check that the step works as usual and calls the delete itself; the fake provider needs no thread.
 
     Args:
         chat: The chat.
@@ -814,7 +814,7 @@ def test_a_delete_that_cannot_start_changes_no_step(
 def test_a_delete_that_nothing_repeats_runs_without_a_thread(
     engine: Engine, provider: Images, monkeypatch: pytest.MonkeyPatch, owner: str, size: int | None
 ) -> None:
-    """Check that no image of a deleted or moved chat stays when no thread starts.
+    """Check that the caller deletes the images when the delete thread cannot start; the fake provider needs none.
 
     Args:
         engine: The database.
