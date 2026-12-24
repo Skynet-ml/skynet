@@ -511,7 +511,7 @@
     "mcp_connection.invalid_tool_approval": "1 से 128 वर्णों का टूल नाम और एक मान्य स्वीकृति मोड दें।",
     "mcp_connection.disabled": "कनेक्शन {name} बंद है। इसे कनेक्टर में चालू करें।",
     "mcp_connection.not_found": "यह MCP सर्वर कनेक्शन मौजूद नहीं है।",
-    "mcp_connection.needs_auth": "MCP सर्वर {name} के टूल देखने के लिए उसमें फिर से साइन इन करें।",
+    "mcp_connection.needs_auth": "MCP सर्वर {name} के टूल देखने के लिए उसमें साइन इन करें।",
     "mcp_connection.issuer_missing": "OAuth सर्वर ने साइन-इन के जवाब में अपना जारीकर्ता नहीं बताया।",
     "mcp_connection.tools_unavailable": "MCP सर्वर {name} ने अपने टूल की सूची नहीं भेजी। फिर से कोशिश करें।",
     "mcp_connection.mac_uses_hosted": "Mac ऐप रिमोट MCP सर्वर आपके लिंक किए गए {term.appName} खाते में जोड़ता है। सिंक करने के लिए साइन इन करें, फिर सर्वर को फिर से कनेक्ट करें।",

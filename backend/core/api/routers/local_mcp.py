@@ -7,19 +7,21 @@ returns a token or a client secret.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Response
+from fastapi import APIRouter, Body, Depends, Query, Response
 from fastapi.concurrency import run_in_threadpool
 
 from ...billing.mcp_oauth_client import McpOAuthError
-from ...local import local_mcp
+from ...local import local_mcp, server_icons
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .local_runtime import require_local_mode
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 ServerBody = Annotated[dict[str, Any], Body()]
+Host = Annotated[str, Query(max_length=253, pattern=r"^[A-Za-z0-9.-]+$")]
 
 
 async def _call(action: Any, *args: Any) -> Any:
@@ -62,6 +64,40 @@ def create_local_mcp_router() -> APIRouter:
             ``{"servers": [...]}``.
         """
         return {"servers": await _call(local_mcp.get_manager().list_servers)}
+
+    @router.get("/local/mcp/servers/{name}/icon")
+    async def server_icon(user: AuthenticatedUserDep, name: str) -> dict[str, str | None]:
+        """Return the logo of one server on this Mac.
+
+        Args:
+            user: The signed-in local user.
+            name: The server name.
+
+        Returns:
+            ``{"icon": <data URL or null>}``.
+
+        Raises:
+            DomainError: No server has this name.
+        """
+        find = local_mcp.get_manager().server_icon
+        try:
+            return {"icon": await asyncio.get_running_loop().run_in_executor(server_icons.POOL, find, name)}
+        except McpOAuthError as error:
+            raise DomainError(error.code, status=error.status, params=error.params) from error
+
+    @router.get("/local/mcp/icon")
+    async def host_icon(user: AuthenticatedUserDep, host: Host) -> dict[str, str | None]:
+        """Return the logo of an account server.
+
+        Args:
+            user: The signed-in local user.
+            host: The server's host.
+
+        Returns:
+            ``{"icon": <data URL or null>}``.
+        """
+        find = local_mcp.get_manager().host_icon
+        return {"icon": await asyncio.get_running_loop().run_in_executor(server_icons.POOL, find, host)}
 
     @router.post("/local/mcp/servers", status_code=201)
     async def add_server(user: AuthenticatedUserDep, body: ServerBody) -> dict[str, Any]:
