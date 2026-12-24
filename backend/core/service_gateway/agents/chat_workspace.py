@@ -27,7 +27,7 @@ import tarfile
 import threading
 import time
 import zlib
-from collections.abc import Awaitable, Callable, Collection, Generator, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1138,12 +1138,17 @@ class VercelSnapshots:
         return 0
 
 
-def drop_snapshots(snapshots: list[dict[str, Any]], keeper: SnapshotKeeper | None = None) -> threading.Thread | None:
-    """Delete images in the background, so the user's delete does not wait for the provider.
+def drop_snapshots(
+    snapshots: Sequence[Mapping[str, Any]],
+    keeper: SnapshotKeeper | None = None,
+    forget: Callable[[str], None] | None = None,
+) -> threading.Thread | None:
+    """Delete images in the background, so no step of the user waits for the provider or the wallet.
 
     Args:
         snapshots: The images.
         keeper: Deletes them; Vercel by default.
+        forget: Gets the id of each image that nobody pays for any more.
 
     Returns:
         The started thread, or None when there is nothing to delete.
@@ -1153,9 +1158,13 @@ def drop_snapshots(snapshots: list[dict[str, Any]], keeper: SnapshotKeeper | Non
     drop = (keeper or VercelSnapshots()).drop
 
     def run() -> None:
-        """Delete each image."""
+        """Delete each image; the usage job ends what fails here."""
         for snapshot in snapshots:
-            drop(snapshot)
+            try:
+                if drop(snapshot) and forget is not None:
+                    forget(str(snapshot["id"]))
+            except Exception as error:
+                logger.warning("An old image was not deleted: %s", type(error).__name__)
 
     thread = threading.Thread(target=run, name="chat-snapshot-delete", daemon=True)
     thread.start()
@@ -1206,6 +1215,7 @@ class DurableCopy:
         self._note = ""
         # The reason why the last save failed, until one works.
         self.failure = ""
+        self._deletion: threading.Thread | None = None
 
     @property
     def background(self) -> bool:
@@ -1705,20 +1715,22 @@ class DurableCopy:
         old = self._store.set_snapshot(self.saved.id, self.box_id, None)
         self.saved = replace(self.saved, snapshot=None)
         if old:
-            self._snapshots.drop(old)
+            drop_snapshots([old], self._snapshots)
 
     def _drop_useless_image(self) -> None:
-        """Delete the last sandbox's image when no return can use it. A failure leaves it to the usage job."""
+        """Start the delete of the last sandbox's image when no return can use it.
+
+        The save recorded the end of its charge, so the usage job can finish a delete that fails or never runs.
+        """
         with self._lock:
             image = self.saved.snapshot
             if not image or self.saved.image is not None:
                 return
             self.saved = replace(self.saved, snapshot=None)
-            try:
-                if self._snapshots.drop(image):
-                    self._store.forget_image(self.saved.id, str(image["id"]))
-            except Exception as error:
-                logger.warning("An old image was not deleted: %s", type(error).__name__)
+            if self._deletion is not None and self._deletion.is_alive():
+                # The row names the image until its delete ends, so every save in between reads it again.
+                return
+            self._deletion = drop_snapshots([image], self._snapshots, partial(self._store.forget_image, self.saved.id))
 
 
 _UNSAVED = "unsaved"

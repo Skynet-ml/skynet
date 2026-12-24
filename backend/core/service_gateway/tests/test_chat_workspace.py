@@ -30,7 +30,7 @@ from core.service_gateway.agents.chat_workspace import (
     WorkspaceError,
     WorkspaceStore,
 )
-from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database
+from core.service_gateway.tests.chat_shell_box import FolderSnapshots, ShellBox, chat_database, wait_for_deletes
 from core.storage.models import AgentConversationModel, ChatWorkspaceModel, TreeObjectModel
 from core.storage.object_store import LocalObjectStore
 
@@ -1110,6 +1110,7 @@ def test_a_box_resumes_from_its_snapshot(rig: Rig) -> None:
     (second.root / "repo/app.py").write_text("after the resume")
     (second.root / "repo/.gitignore").unlink()
     again.save()
+    wait_for_deletes()
     third, _ = rig.open()
     assert files_of(third) == files_of(second)
     again = rig.open()[1]

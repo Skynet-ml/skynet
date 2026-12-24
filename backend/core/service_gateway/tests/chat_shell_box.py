@@ -8,6 +8,7 @@ import math
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
@@ -250,6 +251,14 @@ class FolderSnapshots:
     def take_cents(self) -> int:
         """Return 0, because this keeper charges nobody."""
         return 0
+
+
+def wait_for_deletes() -> None:
+    """Wait for the image deletes that run in the background."""
+    for thread in threading.enumerate():
+        if thread.name == "chat-snapshot-delete":
+            thread.join(30)
+            assert not thread.is_alive()
 
 
 def chat_database(tmp_path: Path) -> Engine:
