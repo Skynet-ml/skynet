@@ -17,7 +17,7 @@ import regex
 
 from core.connectors import github_publish
 from core.connectors.github_repo import RepoFetchError
-from core.service_gateway.agents import chat_repo_publish
+from core.service_gateway.agents import chat_repo_publish, repo_browser
 from core.service_gateway.agents.chat_repo_publish import (
     ChangeRefusedError,
     prepare_change,
@@ -380,7 +380,7 @@ def test_a_deletion_removes_only_its_own_path(chat: RepoChat, deleted: tuple[str
             tar.addfile(member, io.BytesIO(b"x\n"))
     saved = SavedWorkspace(id="w", repository="acme/shop", ref="dev", commit=chat.commit, deleted=deleted)
 
-    patch, _, _ = chat_repo_publish._compare(chat.store, saved, buffer.getvalue())
+    patch, _, _ = chat_repo_publish._compare(chat.store, saved, buffer.getvalue(), [])
 
     assert {line.split(" b/", 1)[1] for line in patch.splitlines() if line.startswith("diff --git ")} == gone
 
@@ -534,3 +534,86 @@ def test_an_unknown_failure_is_a_clear_refusal() -> None:
     assert isinstance(text, str)
     assert TOKEN not in text
     assert "holds no edits" in str(asyncio.run(prepare_for_approval(None, {})))
+
+
+@pytest.fixture
+def odd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RepoChat:
+    """Open a chat on a commit that GitHub's archive does not hold in full.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Replaces the GitHub calls.
+
+    Returns:
+        The chat.
+    """
+    return RepoChat(tmp_path, monkeypatch, odd=True)
+
+
+@pytest.mark.parametrize(
+    ("command", "path"),
+    [
+        ("mkdir -p sub; echo a > sub/x", "sub"),
+        ("rm -rf sub; echo a > sub", "sub"),
+        ("echo mine > hid.txt", "hid.txt"),
+        ("mkdir hid.txt; echo mine > hid.txt/x", "hid.txt"),
+        ("echo more >> subst.txt", "subst.txt"),
+        ("rm subst.txt", "subst.txt"),
+    ],
+)
+def test_a_change_that_cannot_reach_the_commit_gets_no_card(odd: RepoChat, command: str, path: str) -> None:
+    """A path that the copy lacks or holds with other bytes is refused before the card, by name (WC-a-6)."""
+    odd.run(f"cd repo && {command}")
+    with pytest.raises(chat_repo_publish.ChangeRefusedError, match=f"'{path}'"):
+        odd.prepare()
+    assert odd.branches() == ["dev"]
+
+
+@pytest.mark.parametrize("command", ["rm flink", "ln -sfn app.py out", "rm link; mkdir link; echo a > link/x"])
+def test_a_changed_link_gets_no_card(odd: RepoChat, command: str) -> None:
+    """A tracked link that the edits remove or replace is refused by name."""
+    odd.run(f"cd repo && {command}")
+    with pytest.raises(chat_repo_publish.ChangeRefusedError, match=r"'(flink|out|link)' is a link"):
+        odd.prepare()
+
+
+def test_the_copy_holds_the_links_of_the_commit(odd: RepoChat) -> None:
+    """The tracked links are in the copy and in a restored one, and an edit through a link changes its target."""
+    shown = odd.run("cd repo && readlink flink link out && echo new > flink && echo b > link/b.md")
+    assert "app.py\ndocs\n/etc/hosts" in shown
+    odd.boxes[-1].lost = True
+    odd.snapshots.fails = True
+    assert "app.py\ndocs\n/etc/hosts" in odd.run("cd repo && readlink flink link out")
+    change = odd.prepare()
+    assert "url" in odd.send(change)
+    raw = git(odd.remote, "diff", "--name-status", odd.commit, change.branch)
+    assert raw.splitlines() == ["M\tapp.py", "A\tdocs/b.md"]
+
+
+def test_a_full_copy_has_no_note(chat: RepoChat) -> None:
+    """A copy that holds the whole commit names no path."""
+    assert "not complete" not in chat.run("true")
+
+
+def test_the_agent_reads_which_paths_the_copy_lacks(odd: RepoChat) -> None:
+    """The first command names the paths that no pull request can change, once."""
+    shown = odd.run("true")
+    assert "hid.txt, sub, subst.txt" in shown
+    assert "hid.txt" not in odd.run("true")
+
+
+def test_a_commit_that_cannot_be_checked_gets_no_card(odd: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's outage during the check opens no copy with a false claim and no card, but commands still run."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> dict[str, tuple[str, str]]:
+        """Fail like GitHub.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git fetch failed: no answer")
+
+    monkeypatch.setattr(repo_browser, "commit_files", fail)
+    assert "code 0" in odd.run("cd repo && echo new > app.py")
+    with pytest.raises(chat_repo_publish.ChangeRefusedError, match="no answer"):
+        odd.prepare()

@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
+# A list of a commit's paths is small, and a person waits for it.
+_LIST_TIMEOUT_SECONDS = 60.0
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
 # A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub
 # paths are only owner/name.
@@ -253,13 +256,14 @@ def git_auth_env(token: str | None, host: str = GITHUB_HOST, user: str = "x-acce
     return environment
 
 
-def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
+def _git(arguments: list[str], cwd: Path, environment: dict[str, str], timeout: float = _GIT_TIMEOUT_SECONDS) -> str:
     """Run one git command and return its output.
 
     Args:
         arguments: Arguments after ``git``.
         cwd: Working directory.
         environment: Extra environment, the auth header included.
+        timeout: The most seconds git may run.
 
     Returns:
         Standard output.
@@ -274,7 +278,7 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
             env={**os.environ, **environment},
             capture_output=True,
             text=True,
-            timeout=_GIT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired as error:
@@ -283,6 +287,45 @@ def _git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
     return result.stdout
+
+
+def commit_files(
+    repository: str, commit: str, token: str | None, *, remote: str | None = None
+) -> dict[str, tuple[str, str]]:
+    """List what a GitHub commit holds, without its file contents.
+
+    Args:
+        repository: ``owner/name``.
+        commit: The commit id.
+        token: GitHub token; ``None`` for a public or local remote.
+        remote: Fetch URL override, used by tests with a local repository.
+
+    Returns:
+        Each file, link and submodule: its git mode and its git object id.
+
+    Raises:
+        RepoFetchError: When the commit cannot be read.
+    """
+    environment = git_auth_env(token)
+    with tempfile.TemporaryDirectory(prefix="app-commit-") as folder:
+        root = Path(folder)
+        _git(["init", "--quiet", "--bare"], root, environment)
+        _git(["remote", "add", "origin", remote or f"{GITHUB_HOST}/{repository}.git"], root, environment)
+        fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit]
+        _git(fetch, root, environment, _LIST_TIMEOUT_SECONDS)
+        # Bytes, because a path can hold any byte; the tar reader decodes its names in the same way.
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", "--full-tree", "FETCH_HEAD"], cwd=root, capture_output=True, check=False
+        )
+    if listing.returncode != 0:
+        raise RepoFetchError("git ls-tree failed.")
+    files: dict[str, tuple[str, str]] = {}
+    for row in listing.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if row:
+            meta, path = row.split("\t", 1)
+            mode, _, object_id = meta.split(" ")
+            files[path] = (mode, object_id)
+    return files
 
 
 def _uses_lfs(root: Path) -> bool:

@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from core.connectors import github_publish
+from core.connectors import github_publish, github_repo
 from core.connectors.github_publish import PublishedChange
 from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
@@ -104,12 +104,13 @@ def git(folder: Path, *arguments: str) -> str:
 class RepoChat:
     """One plain chat with a saved copy of ``acme/shop`` in real shells, and a local stand-in for GitHub."""
 
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, odd: bool = False) -> None:
         """Make the repository, the box and the fake GitHub API.
 
         Args:
             tmp_path: The test's folder.
             monkeypatch: Replaces the GitHub calls.
+            odd: Whether the commit also has links, a submodule, and files that GitHub's archive leaves out or changes.
         """
         source = tmp_path / "source"
         source.mkdir()
@@ -127,10 +128,18 @@ class RepoChat:
             "locked/key.txt": b"k\n",
             "ascent.toml": b'[paths]\nprotected = ["./locked/"]\n',
         }
+        if odd:
+            files[".gitattributes"] += b"hid.txt export-ignore\nsubst.txt export-subst\n"
+            files |= {"hid.txt": b"hidden\n", "subst.txt": b"$Format:%H$\n"}
         for path, data in files.items():
             (source / path).parent.mkdir(parents=True, exist_ok=True)
             (source / path).write_bytes(data)
+        if odd:
+            for name, target in {"flink": "app.py", "link": "docs", "out": "/etc/hosts"}.items():
+                (source / name).symlink_to(target)
         git(source, "add", "--force", "--all")
+        if odd:
+            git(source, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
         git(source, "commit", "--quiet", "-m", "first")
         self.commit = git(source, "rev-parse", "HEAD").strip()
         self.remote = tmp_path / "remote.git"
@@ -232,6 +241,9 @@ class RepoChat:
         monkeypatch.setattr(
             chat_repo_publish, "push_version", partial(github_publish.push_version, remote=self.remote.as_uri())
         )
+        monkeypatch.setattr(
+            repo_browser, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri())
+        )
         monkeypatch.setattr(chat_repo_publish, "open_pull_request", pull)
         self.select("dev")
 
@@ -254,11 +266,23 @@ class RepoChat:
             Returns:
                 The archive.
             """
-            return repo_browser.checkout_fetcher(lambda: TOKEN, repository, commit)()
+            return repo_browser.checkout_fetcher(lambda: TOKEN, repository, commit, links=True)()
 
-        known = state == "ok"
+        def gaps(commit: str, archive: bytes) -> list[str]:
+            """List what the archive lacks.
+
+            Args:
+                commit: The commit.
+                archive: The archive.
+
+            Returns:
+                The paths.
+            """
+            return repo_browser.checkout_gaps(archive, TOKEN, repository, commit)
+
+        commit = self.commit if state == "ok" else ""
         self.runner.set_workspace(
-            RepoChoice(repository, ref, state, commit=self.commit if known else "", fetch=fetch, problem=problem)
+            RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem)
         )
 
     def advance(self, seconds: float) -> None:

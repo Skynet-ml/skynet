@@ -18,7 +18,7 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.github_repo import RepoFetchError
 from .attachment_sandbox import CommandRunner, SandboxCommandRunner, chat_runner, held_chat_runner
 from .chat_workspace import RepoChoice
-from .repo_browser import checkout_fetcher
+from .repo_browser import checkout_fetcher, checkout_gaps
 
 GithubToken = Callable[[], str | None]
 
@@ -85,7 +85,19 @@ def _choice(github_token: GithubToken | None, repository: str, ref: str) -> Repo
         Returns:
             The checkout archive.
         """
-        return checkout_fetcher(lambda: token, repository, commit)()
+        return checkout_fetcher(lambda: token, repository, commit, links=True)()
+
+    def gaps(commit: str, archive: bytes) -> list[str]:
+        """List the paths of a commit that its archive does not hold as they are.
+
+        Args:
+            commit: The commit.
+            archive: What :func:`fetch` returned.
+
+        Returns:
+            The paths.
+        """
+        return checkout_gaps(archive, token, repository, commit)
 
     try:
         commit = repo_hosts.resolve_commit(GITHUB_PROVIDER, token, repository, ref or None)
@@ -101,10 +113,10 @@ def _choice(github_token: GithubToken | None, repository: str, ref: str) -> Repo
             else:
                 # The branch is gone, not the access: a merged and deleted branch must not take the edits away.
                 problem = f"{repository} has no branch {ref} now. Select another branch."
-                return RepoChoice(repository, ref, "gone", fetch=fetch, problem=problem)
+                return RepoChoice(repository, ref, "gone", fetch=fetch, gaps=gaps, problem=problem)
         problem = f"Your GitHub connection cannot read {repository} now. Connect GitHub again or select another one."
         return RepoChoice(repository, ref, "refused", problem=problem)
-    return RepoChoice(repository, ref, "ok", commit=commit, fetch=fetch)
+    return RepoChoice(repository, ref, "ok", commit=commit, fetch=fetch, gaps=gaps)
 
 
 def choose_chat_repo(

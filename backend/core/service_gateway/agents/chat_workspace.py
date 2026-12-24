@@ -147,8 +147,10 @@ class RepoChoice:
     state: Literal["ok", "refused", "outage", "gone"]
     # The branch's newest commit; empty unless the state is ``ok``.
     commit: str = ""
-    # Downloads the files at a commit, in the backend: a gzip tar of folders and regular files.
+    # Downloads the files at a commit, in the backend: a gzip tar of folders, regular files and links.
     fetch: Callable[[str], bytes] | None = None
+    # Lists the paths of a commit that the downloaded archive does not hold as they are.
+    gaps: Callable[[str, bytes], list[str]] | None = None
     # Why no copy can open now, for the agent.
     problem: str = ""
 
@@ -1344,6 +1346,19 @@ class DurableCopy:
             with suppress(Exception):
                 self._store.set_commands(self.saved.id, self.box_id, self._open_commands())
 
+    def tell_gaps(self, paths: Collection[str]) -> None:
+        """Say which paths of the commit the sandbox does not hold as they are.
+
+        Args:
+            paths: The paths.
+        """
+        if paths:
+            self._note += (
+                f"Note: the copy in {REPO_FOLDER}/ is not complete. GitHub's archive leaves out these paths or gives "
+                f"them with other content: {_named(paths)}. Do not create, change or delete them, because a pull "
+                "request cannot hold that.\n\n"
+            )
+
     def take_note(self) -> str:
         """Take the text to put before the next command's result.
 
@@ -1638,6 +1653,18 @@ def _stopped_note(stopped: Iterable[tuple[str, str]]) -> str:
     )
 
 
+def _named(paths: Collection[str]) -> str:
+    """Name the first paths of a list.
+
+    Args:
+        paths: The paths.
+
+    Returns:
+        At most 20 paths, and how many more there are.
+    """
+    return ", ".join(sorted(paths)[:20]) + (f" and {len(paths) - 20} more" if len(paths) > 20 else "")
+
+
 def skipped_text(paths: Collection[str]) -> str:
     """Say which files no save could read.
 
@@ -1647,9 +1674,8 @@ def skipped_text(paths: Collection[str]) -> str:
     Returns:
         The sentence, with the cause and the repair.
     """
-    shown = ", ".join(sorted(paths)[:20]) + (f" and {len(paths) - 20} more" if len(paths) > 20 else "")
     return (
-        f"These paths are not saved, because their permissions do not let the sandbox's user read them: {shown}. All "
+        f"These paths are not saved, because their permissions do not let the sandbox's user read them: {_named(paths)}. All "
         "other files are saved. If the paths had an older saved version, it stays. Make them readable or delete them."
     )
 

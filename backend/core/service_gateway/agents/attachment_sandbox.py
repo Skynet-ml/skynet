@@ -50,6 +50,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...config import settings
+from ...connectors.github_repo import RepoFetchError
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.factory import create_environment
@@ -1034,6 +1035,12 @@ class SandboxCommandRunner(SessionTable):
             if error.permanent:
                 self._unfit = (*key, problem)
             raise WorkspaceError(problem) from error
+        if choice.gaps is not None:
+            try:
+                copy.tell_gaps(choice.gaps(copy.saved.commit, archive))
+            except RepoFetchError as error:
+                # The pull request checks this again, so the agent can work without the list.
+                logger.info("No list of missing paths for %s: %s", self._conversation_id, type(error).__name__)
 
         def restore(env: SandboxEnvironment) -> None:
             """Put the commit and then the saved changes into the box.

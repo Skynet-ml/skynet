@@ -21,6 +21,7 @@ clean archive that the workspace unpacks at ``repo/``.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -35,7 +36,7 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
-from ...connectors.github_repo import RepoFetchError
+from ...connectors.github_repo import RepoFetchError, commit_files
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
 from ...local import git_access
 from ...local.folder_tree import (
@@ -861,7 +862,7 @@ def fetch_repo_tarball(token: str | None, repository: str, ref: str | None) -> b
     return data
 
 
-def checkout_tarball(data: bytes) -> bytes:
+def checkout_tarball(data: bytes, *, links: bool = False) -> bytes:
     """Make a clean archive of a GitHub tarball's files for the chat workspace.
 
     The archive's top folder (``<owner>-<repo>-<sha>/``) goes, so the files
@@ -871,6 +872,8 @@ def checkout_tarball(data: bytes) -> bytes:
 
     Args:
         data: The gzip tar archive from GitHub.
+        links: Whether symbolic links stay too, as they are. Only for an archive that
+            nothing outside a cloud sandbox unpacks, because a link can point anywhere.
 
     Returns:
         A gzip tar archive of the kept folders and files.
@@ -907,10 +910,14 @@ def checkout_tarball(data: bytes) -> bytes:
                 parts = PurePosixPath(member.name).parts
                 if len(parts) < 2 or member.name.startswith("/") or ".." in parts:
                     continue
-                if not (member.isdir() or member.isfile()):
+                if not (member.isdir() or member.isfile() or (links and member.issym())):
                     continue
                 info = tarfile.TarInfo("/".join(parts[1:]))
                 info.mtime = member.mtime
+                if member.issym():
+                    info.type, info.mode, info.linkname = tarfile.SYMTYPE, 0o777, member.linkname
+                    target.addfile(info)
+                    continue
                 if member.isdir():
                     info.type, info.mode = tarfile.DIRTYPE, 0o755
                     target.addfile(info)
@@ -923,7 +930,55 @@ def checkout_tarball(data: bytes) -> bytes:
     return out.getvalue()
 
 
-def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: str, ref: str) -> Callable[[], bytes]:
+def checkout_gaps(archive: bytes, token: str | None, repository: str, commit: str) -> list[str]:
+    """List the paths where a checkout archive does not hold what its commit holds.
+
+    GitHub's archive has no submodules and no ``export-ignore`` files, and it
+    writes other bytes for ``export-subst`` and some line-ending rules. A
+    change on such a path does not apply to the commit.
+
+    Args:
+        archive: The archive from :func:`checkout_tarball` with its links.
+        token: The caller's GitHub token; None reads a public repository.
+        repository: The repository as ``owner/name``.
+        commit: The commit of the archive.
+
+    Returns:
+        The paths that are missing or different, sorted.
+
+    Raises:
+        RepoFetchError: The commit cannot be read.
+    """
+    tree = commit_files(repository, commit, token)
+    same: set[str] = set()
+    extra: set[str] = set()
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        for member in tar:
+            if member.isdir():
+                continue
+            target = member.linkname.encode("utf-8", "surrogateescape") if member.issym() else None
+            # Git names a blob by this SHA-1; it protects nothing here.
+            digest = hashlib.sha1(
+                b"blob %d\0" % (member.size if target is None else len(target)), usedforsecurity=False
+            )
+            if target is not None:
+                digest.update(target)
+            elif (source := tar.extractfile(member)) is not None:
+                while chunk := source.read(1024**2):
+                    digest.update(chunk)
+            kind = "120000" if target is not None else "100755" if member.mode & 0o100 else "100644"
+            mode, object_id = tree.get(member.name, ("", ""))
+            # Very old commits have the mode 100664, which git reads as 100644.
+            if (mode.replace("100664", "100644"), object_id) == (kind, digest.hexdigest()):
+                same.add(member.name)
+            else:
+                extra.add(member.name)
+    return sorted((set(tree) | extra) - same)
+
+
+def checkout_fetcher(
+    github_token: Callable[[], str | None] | None, repository: str, ref: str, *, links: bool = False
+) -> Callable[[], bytes]:
     """Build the function that makes a chat's checkout archive of one GitHub ref.
 
     The token is read only when the function runs, in the backend, and goes
@@ -933,13 +988,14 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         github_token: Returns the caller's GitHub token, or None; None when the caller cannot supply one.
         repository: The repository as ``owner/name``.
         ref: The branch or commit; empty for the default branch.
+        links: Whether the archive keeps symbolic links, see :func:`checkout_tarball`.
 
     Returns:
         A function that returns the archive from :func:`checkout_tarball`.
     """
 
     def fetch() -> bytes:
-        """Download the ref and keep only its folders and regular files.
+        """Download the ref and keep only its folders, regular files and wanted links.
 
         Returns:
             The archive for the chat workspace.
@@ -949,7 +1005,7 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         """
         mac_git = git_access.method_for(github.PROVIDER)
         if mac_git is None:
-            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref), links=links)
         # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
         try:
             commit = git_access.pin(mac_git, repository, ref)
@@ -958,7 +1014,7 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
             raise RepoCheckoutError(str(exc), permanent=True) from exc
         except RepoFetchError as exc:
             raise RepoCheckoutError(str(exc)) from exc
-        return checkout_tarball(data)
+        return checkout_tarball(data, links=links)
 
     return fetch
 

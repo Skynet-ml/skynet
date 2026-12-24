@@ -49,7 +49,7 @@ from .chat_workspace import (
     skipped_text,
     workspace_store,
 )
-from .repo_browser import RepoCheckoutError, checkout_fetcher
+from .repo_browser import RepoCheckoutError, checkout_fetcher, checkout_gaps
 
 logger = logging.getLogger(__name__)
 
@@ -122,21 +122,24 @@ def _names(data: bytes) -> set[str]:
     return {name.decode("utf-8", "surrogateescape").removeprefix("./") for name in data.split(b"\0") if name}
 
 
-def _base_files(archive: bytes) -> dict[str, tuple[str, bool]]:
-    """List the files of the commit's checkout archive with the ids that the saved files have.
+def _base_files(archive: bytes) -> dict[str, tuple[str, str]]:
+    """List the files and links of the commit's checkout archive with the ids that the saved ones have.
 
     Args:
         archive: The gzip tar archive that the sandbox also got.
 
     Returns:
-        Each file's object id and whether it is executable.
+        Each path's object id and its mode, as :class:`SavedFile` has them.
     """
-    files: dict[str, tuple[str, bool]] = {}
+    files: dict[str, tuple[str, str]] = {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar:
-            if (source := tar.extractfile(member) if member.isfile() else None) is not None:
+            if member.issym():
+                target = member.linkname.encode("utf-8", "surrogateescape")
+                files[member.name] = (hashlib.sha256(encode_blob(target)).hexdigest(), "symlink")
+            elif (source := tar.extractfile(member) if member.isfile() else None) is not None:
                 digest = hashlib.file_digest(cast(Any, source), lambda: hashlib.sha256(encode_blob(b"")))
-                files[member.name] = (digest.hexdigest(), bool(member.mode & 0o100))
+                files[member.name] = (digest.hexdigest(), "exec" if member.mode & 0o100 else "file")
     return files
 
 
@@ -157,7 +160,8 @@ def _base_contents(archive: bytes, paths: set[str]) -> dict[str, bytes]:
     total = 0
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
         for member in tar:
-            if member.name not in paths or (source := tar.extractfile(member)) is None:
+            # A read of a link would give its target's bytes.
+            if not member.isfile() or member.name not in paths or (source := tar.extractfile(member)) is None:
                 continue
             total += member.size
             if total > MAX_CHANGE_BYTES:
@@ -478,13 +482,37 @@ def _build_patch(
     return patch, "\n".join(shown) + f"\n\n{body}", truncated
 
 
-def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tuple[str, str, bool]:
+def _refuse_gaps(changed: set[str], gaps: Iterable[str]) -> None:
+    """Refuse a change on a path that the copy does not hold as the commit holds it.
+
+    Without such a path the copy and the commit are the same, so every other change applies.
+
+    Args:
+        changed: The changed paths.
+        gaps: What :func:`.repo_browser.checkout_gaps` returned.
+
+    Raises:
+        ChangeRefusedError: When a changed path is one of them, or in the way of one.
+    """
+    folders = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents}
+    for gap in gaps:
+        if gap in changed or gap in folders or any(p.as_posix() in changed for p in PurePosixPath(gap).parents):
+            raise ChangeRefusedError(
+                f"'{gap}' is in the commit, but GitHub's archive leaves it out or gives it with other content. So this "
+                f"chat cannot change it or put files there. Undo the change at '{gap}'."
+            )
+
+
+def _compare(
+    store: WorkspaceStore, saved: SavedWorkspace, archive: bytes, gaps: Iterable[str]
+) -> tuple[str, str, bool]:
     """Compare the saved copy with its commit.
 
     Args:
         store: The chat's store.
         saved: The saved workspace.
         archive: The commit's checkout archive, downloaded again by the backend.
+        gaps: The paths where the archive does not hold what the commit holds.
 
     Returns:
         The patch, the card's text, and whether that text stops before the end of the diff.
@@ -496,7 +524,6 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
     prefix = f"{REPO_FOLDER}/"
     tree, _ = store.tree(saved)
     overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
-    links = {path for path, item in overlay.items() if item.mode == "symlink"}
     removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
     # The whole folder can be gone too. The repository can have its own entry with this name.
     everything = REPO_FOLDER in saved.deleted
@@ -507,7 +534,7 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
         and path not in removed
         and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
     }
-    files |= {path: (item.object_id, item.mode == "exec") for path, item in overlay.items() if path not in links}
+    files |= {path: (item.object_id, item.mode) for path, item in overlay.items()}
 
     def read(paths: set[str]) -> dict[str, bytes]:
         """Read changed files.
@@ -534,7 +561,18 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
         """
         return {path for path in paths if path.rsplit("/", 1)[-1] in _ATTRIBUTE_FILES and not _odd(path)}
 
-    changed_rules = attribute_files(edited | new)
+    def is_link(path: str) -> bool:
+        """Tell whether a path is a link now or in the commit.
+
+        Args:
+            path: The path.
+
+        Returns:
+            True for a link.
+        """
+        return any(side.get(path, ("", ""))[1] == "symlink" for side in (base, files))
+
+    changed_rules = {path for path in attribute_files(edited | new) if not is_link(path)}
     for path in changed_rules:
         _check_path(path)
     if len(changed_rules) > MAX_CHANGED_FILES:
@@ -542,14 +580,14 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
     base_rules = _base_contents(archive, attribute_files(base))
     kept_rules = {path: data for path, data in base_rules.items() if path in files} | read(changed_rules)
     ignores = {path: data for path, data in kept_rules.items() if path.endswith(".gitignore")}
-    unseen = new | (links - set(base))
-    ignored = _ignored(ignores, unseen)
-    new -= ignored
-    if kept_links := sorted(links - ignored):
-        raise ChangeRefusedError(
-            f"'{kept_links[0]}' is a link or a special file. This chat can send only regular files. Remove it."
-        )
+    new -= _ignored(ignores, new)
     changed = edited | new | (set(base) - set(files))
+    if links := sorted(path for path in changed if is_link(path)):
+        repair = "Put the link of the commit back." if links[0] in base else "Remove it."
+        raise ChangeRefusedError(
+            f"'{links[0]}' is a link or a special file. This chat can send only regular files. {repair}"
+        )
+    _refuse_gaps(changed, gaps)
     if not changed:
         raise ChangeRefusedError(f"There is no change in {REPO_FOLDER}/ to send.")
     if len(changed) > MAX_CHANGED_FILES:
@@ -566,7 +604,10 @@ def _compare(store: WorkspaceStore, saved: SavedWorkspace, archive: bytes) -> tu
         attributes | _base_contents(archive, changed),
         read(changed & set(files)),
         changed,
-        ({path for path, (_, runs) in base.items() if runs}, {path for path, (_, runs) in files.items() if runs}),
+        (
+            {path for path, (_, mode) in base.items() if mode == "exec"},
+            {path for path, (_, mode) in files.items() if mode == "exec"},
+        ),
     )
     if problems := patch_violations(patch, ["."], protected_paths=protected):
         raise ChangeRefusedError(problems[0])
@@ -614,8 +655,9 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         base = target_branch(token, checkout.repository, branch)
         # The branch can be gone since the copy, and GitHub refuses a pull request into it only after the push.
         resolve_commit(token, checkout.repository, base)
-        archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit)()
-        patch, shown, truncated = _compare(store, checkout, archive)
+        archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
+        gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit)
+        patch, shown, truncated = _compare(store, checkout, archive, gaps)
     except (RepoFetchError, RepoCheckoutError) as error:
         raise ChangeRefusedError(str(error)) from error
     digest = hashlib.sha256(f"{checkout.commit}\n{patch}".encode()).hexdigest()[:12]
