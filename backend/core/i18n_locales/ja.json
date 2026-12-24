@@ -222,6 +222,8 @@
     "agent.changes.branch": "変更をブランチ「{branch}」と比較できませんでした。名前を確認してください。",
     "agent.changes.github": "GitHub から {repository} のファイルを取得できませんでした。GitHub の接続を確認して、もう一度お試しください。",
     "agent.changes.failed": "変更されたファイルを比較できませんでした。もう一度お試しください。",
+    "agent.conversation.extra_needs_github": "別のリポジトリを追加する前に、チャットを GitHub リポジトリに接続してください。",
+    "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
     "agent.environment.setup_empty": "この環境には実行するセットアップスクリプトがありません。",
     "agent.media.changed": "チャットの保存中にファイルが変更されました。もう一度お試しください。",
     "agent.steer_pending_full": "保留中のメッセージ数が上限に達しました。このメッセージをキューに追加してください。",

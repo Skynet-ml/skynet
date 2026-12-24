@@ -50,6 +50,8 @@ class I18nKey(StrEnum):
     AGENT_CHANGES_GITHUB = 'agent.changes.github'
     AGENT_CLI_ROLLBACK_UNAVAILABLE = 'agent.cli.rollback_unavailable'
     AGENT_CLI_UPDATING = 'agent.cli.updating'
+    AGENT_CONVERSATION_EXTRA_NEEDS_GITHUB = 'agent.conversation.extra_needs_github'
+    AGENT_CONVERSATION_EXTRA_TWICE = 'agent.conversation.extra_twice'
     AGENT_ENVIRONMENT_CHARACTER_INVALID = 'agent.environment.character_invalid'
     AGENT_ENVIRONMENT_DEFAULT_STAYS = 'agent.environment.default_stays'
     AGENT_ENVIRONMENT_DOCKERFILE_TOO_LONG = 'agent.environment.dockerfile_too_long'

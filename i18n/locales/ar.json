@@ -222,6 +222,8 @@
     "agent.changes.branch": "تعذّرت مقارنة التغييرات بالفرع «{branch}». تحقق من الاسم.",
     "agent.changes.github": "لم يقدّم GitHub ملفات {repository}. تحقق من اتصال GitHub وحاول مجددًا.",
     "agent.changes.failed": "تعذّرت مقارنة الملفات التي تغيّرت. حاول مجددًا.",
+    "agent.conversation.extra_needs_github": "اربط المحادثة بمستودع GitHub قبل إضافة مستودع آخر.",
+    "agent.conversation.extra_twice": "يمكنك إضافة كل مستودع مرة واحدة فقط. {repository} موجود بالفعل في هذه المحادثة.",
     "agent.environment.setup_empty": "لا تحتوي هذه البيئة على سكربت إعداد لتشغيله.",
     "agent.media.changed": "تغيّر ملف أثناء حفظ المحادثة. حاول مرة أخرى.",
     "agent.steer_pending_full": "تم بلوغ حد الرسائل المعلقة. أضف هذه الرسالة إلى قائمة الانتظار بدلاً من ذلك.",

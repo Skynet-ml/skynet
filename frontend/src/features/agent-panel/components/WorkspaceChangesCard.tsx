@@ -26,6 +26,7 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Spinner } from "@/shared/ui/spinner";
 
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
+import type { ExtraRepository } from "../lib/chat-workspace";
 import { BranchChip } from "./WorkspaceChip";
 
 // More lines than this make the dialog slow to open, so the later files start closed.
@@ -75,10 +76,13 @@ interface Comments {
 /** One changed file: its name, its counts, and its lines while it is open. */
 function ChangedFileSection({
   file,
+  prefix,
   startOpen,
   comments,
 }: {
   file: ChatChangedFile;
+  /** Where the agent finds the file's repository; the comments name the file with it. */
+  prefix: string;
   startOpen: boolean;
   comments: Comments;
 }) {
@@ -87,17 +91,17 @@ function ChangedFileSection({
     () =>
       file.hunks.map((hunk) => {
         const lines = numbered(hunk);
-        return { lines, file: { path: file.path, before: "", after: hunk.lines.join("\n") } };
+        return { lines, file: { path: prefix + file.path, before: "", after: hunk.lines.join("\n") } };
       }),
-    [file],
+    [file, prefix],
   );
-  const own = comments.list.filter((comment) => comment.path === file.path);
+  const own = comments.list.filter((comment) => comment.path === prefix + file.path);
   const shown = own.map((comment) => ({ ...comment, id: lineCommentId(comment) }));
   const byId = (id: string) => own.find((comment) => lineCommentId(comment) === id);
   // A file with a comment opens, so the comment does not hide.
   const visible = open || own.length > 0;
   return (
-    <section className="border-b border-border/70" data-changed-file={file.path}>
+    <section className="border-b border-border/70" data-changed-file={prefix + file.path}>
       <button
         type="button"
         aria-expanded={visible}
@@ -162,25 +166,115 @@ function ChangedFileSection({
   );
 }
 
+type OpenChanges = (path?: string, comment?: string) => void;
+
 /**
- * What a web chat changed in its repository, above the composer: the number of files and lines.
- * It opens the diff, where a comment on a line goes to the agent with the next message.
+ * The changes of all repositories of a web chat, one card for each.
  *
- * The caller keys the card with the chat and the repository, so a new one starts empty.
+ * The caller keys it with the chat, so another chat starts empty.
  *
  * Args:
  *   chatId: The chat's source key.
- *   repository: The chat's GitHub repository, `owner/name`.
- *   busy: The agent works now. The card reads the changes when a turn ends, never on a timer.
+ *   repositories: The chat's own GitHub repository first, then the ones that the user added.
+ *   busy: The agent works now. The cards read the changes when a turn ends, never on a timer.
  */
-export function WorkspaceChangesCard({
+export function WorkspaceChanges({
   chatId,
-  repository,
+  repositories,
   busy,
 }: {
   chatId: string;
-  repository: string;
+  repositories: readonly ExtraRepository[];
   busy: boolean;
+}) {
+  const wizard = useWizardStateOptional();
+  const [cards, setCards] = React.useState<ReadonlyMap<string, OpenChanges>>(new Map());
+  const register = React.useCallback((prefix: string, open: OpenChanges | null) => {
+    setCards((before) => {
+      const next = new Map(before);
+      if (open) next.set(prefix, open);
+      else next.delete(prefix);
+      return next;
+    });
+  }, []);
+  const cardsRef = React.useRef(cards);
+  React.useEffect(() => {
+    cardsRef.current = cards;
+  }, [cards]);
+
+  // A comment's chip in the composer opens its line here, unless a Changes pane already does that.
+  const setViewChanges = wizard?.setViewChanges;
+  const paneOpen = wizard?.viewChanges ?? null;
+  const mine = React.useRef<NonNullable<typeof paneOpen> | null>(null);
+  const hasCards = cards.size > 0;
+  React.useEffect(() => {
+    if (!setViewChanges || (paneOpen && paneOpen !== mine.current)) return;
+    if (!hasCards) {
+      if (paneOpen) setViewChanges(null);
+      return;
+    }
+    mine.current ??= (path, _paths, comment) => {
+      const known = [...cardsRef.current];
+      // The chat's own repository has no prefix, so it takes what no added one takes.
+      const card =
+        known.find(([prefix]) => prefix && path?.startsWith(prefix)) ??
+        known.find(([prefix]) => !prefix) ??
+        known[0];
+      card?.[1](path, comment);
+    };
+    if (!paneOpen) setViewChanges(mine.current);
+  }, [setViewChanges, paneOpen, hasCards]);
+  const paneRef = React.useRef(paneOpen);
+  React.useEffect(() => {
+    paneRef.current = paneOpen;
+  }, [paneOpen]);
+  React.useEffect(
+    () => () => {
+      if (mine.current && paneRef.current === mine.current) setViewChanges?.(null);
+      mine.current = null;
+    },
+    [setViewChanges],
+  );
+
+  return repositories.map(({ repository, branch }, n) => (
+    <WorkspaceChangesCard
+      key={[repository.toLowerCase(), branch, n === 0].join("\n")}
+      chatId={chatId}
+      repository={repository}
+      own={n === 0}
+      named={repositories.length > 1}
+      busy={busy}
+      register={register}
+    />
+  ));
+}
+
+/**
+ * What a web chat changed in one repository, above the composer: the number of files and lines.
+ * It opens the diff, where a comment on a line goes to the agent with the next message.
+ *
+ * Args:
+ *   chatId: The chat's source key.
+ *   repository: The GitHub repository, `owner/name`.
+ *   own: Whether it is the chat's own repository, not an added one.
+ *   named: Whether the card shows the repository's name.
+ *   busy: The agent works now.
+ *   register: Tells the caller how to open this card's diff, while it has one.
+ */
+function WorkspaceChangesCard({
+  chatId,
+  repository,
+  own,
+  named,
+  busy,
+  register,
+}: {
+  chatId: string;
+  repository: string;
+  own: boolean;
+  named: boolean;
+  busy: boolean;
+  register: (prefix: string, open: OpenChanges | null) => void;
 }) {
   const wizard = useWizardStateOptional();
   const [summary, setSummary] = React.useState<ChatChanges | null>(null);
@@ -200,18 +294,18 @@ export function WorkspaceChangesCard({
     async (branch: string) => {
       // Only the newest answer counts: an older one can be of another branch.
       reading.current?.abort();
-      const own = new AbortController();
-      reading.current = own;
+      const read = new AbortController();
+      reading.current = read;
       setLoading(true);
       const { source, id } = parseSourceKey(chatId);
       try {
-        const changes = await getChatChanges(id, branch, source, own.signal);
-        if (own.signal.aborted) return;
+        const changes = await getChatChanges(id, repository, branch, source, read.signal);
+        if (read.signal.aborted) return;
         setShown(changes);
         if (!branch) setSummary(changes);
         setError(null);
       } catch (failure) {
-        if (own.signal.aborted) return;
+        if (read.signal.aborted) return;
         // Lines of another branch must not stay under the new branch's name.
         setShown(null);
         setError(
@@ -220,10 +314,10 @@ export function WorkspaceChangesCard({
             : msg("agent.changes.load_failed"),
         );
       } finally {
-        if (!own.signal.aborted) setLoading(false);
+        if (!read.signal.aborted) setLoading(false);
       }
     },
-    [chatId],
+    [chatId, repository],
   );
 
   const againstRef = React.useRef(against);
@@ -247,35 +341,26 @@ export function WorkspaceChangesCard({
   const hasChanges = !!summary && summary.file_count > 0;
   const available = hasChanges || (error !== null && summary === null);
 
-  // A comment's chip in the composer opens its line here, unless a Changes pane already does that.
-  const setViewChanges = wizard?.setViewChanges;
-  const paneOpen = wizard?.viewChanges ?? null;
-  const mine = React.useRef<NonNullable<typeof paneOpen> | null>(null);
+  // The agent works in the chat's own repository, and it needs the folder of an added one.
+  const folder = (shown ?? summary)?.folder;
+  const prefix = own || !folder ? "" : `${folder}/`;
   React.useEffect(() => {
-    if (!setViewChanges || !hasChanges || (paneOpen && paneOpen !== mine.current)) return;
-    if (!mine.current) mine.current = (path, _paths, comment) => openDialog(path, comment);
-    if (!paneOpen) setViewChanges(mine.current);
-  }, [setViewChanges, paneOpen, hasChanges, openDialog]);
-  const paneRef = React.useRef(paneOpen);
-  React.useEffect(() => {
-    paneRef.current = paneOpen;
-  }, [paneOpen]);
-  React.useEffect(
-    () => () => {
-      if (mine.current && paneRef.current === mine.current) setViewChanges?.(null);
-      mine.current = null;
-    },
-    [setViewChanges],
-  );
+    if (!hasChanges) return;
+    register(prefix, openDialog);
+    return () => register(prefix, null);
+  }, [hasChanges, prefix, openDialog, register]);
 
   // The comments ride with the next message, so they must not go to the chat that the user opens next.
-  const clearComments = wizard?.clearLineComments;
-  const commented = React.useRef(false);
+  const removeComment = wizard?.removeLineComment;
+  const allComments = wizard?.lineComments;
+  const made = React.useRef(new Set<string>());
+  const madeHere = React.useRef<readonly LineComment[]>([]);
+  React.useEffect(() => {
+    madeHere.current = (allComments ?? []).filter((comment) => made.current.has(comment.path));
+  }, [allComments]);
   React.useEffect(
-    () => () => {
-      if (commented.current) clearComments?.();
-    },
-    [clearComments],
+    () => () => madeHere.current.forEach((comment) => removeComment?.(comment)),
+    [removeComment],
   );
 
   React.useEffect(() => {
@@ -310,7 +395,7 @@ export function WorkspaceChangesCard({
     () => ({
       list: wizard?.lineComments ?? [],
       add: (comment) => {
-        commented.current = true;
+        made.current.add(comment.path);
         wizard?.addLineComment({ path: comment.path, line: comment.line, text: comment.text });
       },
       remove: (comment) => wizard?.removeLineComment(comment),
@@ -335,6 +420,11 @@ export function WorkspaceChangesCard({
         <span className="min-w-0 flex-1 truncate">
           {hasChanges ? count(summary) : msg("agent.changes.load_failed")}
         </span>
+        {named && (
+          <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
+            {repository}
+          </bdi>
+        )}
         {hasChanges && <Counts added={summary.added} removed={summary.removed} />}
       </button>
       <Dialog
@@ -409,6 +499,7 @@ export function WorkspaceChangesCard({
               <ChangedFileSection
                 key={file.path}
                 file={file}
+                prefix={prefix}
                 startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
                 comments={comments}
               />

@@ -664,7 +664,7 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         engine: The SQLAlchemy engine.
         username: The chat's owner; only this user's own GitHub connection is used.
         conversation_id: The stored chat.
-        arguments: The tool call's title and body.
+        arguments: The tool call's title and body, and the repository when it is not the selected one.
 
     Returns:
         The change to approve.
@@ -683,12 +683,21 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
             f"Give a readable title of at most {MAX_TITLE_CHARS} characters and a body of at most {MAX_BODY_CHARS}."
         )
     runner = held_chat_runner(conversation_id)
-    choice = runner.selected_repo() if isinstance(runner, SandboxCommandRunner) else None
+    folders = runner.repo_folders() if isinstance(runner, SandboxCommandRunner) else {}
     store = workspace_store(engine, username, conversation_id)
-    if not isinstance(runner, SandboxCommandRunner) or choice is None or store is None:
+    if not isinstance(runner, SandboxCommandRunner) or not folders or store is None:
         raise ChangeRefusedError(_GONE)
+    asked = str(arguments.get("repository") or "").strip().lower()
+    folder = next(
+        (path for path, choice in folders.items() if asked in ("", choice.repository.lower())),
+        None,
+    )
+    if folder is None:
+        names = ", ".join(choice.repository for choice in folders.values())
+        raise ChangeRefusedError(f"This chat does not hold that repository. It holds {names}.")
+    choice = folders[folder]
     try:
-        skipped = [path for path in runner.save_workspace() if path == "repo" or path.startswith("repo/")]
+        skipped = [path for path in runner.save_workspace() if path == folder or path.startswith(f"{folder}/")]
     except SaveError as error:
         raise ChangeRefusedError(f"The last edits could not be saved, so they cannot be sent: {error}") from error
     if skipped:
@@ -707,7 +716,12 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
         gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit, username)
         with git_turn(username):
-            patch, shown = _compare(store, checkout, archive, gaps)
+            try:
+                patch, shown = _compare(store, checkout, archive, gaps)
+            except ChangeRefusedError as error:
+                if folder == REPO_FOLDER:
+                    raise
+                raise ChangeRefusedError(f"In {folder.removesuffix(f'/{REPO_FOLDER}')}/: {error}") from error
         # The text is part of the name: a branch keeps its first commit message and an open pull request its first
         # text, so another title or body needs a branch of its own to arrive as the card shows it.
         content = json.dumps([checkout.commit, patch, title, body])
@@ -855,12 +869,13 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         The tool; the approval gate prepares its change and asks in every mode.
     """
 
-    async def open_draft_pull_request(title: str, body: str = "") -> dict[str, Any]:
+    async def open_draft_pull_request(title: str, body: str = "", repository: str = "") -> dict[str, Any]:
         """Send the approved change.
 
         Args:
             title: Not used here: the approved change holds it.
             body: Not used here: the approved change holds it.
+            repository: Not used here: the approved change holds it.
 
         Returns:
             The pull request, or an ``error``.
@@ -874,8 +889,8 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         open_draft_pull_request,
         name=PULL_REQUEST_TOOL,
         desc=(
-            f"Send every change in {REPO_FOLDER}/ to GitHub as a new branch and a draft pull request into the "
-            "selected branch. The user sees the changed files and must approve first. Files that .gitignore names "
+            f"Send every change of one repository, {REPO_FOLDER}/ or an added one, to GitHub as a new branch and a draft pull request into the "
+            "branch that the user selected for it. The user sees the changed files and must approve first. Files that .gitignore names "
             "stay out. A later call with other edits, or with another title or body, sends all edits as "
             "a new pull request. The earlier one stays open, so tell the user. Returns {url, number, branch, "
             "base, draft}, or {error}."
@@ -883,6 +898,7 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         arg_desc={
             "title": "The pull request's title, which is also the commit message.",
             "body": "The pull request's description in Markdown: what changed and why, and how it was tested.",
+            "repository": "owner/name of an added repository, to send its changes. Leave it out for repo/.",
         },
     )
 

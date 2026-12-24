@@ -222,6 +222,8 @@
     "agent.changes.branch": "No se pudieron comparar los cambios con la rama «{branch}». Comprueba el nombre.",
     "agent.changes.github": "GitHub no entregó los archivos de {repository}. Comprueba tu conexión con GitHub e inténtalo de nuevo.",
     "agent.changes.failed": "No se pudieron comparar los archivos modificados. Inténtalo de nuevo.",
+    "agent.conversation.extra_needs_github": "Conecta el chat a un repositorio de GitHub antes de añadir otro.",
+    "agent.conversation.extra_twice": "Solo puedes añadir cada repositorio una vez. {repository} ya está en este chat.",
     "agent.environment.setup_empty": "Este entorno no tiene un script de configuración.",
     "agent.media.changed": "Un archivo cambió mientras se guardaba el chat. Inténtalo de nuevo.",
     "agent.steer_pending_full": "Se alcanzó el límite de mensajes pendientes. Añade este mensaje a la cola.",

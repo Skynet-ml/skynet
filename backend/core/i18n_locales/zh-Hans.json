@@ -222,6 +222,8 @@
     "agent.changes.branch": "无法将更改与分支“{branch}”进行比较。请检查名称。",
     "agent.changes.github": "GitHub 未提供 {repository} 的文件。请检查 GitHub 连接，然后重试。",
     "agent.changes.failed": "无法比较已更改的文件。请重试。",
+    "agent.conversation.extra_needs_github": "请先将聊天连接到一个 GitHub 仓库，再添加其他仓库。",
+    "agent.conversation.extra_twice": "每个仓库只能添加一次。{repository} 已在此聊天中。",
     "agent.environment.setup_empty": "此环境没有可运行的设置脚本。",
     "agent.media.changed": "保存对话时有文件发生了更改。请重试。",
     "agent.steer_pending_full": "待处理消息已达上限。请将这条消息加入队列。",

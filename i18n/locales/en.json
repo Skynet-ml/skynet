@@ -117,6 +117,8 @@
     "agent.changes.branch": "Skynet could not compare the changes with the branch “{branch}”. Check the name.",
     "agent.changes.github": "GitHub did not give the files of {repository}. Check your GitHub connection and try again.",
     "agent.changes.failed": "Skynet could not compare the changed files. Try again.",
+    "agent.conversation.extra_needs_github": "Connect the chat to a GitHub repository before you add another one.",
+    "agent.conversation.extra_twice": "You can add each repository only once. {repository} is already in this chat.",
     "agent.environment.setup_empty": "This environment has no setup script to run.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",

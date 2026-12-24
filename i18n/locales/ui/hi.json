@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "{count} बदली गई फ़ाइलों में से केवल पहली {shown} दिखाई गई हैं।",
   "agent.changes.uncounted": "पंक्तियों के कुल योग में शामिल नहीं फ़ाइलें: {count}",
   "agent.changes.load_failed": "बदलाव लोड नहीं हुए।",
-  "agent.changes.retry": "फिर से कोशिश करें"
+  "agent.changes.retry": "फिर से कोशिश करें",
+  "agent.workspace.add_repo": "एक और रिपॉज़िटरी जोड़ें…",
+  "agent.workspace.remove_repo": "इस चैट से हटाएँ"
 }

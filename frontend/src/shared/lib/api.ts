@@ -2374,6 +2374,8 @@ export interface ChatChangedFile {
 /** What a web chat changed since its copy left its branch. */
 export interface ChatChanges {
   repository: string | null;
+  /** The repository's folder in the sandbox. */
+  folder: string;
   /** The chat's branch; null is the default branch. */
   branch: string | null;
   commit: string | null;
@@ -2388,11 +2390,17 @@ export interface ChatChanges {
   files: ChatChangedFile[];
 }
 
-/** Compare a web chat's repository copy with its own branch, or with the branch `against`. */
-export function getChatChanges(chatId: string, against: string, source: ApiSource, signal?: AbortSignal) {
-  const query = against ? `?${new URLSearchParams({ against })}` : "";
+/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+export function getChatChanges(
+  chatId: string,
+  repository: string,
+  against: string,
+  source: ApiSource,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
   return request<ChatChanges>(
-    `/agent/conversations/${encodeURIComponent(chatId)}/changes${query}`,
+    `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
     { signal },
     source,
   );

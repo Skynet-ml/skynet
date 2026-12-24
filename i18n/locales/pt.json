@@ -222,6 +222,8 @@
     "agent.changes.branch": "Não foi possível comparar as alterações com o ramo “{branch}”. Verifique o nome.",
     "agent.changes.github": "O GitHub não forneceu os ficheiros de {repository}. Verifique a sua ligação ao GitHub e tente novamente.",
     "agent.changes.failed": "Não foi possível comparar os ficheiros alterados. Tente novamente.",
+    "agent.conversation.extra_needs_github": "Ligue a conversa a um repositório do GitHub antes de adicionar outro.",
+    "agent.conversation.extra_twice": "Só pode adicionar cada repositório uma vez. {repository} já está nesta conversa.",
     "agent.environment.setup_empty": "Este ambiente não tem um script de preparação.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",

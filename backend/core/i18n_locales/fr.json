@@ -222,6 +222,8 @@
     "agent.changes.branch": "Impossible de comparer les modifications avec la branche « {branch} ». Vérifiez le nom.",
     "agent.changes.github": "GitHub n’a pas fourni les fichiers de {repository}. Vérifiez votre connexion GitHub et réessayez.",
     "agent.changes.failed": "Impossible de comparer les fichiers modifiés. Réessayez.",
+    "agent.conversation.extra_needs_github": "Connectez la discussion à un dépôt GitHub avant d’en ajouter un autre.",
+    "agent.conversation.extra_twice": "Vous ne pouvez ajouter chaque dépôt qu’une seule fois. {repository} est déjà dans cette discussion.",
     "agent.environment.setup_empty": "Cet environnement n’a pas de script de configuration.",
     "agent.media.changed": "Un fichier a changé pendant l'enregistrement du chat. Réessayez.",
     "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",

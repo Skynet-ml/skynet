@@ -74,6 +74,8 @@ MAX_SAVED_FILE_BYTES = 128 * 1024 * 1024
 # The provider counts this from the image's last use. The chat's delete removes the image earlier.
 SNAPSHOT_DAYS = 7
 REPO_FOLDER = "repo"
+# Holds a folder for each repository that the user added; ``chat_workspace_group`` saves each one apart.
+EXTRA_FOLDER = "added-repos"
 
 _STATE = ".skynet-state"
 _UPLOAD_PART_BYTES = 3_000_000
@@ -104,7 +106,9 @@ _READS_AT_ONCE = 2
 _SAVE_SECONDS = 600
 _SLOT_SECONDS = 120
 
-_PRUNE = r"\( -path ./attachments -o -path './.skynet-*' -o \( ! -path . -iname .git \) \) -prune"
+_PRUNE = (
+    rf"\( -path ./attachments -o -path ./{EXTRA_FOLDER} -o -path './.skynet-*' -o \( ! -path . -iname .git \) \) -prune"
+)
 # ``ctime`` and the inode show every change, also one that keeps the size and the modification time.
 _LIST_SCRIPT = rf"""export LC_ALL=C; S={_STATE}; mkdir -p $S && : > $S/errors || exit 1
 find . {_PRUNE} -o -type d -print0 > $S/dirs 2>> $S/errors
@@ -1309,15 +1313,32 @@ class DurableCopy:
                 "Install or build them again when you need them.\n\n"
             )
 
-    def resume(self) -> None:
+    def shape(self) -> str:
+        """Name the sandbox's files, for :meth:`resume`.
+
+        Returns:
+            The hash of the last listing.
+
+        Raises:
+            WorkspaceError: When the sandbox holds files that no save could read, or none at all.
+        """
+        listing = self._known.listing
+        if listing is None or listing.shut:
+            raise WorkspaceError("The sandbox does not hold exactly the saved files.")
+        return listing.shape()
+
+    def resume(self, shape: str | None = None) -> None:
         """Take over the files of a sandbox that started from the image of this state.
+
+        Args:
+            shape: What :meth:`shape` returned for the image; None reads it from the saved state.
 
         Raises:
             WorkspaceError: When the files are not the ones that the image was made of.
         """
         self._adopt(*self._store.tree(self.saved))
         listing = self._known.listing
-        if listing is None or listing.shape() != (self.saved.snapshot or {}).get("shape"):
+        if listing is None or listing.shape() != (shape or (self.saved.snapshot or {}).get("shape")):
             raise WorkspaceError("The image does not hold the saved files.")
 
     def _run(self, command: str) -> None:
@@ -1440,7 +1461,7 @@ class DurableCopy:
                 self._running.discard(command_id)
                 raise
             if self.saved.stopped:
-                self._note += _stopped_note(self.saved.stopped)
+                self._note += stopped_note(self.saved.stopped)
                 self.saved = replace(self.saved, stopped=())
             return command_id
 
@@ -1503,11 +1524,12 @@ class DurableCopy:
             told, self._told = self._told, self.skipped
             return skipped_text(self.skipped) if self.skipped and self.skipped != told else ""
 
-    def save(self, done: str | None = None) -> None:
+    def save(self, done: str | None = None, *, complete: bool = True) -> None:
         """Save every change since the last save.
 
         Args:
             done: The command that just ended.
+            complete: Whether no other copy of this sandbox failed to save. Without it the ended commands stay unsaved.
 
         Raises:
             BoxLostError: When the sandbox does not answer.
@@ -1523,7 +1545,8 @@ class DurableCopy:
             self._running, self._ended = running - ended, set()
             try:
                 self._save()
-                ended = set()
+                if complete:
+                    ended = set()
                 self.failure = ""
             except SaveError as error:
                 self.failure = str(error)
@@ -1710,22 +1733,23 @@ class DurableCopy:
             roots.add(next(folder for folder in reversed(folders) if folder not in kept))
         return roots
 
-    def close(self, copied: Iterable[str]) -> None:
+    def close(self, copied: Iterable[str], extras: Mapping[str, Any] | None = None) -> None:
         """Keep an image of the saved sandbox, stop it, and delete the image that this one replaces.
 
         Args:
             copied: The chat's attached files that the sandbox holds.
+            extras: The state and shape of the added repositories' copies, by workspace id.
 
         Raises:
             WorkspaceError: When the sandbox holds files that no save could read, or none at all.
             Exception: The provider kept no image; the caller must stop the sandbox.
         """
         with self._lock:
-            listing = self._known.listing
-            if listing is None or listing.shut:
-                raise WorkspaceError("The sandbox does not hold exactly the saved files.")
+            shape = self.shape()
             image = self._snapshots.take(self._env)
-            entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
+            entry = {**image, "state": self.saved.state(), "shape": shape, "files": sorted(copied)}
+            if extras:
+                entry["extras"] = dict(extras)
             try:
                 old = self._store.set_snapshot(self.saved.id, self.box_id, entry)
             except Exception:
@@ -1768,7 +1792,7 @@ _STATES = {
 }
 
 
-def _stopped_note(stopped: Iterable[tuple[str, str]]) -> str:
+def stopped_note(stopped: Iterable[tuple[str, str]]) -> str:
     """Name the commands of the last sandbox, each one with what Skynet knows about its end.
 
     Args:
@@ -1912,6 +1936,7 @@ def workspace_store(engine: Any, username: str, conversation_id: str) -> Workspa
 
 
 __all__ = [
+    "EXTRA_FOLDER",
     "IDLE_CLOSE_SECONDS",
     "NO_REPOSITORY",
     "REPO_FOLDER",
@@ -1928,6 +1953,7 @@ __all__ = [
     "WorkspaceStore",
     "drop_snapshots",
     "skipped_text",
+    "stopped_note",
     "tag_command",
     "upload_bytes",
     "workspace_store",

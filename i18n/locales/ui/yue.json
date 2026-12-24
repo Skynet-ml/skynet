@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "{count} 個改咗嘅檔案入面，淨係顯示頭 {shown} 個。",
   "agent.changes.uncounted": "冇計入行數總和嘅檔案：{count}",
   "agent.changes.load_failed": "載入唔到改動。",
-  "agent.changes.retry": "再試一次"
+  "agent.changes.retry": "再試一次",
+  "agent.workspace.add_repo": "加多個儲存庫…",
+  "agent.workspace.remove_repo": "由呢個對話移除"
 }

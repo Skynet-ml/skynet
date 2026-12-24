@@ -14,11 +14,13 @@ from ...connectors.github_publish import RepoPublishError
 from ...connectors.github_repo import RepoFetchError
 from ...service_gateway.agents.chat_repo_changes import MAX_FILE_LINES, MAX_SHOWN_FILES, read_changes
 from ...service_gateway.agents.chat_repo_publish import ChangeRefusedError
+from ...service_gateway.agents.chat_workspace import REPO_FOLDER
+from ...service_gateway.agents.chat_workspace_group import extra_folder
 from ...service_gateway.agents.repo_browser import RepoCheckoutError
 from ...storage.models import AgentConversationModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from .agent_history import _owns, row_workspace
+from .agent_history import _owns, row_extra_repositories, row_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +46,10 @@ class ChangedFile(BaseModel):
     hunks: list[ChangedHunk]
 
 
-# ``file_count`` counts all changed files, and ``files`` holds the first ones. ``uncounted`` files are in no total.
+# ``folder`` holds the repository in the sandbox. ``file_count`` counts all changed files, and ``files`` holds the first ones. ``uncounted`` files are in no total.
 class ChatChanges(BaseModel):
     repository: str | None = None
+    folder: str = REPO_FOLDER
     branch: str | None = None
     commit: str | None = None
     file_count: int = 0
@@ -78,6 +81,7 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
         conversation_id: str,
         user: AuthenticatedUserDep,
         against: Annotated[str, Query(max_length=255, description="Another branch to compare with.")] = "",
+        repository: Annotated[str, Query(max_length=140, description="An added repository of the chat.")] = "",
     ) -> ChatChanges:
         """Return the changed files and lines of the last saved state.
 
@@ -85,37 +89,44 @@ def create_chat_changes_router(*, job_store: Any) -> APIRouter:
             conversation_id: The chat.
             user: Authenticated caller; must own the chat, because the files come through the owner's GitHub connection.
             against: Another branch, or empty for the chat's own one.
+            repository: ``owner/name`` of an added repository, or empty for the selected one.
 
         Returns:
             The changes. They are empty for a chat with no saved repository copy.
 
         Raises:
-            DomainError: 404 when the caller owns no such chat, 409 when GitHub or git could not compare.
+            DomainError: 404 when the caller owns no such chat or it has no such repository, 409 when GitHub or git could not compare.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None or not _owns(row, user.username):
                 raise DomainError("agent.conversation.not_found", status=404)
             workspace, owner = row_workspace(row), row.username
+            extras = row_extra_repositories(row)
         if workspace is None or workspace.repo_provider != PROVIDER or not workspace.repository:
             return ChatChanges()
+        name, branch, folder = workspace.repository, workspace.repo_branch, REPO_FOLDER
+        if repository and repository.lower() != name.lower():
+            extra = next((extra for extra in extras if extra.repository.lower() == repository.lower()), None)
+            if extra is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            name, branch = extra.repository, extra.repo_branch
+            folder = f"{extra_folder(name)}/{REPO_FOLDER}"
         try:
             changes = read_changes(
                 job_store.engine,
                 owner,
                 conversation_id,
-                workspace.repository,
-                workspace.repo_branch or "",
+                name,
+                branch or "",
                 against.strip(),
             )
         except RepoPublishError as error:
             raise DomainError("agent.changes.branch", status=409, branch=against.strip()) from error
         except (RepoFetchError, RepoCheckoutError) as error:
-            raise DomainError("agent.changes.github", status=409, repository=workspace.repository) from error
+            raise DomainError("agent.changes.github", status=409, repository=name) from error
         except ChangeRefusedError as error:
             raise DomainError("agent.changes.failed", status=409) from error
-        return ChatChanges.model_validate(
-            {**changes, "repository": workspace.repository, "branch": workspace.repo_branch}
-        )
+        return ChatChanges.model_validate({**changes, "repository": name, "branch": branch, "folder": folder})
 
     return router

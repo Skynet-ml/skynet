@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -118,11 +118,12 @@ class _PlainRunner(SandboxCommandRunner):
         """
         self.repos.append((key, fetch))
 
-    def set_workspace(self, choice: RepoChoice | None) -> None:
+    def set_workspace(self, choice: RepoChoice | None, extras: Iterable[RepoChoice] = ()) -> None:
         """Record the selected repository.
 
         Args:
             choice: The selection.
+            extras: The added repositories.
         """
         self.choices.append(choice)
 
@@ -315,6 +316,8 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
     monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
+    # These turns have no database.
+    monkeypatch.setattr(chat_repo, "_added_repos", lambda *_args: [])
 
     @asynccontextmanager
     async def no_github_tools(_binary: str, _token: str | None) -> AsyncGenerator[list[Any]]:
@@ -630,6 +633,7 @@ async def test_a_choice_of_the_same_repository_changes_nothing(
 ) -> None:
     """The sandbox already holds this branch, so the command runs."""
     chat = RepoChat(tmp_path, monkeypatch)
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", lambda *_args: chat.commit)
     same = {"kind": "repository", "target": "acme/shop", "branch": "dev"}
     events = await _switch(monkeypatch, chat, [("set_environment", same), _EDIT])
     assert _ended(events, "exec_command")["status"] == "ok"

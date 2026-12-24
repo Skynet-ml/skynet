@@ -222,6 +222,8 @@
     "agent.changes.branch": "Değişiklikler “{branch}” dalıyla karşılaştırılamadı. Adı kontrol edin.",
     "agent.changes.github": "GitHub, {repository} dosyalarını vermedi. GitHub bağlantınızı kontrol edip yeniden deneyin.",
     "agent.changes.failed": "Değişen dosyalar karşılaştırılamadı. Yeniden deneyin.",
+    "agent.conversation.extra_needs_github": "Başka bir depo eklemeden önce sohbeti bir GitHub deposuna bağlayın.",
+    "agent.conversation.extra_twice": "Her depoyu yalnızca bir kez ekleyebilirsiniz. {repository} zaten bu sohbette.",
     "agent.environment.setup_empty": "Bu ortamda çalıştırılacak bir kurulum betiği yok.",
     "agent.media.changed": "Sohbet kaydedilirken bir dosya değişti. Yeniden deneyin.",
     "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",

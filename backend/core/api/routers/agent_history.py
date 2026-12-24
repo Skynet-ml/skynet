@@ -51,6 +51,7 @@ from ...service_gateway.agents.attachment_sandbox import (
 )
 from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
 from ...service_gateway.agents.chat_workspace import drop_snapshots
+from ...service_gateway.agents.chat_workspace_group import MAX_EXTRA_REPOSITORIES
 from ...service_gateway.agents.cli_turn import (
     CLI_FORK_FILE,
     CLI_SESSION_FILE,
@@ -104,6 +105,7 @@ ACTIVITY_QUESTION = "question"
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
+EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
@@ -141,6 +143,13 @@ class ConversationWorkspace(BaseModel):
         return self
 
 
+# A GitHub repository that the user added to the chat's own one.
+class ExtraRepository(BaseModel):
+    # The name becomes a part of the host's address and of a folder name, so "." and ".." must not pass.
+    repository: str = Field(max_length=140, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*/\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+    repo_branch: str | None = Field(default=None, max_length=255)
+
+
 class ConversationSummary(BaseModel):
     """List-row projection of an agent conversation."""
 
@@ -153,6 +162,7 @@ class ConversationSummary(BaseModel):
     preview: str | None = Field(default=None, description="Trimmed first user message.")
     workspace: ConversationWorkspace | None = None
     environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
+    extra_repositories: list[ExtraRepository] | None = Field(default=None, description=EXTRA_REPOSITORIES_TEXT)
     activity: Literal["idle", "working", "waiting"] = Field(
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
@@ -194,6 +204,7 @@ class ConversationDetail(BaseModel):
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
     environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
+    extra_repositories: list[ExtraRepository] | None = Field(default=None, description=EXTRA_REPOSITORIES_TEXT)
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
 
 
@@ -247,11 +258,17 @@ class ConversationPatchRequest(BaseModel):
     pane_tabs: PaneTabs | None = None
     # The caller's environment for the chat's next sandbox; an explicit null goes back to the default one.
     environment_id: str | None = Field(default=None, max_length=36)
+    # Replaces the added repositories; an explicit null removes them all.
+    extra_repositories: list[ExtraRepository] | None = Field(default=None, max_length=MAX_EXTRA_REPOSITORIES)
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
 class ConversationForkRequest(BaseModel):
     user_turns: int = Field(ge=0)
+
+
+# The patch fields that can be sent as null.
+_OWNER_FIELDS = {"workspace", "pane_tabs", "environment_id", "extra_repositories"}
 
 
 _ChatView = TypeVar("_ChatView", ConversationSummary, ConversationDetail)
@@ -285,7 +302,9 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
     """
     if _owns(row, reader):
         return view
-    hidden = {"workspace", "environment_id", "start_mark", "pane_tabs"} & type(view).model_fields.keys()
+    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs"} & type(
+        view
+    ).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
 
 
@@ -313,6 +332,7 @@ def _row_to_summary(
         preview=preview,
         workspace=row_workspace(row),
         environment_id=row.environment_id,
+        extra_repositories=row_extra_repositories(row) or None,
         activity=row_activity(row),
         last_seen_at=row.last_seen_at,
         start_mark=start_mark,
@@ -462,6 +482,49 @@ def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace
     row.repository = cast(Any, workspace.repository if workspace else None)
     row.repo_path = cast(Any, workspace.repo_path if workspace else None)
     row.repo_branch = cast(Any, workspace.repo_branch if workspace else None)
+    if row.repo_provider != "github":
+        row.extra_repositories = None
+    elif row.extra_repositories:
+        # Two copies of one repository would open two pull requests for the same files.
+        own = (row.repository or "").lower()
+        row.extra_repositories = [
+            extra.model_dump() for extra in row_extra_repositories(row) if extra.repository.lower() != own
+        ] or None
+
+
+def row_extra_repositories(row: AgentConversationModel) -> list[ExtraRepository]:
+    """Read the repositories that the user added to the chat's own one.
+
+    Args:
+        row: The conversation.
+
+    Returns:
+        The repositories in the user's order.
+    """
+    return [ExtraRepository.model_validate(extra) for extra in row.extra_repositories or []]
+
+
+def add_repositories(row: AgentConversationModel, extras: Sequence[ExtraRepository]) -> None:
+    """Replace the repositories that the user added to the chat's own one.
+
+    The list only names them. Each turn asks the host again whether the user may read each one.
+
+    Args:
+        row: The conversation; the caller commits it.
+        extras: The new list; an empty one removes them all.
+
+    Raises:
+        DomainError: 400 when the chat has no GitHub repository of its own, or a repository is there twice.
+    """
+    if extras and row.repo_provider != "github":
+        raise DomainError("agent.conversation.extra_needs_github", status=400)
+    names = [(row.repository or "").lower(), *(extra.repository.lower() for extra in extras)]
+    for index, extra in enumerate(extras, start=1):
+        if names[index] in names[:index]:
+            raise DomainError("agent.conversation.extra_twice", status=400, repository=extra.repository)
+    row.extra_repositories = [
+        {"repository": extra.repository, "repo_branch": (extra.repo_branch or "").strip() or None} for extra in extras
+    ] or None
 
 
 def carry_scratch(engine: Any, conversation_id: str, workspace: ConversationWorkspace | None) -> dict[str, int] | None:
@@ -640,10 +703,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 422 when no field supplied, 404 when unknown,
                 403 when the caller may not make the change, 400 when a local
-                folder binding is refused (see :func:`bind_workspace`).
+                folder binding is refused (see :func:`bind_workspace`) or an
+                added repository does not fit the chat.
         """
         sent = req.model_fields_set
-        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs", "environment_id"}:
+        if req.title is None and req.pinned is None and not sent & _OWNER_FIELDS:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -657,6 +721,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
+            if "extra_repositories" in sent:
+                add_repositories(row, req.extra_repositories or [])
             if "environment_id" in sent:
                 row.environment_id = (
                     usable_environment(session, user.username, req.environment_id).id if req.environment_id else None
@@ -664,7 +730,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if "pane_tabs" in sent:
                 row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
             # Saving the open tabs alone does not move the chat up the list or mark it changed.
-            if req.title is not None or req.pinned is not None or "workspace" in sent:
+            if req.title is not None or req.pinned is not None or sent & {"workspace", "extra_repositories"}:
                 # A rename or pin is the user's own change: a read chat stays read.
                 mark_changed(row)
             session.commit()
@@ -810,6 +876,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repo_path=source.repo_path,
                 repo_branch=source.repo_branch,
                 environment_id=source.environment_id,
+                extra_repositories=source.extra_repositories,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
@@ -1122,6 +1189,7 @@ def conversation_detail(
         messages=messages,
         workspace=row_workspace(row),
         environment_id=row.environment_id,
+        extra_repositories=row_extra_repositories(row) or None,
         pane_tabs=_pane_tabs(row),
     )
     return _for_reader(detail, row, reader)

@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "تُعرض أول {shown} فقط من أصل {count} من الملفات المتغيرة.",
   "agent.changes.uncounted": "ملفات غير محسوبة في إجمالي الأسطر: {count}",
   "agent.changes.load_failed": "لم يتم تحميل التغييرات.",
-  "agent.changes.retry": "حاول مرة أخرى"
+  "agent.changes.retry": "حاول مرة أخرى",
+  "agent.workspace.add_repo": "إضافة مستودع آخر…",
+  "agent.workspace.remove_repo": "إزالة من هذه المحادثة"
 }

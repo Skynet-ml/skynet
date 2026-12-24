@@ -222,6 +222,8 @@
     "agent.changes.branch": "Impossibile confrontare le modifiche con il branch “{branch}”. Controlla il nome.",
     "agent.changes.github": "GitHub non ha fornito i file di {repository}. Controlla la connessione a GitHub e riprova.",
     "agent.changes.failed": "Impossibile confrontare i file modificati. Riprova.",
+    "agent.conversation.extra_needs_github": "Collega la chat a un repository GitHub prima di aggiungerne un altro.",
+    "agent.conversation.extra_twice": "Puoi aggiungere ogni repository una sola volta. {repository} è già in questa chat.",
     "agent.environment.setup_empty": "Questo ambiente non ha uno script di configurazione.",
     "agent.media.changed": "Un file è cambiato durante il salvataggio della chat. Riprova.",
     "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",

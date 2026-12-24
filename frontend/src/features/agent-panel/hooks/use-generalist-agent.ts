@@ -61,7 +61,7 @@ import {
 import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
 import { loadConversation } from "../lib/conversation-api";
-import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
+import { rawExtras, rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   dropPendingToolCalls,
   pendingToolCall,
@@ -1055,6 +1055,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(run.modelTags.length ? { model_tags: [...run.modelTags] } : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
+            ...(!saved && run.workspace?.extras
+              ? { extra_repositories: rawExtras(run.workspace) }
+              : {}),
             ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
           },
           {

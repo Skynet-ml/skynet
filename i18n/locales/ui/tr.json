@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Değişen {count} dosyadan yalnızca ilk {shown} tanesi gösteriliyor.",
   "agent.changes.uncounted": "Satır toplamlarında olmayan dosyalar: {count}",
   "agent.changes.load_failed": "Değişiklikler yüklenmedi.",
-  "agent.changes.retry": "Tekrar dene"
+  "agent.changes.retry": "Tekrar dene",
+  "agent.workspace.add_repo": "Başka bir depo ekle…",
+  "agent.workspace.remove_repo": "Bu sohbetten kaldır"
 }

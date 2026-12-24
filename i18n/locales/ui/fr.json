@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Seuls les {shown} premiers fichiers modifiés sur {count} sont affichés.",
   "agent.changes.uncounted": "Fichiers absents des totaux de lignes : {count}",
   "agent.changes.load_failed": "Les modifications n'ont pas été chargées.",
-  "agent.changes.retry": "Réessayer"
+  "agent.changes.retry": "Réessayer",
+  "agent.workspace.add_repo": "Ajouter un autre dépôt…",
+  "agent.workspace.remove_repo": "Retirer de ce chat"
 }

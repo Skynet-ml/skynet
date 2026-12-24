@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Sono mostrati solo i primi {shown} di {count} file modificati.",
   "agent.changes.uncounted": "File non inclusi nei totali delle righe: {count}",
   "agent.changes.load_failed": "Le modifiche non sono state caricate.",
-  "agent.changes.retry": "Riprova"
+  "agent.changes.retry": "Riprova",
+  "agent.workspace.add_repo": "Aggiungi un altro repository…",
+  "agent.workspace.remove_repo": "Rimuovi da questa chat"
 }

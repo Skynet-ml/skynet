@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Nur die ersten {shown} von {count} geänderten Dateien werden angezeigt.",
   "agent.changes.uncounted": "Dateien, die in den Zeilensummen fehlen: {count}",
   "agent.changes.load_failed": "Die Änderungen wurden nicht geladen.",
-  "agent.changes.retry": "Erneut versuchen"
+  "agent.changes.retry": "Erneut versuchen",
+  "agent.workspace.add_repo": "Weiteres Repository hinzufügen…",
+  "agent.workspace.remove_repo": "Aus diesem Chat entfernen"
 }

@@ -321,3 +321,24 @@ def test_the_app_serves_the_route() -> None:
     ):
         app = create_app(registry=ServiceRegistry())
     assert TestClient(app).get("/agent/conversations/x/changes").status_code == 401
+
+
+def test_each_repository_of_the_chat_has_its_own_changes(chat: RepoChat) -> None:
+    """The answer names the folder, and a repository that the chat does not hold is not found."""
+    chat.add_repository("acme/lib", {"lib.py": b"x = 1\n"})
+    with Session(chat.engine) as session:
+        row = session.get(AgentConversationModel, "chat-1")
+        assert row is not None
+        row.extra_repositories = [{"repository": "acme/lib", "repo_branch": "dev"}]
+        session.commit()
+    chat.run("echo shop > repo/app.py; echo two > added-repos/acme__lib/repo/lib.py")
+
+    selected, lib = _changes(chat), _changes(chat, repository="Acme/lib")
+    assert (selected["repository"], selected["folder"], list(selected["files"])) == ("acme/shop", "repo", ["app.py"])
+    assert (lib["repository"], lib["folder"], list(lib["files"])) == (
+        "acme/lib",
+        "added-repos/acme__lib/repo",
+        ["lib.py"],
+    )
+    assert _call(chat, repository="acme/other").status_code == 404
+    assert _call(chat, username="bob", repository="acme/lib").status_code == 404

@@ -109,7 +109,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .browser_tools import READ_TOOLS as BROWSER_READ_TOOLS
 from .browser_tools import browser_needs_approval, browser_tools, read_control
-from .chat_repo import CHAT_FILES_PROMPT, CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
+from .chat_repo import CHAT_FILES_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, chat_repo_prompt, choose_chat_repo
 from .chat_repo_publish import (
     PreparedChange,
     approved_change,
@@ -6459,7 +6459,8 @@ async def _drive_generalist_agent(
             )
             if repo_runner is not None:
                 file_tools = file_tools or command_tools(repo_runner)
-                files_prompt = f"{files_prompt}\n\n{CHAT_REPO_PROMPT}" if files_prompt else CHAT_REPO_PROMPT
+                repo_prompt = chat_repo_prompt(repo_runner)
+                files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
                 publish_tools = [pull_request_tool(feedback_target.engine, feedback_target.username)]
                 authoring_flag.prepare_pull_request = partial(
                     prepare_change, feedback_target.engine, feedback_target.username, feedback_target.conversation_id

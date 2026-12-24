@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "変更された {count} 個のファイルのうち、最初の {shown} 個だけを表示しています。",
   "agent.changes.uncounted": "行数の合計に含まれないファイル: {count}",
   "agent.changes.load_failed": "変更を読み込めませんでした。",
-  "agent.changes.retry": "再試行"
+  "agent.changes.retry": "再試行",
+  "agent.workspace.add_repo": "別のリポジトリを追加…",
+  "agent.workspace.remove_repo": "このチャットから外す"
 }

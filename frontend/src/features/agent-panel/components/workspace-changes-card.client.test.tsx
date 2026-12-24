@@ -76,7 +76,7 @@ Object.assign(dom.window, { matchMedia });
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
 const { WizardStateProvider, useWizardStateOptional } = await import("../hooks/use-wizard-state");
-const { WorkspaceChangesCard } = await import("./WorkspaceChangesCard");
+const { WorkspaceChanges } = await import("./WorkspaceChangesCard");
 const { joinLineComments, splitLineComments } = await import("@/shared/ui/agent/line-comments");
 
 // jsdom has no layout, so it cannot scroll.
@@ -99,6 +99,7 @@ const FILE: ChatChangedFile = {
 };
 const changes = (over: Partial<ChatChanges> = {}): ChatChanges => ({
   repository: "acme/shop",
+  folder: "repo",
   branch: "dev",
   commit: "a".repeat(40),
   file_count: 1,
@@ -112,14 +113,14 @@ const changes = (over: Partial<ChatChanges> = {}): ChatChanges => ({
 });
 
 /** Answer the changes route and the branch list, and keep the called addresses. */
-function serve(answer: (against: string) => [unknown, number?]) {
+function serve(answer: (against: string, repository: string) => [unknown, number?]) {
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "https://example.test");
     const isChanges = url.pathname.endsWith("/changes");
     if (isChanges) calls.push(url.pathname.replace(/^.*\/agent/, "/agent") + url.search);
     const [value, status] = isChanges
-      ? answer(url.searchParams.get("against") ?? "")
+      ? answer(url.searchParams.get("against") ?? "", url.searchParams.get("repository") ?? "")
       : [{ branches: ["main", "dev"], default_branch: "main" }];
     return new Response(JSON.stringify(value), {
       status: status ?? 200,
@@ -140,17 +141,20 @@ const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done
 async function mount() {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  const render = async (props: { chatId?: string; busy?: boolean } | null) => {
+  const render = async (props: { chatId?: string; busy?: boolean; extras?: string[] } | null) => {
     React.act(() =>
       root.render(
         <SessionProvider session={null}>
           <WizardStateProvider>
             <Probe />
             {props && (
-              <WorkspaceChangesCard
+              <WorkspaceChanges
                 key={props.chatId ?? "chat-1"}
                 chatId={props.chatId ?? "chat-1"}
-                repository="acme/shop"
+                repositories={["acme/shop", ...(props.extras ?? [])].map((repository) => ({
+                  repository,
+                  branch: null,
+                }))}
                 busy={!!props.busy}
               />
             )}
@@ -179,6 +183,26 @@ const button = (root: ParentNode | null, name: string) =>
     (el) => el.textContent?.trim() === name || el.getAttribute("aria-label")?.startsWith(name),
   );
 
+/** Write a comment on the first line of the open diff. */
+async function comment(text: string) {
+  await click(button(dialog(), "Comment on line 13") ?? button(dialog(), "Comment"));
+  const area = dialog()?.querySelector("textarea");
+  assert.ok(area);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+      area,
+      text,
+    );
+    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  React.act(() => {
+    area.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+    );
+  });
+  await settle();
+}
+
 void test("the card counts the changes, and reads them again only when a turn ends", async () => {
   const calls = serve(() => [changes()]);
   const view = await mount();
@@ -186,7 +210,7 @@ void test("the card counts the changes, and reads them again only when a turn en
   assert.equal(calls.length, 0);
   assert.equal(card(), null);
   await view.render({ busy: false });
-  assert.deepEqual(calls, ["/agent/conversations/chat-1/changes"]);
+  assert.deepEqual(calls, ["/agent/conversations/chat-1/changes?repository=acme%2Fshop"]);
   assert.match(card()?.textContent ?? "", /Changed files: 1/);
   await view.render({ busy: true });
   assert.equal(calls.length, 1);
@@ -251,22 +275,7 @@ void test("a comment on a line reaches the next message with its file and line",
   const view = await mount();
   await view.render({});
   await click(card());
-  await click(button(dialog(), "Comment on line 13") ?? button(dialog(), "Comment"));
-  const area = dialog()?.querySelector("textarea");
-  assert.ok(area);
-  React.act(() => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")?.set?.call(
-      area,
-      "Use a constant",
-    );
-    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  });
-  React.act(() => {
-    area.dispatchEvent(
-      new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
-    );
-  });
-  await settle();
+  await comment("Use a constant");
   const list = wizard?.lineComments ?? [];
   assert.equal(list.length, 1);
   assert.equal(list[0]?.path, "src/app.py");
@@ -297,7 +306,7 @@ void test("another branch gives another diff, and a failure hides the old one", 
     ...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]"),
   ].find((el) => el.textContent?.trim() === "main");
   await click(pick);
-  assert.equal(calls.at(-1), "/agent/conversations/chat-1/changes?against=main");
+  assert.equal(calls.at(-1), "/agent/conversations/chat-1/changes?repository=acme%2Fshop&against=main");
   assert.ok(dialog()?.querySelector('[data-changed-file="other.py"]'));
   down = true;
   await view.render({ busy: true });
@@ -328,5 +337,38 @@ void test("the card gives the composer's comment chips a place to open, and take
   React.act(() => wizard?.setViewChanges(pane));
   await view.render({});
   assert.equal(wizard?.viewChanges, pane);
+  view.unmount();
+});
+
+void test("each repository has its own card, and a comment names the added repository's folder", async () => {
+  const folder = "added-repos/acme__site/repo";
+  const calls = serve((_against, repository) => [
+    repository === "acme/site" ? changes({ repository, folder }) : changes(),
+  ]);
+  const view = await mount();
+  await view.render({ extras: ["acme/site"] });
+  const cards = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-testid=chat-changes-card]"),
+  ];
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    cards().map((el) => el.querySelector("bdi")?.textContent),
+    ["acme/shop", "acme/site"],
+  );
+
+  // Both repositories changed a file with the same path, so the chip must open the right one.
+  React.act(() => wizard?.viewChanges?.(`${folder}/src/app.py`));
+  await settle();
+  assert.ok(dialog()?.querySelector(`[data-changed-file="${folder}/src/app.py"]`));
+  await comment("Second");
+  assert.equal(wizard?.lineComments[0]?.path, `${folder}/src/app.py`);
+
+  // A repository that leaves the chat takes its comments with it.
+  await view.render({});
+  assert.equal(cards().length, 1);
+  assert.equal(wizard?.lineComments.length, 0);
+  React.act(() => wizard?.viewChanges?.("src/app.py"));
+  await settle();
+  assert.ok(dialog()?.querySelector('[data-changed-file="src/app.py"]'));
   view.unmount();
 });

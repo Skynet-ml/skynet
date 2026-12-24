@@ -669,6 +669,42 @@ for (const saved of [true, false]) {
   });
 }
 
+test("a change of the added repositories does not send the chat's own one, and the reverse (SKY-1409)", async () => {
+  const own = { provider: "github" as const, repository: "acme/shop", path: null, branch: "dev" };
+  const extras = [{ repository: "acme/site", branch: null }];
+  const patches: unknown[] = [];
+  Object.assign(globalThis, {
+    storeTestList: async () => [{ ...listRow("x-1"), workspace: own }],
+    storeTestPatch: async (id: string, patch: { workspace?: unknown }) => {
+      patches.push(patch);
+      return { ...listRow(id), workspace: patch.workspace ?? { ...own, extras } };
+    },
+  });
+  const { store, unmount } = await mountStore();
+  try {
+    await React.act(async () => {
+      await store().setWorkspace("x-1", { ...own, extras });
+    });
+    assert.deepEqual(store().conversations[0]?.workspace?.extras, extras);
+    await React.act(async () => {
+      await store().setWorkspace("x-1", { ...own, branch: "main", extras });
+    });
+    // A chat that the list does not hold yet needs both parts.
+    await React.act(async () => {
+      await store().setWorkspace("x-2", { ...own, extras });
+    });
+    const raw = [{ repository: "acme/site", repo_branch: null }];
+    assert.deepEqual(patches, [
+      { extra_repositories: raw },
+      { workspace: { ...own, branch: "main", extras } },
+      { workspace: { ...own, extras }, extra_repositories: raw },
+    ]);
+  } finally {
+    await unmount();
+    delete (globalThis as { storeTestPatch?: unknown }).storeTestPatch;
+  }
+});
+
 test("a hidden tab reads no chat, and shows the sandbox start of the turn when it shows again (SKY-1406)", async (t) => {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://desktop.test" });
   Object.assign(globalThis, {

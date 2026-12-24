@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "מוצגים רק {shown} הקבצים הראשונים מתוך {count} שהשתנו.",
   "agent.changes.uncounted": "קבצים שלא נכללים בסך השורות: {count}",
   "agent.changes.load_failed": "השינויים לא נטענו.",
-  "agent.changes.retry": "ניסיון נוסף"
+  "agent.changes.retry": "ניסיון נוסף",
+  "agent.workspace.add_repo": "הוספת מאגר נוסף…",
+  "agent.workspace.remove_repo": "הסרה מהצ'אט הזה"
 }

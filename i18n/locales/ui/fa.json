@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "فقط {shown} فایل اول از {count} فایل تغییریافته نمایش داده می‌شود.",
   "agent.changes.uncounted": "فایل‌هایی که در مجموع خط‌ها نیستند: {count}",
   "agent.changes.load_failed": "تغییرات بارگیری نشد.",
-  "agent.changes.retry": "تلاش دوباره"
+  "agent.changes.retry": "تلاش دوباره",
+  "agent.workspace.add_repo": "افزودن مخزن دیگر…",
+  "agent.workspace.remove_repo": "حذف از این گفتگو"
 }

@@ -31,7 +31,7 @@ from .test_run_setup_chat import _client as run_client
 from .test_run_setup_chat import _store
 
 _CHAT = "c1"
-_PRIVATE = ("alice/private", "env-of-alice", "/Users/alice/tab")
+_PRIVATE = ("alice/private", "env-of-alice", "/Users/alice/tab", "alice/added")
 _ROLES = ("alice", "bob", "carol", "guest")
 
 # Each route that returns a chat, a request to it, and the roles that see the owner's fields and that get a chat.
@@ -67,6 +67,7 @@ def shared() -> SimpleNamespace:
                 repo_provider="github",
                 repository=_PRIVATE[0],
                 environment_id=_PRIVATE[1],
+                extra_repositories=[{"repository": _PRIVATE[3], "repo_branch": None}],
                 pane_tabs={"tabs": [{"id": "d1", "kind": "data", "ref": _PRIVATE[2]}]},
                 created_at=now,
                 updated_at=now,
@@ -134,6 +135,7 @@ def test_the_run_chat_has_no_owner_fields() -> None:
         for row in session.query(AgentConversationModel):
             row.repo_provider, row.repository, row.environment_id = "github", _PRIVATE[0], _PRIVATE[1]
             row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": _PRIVATE[2]}]}
+            row.extra_repositories = [{"repository": _PRIVATE[3], "repo_branch": None}]
         session.commit()
     for name, role in (("alice", "user"), ("root", "admin")):
         response = run_client(store, name, role).get("/optimizations/opt-1/chat")

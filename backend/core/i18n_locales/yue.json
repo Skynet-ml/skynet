@@ -197,6 +197,8 @@
     "agent.changes.branch": "無法將變更同分支「{branch}」比較。請檢查名稱。",
     "agent.changes.github": "GitHub 冇提供 {repository} 嘅檔案。請檢查 GitHub 連線，然後再試。",
     "agent.changes.failed": "無法比較已變更嘅檔案。請再試。",
+    "agent.conversation.extra_needs_github": "加入另一個儲存庫之前，請先將對話連接到一個 GitHub 儲存庫。",
+    "agent.conversation.extra_twice": "每個儲存庫只可以加入一次。{repository} 已經喺呢個對話入面。",
     "agent.environment.setup_empty": "呢個環境冇設定指令碼可以執行。",
     "agent.media.changed": "儲存對話嗰陣有個檔案變咗。請再試一次。",
     "agent.steer_pending_full": "待處理訊息已達上限。請將呢條訊息加入佇列。",

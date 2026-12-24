@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "仅显示 {count} 个已更改文件中的前 {shown} 个。",
   "agent.changes.uncounted": "未计入行数总计的文件：{count}",
   "agent.changes.load_failed": "更改未能加载。",
-  "agent.changes.retry": "重试"
+  "agent.changes.retry": "重试",
+  "agent.workspace.add_repo": "添加另一个仓库…",
+  "agent.workspace.remove_repo": "从此对话中移除"
 }

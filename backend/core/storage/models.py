@@ -1984,6 +1984,8 @@ class AgentConversationModel(Base):
     repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The owner's ``chat_environments`` row; NULL, or a row of another user, means the owner's default (SKY-1406).
     environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The repositories that the user added to ``repository``, as [{repository, repo_branch}] (SKY-1409).
+    extra_repositories: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_STORE, nullable=True)
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -27,7 +27,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -69,6 +69,7 @@ from ...service_gateway.agents.attachment_sandbox import (
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
+from ...service_gateway.agents.chat_workspace_group import MAX_EXTRA_REPOSITORIES
 from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
     AttachedFile,
@@ -150,6 +151,8 @@ from .agent_history import (
     ACTIVITY_WORKING,
     LOCAL_PROVIDER,
     ConversationWorkspace,
+    ExtraRepository,
+    add_repositories,
     bind_workspace,
     ends_on_question,
     is_steer,
@@ -473,6 +476,14 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "The environment that the chat's sandboxes start with; null means the default one. The server "
             "stores it only when this turn creates the conversation."
+        ),
+    )
+    extra_repositories: list[ExtraRepository] = Field(
+        default_factory=list,
+        max_length=MAX_EXTRA_REPOSITORIES,
+        description=(
+            "The GitHub repositories that the user added to the one in ``workspace``. The server stores "
+            "them only when this turn creates the conversation."
         ),
     )
 
@@ -1097,6 +1108,7 @@ def _ensure_conversation(
     session: Session | None = None,
     workspace: ConversationWorkspace | None = None,
     environment_id: str | None = None,
+    extra_repositories: Sequence[ExtraRepository] = (),
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1114,6 +1126,7 @@ def _ensure_conversation(
         workspace: The repository or local folder binding a new conversation
             gets; an existing conversation keeps its own.
         environment_id: The caller's environment for a new conversation.
+        extra_repositories: The repositories added to a new conversation's own one.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1122,7 +1135,8 @@ def _ensure_conversation(
     Raises:
         DomainError: 403 when ``conversation_id`` exists and the caller is
             neither its owner nor an editor; 404 when an explicit id is unknown or the caller
-            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``).
+            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``)
+            or an added repository does not fit the chat.
     """
     now = datetime.now(UTC)
     with _write_session(job_store, session) as session:
@@ -1150,6 +1164,7 @@ def _ensure_conversation(
             last_seen_at=now,
         )
         bind_workspace(row, workspace)
+        add_repositories(row, extra_repositories)
         if environment_id is not None:
             row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
@@ -3824,6 +3839,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         session=session,
                         workspace=req.workspace,
                         environment_id=req.environment_id,
+                        extra_repositories=req.extra_repositories,
                     )
                     carried = None
                     # The discard deletes the rows, so the steers are read first.

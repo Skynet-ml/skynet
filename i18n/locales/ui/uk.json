@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Показано лише перші {shown} з {count} змінених файлів.",
   "agent.changes.uncounted": "Файли, не враховані в кількості рядків: {count}",
   "agent.changes.load_failed": "Зміни не завантажилися.",
-  "agent.changes.retry": "Спробувати ще раз"
+  "agent.changes.retry": "Спробувати ще раз",
+  "agent.workspace.add_repo": "Додати ще один репозиторій…",
+  "agent.workspace.remove_repo": "Прибрати з цього чату"
 }

@@ -222,6 +222,8 @@
     "agent.changes.branch": "Не удалось сравнить изменения с веткой «{branch}». Проверьте имя.",
     "agent.changes.github": "GitHub не передал файлы {repository}. Проверьте подключение GitHub и повторите попытку.",
     "agent.changes.failed": "Не удалось сравнить изменённые файлы. Повторите попытку.",
+    "agent.conversation.extra_needs_github": "Подключите чат к репозиторию GitHub, прежде чем добавлять другой.",
+    "agent.conversation.extra_twice": "Каждый репозиторий можно добавить только один раз. {repository} уже есть в этом чате.",
     "agent.environment.setup_empty": "У этой среды нет скрипта настройки.",
     "agent.media.changed": "Файл изменился во время сохранения чата. Попробуйте ещё раз.",
     "agent.steer_pending_full": "Достигнут лимит ожидающих сообщений. Добавьте это сообщение в очередь.",

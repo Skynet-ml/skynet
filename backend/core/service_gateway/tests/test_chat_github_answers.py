@@ -152,9 +152,9 @@ def _prepare(monkeypatch: pytest.MonkeyPatch) -> None:
     class Runner:
         """The chat's runner with a selected repository and nothing left to save."""
 
-        def selected_repo(self) -> SimpleNamespace:
+        def repo_folders(self) -> dict[str, SimpleNamespace]:
             """Return the selected repository."""
-            return SimpleNamespace(repository=REPO, ref="")
+            return {"repo": SimpleNamespace(repository=REPO, ref="")}
 
         def save_workspace(self) -> list[str]:
             """Return the paths that were not saved."""

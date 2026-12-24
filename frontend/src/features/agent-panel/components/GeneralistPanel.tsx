@@ -148,9 +148,9 @@ import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { CloudCostNotice } from "./CloudCostNotice";
-import { WorkspaceChangesCard } from "./WorkspaceChangesCard";
+import { WorkspaceChanges } from "./WorkspaceChangesCard";
 import { WorkspaceChip } from "./WorkspaceChip";
-import { parseWorkspace, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
+import { parseWorkspace, withExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
 import { ChatGreeting } from "./ChatGreeting";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
@@ -612,7 +612,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     workspace: ChatWorkspace | null;
   } | null>(null);
   React.useEffect(() => {
-    environmentChangedRef.current = (id, workspace) => {
+    environmentChangedRef.current = (id, chosen) => {
+      // The agent chose the chat's own repository; the added ones stay.
+      const row = store.conversations.find((c) => c.id === id);
+      const workspace = withExtras(chosen, row?.workspace?.extras);
       store.noteWorkspace(id, workspace);
       setWorkspaceOverride({ id, workspace });
     };
@@ -2501,10 +2504,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         shownWorkspace?.provider === "github" &&
         shownWorkspace.repository && (
           <div className={CHAT_COLUMN}>
-            <WorkspaceChangesCard
-              key={[agentConversationId, workspaceKey(shownWorkspace), shownWorkspace.branch].join("\n")}
+            <WorkspaceChanges
+              key={agentConversationId}
               chatId={agentConversationId}
-              repository={shownWorkspace.repository}
+              repositories={[
+                { repository: shownWorkspace.repository, branch: shownWorkspace.branch ?? null },
+                ...(shownWorkspace.extras ?? []),
+              ]}
               busy={activeBusy}
             />
           </div>

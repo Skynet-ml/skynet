@@ -5360,5 +5360,7 @@
   "agent.changes.more_files": "Only the first {shown} of {count} changed files are shown.",
   "agent.changes.uncounted": "Files that are not in the line totals: {count}",
   "agent.changes.load_failed": "The changes did not load.",
-  "agent.changes.retry": "Try again"
+  "agent.changes.retry": "Try again",
+  "agent.workspace.add_repo": "Add another repository…",
+  "agent.workspace.remove_repo": "Remove from this chat"
 }
