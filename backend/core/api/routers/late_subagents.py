@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -21,10 +22,13 @@ from sqlalchemy.orm import Session
 
 from ...billing.metering import TOKEN_SOURCE_MANAGED, estimate_run_cents, meter_llm_run
 from ...config import settings
+from ...constants import WAKE_MARK
 from ...service_gateway.agents.background_calls import mark_changed
 from ...service_gateway.agents.late_helpers import LateTurn, late_turns, turns_of
 from ...service_gateway.agents.subagents import lost_calls
-from ...storage.models import AgentConversationModel, AgentMessageModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, UserModel
+from ..chat_access import list_grants, may_continue
+from ..sharing_access import ShareRole
 from ._helpers import _lms_by_source
 
 logger = logging.getLogger(__name__)
@@ -36,6 +40,17 @@ STALE_SECONDS = 90
 # How often the last ends are written again while the database fails.
 _SAVE_TRIES = 5
 _BEAT_KEY = "helpers_beat"
+# How many turns in a row Skynet starts by itself for subagents that such turns started. The ends of the
+# subagents that a message's own turn started never count, so any number of them wakes the main agent.
+MAX_CHAINED_WAKES = 10
+# Who sent a stored user message, as :func:`author_mark` writes it.
+AUTHOR_KEY = "author"
+# On the hidden row of a turn that counts for ``MAX_CHAINED_WAKES``.
+CHAINED_KEY = "wake_chained"
+# The notice of a reply after which Skynet starts no more turns by itself.
+PAUSED_NOTICE = "wakes_paused"
+
+WakePermit = Literal["start", "chained", "paused", "refused"]
 
 # A running task needs a reference until it ends.
 _TASKS: set[asyncio.Task[None]] = set()
@@ -181,6 +196,112 @@ def forget_deleted_turns(engine: Engine, conversation_id: str) -> None:
         if turn.message_id not in kept:
             turn.stop()
             turn.leave()
+
+
+def author_mark(username: str) -> str:
+    """Return the text that names a message's sender in the chat's stored rows.
+
+    Args:
+        username: The sender.
+
+    Returns:
+        A hash, because a removed editor's address must not stay in the owner's chat.
+    """
+    return hashlib.sha256(username.encode()).hexdigest()[:16]
+
+
+def chat_writers(session: Session, chat: AgentConversationModel) -> set[str]:
+    """Return the users who may write in a chat now.
+
+    Args:
+        session: The open session.
+        chat: The chat.
+
+    Returns:
+        The owner and the editors.
+    """
+    editors = {
+        grant.grantee_username for grant in list_grants(session, chat.id) if grant.role == ShareRole.editor.value
+    }
+    return {chat.username, *editors}
+
+
+def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[str]) -> WakePermit:
+    """Tell whether Skynet may start a turn by itself for the results of late subagents.
+
+    Such a turn runs with the owner's rights and wallet while nobody looks, so it never reads what
+    another user can write or wrote after the owner's last message.
+
+    Args:
+        engine: The chat database.
+        conversation_id: The chat.
+        owner: The user who started the subagents.
+        pending: The ids of the calls whose results wait.
+
+    Returns:
+        ``start`` for a result of a turn that a message started, ``chained`` for results of turns that
+        Skynet started itself, ``paused`` after ``MAX_CHAINED_WAKES`` of these since the last message,
+        and ``refused`` when the chat is shared for writing, or the chat or the account is gone.
+    """
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, conversation_id)
+        if chat is None or chat_writers(session, chat) != {owner} or session.get(UserModel, owner) is None:
+            return "refused"
+        rows = session.execute(
+            select(
+                AgentMessageModel.role,
+                AgentMessageModel.content,
+                AgentMessageModel.tool_calls,
+                AgentMessageModel.router_metadata,
+            )
+            .where(AgentMessageModel.conversation_id == conversation_id)
+            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+        ).all()
+    author, by_itself, chained = author_mark(owner), False, 0
+    asked: set[str] = set()
+    for row in rows:
+        metadata = row.router_metadata or {}
+        if row.role != "user":
+            if not by_itself:
+                asked.update(str(call.get("id")) for call in row.tool_calls or ())
+        elif not metadata.get("steer"):
+            author = metadata.get(AUTHOR_KEY, author)
+            by_itself = row.content == WAKE_MARK
+            chained = chained + bool(metadata.get(CHAINED_KEY)) if by_itself else 0
+    if author != author_mark(owner):
+        return "refused"
+    if pending & asked:
+        return "start"
+    return "chained" if chained < MAX_CHAINED_WAKES else "paused"
+
+
+def show_paused(engine: Engine, conversation_id: str) -> None:
+    """Say in the chat's last reply that Skynet starts no more turns before the next message.
+
+    Args:
+        engine: The chat database.
+        conversation_id: The chat.
+    """
+    with Session(engine) as session:
+        row = session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
+        reply = session.scalar(
+            select(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+            .limit(1)
+            .with_for_update()
+        )
+        if row is None or reply is None:
+            return
+        metadata = reply.router_metadata or {}
+        notices = metadata.get("notices") or []
+        if any(notice.get("kind") == PAUSED_NOTICE for notice in notices):
+            return
+        # No text: the app words it in the reader's language.
+        notice = {"level": "warning", "kind": PAUSED_NOTICE, "message": "", "at": int(time.time() * 1000)}
+        reply.router_metadata = cast(Any, {**metadata, "notices": [*notices, notice]})
+        mark_changed(row)
+        session.commit()
 
 
 class LateSubagents:
@@ -352,10 +473,26 @@ class LateSubagents:
             logger.exception("Failed to store the chat's late subagents")
             return False
         if not kept:
-            # An edit, a regenerate or a delete took the reply.
+            # An edit, a regenerate or a delete took the reply, or the user lost the chat.
             self._late.message_id = None
             self._late.stop()
         return True
+
+    def _has_chat(self, session: Session, row: AgentConversationModel) -> bool:
+        """Tell whether the user who started the subagents may still write in the chat.
+
+        Args:
+            session: The open session, which holds the chat's lock.
+            row: The chat.
+
+        Returns:
+            False after the user's grant is removed or lowered, and after the user gave the chat away: a
+            transfer keeps the old owner's environment out of the new owner's chat.
+        """
+        late = self._late
+        if row.username == late.owner:
+            return True
+        return late.owner != late.chat_owner and may_continue(session, row, late.owner)
 
     def _write(self, message_id: int, rows: list[dict[str, Any]], beat: dict[str, str], changed: bool) -> bool:
         """Put calls into a stored reply. It runs in a thread.
@@ -367,7 +504,7 @@ class LateSubagents:
             changed: Whether open tabs read the chat again.
 
         Returns:
-            Whether the reply still exists.
+            Whether the reply still exists and its user may still write in the chat.
         """
         with Session(self._engine) as session:
             # Locked like a turn's write, chat first, so the change time never falls behind a reply stored now.
@@ -376,6 +513,8 @@ class LateSubagents:
             new = {call["id"]: call for call in rows}
             # SQLite gives a deleted reply's id to a new one, which holds none of these calls.
             if row is None or reply is None or not any(call.get("id") in new for call in reply.tool_calls or []):
+                return False
+            if not self._has_chat(session, row):
                 return False
             calls = [new.pop(call.get("id"), call) for call in reply.tool_calls or []]
             reply.tool_calls = cast(Any, [*calls, *new.values()])

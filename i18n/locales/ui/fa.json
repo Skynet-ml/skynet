@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "مدل اصلی آن را اجرا نکرد",
   "agent.subagent.start_failure.plan": "این مدل حالت برنامه‌ریزی ندارد",
   "agent.subagent.start_failure.start": "شروع نشد",
+  "agent.subagent.wakes_paused": "Skynet پاسخ‌های خودکار را اینجا موقتاً متوقف کرد. پیام بعدی شما نتایج در انتظار را می‌آورد.",
   "agent.tool.message_to": "به {name}",
   "agent.choices.no_answer": "بدون پاسخ",
   "agent.tool.agent_results.title": "نتایج عامل‌ها",

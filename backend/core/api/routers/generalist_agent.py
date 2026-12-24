@@ -206,12 +206,18 @@ from .chat_media import (
 )
 from .connectors import connector_secret
 from .late_subagents import (
+    AUTHOR_KEY,
+    CHAINED_KEY,
     LateSubagents,
+    author_mark,
     beat_now,
     bill_late_helper,
+    chat_writers,
     forget_deleted_turns,
     late_cents,
     rows_while_open,
+    show_paused,
+    wake_permit,
     with_lost_ends,
 )
 from .local_runtime import require_local_mode
@@ -265,9 +271,9 @@ _WIZARD_BACK_MARK = "[The wizard went back to this screen for your request; I ty
 _WAKE_TOKEN_SECONDS = 900
 # A wake turn runs with no client, so its task needs a reference until it ends.
 _WAKE_TASKS: set[asyncio.Task[Any]] = set()
-# The chats whose main agent waits for a turn with the results of late subagents. One turn takes every
-# result that is there, so a chat waits for one turn at most.
-_RESULT_WAKES: dict[str, ResultWake] = {}
+# The chats, each with the user who started the subagents, whose main agent waits for a turn with their
+# results. One turn takes every result that is there, so a user waits for one turn at most in a chat.
+_RESULT_WAKES: dict[tuple[str, str], ResultWake] = {}
 # How long a result waits before it looks again whether the chat's running turn ended.
 _RESULT_WAKE_SECONDS = 1.0
 # The saves of background ends that no turn waits for. A quit waits for them.
@@ -1553,6 +1559,8 @@ def _persist_user_turn(
     copy_bytes: int | None = None,
     model_tags: list[dict[str, Any]] | None = None,
     model_parts: Sequence[Sequence[int]] | None = None,
+    author: str | None = None,
+    chained: bool = False,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -1576,6 +1584,9 @@ def _persist_user_turn(
             against the storage quota; None checks the quota here.
         model_tags: The models the user tagged in the message.
         model_parts: The ``[start, end]`` places in ``content`` that the user did not write.
+        author: Who sends the message, since an editor also writes in the owner's chat. The chat's
+            reads never return it.
+        chained: Whether Skynet starts the turn by itself for subagents that such a turn started.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -1590,6 +1601,10 @@ def _persist_user_turn(
     metadata: dict[str, Any] = {"steer": True} if steer else {}
     if compaction:
         metadata["compaction"] = compaction
+    if author:
+        metadata[AUTHOR_KEY] = author_mark(author)
+    if chained:
+        metadata[CHAINED_KEY] = True
     if model_tags:
         metadata["model_tags"] = model_tags
     if model_parts:
@@ -1627,13 +1642,15 @@ def _persist_user_turn(
 
 
 def _chat_helpers(
-    engine: Engine | None, conversation_id: str
+    engine: Engine | None, conversation_id: str, username: str
 ) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
     """Read the finished subagent tasks of a stored chat, and the ends that its main agent did not get.
 
     Args:
         engine: The database engine, or ``None`` when the store has none.
         conversation_id: The chat's id.
+        username: Whose turn asks. The ends of another user's subagents wait for that user's next
+            message, unless that user can no longer write in the chat.
 
     Returns:
         The tasks and the ends, oldest first; none when the chat cannot be read, so the turn still runs.
@@ -1650,19 +1667,31 @@ def _chat_helpers(
                 .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
                 .all()
             )
+            chat = session.get(AgentConversationModel, conversation_id)
+            writers = chat_writers(session, chat) if chat is not None else set()
+            others = {author_mark(writer) for writer in writers - {username}}
     except Exception:
         logger.exception("Failed to read the chat's finished subagents")
         return (), ()
     lost = unanswered_helpers(rows)
     calls: list[Any] = []
     told: set[str] = set()
+    author: str | None = None
     for index, row in enumerate(rows):
+        before = len(calls)
         calls += lost.get(index, [])
         if row.role == "assistant" and isinstance(row.tool_calls, list):
             calls += with_lost_ends(row.tool_calls, row.router_metadata, live) or []
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
-    calls += lost.get(len(rows), [])
+        if author in others:
+            told.update(str(call.get("id")) for call in calls[before:])
+        if row.role == "user":
+            author = (row.router_metadata or {}).get(AUTHOR_KEY, author)
+    last = lost.get(len(rows), [])
+    calls += last
+    if author in others:
+        told.update(str(call.get("id")) for call in last)
     return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
@@ -1750,9 +1779,10 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
         late: The turn that started a subagent which ended.
     """
     chat = late.conversation_id
-    if late.wake is None or chat in _RESULT_WAKES:
+    key = (chat, late.owner)
+    if late.wake is None or key in _RESULT_WAKES:
         return
-    _RESULT_WAKES[chat] = late.wake
+    _RESULT_WAKES[key] = late.wake
 
     async def run() -> None:
         """Wait for the chat's running turn, then start the turn as the chat's latest message set it."""
@@ -1760,7 +1790,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
         waits = True
         try:
             while True:
-                model = _RESULT_WAKES[chat].model
+                model = _RESULT_WAKES[key].model
                 resolved = registry.resolve(model) if is_host_cli_model(model) else None
                 if resolved is not None:
                     # An update refuses turns, and nothing would start this one again.
@@ -1776,7 +1806,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
                 order.release()
                 await asyncio.sleep(_RESULT_WAKE_SECONDS)
             # A result from now on needs a turn of its own.
-            wake = _RESULT_WAKES.pop(chat)
+            wake = _RESULT_WAKES.pop(key)
             waits = False
             if works is None:
                 order.release()
@@ -1788,7 +1818,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
         finally:
             # Once this one started, the entry belongs to the wake of a later result.
             if waits:
-                _RESULT_WAKES.pop(chat, None)
+                _RESULT_WAKES.pop(key, None)
 
     task = asyncio.get_running_loop().create_task(run())
     _WAKE_TASKS.add(task)
@@ -4443,6 +4473,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         held: list[asyncio.Lock],
         *,
         away: bool = False,
+        chained: bool = False,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -4453,6 +4484,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             held: The turn-order locks that the caller frees when the turn ends. A CLI turn that
                 creates its chat adds the new chat's lock.
             away: Whether Skynet starts the turn by itself, for the results of late subagents.
+            chained: Whether a turn that Skynet started by itself started all of these subagents.
 
         Returns:
             The response. The turn runs while its body is read.
@@ -4537,11 +4569,19 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             """
             held = [order]
             try:
-                _, ends = await asyncio.to_thread(_chat_helpers, engine, conversation_id)
-                if all(end.state == "stopped" for end in ends):
+                _, ends = await asyncio.to_thread(_chat_helpers, engine, conversation_id, current_user.username)
+                pending = {end.call_id for end in ends if end.state != "stopped"}
+                if not pending:
                     # The turn that ran meanwhile took the results, or the user stopped the subagents.
                     return
                 history, summary = await asyncio.to_thread(_stored_history, engine, conversation_id)
+                # Checked after the history is read, so the turn reads no text that the check did not see.
+                permit = await asyncio.to_thread(wake_permit, engine, conversation_id, current_user.username, pending)
+                if permit == "paused":
+                    await asyncio.to_thread(show_paused, engine, conversation_id)
+                if permit in ("paused", "refused"):
+                    # The results stay unread, so the user's next message brings them.
+                    return
                 wake_req = req.model_copy(
                     update={
                         "user_message": _WAKE_MARK,
@@ -4562,6 +4602,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         _wake_authorization(current_user.username, authorization),
                         [],
                         away=True,
+                        chained=permit == "chained",
                     )
                 except BaseException:
                     # The start can fail after it stores the hidden row, and no stream then removes it.
@@ -4698,6 +4739,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         copy_bytes=copied,
                         model_tags=model_tags,
                         model_parts=req.model_parts,
+                        author=current_user.username,
+                        chained=chained,
                         session=session,
                     )
                     # The turn names the chat's own copy of each file, in the
@@ -4865,7 +4908,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             if subagents is not None and conversation_id and engine is not None:
                 if _rewinds(req):
                     await asyncio.to_thread(forget_deleted_turns, engine, conversation_id)
-                late_turn = LateTurn(conversation_id, current_user.username)
+                late_turn = LateTurn(conversation_id, current_user.username, owner)
                 late_turn.token_source = metering_token_source(model_config)
                 late_turn.wake = ResultWake(
                     current_user.username, req.model, partial(_wake_with_results, conversation_id, engine)
@@ -4874,12 +4917,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 for turn in late_turns(conversation_id):
                     if turn.owner == current_user.username:
                         turn.wake = late_turn.wake
-                waiting = _RESULT_WAKES.get(conversation_id)
-                if waiting is not None and waiting.owner == current_user.username:
-                    _RESULT_WAKES[conversation_id] = late_turn.wake
+                if (conversation_id, current_user.username) in _RESULT_WAKES:
+                    _RESULT_WAKES[conversation_id, current_user.username] = late_turn.wake
             if subagents is not None and conversation_id and req.conversation_id:
                 # Read after the turn is stored: an edit deletes the subagents of the turns it replaces.
-                earlier, ended = await asyncio.to_thread(_chat_helpers, engine, conversation_id)
+                earlier, ended = await asyncio.to_thread(_chat_helpers, engine, conversation_id, current_user.username)
                 subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.

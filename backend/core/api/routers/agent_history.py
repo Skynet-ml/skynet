@@ -1254,7 +1254,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers")}
+    copy = {key: value for key, value in meta.items() if key not in ("stats", "side_cents", "helpers", "author")}
     if isinstance(copy.get("compaction"), dict):
         copy["compaction"] = {**copy["compaction"], "cents": None}
     if isinstance(copy.get("media"), list):

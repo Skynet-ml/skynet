@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "основна модель не запустила її",
   "agent.subagent.start_failure.plan": "ця модель не має режиму планування",
   "agent.subagent.start_failure.start": "не вдалося запустити",
+  "agent.subagent.wakes_paused": "Skynet призупинив тут автоматичні відповіді. Результати, що очікують, надійдуть із вашим наступним повідомленням.",
   "agent.tool.message_to": "Кому: {name}",
   "agent.choices.no_answer": "Немає відповіді",
   "agent.tool.agent_results.title": "Результати агентів",

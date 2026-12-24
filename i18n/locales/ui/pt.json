@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "o modelo principal não o iniciou",
   "agent.subagent.start_failure.plan": "este modelo não tem modo de planejamento",
   "agent.subagent.start_failure.start": "não foi possível iniciar",
+  "agent.subagent.wakes_paused": "O Skynet pausou aqui as respostas automáticas. Sua próxima mensagem trará os resultados pendentes.",
   "agent.tool.message_to": "Para {name}",
   "agent.choices.no_answer": "Sem resposta",
   "agent.tool.agent_results.title": "Resultados dos agentes",

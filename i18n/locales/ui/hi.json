@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "मुख्य मॉडल ने इसे शुरू नहीं किया",
   "agent.subagent.start_failure.plan": "इस मॉडल में प्लान मोड नहीं है",
   "agent.subagent.start_failure.start": "शुरू नहीं हो सका",
+  "agent.subagent.wakes_paused": "Skynet ने यहाँ अपने स्वचालित जवाब रोक दिए हैं। आपका अगला संदेश बाकी नतीजे ले आएगा।",
   "agent.tool.message_to": "{name} को",
   "agent.choices.no_answer": "कोई उत्तर नहीं",
   "agent.tool.agent_results.title": "एजेंटों के परिणाम",

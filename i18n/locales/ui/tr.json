@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "ana model bunu başlatmadı",
   "agent.subagent.start_failure.plan": "bu modelin plan modu yok",
   "agent.subagent.start_failure.start": "başlatılamadı",
+  "agent.subagent.wakes_paused": "Skynet otomatik yanıtları burada duraklattı. Bir sonraki mesajınız bekleyen sonuçları getirecek.",
   "agent.tool.message_to": "Alıcı: {name}",
   "agent.choices.no_answer": "Yanıt yok",
   "agent.tool.agent_results.title": "Ajan sonuçları",

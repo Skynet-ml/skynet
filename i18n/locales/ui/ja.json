@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "メインモデルが起動しませんでした",
   "agent.subagent.start_failure.plan": "このモデルにはプランモードがありません",
   "agent.subagent.start_failure.start": "起動できませんでした",
+  "agent.subagent.wakes_paused": "Skynet はここで自動返信を一時停止しました。次のメッセージで、待機中の結果が届きます。",
   "agent.tool.message_to": "宛先: {name}",
   "agent.choices.no_answer": "回答なし",
   "agent.tool.agent_results.title": "エージェントの結果",

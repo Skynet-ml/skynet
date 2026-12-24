@@ -23,12 +23,13 @@ from ...service_gateway.agents.background_calls import running_background_count
 from ...service_gateway.agents.chat_stop import stop_deleted_chat
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog
 from ...service_gateway.tests.test_late_helpers import PATHS, _Turn
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base
+from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatShareGrantModel, UserModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers import late_subagents
 from ..routers.agent_history import conversation_detail
+from ..routers.chat_share import create_chat_share_router
 
 _REPLY = "I started them."
 
@@ -55,6 +56,12 @@ class _Chat(_Turn):
         self.conversation_id = ""
         self.engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
         Base.metadata.create_all(self.engine)
+        self.user = "alice"
+        self.nested = False
+        with Session(self.engine) as session:
+            for email in ("alice", "bob"):
+                session.add(UserModel(email=email, name=email, password_hash="x"))
+            session.commit()
         cli_models = frozenset({self.model, self.child}) if self.cli else frozenset()
         catalog = SubagentCatalog({self.model: (), self.child: ()}, self.model, cli_models=cli_models)
         config = ModelConfig(name=self.model, token_source=self.source)
@@ -96,8 +103,9 @@ class _Chat(_Turn):
         store = type("Store", (), {"engine": self.engine})()
         app.include_router(agent_mod.create_generalist_agent_router(job_store=store))
         app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
-            username="alice", role="user", groups=()
+            username=self.user, role="user", groups=()
         )
+        app.include_router(create_chat_share_router(job_store=store))
         self.app = app
 
     async def _main(self, tools: Any) -> str:
@@ -108,6 +116,11 @@ class _Chat(_Turn):
             await self.hold.wait()
         if self.fails:
             raise RuntimeError("no model")
+        if self.nested:
+            task = f"nested {len(self.prompts)}"
+            self.gates[task] = asyncio.Event()
+            answer = await asyncio.to_thread(tools["subagent"], task=task, model=self.child)
+            assert "works on this task" in answer
         return f"answer {len(self.prompts)}"
 
     async def _main_on_pi(self, react: Any, *args: Any, **kwargs: Any) -> str:
@@ -161,6 +174,37 @@ class _Chat(_Turn):
         with Session(self.engine) as session:
             self.conversation_id = session.query(AgentConversationModel.id).scalar()
         return answer.text
+
+    def share(self, role: str | None) -> None:
+        """Set what Bob may do in the chat.
+
+        Args:
+            role: The role of Bob's grant, or ``None`` for no grant.
+        """
+        with Session(self.engine) as session:
+            session.query(ChatShareGrantModel).delete()
+            if role is not None:
+                session.add(
+                    ChatShareGrantModel(
+                        conversation_id=self.conversation_id, grantee_username="bob", role=role, created_by="alice"
+                    )
+                )
+            session.commit()
+
+    def notices(self) -> list[dict[str, Any]]:
+        """Return the notices of every reply as the chat shows them."""
+        with Session(self.engine) as session:
+            detail = conversation_detail(session, session.query(AgentConversationModel).one())
+        return [notice for message in detail.messages for notice in message.notices or []]
+
+    def stored_reports(self) -> str:
+        """Return the stored calls of every reply as text."""
+        with Session(self.engine) as session:
+            return json.dumps([row.tool_calls for row in session.query(AgentMessageModel).all()])
+
+    async def settle(self) -> None:
+        """Wait until no subagent and no turn of the chat works."""
+        await _until(lambda: not late_subagents._TASKS and not agent_mod._WAKE_TASKS)
 
     def rows(self) -> list[str]:
         """Return the stored messages' text; a hidden row reads "<wake>"."""
@@ -307,7 +351,7 @@ async def test_the_users_stop_of_a_late_subagent_wakes_nothing(chat: _Chat) -> N
     assert not agent_mod._WAKE_TASKS
     assert len(chat.prompts) == 1
     await chat.send("Go on.")
-    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id)
+    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice")
     assert "stopped" in chat.prompts[1]
     assert [end for end in ends if end.state == "stopped"] == []
 
@@ -337,7 +381,7 @@ async def test_a_restart_shows_open_subagents_as_lost(chat: _Chat, monkeypatch: 
 
         chat.edit_reply(age)
     assert {call["payload"].get("backgroundEnd") for call in chat.helpers()} == {"lost"}
-    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id)
+    _, ends = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice")
     assert [end.state for end in ends] == ["failed"] * 3
 
 
@@ -397,3 +441,157 @@ def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
         ("look", "error", None),
     ]
     engine.dispose()
+
+
+async def _share_call(chat: _Chat, method: str, path: str, body: dict[str, str] | None = None) -> int:
+    """Call a sharing route of the chat as its owner.
+
+    Args:
+        chat: The chat.
+        method: The HTTP method.
+        path: The path below the chat's ``sharing``.
+        body: The JSON body.
+
+    Returns:
+        The status code.
+    """
+    chat.user = "alice"
+    async with AsyncClient(transport=ASGITransport(app=chat.app), base_url="http://test") as client:
+        url = f"/agent/conversations/{chat.conversation_id}/sharing/{path}"
+        return (await client.request(method, url, json=body)).status_code
+
+
+async def test_a_chat_that_an_editor_can_write_in_gets_no_turn_by_itself(chat: _Chat) -> None:
+    """The result is stored and waits for the owner's next message; a viewer changes nothing."""
+    chat.share("editor")
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    chat.share("viewer")
+    chat.gates["two"].set()
+    await _until(lambda: "answer 2" in chat.rows())
+    assert "report of one" in chat.prompts[1]
+    assert "report of two" in chat.prompts[1]
+
+
+async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat) -> None:
+    """The owner did not write after the editor, so nothing runs on the owner's account by itself."""
+    chat.share("editor")
+    chat.user = "bob"
+    await chat.send("Text of Bob.")
+    chat.share(None)
+    chat.user = "alice"
+    before = chat.rows()
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    assert chat.rows() == before
+    await chat.send("Go on.")
+    assert "report of one" in chat.prompts[-1]
+    chat.gates["two"].set()
+    await _until(lambda: "report of two" in chat.prompts[-1])
+
+
+async def test_an_editors_message_takes_no_subagent_of_the_owner(chat: _Chat) -> None:
+    """The editor's turn gets neither the owner's running subagents nor the owner's results."""
+    chat.share("editor")
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    tasks, notices = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "bob")
+    assert len(tasks) == 1
+    assert notices == ()
+    assert late_helpers.LateTurn(chat.conversation_id, "bob", "alice").earlier == ()
+    assert len(late_helpers.LateTurn(chat.conversation_id, "alice", "alice").earlier) == 1
+    chat.user = "bob"
+    await chat.send("Text of Bob.")
+    chat.user = "alice"
+    _, notices = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice")
+    assert len(notices) == 1
+    assert chat.working == 2
+
+
+async def test_a_deleted_account_gets_no_turn(chat: _Chat) -> None:
+    """The wake signs a new session, so it asks first whether the account is there."""
+    with Session(chat.engine) as session:
+        session.query(UserModel).filter_by(email="alice").delete()
+        session.commit()
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    assert chat.rows() == ["Use subagents.", _REPLY]
+
+
+@pytest.mark.parametrize("by_route", [True, False])
+async def test_a_transfer_stops_the_old_owners_subagents(chat: _Chat, by_route: bool) -> None:
+    """Nothing more is written into the new owner's chat, and the old owner pays for the work that is done."""
+    chat.share("editor")
+    if by_route:
+        with Session(chat.engine) as session:
+            session.query(AgentConversationModel).update({"activity": None})
+            session.commit()
+        assert await _share_call(chat, "POST", "transfer", {"username": "bob"}) == 200
+    else:
+        # Another API task moved the chat, so only the store of this one can see it.
+        with Session(chat.engine) as session:
+            session.query(AgentConversationModel).update({"username": "bob"})
+            session.commit()
+        chat.gates["one"].set()
+    await chat.settle()
+    assert chat.working == 0
+    assert "report of" not in chat.stored_reports()
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    assert [name for name, _, _ in chat.bills if name != "alice"] == []
+
+
+@pytest.mark.parametrize("change", ["remove", "lower", "elsewhere"])
+async def test_an_editor_who_loses_the_chat_loses_the_subagents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, change: str
+) -> None:
+    """The subagents of a removed editor stop and write nothing; the owner's chat stays usable."""
+    chat = _Chat(monkeypatch, tmp_path, "managed")
+    with Session(chat.engine) as session:
+        session.add(AgentConversationModel(id="shared", username="alice", title="t"))
+        session.commit()
+    chat.conversation_id, chat.user = "shared", "bob"
+    chat.share("editor")
+    await chat.send("Use subagents.")
+    assert chat.working == 3
+    if change == "remove":
+        assert await _share_call(chat, "DELETE", "members/bob") == 200
+    elif change == "lower":
+        assert await _share_call(chat, "PATCH", "members/bob", {"role": "viewer"}) == 200
+    else:
+        chat.share(None)
+        chat.gates["one"].set()
+    await chat.settle()
+    assert chat.working == 0
+    assert "report of" not in chat.stored_reports()
+    assert chat.rows() == ["Use subagents.", _REPLY]
+    chat.user = "alice"
+    await chat.send("Go on.")
+    assert chat.rows()[-1] == "answer 2"
+    chat.engine.dispose()
+
+
+async def test_turns_that_start_each_other_pause_until_the_next_message(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chain ends at its bound and the chat says so; the first turn's own subagents still wake the chat."""
+    monkeypatch.setattr(late_subagents, "MAX_CHAINED_WAKES", 2)
+    chat.nested = True
+    chat.gates["one"].set()
+    for turn in (2, 3, 4):
+        await _until(lambda turn=turn: f"answer {turn}" in chat.rows())
+        chat.gates[f"nested {turn}"].set()
+    await _until(lambda: "wakes_paused" in str(chat.notices()) and not agent_mod._WAKE_TASKS)
+    assert "answer 5" not in chat.rows()
+    assert [notice["kind"] for notice in chat.notices()] == ["wakes_paused"]
+    chat.nested = False
+    chat.gates["two"].set()
+    await _until(lambda: "answer 5" in chat.rows())
+    assert "report of nested 4" in chat.prompts[4]
+    chat.nested = True
+    await chat.send("Go on.")
+    chat.gates["nested 6"].set()
+    await _until(lambda: "answer 7" in chat.rows())
+    chat.nested = False
+    chat.gates["nested 7"].set()
+    await _until(lambda: "answer 8" in chat.rows())

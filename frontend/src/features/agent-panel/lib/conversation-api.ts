@@ -131,7 +131,10 @@ function toMessage(raw: RawMessage): AgentMessage {
   const modelTags =
     role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
   const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
-  const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
+  const notices = storedNotices(raw.notices, {
+    compaction: msg("agent.cli.compacted"),
+    wakes_paused: msg("agent.subagent.wakes_paused"),
+  });
   const todos = storedTodos(raw.todos);
   const narration = Array.isArray(raw.narration)
     ? raw.narration.filter(

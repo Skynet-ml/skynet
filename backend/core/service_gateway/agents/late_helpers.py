@@ -45,16 +45,21 @@ class LateTurn:
     Its methods run on the turn's event loop, except the ones of the registry.
     """
 
-    def __init__(self, conversation_id: str, owner: str) -> None:
-        """Take the subagents of the chat's earlier turns that still work.
+    def __init__(self, conversation_id: str, owner: str, chat_owner: str) -> None:
+        """Take the subagents of the user's earlier turns in the chat that still work.
 
         Args:
             conversation_id: The stored chat.
             owner: The username that pays for the turn.
+            chat_owner: Who owns the chat now. An editor's turn runs in the chat of another user.
         """
         self.conversation_id = conversation_id
         self.owner = owner
-        self.earlier = tuple(turn.runs for turn in late_turns(conversation_id) if turn.runs is not None)
+        self.chat_owner = chat_owner
+        # Another editor's subagents run on that editor's wallet and rights, so this turn neither reads nor stops them.
+        self.earlier = tuple(
+            turn.runs for turn in late_turns(conversation_id) if turn.runs is not None and turn.owner == owner
+        )
         self.runs: SubagentRuns | None = None
         # The reply, once it is given while subagents still work.
         self.reply: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -248,11 +253,13 @@ def turns_of(owner: str) -> list[LateTurn]:
         return [turn for turns in _LATE_TURNS.values() for turn in turns if turn.owner == owner]
 
 
-def stop_late_turns(conversation_id: str) -> None:
-    """Stop the late subagents of a chat, because the chat goes.
+def stop_late_turns(conversation_id: str, owner: str | None = None) -> None:
+    """Stop the late subagents of a chat, because the chat goes or a user loses it.
 
     Args:
         conversation_id: The chat.
+        owner: Stops only the subagents that this user started; ``None`` stops all.
     """
     for turn in late_turns(conversation_id):
-        turn.stop()
+        if owner is None or turn.owner == owner:
+            turn.stop()

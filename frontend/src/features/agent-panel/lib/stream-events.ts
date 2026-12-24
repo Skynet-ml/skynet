@@ -170,14 +170,14 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
 
 /**
  * A stored turn's notices, with the arrival time `at` that places each among the turn's calls.
- * A CLI compaction is stored with no text: `compacted` words it in the viewer's language.
+ * Skynet's own notices are stored with no text: `words` gives it in the viewer's language, by kind.
  */
-export function storedNotices(raw: unknown, compacted: string): ProviderNotice[] | undefined {
+export function storedNotices(raw: unknown, words: Record<string, string>): ProviderNotice[] | undefined {
   const notices = list(raw).flatMap((item) => {
     const data = record(item);
     const notice = providerNotice(data);
     const at = num(data.at);
-    const message = notice.message || (notice.kind === "compaction" ? compacted : "");
+    const message = notice.message || words[notice.kind] || "";
     return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;

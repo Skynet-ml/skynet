@@ -434,7 +434,7 @@ def test_the_chat_gives_each_missed_subagent_end_once(wrapper_engine: Engine) ->
                 )
             )
         session.commit()
-    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    earlier, notices = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
     assert [(task.helper, task.end) for task in earlier] == [
         ("a" * 12, "failed"),
         ("c" * 12, "done"),
@@ -555,7 +555,7 @@ async def test_a_stopped_turn_stores_which_subagent_never_started(wrapper_engine
     during = _user_meta(wrapper_engine, user_id)["helpers"]
     assert [call["payload"].get("not_started") for call in during] == [None, True]
     await wrapped.aclose()
-    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID)
+    earlier, _ = agent_mod._chat_helpers(wrapper_engine, _CONV_ID, "alice")
     assert [(task.helper, task.began) for task in earlier] == [(began, True), (queued, False)]
 
 

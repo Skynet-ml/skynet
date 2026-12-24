@@ -5327,6 +5327,7 @@
   "agent.subagent.start_failure.not_started": "המודל הראשי לא הפעיל אותו",
   "agent.subagent.start_failure.plan": "למודל הזה אין מצב תכנון",
   "agent.subagent.start_failure.start": "ההפעלה נכשלה",
+  "agent.subagent.wakes_paused": "התשובות האוטומטיות הושהו כאן. ההודעה הבאה שלך תביא את התוצאות שמחכות.",
   "agent.tool.message_to": "אל {name}",
   "agent.choices.no_answer": "אין תשובה",
   "agent.tool.agent_results.title": "תוצאות הסוכנים",

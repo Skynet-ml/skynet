@@ -177,7 +177,7 @@ async def test_the_reply_goes_out_while_several_subagents_work(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, path: str
 ) -> None:
     """The main agent works on, the turn ends, and the three subagents end later with their reports."""
-    turn, late = _Turn(monkeypatch, tmp_path, path), LateTurn(CHAT, "alice")
+    turn, late = _Turn(monkeypatch, tmp_path, path), LateTurn(CHAT, "alice", "alice")
     async with asyncio.timeout(20):
         events = [event async for event in turn.stream(late)]
     assert events[-1]["event"] == "done", events[-1]
@@ -224,7 +224,7 @@ async def test_a_stop_before_the_reply_ends_the_subagents_and_one_after_it_does_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     """The user's Stop belongs to the running turn, so it never reaches a subagent of a finished one."""
-    late, context = LateTurn(CHAT, "alice"), generalist.TurnContext()
+    late, context = LateTurn(CHAT, "alice", "alice"), generalist.TurnContext()
     turn = _Turn(monkeypatch, tmp_path, "managed")
     async with asyncio.timeout(20):
         async for _ in turn.stream(late, context):
@@ -236,7 +236,7 @@ async def test_a_stop_before_the_reply_ends_the_subagents_and_one_after_it_does_
     await _late_events(late)
     assert turn.working == 0
 
-    stopped, context = LateTurn("chat-stopped", "alice"), generalist.TurnContext()
+    stopped, context = LateTurn("chat-stopped", "alice", "alice"), generalist.TurnContext()
     turn = _Turn(monkeypatch, tmp_path, "managed")
     monkeypatch.setattr(generalist, "run_react_turn_on_pi", _never_replies(turn))
     reading = asyncio.create_task(_drain(turn.stream(stopped, context)))
@@ -309,9 +309,9 @@ async def test_an_open_card_of_a_subagent_is_known_until_its_answer(ask: dict[st
 
 async def test_a_next_turn_reaches_the_subagents_that_still_work() -> None:
     """A later turn gets the earlier turn's subagents, and none once their ends are stored."""
-    first = LateTurn(CHAT, "alice")
+    first = LateTurn(CHAT, "alice", "alice")
     first.runs = SubagentRuns(lambda _event: None, outlive=True)
     first.hand_over("reply", asyncio.Queue(), (), None)
-    assert LateTurn(CHAT, "alice").earlier == (first.runs,)
+    assert LateTurn(CHAT, "alice", "alice").earlier == (first.runs,)
     first.leave()
-    assert LateTurn(CHAT, "alice").earlier == ()
+    assert LateTurn(CHAT, "alice", "alice").earlier == ()

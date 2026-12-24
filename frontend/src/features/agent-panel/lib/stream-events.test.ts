@@ -633,6 +633,8 @@ test("a CLI compaction goes to its own handler", () => {
   ]);
 });
 
+const NOTICE_WORDS = { compaction: "Compacted", wakes_paused: "Paused" };
+
 test("a reload reads the stored notices with their arrival time, as the stream gave them", () => {
   const stored = [
     { level: "warning", kind: "retry", message: "Retrying", retry_in_s: 5, at: 100 },
@@ -640,15 +642,22 @@ test("a reload reads the stored notices with their arrival time, as the stream g
     { level: "info", message: "" },
     "junk",
   ];
-  assert.deepEqual(storedNotices(stored, "Compacted"), [
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
     { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
     { level: "info", kind: "", message: "Late", retryInS: null },
   ]);
-  assert.equal(storedNotices(null, "Compacted"), undefined);
+  assert.equal(storedNotices(null, NOTICE_WORDS), undefined);
+});
+
+test("a reload words the notice that the automatic replies are paused", () => {
+  const stored = [{ level: "warning", kind: "wakes_paused", message: "", at: 5 }];
+  assert.deepEqual(storedNotices(stored, NOTICE_WORDS), [
+    { level: "warning", kind: "wakes_paused", message: "Paused", retryInS: null, at: 5 },
+  ]);
 });
 
 test("a reload words a stored CLI compaction in the viewer's language and keeps the last to-do list", () => {
-  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], "Compacted"), [
+  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], NOTICE_WORDS), [
     { level: "info", kind: "compaction", message: "Compacted", retryInS: null, at: 5 },
   ]);
   assert.deepEqual(storedTodos({ explanation: "Done", steps: [{ step: "a", status: "completed" }, {}] }), {
