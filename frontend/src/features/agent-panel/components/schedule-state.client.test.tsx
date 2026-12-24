@@ -111,6 +111,9 @@ const NOTES = [
   "chat_schedule.reason.user",
   "chat_schedule.reason.busy",
   "chat_schedule.reason.usage_limit",
+  "chat_schedule.reason.hour_limit",
+  "chat_schedule.reason.archived",
+  "chat_schedule.reason.no_access",
   "chat_schedule.reason.balance",
   "chat_schedule.reason.failed",
   "chat_schedule.reason.stopped",
@@ -180,6 +183,15 @@ const CHAT_ROWS: Array<[Partial<ChatSchedule>, Kind[], string, string, Note[]]> 
   // Its last run comes after the last day.
   [{ ...active, ends_at: PAST }, LOOPS, "Active", "pause run", []],
   [{ ...active, reason: "busy" }, ALL, "Active", "pause run", ["chat_schedule.reason.busy"]],
+  ...(["hour_limit", "usage_limit", "balance"] as const).map(
+    (reason): (typeof CHAT_ROWS)[number] => [
+      { ...active, reason },
+      ALL,
+      "Active",
+      "pause run",
+      [`chat_schedule.reason.${reason}`],
+    ],
+  ),
   [{ ...active, run_waits: true }, ALL, "Active", "pause", ["chat_schedule.run_waits"]],
   [{ ...active, running: true }, ALL, "Running now", "stop", []],
   [{ ...active, reason: "busy", running: true }, ALL, "Running now", "stop", []],
@@ -192,13 +204,13 @@ const CHAT_ROWS: Array<[Partial<ChatSchedule>, Kind[], string, string, Note[]]> 
     ["chat_schedule.reason.user", "chat_schedule.run_waits"],
   ],
   [{ ...user, running: true }, ALL, "Running now", "stop", []],
-  [
-    { status: "paused", reason: "shared" },
+  ...(["shared", "archived", "no_access"] as const).map((reason): (typeof CHAT_ROWS)[number] => [
+    { status: "paused", reason },
     ALL,
     "Paused",
     "resume run",
-    ["chat_schedule.reason.shared"],
-  ],
+    [`chat_schedule.reason.${reason}`],
+  ]),
   [{ ...user, ends_at: PAST }, LOOPS, "Ended", "run", ["chat_schedule.reason.expired"]],
   [{ ...user, ends_at: PAST, running: true }, LOOPS, "Running now", "stop", []],
   [stopped, ALL, "Ended", "resume run", ["chat_schedule.reason.stopped"]],
@@ -246,8 +258,8 @@ const CHAT_ROWS: Array<[Partial<ChatSchedule>, Kind[], string, string, Note[]]> 
     "stop",
     [],
   ],
-  [{ status: "ended", reason: "done" }, ["once"], "Completed", "run", []],
-  [{ status: "ended", reason: "done", running: true }, ["once"], "Running now", "stop", []],
+  [{ status: "ended", reason: "done" }, ALL, "Completed", "run", []],
+  [{ status: "ended", reason: "done", running: true }, ALL, "Running now", "stop", []],
 ];
 
 for (const [state, kinds, label, allowed, notes] of CHAT_ROWS) {
@@ -326,6 +338,9 @@ const PLAN_ROWS: Array<[ContinuousPlan["status"], Reason, Cycle | null, string, 
   ),
   ["active", null, null, "Active", "pause run edit", []],
   ["active", null, "awaiting_review", "Active", "pause edit", []],
+  ["paused", "user", "awaiting_review", "Paused", "resume edit", ["continuous_tab.paused.user"]],
+  ["ended", "missed", "awaiting_review", "Ended", "resume edit", ["schedule.ended.missed"]],
+  ["ended", "completed", "awaiting_review", "Completed", "edit", []],
   ...(["checking", "optimizing"] as const).flatMap((cycle): typeof PLAN_ROWS => [
     ["active", null, cycle, "Running now", "pause edit", []],
     ["paused", "user", cycle, "Running now", "resume edit", []],
