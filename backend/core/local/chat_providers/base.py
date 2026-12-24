@@ -495,6 +495,8 @@ class TurnCompleted:
     can then run the turn again in a new session with the whole history.
     ``joined`` marks a turn that also holds a turn the CLI began by itself, so
     the session has more prompts than the caller sent.
+    ``signed_out`` marks an error for which the CLI's own typed code says that
+    nobody is signed in. It is never read from the error text.
     """
 
     resume_id: str | None
@@ -502,6 +504,7 @@ class TurnCompleted:
     error: str | None = None
     resume_failed: bool = False
     joined: bool = False
+    signed_out: bool = False
     type: Literal["turn_completed"] = "turn_completed"
 
 

@@ -813,7 +813,7 @@ class CodexChatSession:
         self._interrupting = False
         self._compacting = False
         self._error: str | None = None
-        self._limited = False
+        self._code: str | None = None
         # Child thread id to the subagent call that started it.
         self._children: dict[str, str] = {}
         self._open_subagents: set[str] = set()
@@ -1047,7 +1047,7 @@ class CodexChatSession:
             else:
                 details = str(error.get("additionalDetails") or "").strip()
                 self._error = details or str(error.get("message") or "the turn failed")
-                self._limited = _error_code(error.get("codexErrorInfo")) == "usageLimitExceeded"
+                self._code = _error_code(error.get("codexErrorInfo"))
         elif method == "hook/completed" and params.get("turnId") is not None:
             self._on_hook(params.get("run") or {})
         elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
@@ -1311,17 +1311,19 @@ class CodexChatSession:
         if status == "interrupted" or (status == "completed" and self._interrupting):
             event = TurnCompleted(self._thread_id, "interrupted")
         elif status == "failed":
-            info = (turn.get("error") or {}).get("codexErrorInfo")
-            if self._limited or _error_code(info) == "usageLimitExceeded":
+            codes = (self._code, _error_code((turn.get("error") or {}).get("codexErrorInfo")))
+            if "usageLimitExceeded" in codes:
                 self._emit(UsageLimitReached())
-            event = TurnCompleted(self._thread_id, "error", str(message or "the turn failed"))
+            event = TurnCompleted(
+                self._thread_id, "error", str(message or "the turn failed"), signed_out="unauthorized" in codes
+            )
         else:
             event = TurnCompleted(self._thread_id)
         self._turn_id = None
         self._interrupting = False
         self._compacting = False
         self._error = None
-        self._limited = False
+        self._code = None
         self._emit(event)
 
     async def _on_server_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:

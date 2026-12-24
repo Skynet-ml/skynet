@@ -165,6 +165,13 @@ _FAKE = textwrap.dedent(
             done("failed")
         elif scenario == "limit_turn":
             done("failed", error={"message": "limit", "codexErrorInfo": "usageLimitExceeded"})
+        elif scenario == "auth_error":
+            note("error", willRetry=False, error={"message": "no login", "codexErrorInfo": "unauthorized"})
+            done("failed")
+        elif scenario == "auth_turn":
+            done("failed", error={"message": "no login", "codexErrorInfo": "unauthorized"})
+        elif scenario == "other_turn":
+            done("failed", error={"message": "no login", "codexErrorInfo": "badRequest"})
         elif scenario == "subagent":
             spawn = {"id": "s1", "type": "collabAgentToolCall", "tool": "spawnAgent", "prompt": "check tests",
                      "model": "gpt-a", "status": "inProgress", "receiverThreadIds": []}
@@ -898,6 +905,26 @@ async def test_a_turn_that_ends_at_the_plan_limit_says_so(tmp_path: Path, fake_c
     finally:
         await session.close()
     assert events == [UsageLimitReached(), TurnCompleted("thr_1", "error", "limit")]
+
+
+@pytest.mark.parametrize(("scenario", "signed_out"), [("auth_error", True), ("auth_turn", True), ("other_turn", False)])
+async def test_only_the_unauthorized_code_says_signed_out(
+    tmp_path: Path, fake_codex: Path, scenario: str, signed_out: bool
+) -> None:
+    """The code decides, in the error or in the turn; the same text with another code does not.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: Where Codex puts the code.
+        signed_out: Whether the turn's end says so.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("thr_1", "error", "no login", signed_out=signed_out)]
 
 
 async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:

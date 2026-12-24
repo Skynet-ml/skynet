@@ -2057,7 +2057,7 @@ def _keep_account(
         # Only the user's pick comes this far with a damaged file, and nobody knows whose session it is.
         switched = True
     if switched and _signed_out(factory, account):
-        raise AccountError("signed_out", account.name)
+        raise AccountError("signed_out", account.name, account.id)
     if switched and (read_cli_file(state_file) or {}).get("provider") == provider_id:
         session_id = _own_session_id(state_file)
         if session_id is not None:
@@ -2120,7 +2120,12 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
         return ServiceError(
             f"The {factory.label} account {name} is signed out. Sign in under Settings > Providers.",
             code="agent.cli.account_signed_out",
-            params={"cli": factory.label, "name": name},
+            params={
+                "cli": factory.label,
+                "name": name,
+                "provider": factory.provider_id,
+                "account": error.account_id,
+            },
         )
     if error.reason == "unreadable":
         return ServiceError(
@@ -2720,9 +2725,15 @@ async def _run_host_cli_turn(
         )
         logger.warning("%s turn failed: %s", factory.label, detail)
         # The CLI's own text tells the user to sign in with a command, which would use the wrong folder.
-        if account.id != FIRST and await asyncio.to_thread(_signed_out, factory, account):
-            raise _account_refusal(factory, AccountError("signed_out", account.name))
-        raise ServiceError(f"{factory.label} could not answer: {detail}")
+        typed_out = completed is not None and completed.signed_out
+        if account.id != FIRST and (typed_out or await asyncio.to_thread(_signed_out, factory, account)):
+            raise _account_refusal(factory, AccountError("signed_out", account.name, account.id))
+        message = f"{factory.label} could not answer: {detail}"
+        if typed_out:
+            # The first account keeps the CLI's text: Settings does not hold every sign-in of its own.
+            ids = {"provider": factory.provider_id, "account": account.id}
+            raise ServiceError(message, code="agent.cli.account_signed_out", params=ids)
+        raise ServiceError(message)
     session, turns = _session_count(start, resumed, own_rollback)
     if lost_steer or typed or turn.wake or completed.joined:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too

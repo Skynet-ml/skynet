@@ -27,6 +27,7 @@ from core.models import ModelConfig
 from core.service_gateway.agents.cli_turn import CliTurnSettings, run_host_cli_turn
 from core.service_gateway.tests.test_cli_turn_accounts import _never, _program
 
+_SIGNED_OUT = ("agent.cli.account_signed_out", {"provider": "antigravity", "account": "first"})
 _AGY = """#!{python}
 import json, pathlib, sys, time
 here = pathlib.Path({folder!r})
@@ -484,8 +485,11 @@ async def test_a_sign_out_that_a_turn_meets_leaves_no_cached_antigravity(clis: _
     """
     await _signed_out_elsewhere(clis)
     assert "antigravity/pro" in await _turn()
-    with pytest.raises(ServiceError):
+    with pytest.raises(ServiceError) as refused:
         await _send(tmp_path)
+    # The app marks its own list with this, so it starts nothing to learn it.
+    assert (refused.value.code, refused.value.params) == _SIGNED_OUT
+    assert str(refused.value) == "Antigravity could not answer: Authentication required"
     assert "antigravity/pro" not in await _turn()
     assert "antigravity/pro" not in await _turn("antigravity/pro")
     assert (await _menu())[1] == ["antigravity"]
@@ -510,9 +514,24 @@ async def test_a_session_that_cannot_resume_starts_no_second_process(
     if answers:
         await _send(tmp_path)
     else:
-        with pytest.raises(ServiceError):
+        with pytest.raises(ServiceError) as refused:
             await _send(tmp_path)
+        assert (refused.value.code, refused.value.params) == _SIGNED_OUT
     assert clis.starts == 2
+
+
+async def test_a_failure_that_is_no_sign_out_has_no_code(clis: _Clis, tmp_path: Path) -> None:
+    """``agy`` that stops says nothing about the sign-in, so the app must not show "signed out".
+
+    Args:
+        clis: The fake CLIs.
+        tmp_path: The chat's folder.
+    """
+    clis.sign("broken")
+    with pytest.raises(ServiceError) as refused:
+        await _send(tmp_path)
+    assert refused.value.code is None
+    assert clis.starts == 1
 
 
 async def test_a_deleted_chat_ends_the_sign_in_of_its_message(clis: _Clis) -> None:

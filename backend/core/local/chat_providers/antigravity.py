@@ -496,6 +496,7 @@ class AntigravityChatProvider(AcpChatProvider):
         except AcpError as exc:
             if exc.code == AUTH_REQUIRED:
                 sign_in.lost(signed_out=True)
+                exc.signed_out = True
             # A resume that agy itself refuses only says that the old session is gone.
             elif method in _OPENING or (method == "session/resume" and exc.code is None):
                 sign_in.lost(signed_out=False)

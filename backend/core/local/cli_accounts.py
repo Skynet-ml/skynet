@@ -99,7 +99,7 @@ class CliAccount:
 class AccountError(Exception):
     """An account that cannot be used or changed; ``reason`` is a stable code for the app."""
 
-    def __init__(self, reason: str, name: str = "") -> None:
+    def __init__(self, reason: str, name: str = "", account_id: str = "") -> None:
         """Keep the reason.
 
         Args:
@@ -108,10 +108,12 @@ class AccountError(Exception):
                 ``first_account``, ``is_default``, ``in_use``, ``not_installed``, ``logout_failed`` or
                 ``trash_failed``.
             name: The account's name, when it is known.
+            account_id: The account's id, for ``signed_out``.
         """
         super().__init__(reason)
         self.reason = reason
         self.name = name
+        self.account_id = account_id
 
 
 # Guards the list file and the two marks below: routes and turns run on several threads.

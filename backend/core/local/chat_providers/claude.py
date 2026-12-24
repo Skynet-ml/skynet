@@ -2252,6 +2252,8 @@ class ClaudeCodeSession:
         self._prompt_queued = False
         # The session also got a turn that the CLI began by itself, so it holds more prompts than this turn sent.
         self._joined = False
+        # The turn's last own message is the CLI's typed "authentication_failed" error.
+        self._auth_failed = False
         self._held: TurnCompleted | None = None
         self._announced_limits: set[str] = set()
         self._usage_request: str | None = None
@@ -2489,6 +2491,7 @@ class ClaudeCodeSession:
             message = self._user_message(content)
             self._prompt_uuid = message["uuid"]
             self._prompt_queued = False
+            self._auth_failed = False
             await self._send(message)
         self._prompted = True
         if self._title_message and not config.wake:
@@ -3326,6 +3329,8 @@ class ClaudeCodeSession:
         Returns:
             The events.
         """
+        if parent is None:
+            self._auth_failed = record.get("error") == "authentication_failed"
         content = (record.get("message") or {}).get("content") or []
         events: list[ProviderEvent] = []
         for block in content if isinstance(content, list) else []:
@@ -3760,6 +3765,7 @@ class ClaudeCodeSession:
         if self._prompt_queued and not self._interrupted:
             self._spent_before = self._spent
             self._joined = True
+            self._auth_failed = False
             return []
         events: list[ProviderEvent] = []
         model_usage = record.get("modelUsage")
@@ -3781,6 +3787,7 @@ class ClaudeCodeSession:
                     resume_id=self._session_id,
                     stop_reason="error",
                     error=str(text or record.get("subtype") or "error"),
+                    signed_out=self._auth_failed,
                 ),
             ]
         echoed = record.get("user_message_uuids")

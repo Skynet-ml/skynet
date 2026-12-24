@@ -493,6 +493,16 @@ elif scenario == "multi":
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
+elif scenario.startswith("auth_"):
+    # "auth_main" is the turn's own failure; the others are a subagent's, an older message's and another error's.
+    for parent, error in {"auth_main": [(None, "authentication_failed")],
+                          "auth_subagent": [("toolu_bg", "authentication_failed")],
+                          "auth_earlier": [(None, "authentication_failed"), (None, None)],
+                          "auth_other": [(None, "server_error")]}[scenario]:
+        out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": parent,
+             "message": {"role": "assistant", "content": []}, **({"error": error} if error else {})})
+    result(is_error=True, text="Please run /login")
+    finish()
 elif scenario == "crash":
     sys.stderr.write("fatal: boom\n")
     sys.stderr.flush()
@@ -592,6 +602,27 @@ async def _collect(
         if isinstance(event, ApprovalRequested) and on_approval is not None:
             await on_approval(event)
     return events
+
+
+@pytest.mark.parametrize(
+    ("scenario", "signed_out"),
+    [("auth_main", True), ("auth_subagent", False), ("auth_earlier", False), ("auth_other", False)],
+)
+async def test_only_the_turns_own_authentication_error_says_signed_out(
+    tmp_path: Path, fake_cli: Path, scenario: str, signed_out: bool
+) -> None:
+    """The error kind of the turn's last own message decides; the text of the result never does.
+
+    Args:
+        tmp_path: The working folder.
+        fake_cli: The fake CLI's log.
+        scenario: Which message has which error kind.
+        signed_out: Whether the turn's end says so.
+    """
+    events = await _collect(claude.ClaudeCodeSession(), _config(tmp_path, scenario))
+    assert [event for event in events if isinstance(event, TurnCompleted)] == [
+        TurnCompleted("sess-1", "error", "Please run /login", signed_out=signed_out)
+    ]
 
 
 @pytest.mark.parametrize(

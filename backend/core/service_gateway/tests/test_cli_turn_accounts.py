@@ -502,6 +502,8 @@ async def test_a_refused_switch_leaves_the_chat_as_it_was(
     with pytest.raises(ServiceError) as error:
         await _send(provider, chat, tmp_path, account=work)
     assert error.value.code == code
+    if fault == "login":
+        assert {"provider": provider, "account": work}.items() <= error.value.params.items()
     assert {path.name: path.read_bytes() for path in chat.iterdir()} == before
     await _send(provider, chat, tmp_path)
     assert [config.resume_id for config in _configs(factory)] == [None, "s-1"]
@@ -537,8 +539,41 @@ async def test_a_failed_turn_names_the_signed_out_account(
         await _send(provider, tmp_path / "chat", tmp_path)
     if answer is False:
         assert (error.value.code, error.value.params["name"]) == ("agent.cli.account_signed_out", "Work")
+        assert {"provider": provider, "account": work}.items() <= error.value.params.items()
     else:
         assert "Please run /login" in str(error.value)
+        assert error.value.code is None
+
+
+@_BOTH
+@pytest.mark.parametrize("added", [False, True])
+@pytest.mark.parametrize("signed_out", [False, True])
+async def test_a_typed_sign_out_names_the_account_and_runs_no_status_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, added: bool, signed_out: bool
+) -> None:
+    """The CLI's own typed answer is enough. The first account keeps the CLI's text, and no account name."""
+    asked: list[str] = []
+    failed = _events(TurnCompleted(None, "error", "no login", signed_out=signed_out))
+    _install(monkeypatch, provider, failed)
+    account = cli_accounts.add(provider, "Work").id if added else FIRST
+    cli_accounts.remember(provider, account, tmp_path / "chat")
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, asks: asked.append(asks) or True)
+    with pytest.raises(ServiceError) as error:
+        await _send(provider, tmp_path / "chat", tmp_path)
+    ids = {"provider": provider, "account": account}
+    if not signed_out:
+        assert error.value.code is None
+    elif added:
+        label = registry.PROVIDERS[provider].label
+        assert (error.value.code, error.value.params) == (
+            "agent.cli.account_signed_out",
+            {"cli": label, "name": "Work", **ids},
+        )
+    else:
+        assert (error.value.code, error.value.params) == ("agent.cli.account_signed_out", ids)
+        assert str(error.value).endswith("could not answer: no login")
+    # Without the typed answer an added account keeps its one status command.
+    assert asked == ([account] if added and not signed_out else [])
 
 
 async def test_a_limit_with_an_unreadable_list_makes_no_offer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

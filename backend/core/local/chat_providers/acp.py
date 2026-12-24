@@ -163,6 +163,8 @@ class AcpError(RuntimeError):
         self.method = method
         self.code = code
         self.data = data
+        # Only a flavor whose agent has a code of its own for "nobody is signed in" sets this.
+        self.signed_out = False
 
 
 class AcpResumeError(AcpError):
@@ -2140,7 +2142,10 @@ class AcpChatProvider:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
-            yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            signed_out = isinstance(exc, AcpError) and exc.signed_out
+            yield TurnCompleted(
+                resume_id, "error", self._failure(str(exc)), resume_failed=failed, signed_out=signed_out
+            )
             return
         if self._interrupting:
             # A Stop during the setup sends no prompt, so no tool runs after it.
@@ -2193,7 +2198,8 @@ class AcpChatProvider:
                 self._queue_end(TurnCompleted(self._session_id, "interrupted"))
             elif self._proc is not None and self._proc.returncode is None:
                 self._queue_closed_tools("failed")
-                self._queue_end(TurnCompleted(self._session_id, "error", self._failure(self.prompt_failure(exc))))
+                failure = self._failure(self.prompt_failure(exc))
+                self._queue_end(TurnCompleted(self._session_id, "error", failure, signed_out=exc.signed_out))
             return
         usage = self.turn_usage(result)
         if usage is not None:
