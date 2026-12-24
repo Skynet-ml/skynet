@@ -32,11 +32,18 @@ _GITHUB_HOSTS = (
     "*.githubusercontent.com",
     "ghcr.io",
 )
+# A pull goes from the registry to the host that signs in and to the host that serves the layers. Each entry is one
+# exact host: any customer of a cloud can serve files below "*.cloudfront.net" or "*.pkg.dev".
 _CONTAINER_HOSTS = (
     "auth.docker.io",
+    "cdn.registry.gitlab-static.net",
+    "cdn.registry.k8s.io",
+    "cdn01.quay.io",
+    "d2glxqk2uabbnd.cloudfront.net",
     "download.docker.com",
     "gcr.io",
     "*.gcr.io",
+    "gitlab.com",
     "hub.docker.com",
     "index.docker.io",
     "mcr.microsoft.com",
@@ -44,8 +51,11 @@ _CONTAINER_HOSTS = (
     "production.cloudflare.docker.com",
     "production.cloudfront.docker.com",
     "public.ecr.aws",
+    "quay.io",
     "registry-1.docker.io",
     "registry.gitlab.com",
+    "registry.k8s.io",
+    "us-east4-docker.pkg.dev",
 )
 _REGISTRY_HOSTS = (
     "anaconda.org",
@@ -184,7 +194,7 @@ _NAMED_HOST = re.compile(
 _NETWORK_ERROR = re.compile(
     r"could not resolve|couldn't resolve|failed to resolve|name or service not known|"
     r"temporary failure in name resolution|nodename nor servname|no such host|ENOTFOUND|EAI_AGAIN|"
-    r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|connection (?:was )?(?:reset|refused|aborted|timed out|closed)|"
+    r"ECONNRESET|ECONNREFUSED|ETIMEDOUT|connection (?:was )?(?:reset|refused|aborted|timed out|closed|failed)|"
     r"network is unreachable|failed to (?:connect|establish)|unable to (?:access|connect|establish)|"
     r"ssl_connect|ssl_error|SSLError|SSLEOFError|tls handshake|handshake failure|unexpected eof|"
     r"socket hang up|fetch failed|getaddrinfo|max retries exceeded|curl: \(\d+\)",
@@ -372,5 +382,8 @@ def network_note(command: str, output: str, policy: NetworkPolicy) -> str | None
     if private and not policy.disabled:
         notes.append(f"Private addresses are always blocked: {', '.join(private[:_MAX_NAMED])}.")
     if plain:
-        notes.append(f"Only HTTPS works at this network level. Use https:// for {', '.join(plain[:_MAX_NAMED])}.")
+        notes.append(
+            f"Only HTTPS works at this network level. Use https:// for {', '.join(plain[:_MAX_NAMED])}. "
+            "For apt, also in a Docker build, change http:// to https:// in its sources first."
+        )
     return " ".join(notes) or None

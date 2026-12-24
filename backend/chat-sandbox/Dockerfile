@@ -116,6 +116,10 @@ RUN useradd --uid 1001 --create-home --shell /bin/bash agent \
     && ln -s /usr/bin/sudo /usr/local/libexec/skynet-path-guard/sudo \
     && install -d -o agent -g agent /workspace
 
+# The Limited network of a chat lets only HTTPS pass (SKY-1408), and Ubuntu's own list uses plain HTTP.
+RUN sed -i 's|http://|https://|' /etc/apt/sources.list.d/ubuntu.sources \
+    && ! grep -r 'http://' /etc/apt/sources.list.d
+
 COPY --chmod=0755 check-tools /usr/local/bin/check-tools
 
 RUN open=$(find -L /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin \( ! -user root -o -perm /022 \) -print); \

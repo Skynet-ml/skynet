@@ -238,6 +238,12 @@ LIMITED = network_policy("limited", ["api.example.com"], True)
         ("curl https://pypi.org", "curl: (28) Connection timed out", LIMITED, None),
         ("curl http://pypi.org", "curl: (28) Connection timed out", LIMITED, "Only HTTPS works"),
         (
+            "docker build .",
+            "#5 3.1 Err:1 http://deb.debian.org/debian trixie InRelease\n#5 3.1   Connection failed [IP: 1.2.3.4 80]\n",
+            LIMITED,
+            "For apt, also in a Docker build, change http:// to https://",
+        ),
+        (
             "curl https://pypi.org",
             "curl: (6) Could not resolve host: pypi.org",
             CLOSED,
@@ -276,8 +282,32 @@ def test_the_note_finds_the_error_at_the_end_of_a_long_output() -> None:
 
 
 @pytest.mark.parametrize(
+    "hosts",
+    [
+        ("registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"),
+        ("ghcr.io", "pkg-containers.githubusercontent.com"),
+        ("mcr.microsoft.com", "eastus.data.mcr.microsoft.com"),
+        ("gcr.io",),
+        ("public.ecr.aws", "d2glxqk2uabbnd.cloudfront.net"),
+        ("registry.gitlab.com", "gitlab.com", "cdn.registry.gitlab-static.net"),
+        ("quay.io", "cdn01.quay.io"),
+        ("registry.k8s.io", "cdn.registry.k8s.io", "us-east4-docker.pkg.dev"),
+    ],
+)
+def test_a_registry_pulls_at_limited_and_gets_no_secret(hosts: tuple[str, ...]) -> None:
+    """Check the hosts that a pull used on a real sandbox. Users can upload there, so no secret header may go to them."""
+    policy = network_policy("limited", [], True, [NetworkSecret("KEY", "X-Key", hosts, "value")])
+    assert [host for host in hosts if not reaches(policy, host)] == []
+    assert policy.inject_headers == {}
+    assert {secret_host_problem(host) for host in hosts} == {"reserved"}
+
+
+@pytest.mark.parametrize(
     "host",
     [
+        "other.cloudfront.net",
+        "europe-docker.pkg.dev",
+        "someone.gitlab.io",
         "any-bucket.s3.amazonaws.com",
         "x.execute-api.us-east-1.amazonaws.com",
         "s3.us-east-1.api.aws",

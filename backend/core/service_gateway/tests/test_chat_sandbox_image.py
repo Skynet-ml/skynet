@@ -116,6 +116,13 @@ def test_the_check_names_every_tool_of_the_issue() -> None:
     assert (_FOLDER / "Dockerfile").read_text().rstrip().endswith("RUN check-tools")
 
 
+def test_apt_uses_https_in_the_image() -> None:
+    """Limited blocks plain HTTP, so the image's own package list must not use it (SKY-1408)."""
+    text = (_FOLDER / "Dockerfile").read_text()
+    rewrite = text.index("sed -i 's|http://|https://|' /etc/apt/sources.list.d/ubuntu.sources")
+    assert text.index("ca-certificates") < rewrite < text.index("COPY --chmod=0755 check-tools")
+
+
 def test_the_check_fails_for_each_missing_tool(fakes: Path) -> None:
     """One missing or wrong program is enough to refuse the image."""
     assert _run(fakes) == (1, _FIXED_PATH)
