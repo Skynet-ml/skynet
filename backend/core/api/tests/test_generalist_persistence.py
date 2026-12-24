@@ -364,7 +364,7 @@ def test_model_tags_are_stored_and_reach_the_agent_with_the_chats_finished_helpe
 
     async def catalogue(*_args: Any) -> SubagentCatalog:
         """List one model a subagent may use."""
-        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test", None)
+        return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test")
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(agent_mod, "_turn_subagent_catalog", catalogue)
@@ -695,8 +695,8 @@ def test_a_reply_to_a_deleted_message_is_not_stored(wrapper_engine: Engine) -> N
     assert _rows(wrapper_engine) == ["edited"]
 
 
-def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
-    """Each tag can start a paid helper, so the list has a limit."""
+def test_a_message_takes_any_number_of_model_tags(persistence_client: tuple[TestClient, Engine]) -> None:
+    """The user can tag every model they have. The wallet, not the list, limits the paid helpers."""
     client, engine = persistence_client
     _fund(engine)
     body = {
@@ -704,10 +704,10 @@ def test_a_message_takes_at_most_eight_model_tags(persistence_client: tuple[Test
         "chat_history": [],
         "wizard_state": {},
         "trust_mode": "ask",
-        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(9)],
+        "model_tags": [{"value": f"m/{index}", "label": "M"} for index in range(40)],
     }
     headers = {"Authorization": f"Bearer {_session_token()}"}
-    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 422
+    assert client.post("/optimizations/generalist-agent", json=body, headers=headers).status_code == 200
 
 
 def test_turn_rejects_unknown_model(

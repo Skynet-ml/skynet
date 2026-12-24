@@ -4234,7 +4234,6 @@
   "agent.mention.menu_models": "النماذج والمهارات والملفات",
   "agent.mention.no_match_models": "لا توجد نماذج أو مهارات أو ملفات مطابقة",
   "agent.mention.models": "النماذج",
-  "agent.model_tags.limit": "الحد الأقصى للنماذج المشار إليها في الرسالة هو {count}.",
   "agent.model_tags.wait_compact": "انتظر حتى ينتهي ضغط المحادثة، ثم أرسل الرسالة مع النماذج المشار إليها.",
   "agent.line_comments.queued": "تعليقات للرسالة التالية",
   "agent.line_comments.go_to": "الانتقال إلى التعليق",

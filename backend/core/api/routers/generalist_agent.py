@@ -257,8 +257,6 @@ _WAKE_TASKS: set[asyncio.Task[Any]] = set()
 # The saves of background ends that no turn waits for. A quit waits for them.
 _END_SAVES: set[asyncio.Task[Any]] = set()
 
-_MAX_MODEL_TAGS = 8
-
 NEXT_PROMPT_MAX_TURNS = 100
 NEXT_PROMPT_MAX_ACTIONS = 20
 
@@ -278,7 +276,7 @@ class ModelTag(BaseModel):
     label: str = Field(..., min_length=1, max_length=200, description="The model's name, as the message shows it.")
     effort: ReasoningEffort | None = Field(
         default=None,
-        description="The reasoning effort the user chose for the model, or null when the chat's agent chooses.",
+        description="The reasoning effort the user chose for the model, or null for the model's default.",
     )
     at: list[tuple[NonNegativeInt, NonNegativeInt]] | None = Field(
         default=None,
@@ -523,7 +521,6 @@ class GeneralistAgentRequest(BaseModel):
 
     model_tags: list[ModelTag] = Field(
         default_factory=list,
-        max_length=_MAX_MODEL_TAGS,
         description=(
             "The models the user tagged in this message. The chat's model gives each one its part as a "
             "subagent. The stored turn keeps them."

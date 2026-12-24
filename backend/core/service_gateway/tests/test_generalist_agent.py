@@ -3001,7 +3001,7 @@ async def test_a_subagent_that_skynet_starts_gets_the_users_instructions_once(
     monkeypatch.setattr(subagents_module, "run_react_program_on_pi", nested_pi)
     cli_models = frozenset({"claude-code/sonnet", "codex-cli/gpt-5"})
     catalog = SubagentCatalog(
-        dict.fromkeys([*cli_models, "openrouter/a/child"], ()), "claude-code/sonnet", None, cli_models=cli_models
+        dict.fromkeys([*cli_models, "openrouter/a/child"], ()), "claude-code/sonnet", cli_models=cli_models
     )
 
     reply = await generalist_module._drive_generalist_agent(
@@ -3298,7 +3298,7 @@ async def test_a_wake_turn_declines_at_once_all_that_waits_for_the_user(
     monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
     cli_models = frozenset({"claude-code/sonnet", "codex-cli/gpt-5"})
-    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
+    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", cli_models=cli_models)
 
     reply = await asyncio.wait_for(
         generalist_module._drive_generalist_agent(
@@ -3412,7 +3412,7 @@ async def _run_cli_subagent(
         monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
     monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
     cli_models = frozenset({"claude-code/sonnet", model})
-    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
+    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", cli_models=cli_models)
 
     return await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",

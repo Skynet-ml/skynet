@@ -136,9 +136,10 @@ def test_build_catalog_keeps_a_parent_the_catalogue_does_not_list() -> None:
 
 
 def test_resolve_pick_defaults_to_the_parent() -> None:
-    """No pick runs the parent's model and effort; another model with no effort gets its default."""
+    """No pick runs the parent's model; a pick with no effort gets the model's default, never the parent's level."""
     catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
-    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", "medium")
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
+    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", None)
     assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
     assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
     assert resolve_pick(catalog, "openrouter/b/wide", "max") == ("openrouter/b/wide", "max")
@@ -166,54 +167,18 @@ def test_resolve_pick_refuses_and_never_replaces(model: str | None, effort: str 
         resolve_pick(catalog, model, effort)
 
 
-@pytest.mark.parametrize(
-    ("entries", "parent", "parent_effort"),
-    [
-        # The composer still sends an effort for a model with no effort control.
-        (_ENTRIES, "openrouter/c/flat", "medium"),
-        # In the Mac app the parent's effort is on the hosted ladder, the subagent's on the BYOK one.
-        ([_entry("byok/m", ["low", "xhigh"])], "byok/m", "high"),
-    ],
-)
-def test_no_picked_effort_inherits_only_an_allowed_parent_effort(
-    entries: list[CatalogModel], parent: str, parent_effort: str
-) -> None:
-    """With no effort picked, the parent's effort carries over only when the model allows it.
+@pytest.mark.parametrize("build", [build_catalog, pi.build_catalog])
+@pytest.mark.parametrize("parent_effort", ["none", "off", "high", None])
+def test_a_subagent_never_copies_the_parents_level(build: Any, parent_effort: str | None) -> None:
+    """The parent's level, also thinking off, stays the parent's.
 
     Args:
-        entries: The catalogue rows.
-        parent: The parent's model.
-        parent_effort: The parent's effort, which the model does not allow.
+        build: Builds the chat's catalogue.
+        parent_effort: The parent's effort.
     """
-    catalog = build_catalog(entries, parent, parent_effort)
-    assert resolve_pick(catalog, None, None) == (parent, None)
-    assert resolve_pick(catalog, parent, None) == (parent, None)
-
-
-@pytest.mark.parametrize(
-    ("catalog", "off"),
-    [
-        # A remote chat sends ``none`` for thinking off.
-        (build_catalog(_ENTRIES, "openrouter/a/parent", "none"), "none"),
-        # A Mac app Pi chat sends ``off``.
-        (pi.build_catalog(_ENTRIES, "openrouter/a/parent", "off"), "off"),
-    ],
-)
-def test_thinking_off_carries_to_a_subagent_on_the_parents_model(catalog: Any, off: str) -> None:
-    """A parent with thinking off gives a subagent on its own model thinking off, in both chats.
-
-    Args:
-        catalog: The chat's catalogue, with the parent's thinking off.
-        off: The chat's value for thinking off.
-    """
-    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", off)
-    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", off)
-    # The route checks the resolved pick again.
-    assert resolve_pick(catalog, "openrouter/a/parent", off) == ("openrouter/a/parent", off)
-    assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
-    assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
-    with pytest.raises(SubagentPickError):
-        resolve_pick(catalog, "openrouter/b/wide", off)
+    catalog = build(_ENTRIES, "openrouter/a/parent", parent_effort)
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
+    assert resolve_pick(catalog, None, "low") == ("openrouter/a/parent", "low")
 
 
 def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
@@ -221,7 +186,7 @@ def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
     catalog = build_catalog(_ENTRIES, "custom/own-model", "none")
     assert catalog.efforts["custom/own-model"] == ()
     assert "none" not in tool_parameters(catalog)["effort"]["anyOf"][0]["enum"]
-    assert resolve_pick(catalog, None, None) == ("custom/own-model", "none")
+    assert resolve_pick(catalog, None, None) == ("custom/own-model", None)
 
 
 @pytest.mark.parametrize(
@@ -231,7 +196,7 @@ def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
 async def test_a_plain_subagent_call_runs_on_the_parent_route(
     monkeypatch: pytest.MonkeyPatch, parent: str, parent_effort: str
 ) -> None:
-    """``subagent(task)`` runs also when the parent's effort is not on the model's ladder.
+    """``subagent(task)`` runs at the model's default, whatever the parent's effort is.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -266,11 +231,7 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
     )
 
     assert _report(await asyncio.to_thread(tool, task="x")) == "ok"
-    expected = {
-        ("openrouter/a/parent", "medium"): {"reasoning_effort": "medium"},
-        ("openrouter/a/parent", "none"): {"reasoning_effort": "none"},
-    }.get((parent, parent_effort), {})
-    assert [(config.name, config.extra) for config in routed] == [(parent, expected)]
+    assert [(config.name, config.extra) for config in routed] == [(parent, {})]
 
 
 def test_tool_parameters_list_the_catalogue() -> None:
@@ -503,7 +464,7 @@ def test_a_cli_turns_subagent_catalogue_lists_the_menus_models_in_order_its_own_
     assert catalog.cli_models == {"claude-code/sonnet", "codex-cli/gpt-5"}
     # A CLI that lists capabilities without "effort" takes no effort level, as in the picker.
     assert catalog.efforts["codex-cli/gpt-5"] == ()
-    assert resolve_pick(catalog, None, None) == ("claude-code/sonnet", "high")
+    assert resolve_pick(catalog, None, None) == ("claude-code/sonnet", None)
     assert "your own model, claude-code/sonnet" in tool_parameters(catalog)["model"]["description"]
 
 
@@ -758,8 +719,8 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": _report(report)}
 
 
-async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no pick, the subagent runs on the parent's model and effort.
+async def test_subagent_defaults_to_the_parent_model_at_its_default_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no pick, the subagent runs on the parent's model at the model's default effort.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -767,7 +728,7 @@ async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pyt
     turn = _Turn()
     tool, _, _ = await _build(monkeypatch, turn)
     await asyncio.to_thread(tool, task="x")
-    assert turn.routed == [("openrouter/a/parent", "medium")]
+    assert turn.routed == [("openrouter/a/parent", None)]
 
 
 async def test_refused_pick_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2157,10 +2118,10 @@ async def test_subagent_config_routes_another_model_at_the_standard_tier() -> No
 
 @pytest.mark.parametrize(
     ("parent_effort", "effort", "expected"),
-    [("high", "high", "high"), ("high", None, "high"), ("none", "none", "none")],
+    [("high", "high", "high"), ("high", None, None), ("none", None, None)],
 )
 async def test_subagent_config_reuses_the_parents_config_for_its_model(
-    parent_effort: str, effort: str | None, expected: str
+    parent_effort: str, effort: str | None, expected: str | None
 ) -> None:
     """The parent's model is not routed again: an off-catalogue or custom-endpoint name may not route.
 
@@ -2170,7 +2131,7 @@ async def test_subagent_config_reuses_the_parents_config_for_its_model(
     Args:
         parent_effort: The parent's effort.
         effort: The pick's effort, or ``None``.
-        expected: The effort the subagent gets.
+        expected: The effort the subagent gets, or ``None`` for the model's default.
     """
     route = _TurnConfig(DomainError("models.unknown_model", status=422))
     body = {"provider": {"order": ["fast"]}}
@@ -2188,7 +2149,7 @@ async def test_subagent_config_reuses_the_parents_config_for_its_model(
     assert route.calls == []
     assert config.base_url == standard.base_url
     assert config.token_source == TOKEN_SOURCE_BYOK
-    assert config.extra == {"temperature": 0.2, "reasoning_effort": expected}
+    assert config.extra == {"temperature": 0.2} | ({"reasoning_effort": expected} if expected else {})
 
 
 class _Fanout:

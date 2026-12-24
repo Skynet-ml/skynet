@@ -4234,7 +4234,6 @@
   "agent.mention.menu_models": "モデル、スキル、ファイル",
   "agent.mention.no_match_models": "一致するモデル、スキル、ファイルはありません",
   "agent.mention.models": "モデル",
-  "agent.model_tags.limit": "1 件のメッセージにタグ付けできるモデルは {count} 個までです。",
   "agent.model_tags.wait_compact": "チャットの圧縮が終わるまで待ってから、モデルをタグ付けしたメッセージを送信してください。",
   "agent.line_comments.queued": "次のメッセージのコメント",
   "agent.line_comments.go_to": "コメントへ移動",

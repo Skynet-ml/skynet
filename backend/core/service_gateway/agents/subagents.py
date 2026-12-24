@@ -75,8 +75,6 @@ logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
 SUBAGENT_MAX_ITERS = 12
-# More calls wait for a free place. Each running subagent is a whole agent, on the Mac often a CLI process.
-SUBAGENT_MAX_RUNNING = 4
 # The earlier subagents that the note lists for a follow-up, newest last.
 _LISTED_HELPERS = 8
 _HELPER_TASK_CHARS = 120
@@ -701,6 +699,11 @@ def helpers_note(
                     if any(tag.get("effort") for tag in ready)
                     else []
                 ),
+                *(
+                    ["Where a line names no effort, leave `effort` out: the model runs at its default level."]
+                    if not all(tag.get("effort") for tag in ready)
+                    else []
+                ),
                 "Decide each part from the message. If the message gives one job to all, give each model that job. "
                 "A subagent sees only its task, so write all the context into it.",
                 "Send independent tasks in one reply, and they run at the same time. When you can make only one call "
@@ -755,7 +758,6 @@ class SubagentCatalog:
             tuple means the model has no effort control.
         parent_model: The model a pick with no model runs on: the parent
             turn's own model.
-        parent_effort: The effort the parent turn runs at, or ``None``.
         missing_keys: Models the chat does not list because no key is
             saved for their provider, each with that provider. A pick of one
             gets a refusal that names the missing key.
@@ -764,7 +766,6 @@ class SubagentCatalog:
 
     efforts: Mapping[str, tuple[str, ...]]
     parent_model: str
-    parent_effort: str | None
     missing_keys: Mapping[str, str] = field(default_factory=dict)
     cli_models: frozenset[str] = frozenset()
 
@@ -961,7 +962,6 @@ def build_catalog(
     return SubagentCatalog(
         efforts=efforts,
         parent_model=parent_model,
-        parent_effort=parent_effort,
         missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
         cli_models=frozenset(cli_models),
     )
@@ -1027,8 +1027,7 @@ def tool_parameters(catalog: SubagentCatalog, fixed: bool = True) -> dict[str, d
             "default": None,
             "description": (
                 "The reasoning effort. When the user asks for one in words, set it here. "
-                "Leave it out for your own effort with your own model, "
-                "or for the model's default with another model."
+                "Else leave it out: the model runs at its default effort, also when it is your own model."
             ),
         },
         "helper": {
@@ -1072,11 +1071,9 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
         effort: The picked effort, or ``None`` for the default.
 
     Returns:
-        The model and effort to run. With no model, both are the parent's
-        unless an effort is picked. With no effort, the effort is ``None``
-        (the model's catalogue default), except on the parent's model, which
-        keeps the parent's effort when the model accepts it, and keeps
-        thinking off when the parent runs with thinking off.
+        The model and effort to run. With no model, it is the parent's. With
+        no effort, the effort is ``None``, the model's catalogue default, also
+        on the parent's model: a subagent never copies the parent's level.
 
     Raises:
         SubagentPickError: When the model is not in the catalogue, or the
@@ -1094,15 +1091,8 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
             f"Model {picked!r} is not in this chat's model catalogue. Pick one of the listed models."
         )
     allowed = catalog.efforts[picked]
-    thinking_off = picked == catalog.parent_model and catalog.parent_effort in _THINKING_OFF
-    # The route checks the resolved pick again, so the parent's thinking off passes as an effort too.
-    if thinking_off and effort in (None, "", catalog.parent_effort):
-        return picked, catalog.parent_effort
     if not effort:
-        # The composer sends an effort also for a model with no effort control, and
-        # ``none`` for thinking off: neither is a level the subagent can be asked to run.
-        inherited = catalog.parent_effort if picked == catalog.parent_model else None
-        return picked, inherited if inherited in allowed else None
+        return picked, None
     if effort not in allowed:
         if not allowed:
             raise SubagentPickError(f"Model {picked!r} has no effort control. Leave effort out.")
@@ -1318,16 +1308,17 @@ def _tagged_effort(
         SubagentPickError: When the call names another effort than the tags, or must choose between them.
     """
     asked = effort or own
-    chosen = [tag.get("effort") for tag in tags if tag["value"] == model]
-    levels = list(dict.fromkeys(level for level in chosen if level))
-    # A tag without an effort leaves the level to the main agent.
-    if not levels or None in chosen or asked in levels:
+    chosen = list(dict.fromkeys(tag.get("effort") for tag in tags if tag["value"] == model))
+    if not chosen or asked in chosen:
         return asked
-    if not effort and len(levels) == 1:
-        return levels[0]
+    # A tag without an effort asks for the model's default. The main agent never picks the level.
+    if chosen == [None] or (not effort and len(chosen) == 1):
+        return chosen[0]
+    levels = [level for level in chosen if level]
     raise SubagentPickError(
         f"The user tagged model {model!r} with effort {', '.join(map(repr, levels))}. "
-        f"Set effort to {'one of these' if len(levels) > 1 else 'exactly that'}."
+        f"Set effort to {'one of these' if len(levels) > 1 else 'exactly that'}"
+        + (", or leave it out for the tag with no effort." if None in chosen else ".")
     )
 
 
@@ -1377,8 +1368,7 @@ def subagent_tool(
     """
     skip = {SUBAGENT_TOOL, SUBAGENT_TASKS_TOOL, SUBMIT_TOOL, *exclude}
     table = runs or SubagentRuns(emit)
-    # Both are used only on the turn's loop. A waiting subagent already shows its row, so its Stop works.
-    places = asyncio.Semaphore(SUBAGENT_MAX_RUNNING)
+    # Used only on the turn's loop. A waiting task already shows its row, so its Stop works.
     one_task_each: dict[str, asyncio.Lock] = {}
     threads: dict[str, tuple[HelperTask, ...]] = {}
     # The newest stored task of each subagent. One whose only task never started has no thread, but can go on.
@@ -1757,10 +1747,10 @@ def subagent_tool(
         with current.hold(config) as before_call:
             return run_picked(partial(run_nested, task, config, before_call))
 
-    async def in_a_place(
+    async def in_turn(
         start: Callable[[str, HelperThread], Coroutine[Any, Any, str]], run: SubagentRun, task: str
     ) -> str:
-        """Run a task once its subagent is free and fewer than :data:`SUBAGENT_MAX_RUNNING` others run.
+        """Run a task once its subagent ended the task before it.
 
         Args:
             start: Builds the subagent's run from its call id and its thread.
@@ -1776,14 +1766,13 @@ def subagent_tool(
         async with one_task_each.setdefault(run.helper, asyncio.Lock()):
             # Kept before the lock is free, so the subagent's next task always knows this one.
             try:
-                async with places:
-                    # A stop ends the tasks that work first, and their places must start no queued task.
-                    if turn_stopped():
-                        raise RuntimeError("The agent turn stopped before the subagent started")
-                    with lock:
-                        earlier = threads.get(run.helper, ())
-                    table.begin(run)
-                    report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
+                # A stop ends the task that works first, and it must start no queued task.
+                if turn_stopped():
+                    raise RuntimeError("The agent turn stopped before the subagent started")
+                with lock:
+                    earlier = threads.get(run.helper, ())
+                table.begin(run)
+                report = (await start(run.call_id, HelperThread(run.helper, earlier, restarted.set))).strip()
             except BaseException as error:
                 if isinstance(error, asyncio.CancelledError):
                     keep(run, task, "stopped", _stop_reason(run))
@@ -1865,7 +1854,7 @@ def subagent_tool(
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(in_a_place(start, run, task), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(in_turn(start, run, task), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
             with lock:
@@ -1942,12 +1931,11 @@ def subagent_tool(
             "Hand a self-contained task to a subagent and get its report. The subagent has your tools, "
             "except this one"
             + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
-            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use "
+            + ". It sees only the task. Pick a model from the list, or leave it out to use "
             + "your own. "
             + "When you have several independent tasks for subagents, put all their calls in the same reply: "
             "they run at the same time. When you can make only one call at a time, set wait to false in each call, "
-            f"and get the reports with {SUBAGENT_TASKS_TOOL}. When more than {SUBAGENT_MAX_RUNNING} run, the others "
-            "wait. A model that is not in the list cannot run: say so, and never use another one in its place. "
+            f"and get the reports with {SUBAGENT_TASKS_TOOL}. A model that is not in the list cannot run: say so, and never use another one in its place. "
             "A long task can outlast one call: then you get the subagent's id and state, and it works on. "
             "A result ends with the subagent's helper id: give it as `helper` to continue that subagent, also "
             "when it failed or was stopped."
@@ -1959,7 +1947,6 @@ def subagent_tool(
 __all__ = [
     "BALANCE_RAN_OUT",
     "STOPPED_REPORT",
-    "SUBAGENT_MAX_RUNNING",
     "SUBAGENT_TOOL",
     "HelperTask",
     "HelperThread",

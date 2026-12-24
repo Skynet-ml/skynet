@@ -4234,7 +4234,6 @@
   "agent.mention.menu_models": "Modeller, beceriler ve dosyalar",
   "agent.mention.no_match_models": "Eşleşen model, beceri veya dosya yok",
   "agent.mention.models": "Modeller",
-  "agent.model_tags.limit": "Bir mesajda en fazla {count} model etiketlenebilir.",
   "agent.model_tags.wait_compact": "Sohbetin sıkıştırılması bitene kadar bekleyin, sonra mesajı etiketlenen modellerle gönderin.",
   "agent.line_comments.queued": "Sonraki mesaj için yorumlar",
   "agent.line_comments.go_to": "Yoruma git",
