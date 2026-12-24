@@ -3,6 +3,7 @@ export {
   localAgentModel,
   localAgentEffort,
   hostCliCapabilities,
+  hostCliChatModes,
   hostCliTurnModel,
   localModelRefusalMessage,
   useLocalAgentMenuModels,
@@ -34,5 +35,5 @@ export {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
-export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";
+export { AddProviderDialog, ProviderSetupList, ProviderSignIn } from "./components/ProviderSetup";
 export { PROVIDERS_CHANGED_EVENT } from "./lib/add-provider";

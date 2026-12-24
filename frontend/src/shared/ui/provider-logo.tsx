@@ -125,7 +125,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   if (bundledAgent) {
     return (
       <span dir="ltr" className="inline-flex shrink-0">
-        {bundledAgent}
+        {asSpan(bundledAgent)}
       </span>
     );
   }
@@ -164,7 +164,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
   if (brand) {
     return (
       <span dir="ltr" className="inline-flex shrink-0">
-        {brand}
+        {asSpan(brand)}
       </span>
     );
   }
@@ -191,6 +191,13 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       <Plug style={{ width: size * 0.5, height: size * 0.5 }} aria-hidden="true" />
     </span>
   );
+}
+
+/** Draw an avatar as a span: its default div is not valid inside a message's paragraph. */
+function asSpan(avatar: React.ReactNode): React.ReactNode {
+  return React.isValidElement<{ as?: string }>(avatar)
+    ? React.cloneElement(avatar, { as: "span" })
+    : avatar;
 }
 
 // The Mac's own agent CLIs (SKY-1293) that have no company slug, and the ACP

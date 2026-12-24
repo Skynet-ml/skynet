@@ -5,11 +5,14 @@ import { motion, useReducedMotion } from "motion/react";
 import { Brain, CaretLeft, CaretRight, GitDiff, Pause, Play, Terminal, Wrench } from "@/shared/ui/icons";
 import { getReplaySteps, type ReplayStep, type ReplayTreeDiff } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { AgentThread } from "@/shared/ui/agent";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { ReplyLoop } from "@/shared/ui/agent/reply-loop";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { HoverTooltip } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -412,6 +415,57 @@ export function useCandidateReplay(
 const TRANSPORT_BUTTON =
   "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none";
 
+const STEPS_LAYOUT_KEY = "replay-steps";
+const STEP_WIDTHS = ["58%", "42%", "66%", "50%"];
+
+/** The bones of closed step rows: the start time, the kind's icon and one line. */
+function StepBones({ rows }: { rows: number }) {
+  return (
+    <div className="flex flex-col gap-3">
+      {Array.from({ length: rows }, (_, row) => (
+        <div key={row} className="flex min-w-0 gap-2">
+          <div className="flex h-5 w-10 shrink-0 items-center justify-end">
+            <Skeleton width={28} height={10} containerClassName="leading-none" />
+          </div>
+          <div className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-[0.8125rem] leading-5">
+            <Skeleton width={14} height={14} containerClassName="shrink-0 leading-none" />
+            <Skeleton
+              width={STEP_WIDTHS[row % STEP_WIDTHS.length]}
+              containerClassName="min-w-0 flex-1"
+            />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The player and the first steps while a candidate's replay loads. */
+function ReplaySkeleton() {
+  const rows = useSkeletonRows(STEPS_LAYOUT_KEY, 36, 6);
+  return (
+    <SkeletonStatus label={msg("replay.loading")} className="min-h-0 flex-1 overflow-hidden">
+      <div className="flex items-center gap-1 border-b border-border/50 px-3 py-1.5">
+        {[0, 1, 2].map((button) => (
+          <div key={button} className="flex size-7 shrink-0 items-center justify-center">
+            <Skeleton width={16} height={16} containerClassName="flex leading-none" />
+          </div>
+        ))}
+        <Skeleton height={4} containerClassName="mx-1.5 flex min-w-0 flex-1 leading-none" />
+        <Skeleton width={52} height={10} containerClassName="shrink-0 leading-none" />
+        <div className="flex h-7 min-w-9 shrink-0 items-center justify-center">
+          <Skeleton width={16} height={10} containerClassName="flex leading-none" />
+        </div>
+      </div>
+      <div className="px-4 py-4">
+        <div className="-mt-1 pb-2">
+          <StepBones rows={rows} />
+        </div>
+      </div>
+    </SkeletonStatus>
+  );
+}
+
 /**
  * The agent work that made one candidate: its steps in the chat's step style,
  * with a player that replays them as the live agent ran them.
@@ -457,6 +511,8 @@ export function CandidateImplementation({
   const [elapsed, setElapsed] = useState(0);
   const elapsedRef = useRef(0);
   const total = work.length;
+  // A failed or partial load, or a candidate with no work, says nothing about the next one.
+  useRememberedCount(STEPS_LAYOUT_KEY, !loading && !failed && total > 0 ? total : null);
   const count = shownCount === null ? total : Math.min(shownCount, total);
 
   // Run the live step for its real time over the speed, then end it. A pause
@@ -529,15 +585,14 @@ export function CandidateImplementation({
   };
 
   if (work.length === 0 || candidateStart === null) {
+    if (loading) return <ReplaySkeleton />;
     return (
       <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-        {loading
-          ? msg("replay.loading")
-          : failed
-            ? msg("replay.load_failed")
-            : capped
-              ? msg("replay.candidate.too_long")
-              : msg("replay.candidate.empty")}
+        {failed
+          ? msg("replay.load_failed")
+          : capped
+            ? msg("replay.candidate.too_long")
+            : msg("replay.candidate.empty")}
       </p>
     );
   }
@@ -633,7 +688,11 @@ export function CandidateImplementation({
               />
             );
           })}
-          {loading && <p className="text-[0.6875rem] text-muted-foreground/70">{msg("replay.loading")}</p>}
+          {loading && (
+            <SkeletonStatus label={msg("replay.loading")}>
+              <StepBones rows={2} />
+            </SkeletonStatus>
+          )}
           {failed && <p className="text-xs text-destructive">{msg("replay.load_failed")}</p>}
           {capped && <p className="text-xs text-muted-foreground">{msg("replay.candidate.too_long")}</p>}
         </div>

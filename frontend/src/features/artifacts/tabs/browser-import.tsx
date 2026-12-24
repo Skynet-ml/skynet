@@ -16,6 +16,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Fingerprint, Globe, GoogleChromeLogo } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Dialog,
@@ -315,10 +316,7 @@ export function ImportDialog({
         <DialogHeader>
           <DialogTitle>{msg("agent.browser.import_title")}</DialogTitle>
         </DialogHeader>
-        <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="size-4" />
-          {msg("agent.browser.import_loading")}
-        </p>
+        <LoadingState srLabel={msg("agent.browser.import_loading")} />
       </>
     );
   } else if (screen === "waiting") {

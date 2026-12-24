@@ -8,7 +8,9 @@ import { toast } from "react-toastify";
 import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
+  type ChatListShape,
   forkConversation,
+  groupConversationsByRecency,
   isHostedConversation,
   listSharedChats,
   newChatHref,
@@ -70,6 +72,7 @@ import {
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
@@ -120,6 +123,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 
+const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
 const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
@@ -727,19 +731,59 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     </>
   );
 
+  // Only "Group by date" with a date sort shows the date labels.
+  const showsDates = view.groupBy === "date" && view.sort !== "name";
+  const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
+  const shapeHint = useLayoutHint<ChatListShape>(CHATS_LAYOUT_KEY);
+  // The store is idle before its first read, so an empty list counts only after a read.
+  const sawLoading = React.useRef(false);
+  React.useEffect(() => {
+    if (store.loading) sawLoading.current = true;
+    if (store.loading || store.swapping || (rows.length === 0 && !sawLoading.current)) return;
+    const dates = showsDates && view.sort !== "manual";
+    const shape: ChatListShape = groups
+      ? {
+          heading: "group",
+          groups: groups.map((group) => {
+            if (collapsed.has(group.key)) return 0;
+            return unreadGroups.has(group.key)
+              ? group.items.filter((row) => unreadIds.has(row.id)).length
+              : group.items.length;
+          }),
+        }
+      : dates
+        ? {
+            heading: "date",
+            groups: groupConversationsByRecency(rows, listSort, false).map((g) => g.rows.length),
+          }
+        : { heading: "none", groups: rows.length > 0 ? [rows.length] : [] };
+    rememberLayout(CHATS_LAYOUT_KEY, shape);
+  }, [
+    store.loading,
+    store.swapping,
+    rows,
+    groups,
+    collapsed,
+    unreadGroups,
+    unreadIds,
+    showsDates,
+    listSort,
+    view.sort,
+  ]);
+
   const list = (items: ChatRow[], flat: boolean) => (
     <ConversationList
       conversations={items}
       loading={flat ? false : store.loading}
       swapping={flat ? undefined : store.swapping}
+      skeletonShape={shapeHint}
       activeId={activeId}
       unreadIds={unreadIds}
       busyIds={chatActivity.busy}
       waitingIds={chatActivity.waiting}
-      sortBy={view.sort === "createdAt" ? "createdAt" : "updatedAt"}
+      sortBy={listSort}
       onReorder={view.sort === "manual" ? reorder : undefined}
-      // Only "Group by date" with a date sort shows the date labels.
-      flat={flat || view.groupBy !== "date" || view.sort === "name"}
+      flat={flat || !showsDates}
       // The sidebar row shows only the title and the menu.
       hideWorkspace
       onPick={pick}

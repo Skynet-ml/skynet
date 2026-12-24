@@ -6,7 +6,8 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { CountPill } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { StatusBadge } from "@/shared/ui/status-badge";
 import type { DatasetOptimizationRef } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
@@ -23,6 +24,8 @@ export function DatasetUsageButton({
   optimizations: DatasetOptimizationRef[] | null;
 }) {
   const count = optimizations?.length ?? 0;
+  const boneRows = useSkeletonRows("dataset-usage", 40, 3);
+  useRememberedCount("dataset-usage", count > 0 ? count : null);
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -34,7 +37,13 @@ export function DatasetUsageButton({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-1.5">
         {optimizations === null ? (
-          <LoadingState srLabel={msg("datasets.detail.loading")} className="min-h-24" />
+          <RowsSkeleton
+            rows={boneRows}
+            label={msg("datasets.detail.loading")}
+            className="max-h-80 overflow-hidden"
+            rowClassName="min-h-[40px] gap-2.5 px-2.5 py-2"
+            end={72}
+          />
         ) : optimizations.length === 0 ? (
           <EmptyState
             variant="list"

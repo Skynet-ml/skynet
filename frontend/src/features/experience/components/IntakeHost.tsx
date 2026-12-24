@@ -12,7 +12,7 @@ import {
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
 import { ProviderSetupList } from "@/features/local-runtime";
-import { useSettingsModal, useUserPrefs } from "@/features/settings";
+import { useSettingsActions, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
   updateModelPrivacy,
@@ -262,7 +262,7 @@ function IntakeSurface() {
    * the language screen on a reload. Continue switches to it.
    */
   const [tappedLanguage, setTappedLanguage] = React.useState<Locale | null>(null);
-  const { openGuided, setOpen: setSettingsOpen } = useSettingsModal();
+  const { openGuided, setOpen: setSettingsOpen } = useSettingsActions();
 
   const { answers } = draft;
   const stops = setupStops(answers.billing, isLocalMode());

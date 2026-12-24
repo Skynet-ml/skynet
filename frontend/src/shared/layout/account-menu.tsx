@@ -18,7 +18,7 @@ import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import {
   type LinkedAccount,
   unlinkHostedAccount,
@@ -132,7 +132,7 @@ export function AccountMenu({
   const isRtl = dir === "rtl";
   // The collapsed-rail tooltip reads toward the content area: right in LTR, left in RTL.
   const tooltipSide = isRtl ? "left" : "right";
-  const { setOpen: setSettingsOpen } = useSettingsModal();
+  const { setOpen: setSettingsOpen } = useSettingsActions();
   const [open, setOpen] = React.useState(false);
   // Read the link again on each open: the sign-in finishes in the browser.
   const [reads, setReads] = React.useState(0);

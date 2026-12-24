@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
 
@@ -11,6 +12,7 @@ import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
 import type { TabProps, TabRequest, TabView } from "./registry";
 
 const LIBRARY_PARAM = "library";
+const LIBRARY_LAYOUT_KEY = "artifacts-tab:library";
 
 /** The chat with its Library tab open: where a claimed artifact share link lands. */
 export function libraryHref(): string {
@@ -51,15 +53,17 @@ export const libraryTab: TabView = {
       )}
     </>
   ),
-  Body: ({ ctx }: TabProps) => {
+  Body: function LibraryBody({ ctx }: TabProps) {
     const { entries, artifacts, shares, loaded, error, reload } = ctx.library;
     const none = entries.length === 0 && artifacts.length === 0 && shares.length === 0;
+    const rows = useSkeletonRows(LIBRARY_LAYOUT_KEY, 46, 3);
+    useRememberedCount(LIBRARY_LAYOUT_KEY, loaded ? entries.length + artifacts.length : null);
     // Empty lists before every read succeeds are unknown, not empty.
     if (none && !loaded) {
       return error ? (
         <TabLoadError text={msg("artifacts.library.load_failed")} onRetry={reload} />
       ) : (
-        <TabLoading />
+        <TabLoading rows={rows} variant="titles" />
       );
     }
     if (none) {

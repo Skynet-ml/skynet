@@ -66,6 +66,7 @@ Object.assign(globalThis, {
   },
   IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (f: () => void) => setTimeout(f, 0),
+  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   fetch: (url: string, init?: RequestInit) => route(String(url), init ?? {}),
 });
 const matchMedia = (query: string) => ({

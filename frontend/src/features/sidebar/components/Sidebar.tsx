@@ -607,11 +607,13 @@ export function Sidebar() {
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
+  const noRuns = loadedAll && !swapping && jobs.length === 0;
   const runGroupSizes = groupedJobs.map((group) => group.jobs.length).join(",");
   React.useEffect(() => {
-    if (!runGroupSizes) return;
-    rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
-  }, [runGroupSizes]);
+    if (runGroupSizes)
+      rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
+    else if (noRuns) rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, []);
+  }, [runGroupSizes, noRuns]);
 
   const deleteJobInfo = React.useMemo(() => {
     if (!deleteConfirm) return null;

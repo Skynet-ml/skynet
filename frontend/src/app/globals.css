@@ -210,6 +210,16 @@
   --radius: 0.5rem;
   --duration-fast: 120ms;
   --duration-base: 160ms;
+  /* The time budget of every panel that answers a click: a menu or popover
+     settles inside 200ms, a dialog or sheet inside 240ms, and each one leaves
+     faster than it came. */
+  --duration-menu-in: 160ms;
+  --duration-menu-out: 100ms;
+  --menu-row-step: 12ms;
+  --duration-dialog-in: 200ms;
+  --duration-dialog-out: 120ms;
+  --duration-sheet-in: 240ms;
+  --duration-sheet-out: 160ms;
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --background: #ffffff;

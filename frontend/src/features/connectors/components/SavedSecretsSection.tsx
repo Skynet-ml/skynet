@@ -11,6 +11,7 @@ import {
 } from "@/shared/lib/api";
 import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -27,20 +28,21 @@ import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/se
 // The list holds names and approved hosts only; a saved value never comes back from the server.
 const SECRETS_KEY = "settings:secrets";
 
-/** The list while it loads: two bones in the shape of a row. */
+/** The list while it loads: bones in the shape of a row. */
 function SecretsSkeleton() {
+  const rows = useSkeletonRows(SECRETS_KEY, 50, 2);
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
       <ul
         aria-hidden="true"
-        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50 empty:hidden"
       >
-        {Array.from({ length: 2 }, (_, row) => (
+        {Array.from({ length: rows }, (_, row) => (
           <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Skeleton width="40%" height={14} />
-              <Skeleton width="65%" height={12} />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
             <Skeleton width={32} height={18} borderRadius={9} />
           </li>
@@ -69,6 +71,7 @@ export function SavedSecretsSection() {
     reload: load,
   } = useCachedResource(SECRETS_KEY, listSavedSecrets);
   const secrets = data?.secrets ?? null;
+  useRememberedCount(SECRETS_KEY, secrets && !loadFailed ? secrets.length : null);
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");

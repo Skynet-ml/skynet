@@ -9,7 +9,7 @@ import { claimSharedArtifact, libraryHref } from "@/features/artifacts";
 import { setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 /**
  * Artifact share-link redeemer, the same flow as the dataset one. The route is
@@ -55,9 +55,5 @@ export default function ArtifactSharePage() {
     );
   }
 
-  return (
-    <div className="flex min-h-dvh items-center justify-center">
-      <Spinner className="size-8 text-primary" />
-    </div>
-  );
+  return <LoadingState fullPage className="min-h-dvh" />;
 }

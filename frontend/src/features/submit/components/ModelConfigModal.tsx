@@ -4,7 +4,7 @@ import * as React from "react";
 import { Key } from "@/shared/ui/icons";
 import { useByokKeys, litellmProviderForByok, runKeysByProvider } from "@/features/billing";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import {
   getByokModelCatalog,
   cachedByokCatalog,
@@ -108,7 +108,7 @@ export function ModelConfigModal({
   noneLabel,
 }: ModelConfigModalProps) {
   const { keys, loading: keysLoading } = useByokKeys();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   // Two of these modals coexist (generation + reflection); the sliding-pill
   // layoutId must be unique per instance or Framer pairs them up.
   const parametersId = React.useId();

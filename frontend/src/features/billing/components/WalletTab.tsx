@@ -20,6 +20,7 @@ import {
 import Skeleton from "react-loading-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
@@ -297,18 +298,22 @@ function formatTransactionAmount(amount: number, currency: string, locale: strin
   }
 }
 
-/** The purchase list while it loads: three bones in the shape of a purchase row. */
+const TRANSACTIONS_KEY = "billing:transactions";
+const PAYMENT_METHODS_KEY = "billing:payment-methods";
+
+/** The purchase list while it loads: bones in the shape of a purchase row. */
 function TransactionsSkeleton() {
+  const rows = useSkeletonRows(TRANSACTIONS_KEY, 56, 3);
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
-      <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40">
-        {Array.from({ length: 3 }, (_, row) => (
+      <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+        {Array.from({ length: rows }, (_, row) => (
           <li key={row} className="flex items-center gap-3 py-3">
             <Skeleton width={16} height={16} borderRadius={4} />
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Skeleton width="40%" height={14} />
-              <Skeleton width="25%" height={12} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
             </div>
             <Skeleton width={56} height={18} borderRadius={9} />
             <Skeleton width={48} height={14} />
@@ -326,6 +331,7 @@ function TransactionHistory() {
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
   const requestId = React.useRef(0);
+  useRememberedCount(TRANSACTIONS_KEY, data && !failed ? data.entries.length : null);
 
   const load = React.useCallback(() => {
     const id = ++requestId.current;
@@ -670,8 +676,9 @@ function RemovePaymentMethodDialog({
   );
 }
 
-/** The billing details while they load: bones for the profile rows and one payment method. */
+/** The billing details while they load: bones for the profile rows and the payment methods. */
 function BillingDetailsSkeleton() {
+  const methods = useSkeletonRows(PAYMENT_METHODS_KEY, 56, 1);
   return (
     <div role="status" className="border-t border-border/40 pt-5">
       <span className="sr-only">{msg("share.loading")}</span>
@@ -692,9 +699,13 @@ function BillingDetailsSkeleton() {
         </div>
         <div className="flex flex-col gap-2">
           <Skeleton width={140} height={16} />
-          <div className="flex items-center gap-3 border-y border-border/40 py-3">
-            <Skeleton width={16} height={16} borderRadius={4} />
-            <Skeleton containerClassName="flex-1" width="35%" height={14} />
+          <div className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+            {Array.from({ length: methods }, (_, row) => (
+              <div key={row} className="flex items-center gap-3 py-3">
+                <Skeleton width={16} height={16} borderRadius={4} />
+                <Skeleton containerClassName="flex-1" width="35%" height={14} />
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -705,6 +716,7 @@ function BillingDetailsSkeleton() {
 /** Stripe-backed billing identity and masked saved payment methods. */
 function BillingDetails() {
   const [profile, setProfile] = React.useState<BillingProfileResponse | null>(null);
+  useRememberedCount(PAYMENT_METHODS_KEY, profile ? profile.payment_methods.length : null);
   const [loadError, setLoadError] = React.useState(false);
   const [portalFlow, setPortalFlow] = React.useState<"manage" | "payment_method" | null>(null);
   const [editing, setEditing] = React.useState<PaymentMethod | null>(null);

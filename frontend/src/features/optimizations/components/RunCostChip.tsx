@@ -2,7 +2,7 @@
 
 import { Coins } from "@/shared/ui/icons";
 import { useLocale } from "@/shared/providers";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { msg } from "@/shared/lib/messages";
 import { formatCentsUsd } from "@/features/billing";
@@ -30,7 +30,7 @@ export function RunCostChip({
   onOpen?: () => void;
 }) {
   const { locale } = useLocale();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
   const cents = runCostCents(details, budget, running);
   if (cents == null) return null;

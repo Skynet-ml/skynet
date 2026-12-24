@@ -13,7 +13,7 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useConnectors, useMcpConnections } from "../hooks/use-connectors";
 import { ConnectorImportDialog } from "./ConnectorImportDialog";
 import { HuggingFaceImportDialog } from "./HuggingFaceImportDialog";
@@ -48,7 +48,7 @@ export function ImportFromMenu({
   const [menuOpened, setMenuOpened] = React.useState(false);
   const { connections, refetch } = useMcpConnections(menuOpened);
   const links = useConnectors(menuOpened);
-  const settingsModal = useSettingsModal();
+  const settingsModal = useSettingsActions();
   const ready = importProviders(connections, links.byProvider);
   const groups = IMPORT_GROUPS.map((group) => ({
     ...group,

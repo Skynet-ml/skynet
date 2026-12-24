@@ -8,7 +8,9 @@ import { cn } from "@/shared/lib/utils";
 import { drawnType, fetchFile, fileActions, type FileTarget } from "@/shared/ui/agent/file-actions";
 import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
 import { DropdownMenuItem, DropdownMenuTrigger } from "@/shared/ui/primitives/dropdown-menu";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import type { RepoFile } from "./lib";
@@ -135,12 +137,23 @@ function Notice({ children }: { children: React.ReactNode }) {
   return <p className="p-6 text-[13px] text-muted-foreground">{children}</p>;
 }
 
+// 0 is a blank line.
+const CODE_LINE_WIDTHS = [38, 52, 0, 30, 64, 57, 44, 18, 0, 35, 60, 48];
+
 function LoadingNotice() {
   return (
-    <p className="flex items-center gap-2 p-6 text-[13px] text-muted-foreground" role="status">
-      <Spinner className="size-3.5" />
-      {msg("submit.agentic_ide.loading_file")}
-    </p>
+    <SkeletonStatus label={msg("submit.agentic_ide.loading_file")} className="p-6">
+      {/* Code reads left to right in every language. */}
+      <div dir="ltr" className="text-[12.5px] leading-[1.7]">
+        {CODE_LINE_WIDTHS.map((width, line) => (
+          <div key={line} className="flex h-[1.7em] items-center">
+            {width > 0 && (
+              <Skeleton width={`${width}%`} height={10} containerClassName="flex-1 leading-none" />
+            )}
+          </div>
+        ))}
+      </div>
+    </SkeletonStatus>
   );
 }
 
@@ -184,7 +197,7 @@ function DrawnFile({ target, type }: { target: FileTarget; type: string }) {
     };
     // The key stands for the source: a new object for the same place reads nothing again.
   }, [sourceKey, target.path, type]);
-  if (!shown) return <LoadingNotice />;
+  if (!shown) return <LoadingState srLabel={msg("submit.agentic_ide.loading_file")} className="min-h-full" />;
   if ("issue" in shown) return <Notice>{shown.issue}</Notice>;
   if (type === "application/pdf")
     // Chrome's PDF viewer does not load in a sandboxed frame; the blob is typed as a PDF only.

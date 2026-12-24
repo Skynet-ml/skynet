@@ -12,6 +12,7 @@ import {
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
 import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
@@ -273,6 +274,8 @@ export interface HostCliModel {
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
+  /** The chat modes the CLI can run, strict to free; absent from an older backend. */
+  modes?: string[];
 }
 
 /**
@@ -282,6 +285,16 @@ export interface HostCliModel {
 export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, ReadonlySet<string>> {
   return new Map(
     rows.flatMap((row) => (Array.isArray(row.capabilities) ? [[row.value, new Set(row.capabilities)]] : [])),
+  );
+}
+
+/** The chat modes of each host CLI model that lists them, strict to free. */
+export function hostCliModeMap(rows: HostCliModel[]): Map<string, readonly ChatMode[]> {
+  return new Map(
+    rows.flatMap((row) => {
+      const modes = CHAT_MODES.filter((mode) => row.modes?.includes(mode));
+      return modes.length > 0 ? [[row.value, modes] as const] : [];
+    }),
   );
 }
 

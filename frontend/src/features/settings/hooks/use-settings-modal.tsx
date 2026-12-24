@@ -8,17 +8,12 @@ import { takeOAuthReturn } from "@/shared/lib/oauth-return";
 
 import { linkedSettingsTab } from "../lib/tabs";
 
-interface SettingsModalContextValue {
-  open: boolean;
+interface SettingsActions {
   setOpen: (open: boolean) => void;
-  /** Tab to jump to on the next open, or null to keep the last/default tab. */
-  targetTab: string | null;
   /** Open the modal focused on a specific tab (e.g. the balance chip → wallet). */
   openTo: (tab: string, focus?: string) => void;
   /** Consume the pending target tab so it doesn't re-apply on the next manual open. */
   clearTarget: () => void;
-  /** Item inside the target tab to bring forward (e.g. one connector), or null. */
-  targetFocus: string | null;
   /** Consume the pending focus once the tab has acted on it. */
   clearFocus: () => void;
   /**
@@ -27,10 +22,19 @@ interface SettingsModalContextValue {
    * and only closing it from the setup dismisses it.
    */
   openGuided: (tab: string) => void;
+}
+
+interface SettingsModalContextValue extends SettingsActions {
+  open: boolean;
+  /** Tab to jump to on the next open, or null to keep the last/default tab. */
+  targetTab: string | null;
+  /** Item inside the target tab to bring forward (e.g. one connector), or null. */
+  targetFocus: string | null;
   /** True while the setup holds the modal open. */
   guided: boolean;
 }
 
+const SettingsActionsContext = React.createContext<SettingsActions | null>(null);
 const SettingsModalContext = React.createContext<SettingsModalContextValue | null>(null);
 
 export function SettingsModalProvider({ children }: { children: React.ReactNode }) {
@@ -95,25 +99,33 @@ export function SettingsModalProvider({ children }: { children: React.ReactNode 
   const clearTarget = React.useCallback(() => setTargetTab(null), []);
   const clearFocus = React.useCallback(() => setTargetFocus(null), []);
 
-  const value = React.useMemo(
-    () => ({
-      open,
-      setOpen,
-      targetTab,
-      openTo,
-      clearTarget,
-      targetFocus,
-      clearFocus,
-      openGuided,
-      guided,
-    }),
-    [open, setOpen, targetTab, openTo, clearTarget, targetFocus, clearFocus, openGuided, guided],
+  const actions = React.useMemo(
+    () => ({ setOpen, openTo, clearTarget, clearFocus, openGuided }),
+    [setOpen, openTo, clearTarget, clearFocus, openGuided],
   );
-  return <SettingsModalContext.Provider value={value}>{children}</SettingsModalContext.Provider>;
+  const value = React.useMemo(
+    () => ({ ...actions, open, targetTab, targetFocus, guided }),
+    [actions, open, targetTab, targetFocus, guided],
+  );
+  return (
+    <SettingsActionsContext.Provider value={actions}>
+      <SettingsModalContext.Provider value={value}>{children}</SettingsModalContext.Provider>
+    </SettingsActionsContext.Provider>
+  );
 }
 
 export function useSettingsModal(): SettingsModalContextValue {
   const ctx = React.useContext(SettingsModalContext);
   if (!ctx) throw new Error("useSettingsModal must be used within SettingsModalProvider");
+  return ctx;
+}
+
+/**
+ * The actions alone, which never change. A component that only opens Settings
+ * uses this, so it does not draw again each time Settings opens or closes.
+ */
+export function useSettingsActions(): SettingsActions {
+  const ctx = React.useContext(SettingsActionsContext);
+  if (!ctx) throw new Error("useSettingsActions must be used within SettingsModalProvider");
   return ctx;
 }

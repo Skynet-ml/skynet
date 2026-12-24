@@ -1,7 +1,8 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { Database } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
@@ -38,6 +39,9 @@ export function DatasetPickerDialog({
 }) {
   const { datasets, loading, error } = useDatasets(open);
   const [search, setSearch] = React.useState("");
+
+  const boneRows = useSkeletonRows("dataset-picker", 62, 4);
+  useRememberedCount("dataset-picker", datasets.length > 0 ? datasets.length : null);
 
   const query = search.trim().toLowerCase();
   const filtered = query ? datasets.filter((d) => d.name.toLowerCase().includes(query)) : datasets;
@@ -84,7 +88,13 @@ export function DatasetPickerDialog({
             className="max-h-[min(24rem,55dvh)] space-y-1.5 overflow-y-auto px-0.5 py-1"
           >
             {loading ? (
-              <LoadingState />
+              <RowsSkeleton
+                rows={boneRows}
+                className="space-y-1.5"
+                rowClassName={cn(LIST_ROW_CLASS, "w-full")}
+                icon={36}
+                meta
+              />
             ) : error ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
                 {msg("submit.dataset.library_error")}

@@ -14,6 +14,7 @@ import {
   type McpToolApproval,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
@@ -149,20 +150,23 @@ function LocalToolApprovals({
   );
 }
 
-/** The server list while it loads: two bones in the shape of a server row. */
+const SERVERS_KEY = "connectors:local-servers";
+
+/** The server list while it loads: bones in the shape of a server row. */
 function LocalServersSkeleton() {
+  const rows = useSkeletonRows(SERVERS_KEY, 56, 2);
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
       <ul aria-hidden="true" className="flex flex-col gap-2.5">
-        {Array.from({ length: 2 }, (_, row) => (
+        {Array.from({ length: rows }, (_, row) => (
           <li
             key={row}
             className="flex items-center gap-3 rounded-lg border border-border/50 px-3 py-2.5"
           >
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Skeleton width="30%" height={14} />
-              <Skeleton width="60%" height={12} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <Skeleton width="30%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="60%" height={12} containerClassName="flex h-4 items-center" />
             </div>
             <Skeleton width={32} height={18} borderRadius={9} />
           </li>
@@ -670,6 +674,8 @@ export function LocalMcpServers() {
     }
     await connect(body.name);
   };
+
+  useRememberedCount(SERVERS_KEY, local && !loading && !error ? servers.length : null);
 
   if (!local) return null;
 

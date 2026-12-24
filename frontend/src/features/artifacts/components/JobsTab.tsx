@@ -6,6 +6,7 @@ import { STATUS_DOT_COLOR, STATUS_DOT_FALLBACK, getStatusLabel } from "@/shared/
 import { cancelJob } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
 import { formatDuration } from "@/shared/lib/formatters";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -580,6 +581,9 @@ export function JobsTab({
   const [sort, setSort] = useTaskSort();
   const all = React.useMemo(() => filterTasks(taskItems(jobs, runs), only), [jobs, runs, only]);
   const shown = React.useMemo(() => sortTasks(all, sort), [all, sort]);
+  const layoutKey = `artifacts-tab:${only}`;
+  const skeletonRows = useSkeletonRows(layoutKey, 76, 3);
+  useRememberedCount(layoutKey, loaded ? all.length : null);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
   // Empty lists before a good read are unknown, not empty.
@@ -590,7 +594,7 @@ export function JobsTab({
         onRetry={onChanged}
       />
     ) : (
-      <TabLoading />
+      <TabLoading rows={skeletonRows} variant="tasks" />
     );
   if (all.length === 0)
     return (

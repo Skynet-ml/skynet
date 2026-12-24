@@ -8,6 +8,7 @@ import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { useColorTheme } from "@/shared/providers";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -20,20 +21,21 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { MODS_KEY } from "../lib/mods-resource";
 
-/** The list while it loads: two bones in the shape of a row. */
+/** The list while it loads: bones in the shape of a row. */
 function ModsSkeleton() {
+  const rows = useSkeletonRows(MODS_KEY, 50, 2);
   return (
     <div role="status">
       <span className="sr-only">{msg("share.loading")}</span>
       <ul
         aria-hidden="true"
-        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50 empty:hidden"
       >
-        {Array.from({ length: 2 }, (_, row) => (
+        {Array.from({ length: rows }, (_, row) => (
           <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <Skeleton width="40%" height={14} />
-              <Skeleton width="65%" height={12} />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
             </div>
             <Skeleton width={32} height={18} borderRadius={9} />
           </li>
@@ -58,6 +60,7 @@ export function ModsTab() {
     stale,
   } = useCachedResource(MODS_KEY, listMods);
   const mods = data?.mods;
+  useRememberedCount(MODS_KEY, mods && !loadFailed ? mods.length : null);
   // One action at a time for all rows: two at once could leave the wrong colors on screen.
   const [busy, setBusy] = React.useState(false);
 

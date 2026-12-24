@@ -26,28 +26,21 @@ import {
 import { AnalyticsSection } from "./AnalyticsSection";
 import { AnalyticsTabSkeleton } from "./AnalyticsTabSkeleton";
 import { Leaderboard, OptimizerTable } from "./AnalyticsTables";
+import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 import type { ChartData, HistogramBar } from "../lib/transform-chart-data";
 import type { AnalyticsBucket, UseAnalyticsFiltersReturn } from "../hooks/use-analytics-filters";
 
-const chartFallback = (height: number) => (
-  <div className="flex items-center justify-center" style={{ height }}>
-    <span className="text-sm text-muted-foreground">
-      {msg("auto.features.dashboard.components.analyticstab.1")}
-    </span>
-  </div>
-);
-
 const RangeHistogram = dynamic(() => import("./AnalyticsCharts").then((m) => m.RangeHistogram), {
   ssr: false,
-  loading: () => chartFallback(240),
+  loading: () => <ChartSkeleton height={240} />,
 });
 const StackedTimeline = dynamic(() => import("./AnalyticsCharts").then((m) => m.StackedTimeline), {
   ssr: false,
-  loading: () => chartFallback(220),
+  loading: () => <ChartSkeleton height={220} />,
 });
 const SharingBreakdown = dynamic(() => import("./UsageCharts"), {
   ssr: false,
-  loading: () => <div className="h-[260px]" />,
+  loading: () => <ChartSkeleton height={260} />,
 });
 
 function preloadCharts() {

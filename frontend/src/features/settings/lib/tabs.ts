@@ -25,7 +25,6 @@ import {
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 import { splitKeywords } from "@/shared/lib/app-pages";
-import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -59,12 +58,16 @@ export type SettingsTabMeta = {
   labelKey: MessageKey;
   /** Space/comma separated terms for what the tab contains, localized. */
   keywordsKey: MessageKey;
-  /** Row titles that the search also matches, so a row is found by the words on it. */
+  /** Titles of the rows in the tab. The search lists each one. */
   rowKeys?: readonly MessageKey[];
   /** The same, for the rows that only the Mac app shows. */
   macRowKeys?: readonly MessageKey[];
   /** The same, for the rows that only the web shows. */
   webRowKeys?: readonly MessageKey[];
+  /** The same, for the rows that the Mac app shows only while a hosted account is linked. */
+  linkedRowKeys?: readonly MessageKey[];
+  /** Titles that show only in some states, or that name data. The search finds the tab by them. */
+  wordKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -88,17 +91,17 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.account",
     keywordsKey: "app.shell.search.kw.account",
     rowKeys: [
-      "settings.account.username.label",
       "settings.account.role.label",
       "shared.language.switch_aria",
       "settings.account.theme.title",
-      "settings.account.custom_theme.title",
       "settings.motion.label",
       "experience.level.title",
       "experience.rerun.label",
       "app.shell.account.docs",
       "legal.source_link",
     ],
+    linkedRowKeys: ["settings.account.username.label"],
+    wordKeys: ["settings.account.custom_theme.title"],
     group: "account",
   },
   notifications: {
@@ -110,8 +113,6 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.notifications.sound",
       "settings.notifications.hold.label",
       "settings.notifications.hold.channels",
-      "notifications.channel.slack",
-      "settings.notifications.grid.label",
       "notifications.event.budget_near",
       "notifications.event.failed",
       "notifications.event.finished",
@@ -120,6 +121,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "notifications.event.shared",
       "notifications.event.product_news",
     ],
+    wordKeys: ["notifications.channel.slack", "settings.notifications.grid.label"],
     group: "account",
   },
   chat: {
@@ -188,13 +190,12 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.privacy.analytics.label",
       "settings.model_privacy.label",
       "settings.privacy.clear_cache.label",
-      "settings.privacy.copy_username.label",
-      "settings.privacy.copy_email.label",
       "settings.privacy.export.label",
       "settings.privacy.delete.label",
       "legal.terms_link",
       "legal.privacy_link",
     ],
+    linkedRowKeys: ["settings.privacy.copy_username.label", "settings.privacy.copy_email.label"],
     group: "account",
   },
   billing: {
@@ -214,7 +215,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: ChartBar,
     labelKey: "settings.tab.usage",
     keywordsKey: "app.shell.search.kw.usage",
-    rowKeys: [
+    wordKeys: [
       "localUsage.cost",
       "localUsage.tokens",
       "localUsage.totals",
@@ -225,8 +226,9 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "localUsage.share.costByType",
       "localUsage.share.tokensByType",
       "localUsage.breakdown.models",
+      "localUsage.extras",
+      "localUsage.creditsLeft",
     ],
-    macRowKeys: ["localUsage.extras", "localUsage.creditsLeft"],
     group: "billing",
   },
   providers: {
@@ -281,20 +283,46 @@ export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): S
   );
 }
 
-/** The localized words a search matches a tab by, next to its name. */
-export function settingsTabKeywords(tab: SettingsTab): string[] {
-  const { keywordsKey, rowKeys = [], macRowKeys = [], webRowKeys = [] } = SETTINGS_TABS[tab];
-  const rows = [...rowKeys, ...(isLocalMode() ? macRowKeys : webRowKeys)];
-  return [...splitKeywords(msg(keywordsKey)), ...rows.flatMap((key) => splitKeywords(msg(key)))];
-}
+export type SettingsSearchEntry = {
+  id: string;
+  tab: SettingsTab;
+  label: string;
+  description: string;
+  keywords: string[];
+};
 
-/** The tabs that a rail search keeps, in rail order. An empty search keeps them all. */
-export function searchSettingsTabs(tabs: readonly SettingsTab[], query: string): SettingsTab[] {
-  const text = query.trim();
-  if (!text) return [...tabs];
-  return tabs.filter(
-    (tab) => fuzzyScoreEntry(text, msg(SETTINGS_TABS[tab].labelKey), settingsTabKeywords(tab)) > 0,
-  );
+/** What the global search lists for Settings: each tab this user may open, then the rows in it. */
+export function settingsSearchEntries(
+  isAdmin: boolean,
+  hostedAvailable: boolean,
+): SettingsSearchEntry[] {
+  return visibleSettingsTabs(isAdmin, hostedAvailable).flatMap((tab) => {
+    const meta = SETTINGS_TABS[tab];
+    const label = msg(meta.labelKey);
+    const rowKeys = [
+      ...(meta.rowKeys ?? []),
+      ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
+      ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
+    ];
+    return [
+      {
+        id: tab,
+        tab,
+        label,
+        description: msg("app.shell.search.settings_description"),
+        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? [])].flatMap((key) =>
+          splitKeywords(msg(key)),
+        ),
+      },
+      ...rowKeys.map((key) => ({
+        id: `${tab}-${key.replaceAll(".", "-")}`,
+        tab,
+        label: msg(key),
+        description: label,
+        keywords: [],
+      })),
+    ];
+  });
 }
 
 /**

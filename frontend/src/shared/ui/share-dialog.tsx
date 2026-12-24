@@ -32,6 +32,8 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -41,6 +43,7 @@ import {
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -116,6 +119,43 @@ export interface ShareTarget<S extends ObjectSharingState> {
    * linked hosted account: it shares through the hosted proxy, as on the web.
    */
   source?: ApiSource;
+}
+
+const peopleLayoutKey = (kind: ShareDialogKind) => `share-people:${kind}`;
+
+/** The dialog's body while the sharing state loads: the invite field, the people and the access row. */
+function ShareSkeleton({ kind }: { kind: ShareDialogKind }) {
+  const people = useSkeletonRows(peopleLayoutKey(kind), 57, 1);
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className="shrink-0 space-y-2 border-b border-border/40 px-4 py-4 sm:px-6"
+      >
+        <Label>{msg("share.invite_label")}</Label>
+        <div className="rounded-xl border border-input/90 bg-background/75 px-3">
+          <div className={cn("flex items-center", TOUCH_FIELD_SM)}>
+            <Skeleton width={140} height={12} containerClassName="leading-none" />
+          </div>
+        </div>
+      </div>
+      <div aria-hidden="true" className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
+        <p className="text-sm font-medium text-foreground">{msg("share.people_with_access")}</p>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
+        <SettingsRowsSkeleton rows={people} />
+      </div>
+      <div aria-hidden="true" className="shrink-0 border-t border-border/40 px-4 py-4 sm:px-6">
+        <SettingsRow
+          icon={Lock}
+          label={msg("share.general_access")}
+          description={<Skeleton width={160} />}
+        >
+          <Skeleton width={140} height={32} borderRadius={12} containerClassName="leading-none" />
+        </SettingsRow>
+      </div>
+    </>
+  );
 }
 
 /**
@@ -196,6 +236,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
 
   // Owner (if present) plus every invited member — drives the header count.
   const accessCount = state ? (state.owner ? 1 : 0) + state.members.length : 0;
+  useRememberedCount(peopleLayoutKey(target.kind), state ? accessCount : null);
 
   const handleOpenChange = (next: boolean) => setOpen(next);
 
@@ -346,10 +387,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 </Button>
               </div>
             ) : state === null ? (
-              <div className="flex items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
-                <Spinner className="size-4" />
-                {msg("share.loading")}
-              </div>
+              <ShareSkeleton kind={target.kind} />
             ) : (
               <>
                 <div className="shrink-0 border-b border-border/40 px-4 py-4 sm:px-6">

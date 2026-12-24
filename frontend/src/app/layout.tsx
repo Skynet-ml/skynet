@@ -35,6 +35,7 @@ import { DEVICE_PREFS_INIT_SCRIPT } from "@/shared/lib/device-prefs-script";
 import { CUSTOM_THEME_INIT_SCRIPT } from "@/shared/lib/custom-theme";
 import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
 import { auth } from "@/shared/lib/auth";
+import "react-loading-skeleton/dist/skeleton.css";
 import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
 import "@fontsource-variable/geist/index.css";

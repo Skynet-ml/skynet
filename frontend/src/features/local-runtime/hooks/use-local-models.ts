@@ -10,12 +10,14 @@ import {
 } from "@/shared/lib/model-catalog";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliModeMap,
   isLocalModelRefusal,
   keyRetryDelayMs,
   localMenuModels,
@@ -33,6 +35,7 @@ import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
+let hostCliModes = new Map<string, readonly ChatMode[]>();
 let hostCliSignedOut: SignedOutCli[] = [];
 // The last rows of the keys saved on this Mac (custom endpoints, then the
 // OpenRouter key) the local backend gave, for the same reason.
@@ -62,6 +65,7 @@ async function loadHostCliModels(): Promise<CatalogModel[]> {
   hostCliRowsLoad = load;
   hostCliRows = hostCliCatalog(body.models);
   hostCliCaps = hostCliCapabilityMap(body.models);
+  hostCliModes = hostCliModeMap(body.models);
   hostCliSignedOut = body.signed_out ?? [];
   return hostCliRows;
 }
@@ -84,6 +88,11 @@ async function loadCustomEndpointModels(): Promise<CatalogModel[]> {
  */
 export function hostCliCapabilities(model: string | null | undefined): ReadonlySet<string> | null {
   return (model && hostCliCaps.get(model)) || null;
+}
+
+/** The chat modes that the CLI behind `model` can run; all of them for any other model. */
+export function hostCliChatModes(model: string | null | undefined): readonly ChatMode[] {
+  return (model && hostCliModes.get(model)) || CHAT_MODES;
 }
 
 /**
