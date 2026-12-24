@@ -4387,6 +4387,97 @@ async def test_a_running_box_reads_its_transfer_from_the_control_plane(
     assert env.network_use() == NetworkUse(11, final=True)
 
 
+def _provider_counts(monkeypatch: pytest.MonkeyPatch, counts: list[int]) -> list[str]:
+    """Answer each control-plane read with the next count; the last one stays.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        counts: The bytes that Vercel reports.
+
+    Returns:
+        The session ids that were read.
+    """
+    reads: list[str] = []
+
+    def read(session_id: str) -> dict[str, Any]:
+        """Answer one read.
+
+        Args:
+            session_id: The session.
+
+        Returns:
+            The session.
+        """
+        reads.append(session_id)
+        count = counts.pop(0) if len(counts) > 1 else counts[0]
+        return {"id": session_id, "status": "running", "networkTransfer": {"ingress": count, "egress": 0}}
+
+    monkeypatch.setattr(vercel, "VercelSessionUsageClient", lambda *_: read)
+    monkeypatch.setattr(vercel.settings, "vercel_token", SecretStr("test"))
+    return reads
+
+
+async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The running command and later work end as a budget stop, and the hold settles once."""
+    reads = _provider_counts(monkeypatch, [5, vercel.SANDBOX_NETWORK_BYTES_CAP])
+    monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
+    client.readback = readback("custom", ("pypi.org",))
+    env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    ended = asyncio.Event()
+
+    async def stop() -> None:
+        """Stop the session and end its command."""
+        await FakeSession.stop(session)
+        ended.set()
+
+    session.stop = stop
+
+    async def wait_for_stop(_process: FakeProcess) -> int:
+        """Run until the session stops, then answer like Vercel.
+
+        Raises:
+            SandboxApiError: The session stopped.
+        """
+        await ended.wait()
+        raise _gone()
+
+    monkeypatch.setattr(FakeProcess, "wait", wait_for_stop)
+    for _ in range(2):
+        with pytest.raises(BudgetReached, match="reserved network traffic"):
+            await asyncio.wait_for(env.exec("pip install big"), 5)
+    assert (len(reads), session.stops) == (2, 1)
+    await env.stop()
+    assert log.count("settle") == 1
+
+
+@pytest.mark.parametrize("hosts", [(), ("pypi.org",)])
+async def test_a_run_box_with_no_network_is_not_read(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, hosts: tuple[str, ...]
+) -> None:
+    """A box that starts offline has no watch, and one whose network went off is not read again."""
+    reads = _provider_counts(monkeypatch, [vercel.SANDBOX_NETWORK_BYTES_CAP])
+    env = make_env(client, log, allowed_hosts=hosts, network_disabled=not hosts, clock=SYSTEM_CLOCK)
+    client.readback = readback("custom", hosts) if hosts else readback("deny-all")
+    await env.start()
+    assert (env._transfer_watch is None) is (not hosts)
+    if hosts:
+        client.boxes[env.name].current_session.next_readback = readback("deny-all")
+        monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
+        env._transfer_watch.cancel()
+        await env.disable_network()
+        env._transfer_watch = asyncio.ensure_future(env._watch_transfer(client.boxes[env.name].current_session))
+        await asyncio.sleep(0.1)
+    assert (await env.exec("echo ok")).exit_code == 0
+    assert reads == []
+    watch = env._transfer_watch
+    await env.stop()
+    assert watch is None or watch.cancelled()
+
+
 _READ_LIMIT = 4096
 
 

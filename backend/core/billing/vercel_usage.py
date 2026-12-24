@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Mapping
@@ -23,6 +24,8 @@ from .operation_pricing import (
 )
 from .runtime import BudgetRuntime, OperationCompletedError, UsagePendingError
 from .usage_tags import box_tag
+
+logger = logging.getLogger(__name__)
 
 _PRICING_URL = "https://vercel.com/docs/sandbox/pricing"
 _SCHEMA_URL = "https://github.com/vercel/sandbox/blob/main/packages/vercel-sandbox/src/api-client/validators.ts"
@@ -477,6 +480,27 @@ def transferred_bytes(session: Mapping[str, Any]) -> int | None:
         return None
 
 
+def settlement_evidence(
+    session: Mapping[str, Any], usd: Decimal, price_snapshot: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Build the stored evidence of a settled session, with any transfer that Skynet pays.
+
+    Args:
+        session: The final usage fields of the session.
+        usd: The provider cost that the settlement charges.
+        price_snapshot: The admission that funded the session.
+
+    Returns:
+        The evidence; ``unbilled_network_bytes`` is present only when the box moved more than its reserve.
+    """
+    evidence = {"provider": "vercel", "source": _SCHEMA_URL, "session": session, "provider_usd": str(usd)}
+    cap = _admitted_network_cap(price_snapshot)
+    if cap and (unbilled := (transferred_bytes(session) or 0) - cap) > 0:
+        logger.warning("Sandbox session %s moved %d bytes above its reserve.", session.get("id"), unbilled)
+        evidence["unbilled_network_bytes"] = unbilled
+    return evidence
+
+
 class VercelUsageReservation:
     """Own coverage and raw control-plane evidence for one sandbox creation."""
 
@@ -690,7 +714,7 @@ class VercelUsageReservation:
                 evidence_key=f"vercel-stop:{self.session_id}",
                 actual_cents=charge.total,
                 actual_wallet_cents=charge.wallet,
-                evidence={"provider": "vercel", "source": _SCHEMA_URL, "session": session, "provider_usd": str(usd)},
+                evidence=settlement_evidence(session, usd, self.quote.price_snapshot),
             )
             self.runtime.unpin(self.operation.id)
         except BaseException:

@@ -157,6 +157,12 @@ STOP_TIMEOUT = 60.0
 BUILDER_RECEIPT_WAIT = 10.0
 BUILDER_RECEIPT_POLL = 1.0
 EXEC_ATTEMPTS = 3
+# Vercel cannot cap a box's transfer, so what a box moves in this time can pass its reserve; Skynet pays that.
+TRANSFER_POLL = 30.0
+TRANSFER_STOP = (
+    f"The sandbox used its {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of reserved network traffic, so the run stopped."
+    " The finished steps are saved."
+)
 SLICE_MS = 600_000
 RENEW_LEAD = 180.0
 FUND_MARGIN = 30.0
@@ -784,6 +790,7 @@ class VercelEnvironment(SandboxEnvironment):
         self._session: Any | None = None
         self._create_dispatched = False
         self._renewer: asyncio.Task[None] | None = None
+        self._transfer_watch: asyncio.Task[None] | None = None
         self._billing_call: asyncio.Future[Any] | None = None
         self._starting: asyncio.Future[None] | None = None
         self._stop_task: asyncio.Future[None] | None = None
@@ -911,8 +918,13 @@ class VercelEnvironment(SandboxEnvironment):
 
         The counters inside the box are no evidence, because its user can be root there.
         """
+        if self._count_network:
+            await self._read_transfer()
+
+    async def _read_transfer(self) -> None:
+        """Read the session's transfer into the count. Never raises an Exception."""
         token = settings.vercel_token
-        if not self._count_network or self._session is None or token is None:
+        if self._session is None or token is None:
             return
         try:
             reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
@@ -1300,6 +1312,34 @@ class VercelEnvironment(SandboxEnvironment):
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
             self._renewer = asyncio.ensure_future(self._renew(usage, session, first_ms, whole_ms))
+        if usage is not None and self.spec.allowed_hosts:
+            self._transfer_watch = asyncio.ensure_future(self._watch_transfer(session))
+
+    async def _watch_transfer(self, session: Any) -> None:
+        """Stop the box when its transfer reaches the reserve, as a normal budget stop.
+
+        Args:
+            session: The runtime session to stop.
+        """
+        while self._transferred < SANDBOX_NETWORK_BYTES_CAP:
+            await self._clock.sleep(TRANSFER_POLL)
+            policy = self.network_policy
+            # An unknown policy can be an open one, so only a confirmed closed network needs no read.
+            if policy is None or not policy.disabled:
+                await self._read_transfer()
+        logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._transferred)
+        self._budget_stop = BudgetReached(TRANSFER_STOP)
+        self._halted = True
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(session.stop(), STOP_TIMEOUT)
+
+    async def _end_session_tasks(self) -> None:
+        """Cancel the renewer and the transfer watch, and wait until both ended."""
+        for task in (self._renewer, self._transfer_watch):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     async def _renew(self, usage: Any, session: Any, funded_ms: int, ceiling_ms: int) -> None:
         """Fund and extend the session one slice at a time.
@@ -1378,7 +1418,7 @@ class VercelEnvironment(SandboxEnvironment):
             await self._teardown(None)
 
     async def _teardown(self, error: BaseException | None) -> None:
-        """Stop the renewer and the box, settle the reservation and close the client.
+        """Stop the session tasks and the box, settle the reservation and close the client.
 
         Args:
             error: The start failure, or ``None`` for a normal stop.
@@ -1389,10 +1429,7 @@ class VercelEnvironment(SandboxEnvironment):
             self._starting.cancel()
             with contextlib.suppress(BaseException):
                 await self._starting
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         if self._billing_call is not None:
             with contextlib.suppress(BaseException):
                 await asyncio.shield(self._billing_call)
@@ -1458,10 +1495,12 @@ class VercelEnvironment(SandboxEnvironment):
         Raises:
             SandboxInfraError: The box is not running, its session stopped, or
                 its funded lifetime is over.
-            BudgetReached: The funded lifetime is over because the budget
-                refused the next slice.
+            BudgetReached: The budget refused the next slice and the funded
+                lifetime is over, or the box used its reserved transfer.
         """
         if self._box is None or self._session is None or self._stop_task is not None or self._halted:
+            if self._halted and self._budget_stop is not None and self._stop_task is None:
+                raise BudgetReached(str(self._budget_stop))
             raise SandboxInfraError("The Vercel sandbox is not running.")
         if self._funded_until is not None and self._clock.monotonic() >= self._funded_until:
             if self._budget_stop is not None:
@@ -1477,8 +1516,8 @@ class VercelEnvironment(SandboxEnvironment):
 
         Returns:
             The error to raise: a budget stop when the budget refused the next
-            slice, so Vercel ended the box at its funded limit (SKY-587), else
-            an infra error.
+            slice, so Vercel ended the box at its funded limit (SKY-587), or
+            when the box used its reserved transfer, else an infra error.
         """
         self._halted = True
         if self._budget_stop is not None:
@@ -2115,10 +2154,7 @@ class VercelEnvironment(SandboxEnvironment):
             )
         self._halted = True
         # The snapshot stops the session, so a renewer would fund time nobody uses.
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         try:
             with self.timings.phase("snapshot"), self._stop_guard():
                 async with asyncio.timeout(SNAPSHOT_TIMEOUT):
