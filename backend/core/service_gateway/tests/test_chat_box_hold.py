@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
+from core.config import app_env
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.chat_box_hold import (
     HOLD_SECONDS,
@@ -24,9 +27,10 @@ from core.service_gateway.agents.chat_box_hold import (
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS
 from core.service_gateway.tests.chat_repo_rig import RepoChat
 from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
-from core.storage.models import BillingCustomerModel, WalletLedgerModel
+from core.storage.models import Base, BillingCustomerModel, WalletLedgerModel
 
 LIFETIME = 43_200
+POSTGRES_URL = app_env("APP_BUDGET_TEST_DB_URL") or ""
 
 
 @pytest.fixture
@@ -163,8 +167,35 @@ def test_a_wallet_that_does_not_answer_opens_no_hold(engine: Engine, monkeypatch
     assert not isinstance(caught.value, BoxUnpaidError)
 
 
-def test_two_chats_at_once_cannot_spend_more_than_the_balance(engine: Engine) -> None:
+@pytest.fixture
+def postgres() -> Iterator[Engine]:
+    """Give an own schema in the disposable PostgreSQL database, where row locks are real.
+
+    Yields:
+        An engine whose search path is the new schema.
+    """
+    if not POSTGRES_URL.startswith("postgresql"):
+        pytest.skip("Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.")
+    schema = f"chat_box_hold_test_{uuid4().hex}"
+    admin = create_engine(POSTGRES_URL)
+    with admin.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    database = create_engine(POSTGRES_URL, connect_args={"options": f"-csearch_path={schema},public"})
+    try:
+        # The database can have the same tables in public, which the search path also shows.
+        Base.metadata.create_all(database, checkfirst=False)
+        yield database
+    finally:
+        database.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+@pytest.mark.parametrize("database", ["engine", "postgres"])
+def test_two_chats_at_once_cannot_spend_more_than_the_balance(database: str, request: pytest.FixtureRequest) -> None:
     """Check that parallel starts and extensions on one balance hold no more than it has."""
+    engine: Engine = request.getfixturevalue(database)
     fund(engine, 12)
     holds: list[BoxHold] = []
     refused: list[Exception] = []
