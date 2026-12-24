@@ -349,7 +349,9 @@ void test("a finished install marks the CLI installed once and does not loop", a
     enabled: false,
     install_command: "opencode-install",
   };
+  let versionChecks = 0;
   globalThis.fetch = async (input) => {
+    if (String(input).endsWith("/cli-usage/updates")) versionChecks += 1;
     if (String(input).includes("/install")) {
       return new Response(
         JSON.stringify({
@@ -394,6 +396,7 @@ void test("a finished install marks the CLI installed once and does not loop", a
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     });
     assert.equal(changes, 1);
+    assert.equal(versionChecks, 1, "the install makes the known CLI versions old");
   } finally {
     window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChange);
     await act(async () => root.unmount());

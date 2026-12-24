@@ -64,6 +64,8 @@ const { listPickedCli, localAgentModel, ModelNotSentError, noteTurnRefusal, useL
   "./use-local-models"
 );
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
+// The app enters this feature through its index. The deep modules import each other in a circle.
+await import("@/features/local-usage");
 const { SETUP_POLL_MS, setUpClis } = await import("@/features/local-usage/hooks/use-local-cli-usage");
 const { runUpdate } = await import("@/features/local-usage/lib/update-store");
 const { useLocalSkills } = await import("./use-local-skills");

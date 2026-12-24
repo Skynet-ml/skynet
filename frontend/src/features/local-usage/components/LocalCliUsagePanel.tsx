@@ -80,7 +80,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
-import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
+import { readUpdates, refreshUpdates, subscribeUpdates } from "../lib/update-store";
 import {
   MAX_SPAN_DAYS,
   USAGE_PERIODS,
@@ -833,7 +833,12 @@ export function LocalCliUsageView({
     connect,
     onSignOut,
   );
-  const update = useCliUpdate(shown, cli ? cliLabel(cli) : (added?.name ?? providerName(shown)));
+  const switcherRow = useRef<HTMLDivElement>(null);
+  const update = useCliUpdate(
+    shown,
+    cli ? cliLabel(cli) : (added?.name ?? providerName(shown)),
+    switcherRow,
+  );
   // With no usage to switch between, the card is only the terminal: its menu picks the CLI.
   const bare =
     terminal &&
@@ -845,7 +850,7 @@ export function LocalCliUsageView({
   return (
     <div className="flex flex-col gap-4">
       {!bare && (
-        <div className="flex items-center gap-1">
+        <div ref={switcherRow} className="flex items-center gap-1">
           <Segmented
             value={shown}
             onChange={setSelected}
@@ -888,9 +893,7 @@ export function LocalCliUsageView({
             iconOnly
             controls={PANEL_ID}
           />
-          {entry && (entry.quota.status === "ok" || entry.quota.account) && !terminal && (
-            <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
-          )}
+          <AccountInfo tab={shown} account={entry?.quota.account ?? null} />
           <div className="ms-auto flex items-center gap-1 empty:hidden">
             {update.button}
             {!terminal && access.button}
@@ -1040,7 +1043,7 @@ export function LocalCliUsagePanel() {
     if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
   useEffect(() => {
-    if (isLocalMode()) void loadUpdates();
+    if (isLocalMode()) void refreshUpdates();
   }, []);
   // A new CLI version can read or report its limits in another way, so an ended update reads them again.
   const updated = useSyncExternalStore(subscribeUpdates, countUpdated, countUpdated);

@@ -214,6 +214,10 @@ def test_installed_any_version(tmp_path: Path) -> None:
     command.parent.mkdir()
     command.touch()
     assert catalog.installed_any_version(agent)
+    odd = catalog.tools_dir / "goose" / "1.1.0%2Bbuild" / "darwin-aarch64" / "goose"
+    odd.parent.mkdir(parents=True)
+    odd.touch()
+    assert catalog.installed_versions(agent) == {"1.0.0", "1.1.0+build"}
     binary = catalog.tools_dir / "devin" / "1.0.0" / "darwin-aarch64" / "devin"
     binary.parent.mkdir(parents=True)
     binary.touch()

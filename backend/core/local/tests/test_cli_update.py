@@ -574,6 +574,14 @@ class _Agent(acp_registry.RegistryProviderFactory):
         """
         return True
 
+    def installed_versions(self) -> set[str]:
+        """Return the older versions.
+
+        Returns:
+            Two versions that a text sort puts in the wrong order, and one that is not a version.
+        """
+        return {"1.9.0", "1.10.0", "nightly"}
+
     def index_is_fresh(self) -> bool:
         """Tell whether the index is recent.
 
@@ -610,13 +618,19 @@ async def test_a_registry_agent_updates_through_skynets_install(monkeypatch: pyt
     monkeypatch.setitem(registry.PROVIDERS, "acp:demo", agent)
     [entry] = await cli_update.read_updates()
     assert (entry["id"], entry["latest"], entry["status"]) == ("acp:demo", "2.0.0", "available")
+    assert entry["current"] == "1.10.0"
     agent.fresh = False
-    assert [each["status"] for each in await cli_update.read_updates()] == ["unknown"]
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["latest"], entry["status"]) == ("1.10.0", None, "unknown")
     agent.fresh = True
     await cli_update.start_update("acp:demo")
     result = await _finish("acp:demo")
     assert (result["status"], result["version"]) == ("updated", "2.0.0")
-    assert [each["status"] for each in await cli_update.read_updates()] == ["current"]
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["status"]) == ("2.0.0", "current")
+    agent.fresh = False
+    [entry] = await cli_update.read_updates()
+    assert (entry["current"], entry["status"]) == ("2.0.0", "unknown")
     monkeypatch.setitem(registry.PROVIDERS, "acp:demo", _Agent(error=True))
     await cli_update.start_update("acp:demo")
     result = await _finish("acp:demo")
