@@ -47,7 +47,8 @@ MAX_FILLED_CHARS = 4_000_000
 LISTING_HEADER = "The following skills are available for use with the Skill tool:"
 _PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
 # The first line takes no newline in its spaces: with one, a file of blank lines takes quadratic time.
-_FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(?:(.*?)\n)?---\s*(?:\n|\Z)", re.DOTALL)
+_FRONTMATTER_START_RE = re.compile(r"[\s\ufeff]*---")
 _UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
@@ -185,12 +186,13 @@ def _split_frontmatter(text: str) -> tuple[dict[str, Any] | None, str]:
     text = text.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
-        return {}, text
+        return (None if _FRONTMATTER_START_RE.match(text) else {}), text
     body = text[match.end() :]
-    if len(match.group(1)) > MAX_FRONTMATTER_CHARS:
+    block = match.group(1) or ""
+    if len(block) > MAX_FRONTMATTER_CHARS:
         return None, body
     try:
-        fields = yaml.load(match.group(1), Loader=_FrontmatterLoader)
+        fields = yaml.load(block, Loader=_FrontmatterLoader)
         # A very long number loads but has no text, at any depth.
         str(fields)
     except Exception:
@@ -209,11 +211,11 @@ def _fallback_description(body: str) -> str:
         body: The skill body.
 
     Returns:
-        The line without leading ``#`` marks, cut to 100 characters.
+        The line without leading ``#`` marks, cut to 100 characters. A line of dashes does not count.
     """
     for line in body.splitlines():
-        line = line.strip().lstrip("#").strip()
-        if line:
+        line = line.strip("\ufeff \t").lstrip("#").strip()
+        if line.strip("-"):
             return line[:FALLBACK_DESCRIPTION_CHARS]
     return ""
 
@@ -296,9 +298,10 @@ def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> S
         path=path,
         body=body,
         arguments=_argument_names(fields.get("arguments")),
-        # Unread frontmatter can hold the flag, so then only the user may start the skill.
+        # Unread frontmatter can hold the flag, and a quoted "true" is text. So only a clear "no" lets
+        # the model start the skill.
         model_invocable=read is not None
-        and fields.get("disable-model-invocation") is not True
+        and str(fields.get("disable-model-invocation") or False).strip().lower() == "false"
         and override != _OVERRIDE_USER_ONLY,
         name_only=override == _OVERRIDE_NAME_ONLY,
         conditional=bool(fields.get("paths")),
@@ -775,9 +778,13 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
     if not by_name:
         return []
     # A skill picked from the composer's @ menu arrives as `$name`, as in Codex. A name can hold any letter and
-    # a space, and it can end a sentence.
-    names = "|".join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
-    found = re.findall(rf"(?<![\w$])\$({names})(?![\w-]|[.:]+\w)", message)
+    # a space, and it can end a sentence. Japanese and similar text puts no space after a name, so there an
+    # ASCII name ends at the first other letter.
+    names = "|".join(
+        re.escape(name) + (r"(?![.:]*[A-Za-z0-9_-])" if name[-1:].isascii() else r"(?![\w-]|[.:]+\w)")
+        for name in sorted(by_name, key=len, reverse=True)
+    )
+    found = re.findall(rf"(?<![\w$])\$({names})", message)
     return [by_name[name] for name in dict.fromkeys(found)]
 
 

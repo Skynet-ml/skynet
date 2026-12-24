@@ -195,6 +195,7 @@ class ConversationDetail(BaseModel):
     workspace: ConversationWorkspace | None = None
     environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
+    owned: bool = Field(description="Whether the reader owns the chat; the skills of a guest do not load in it.")
 
 
 class ConversationMessage(BaseModel):
@@ -1111,6 +1112,7 @@ def conversation_detail(
             created_at=cast(datetime, row.created_at),
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
+            owned=owned,
         )
     detail = ConversationDetail(
         id=cast(str, row.id),
@@ -1123,6 +1125,7 @@ def conversation_detail(
         workspace=row_workspace(row),
         environment_id=row.environment_id,
         pane_tabs=_pane_tabs(row),
+        owned=owned,
     )
     return _for_reader(detail, row, reader)
 

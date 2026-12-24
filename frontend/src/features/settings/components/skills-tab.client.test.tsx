@@ -113,13 +113,13 @@ const { SkillsTab } = await import("./SkillsTab");
 const { useLocalSkills } = await import("@/features/local-runtime");
 after(() => dom.window.close());
 
-/** What the composer's "@" menu gets on the web, in a plain chat and in a setup chat. */
+/** What the composer's "@" menu gets on the web, in a plain chat and in one whose agent loads no skills. */
 function Composer() {
   const plain = useLocalSkills(null, false);
-  const setup = useLocalSkills(null, true);
+  const hidden = useLocalSkills(null, true);
   return (
     <output>
-      {plain?.map((item) => item.name).join(",")}|{setup ? "setup" : "none"}
+      {plain?.map((item) => item.name).join(",")}|{hidden ? "shown" : "none"}
     </output>
   );
 }
@@ -176,9 +176,10 @@ void test("the tab lists, turns off, deletes and adds skills, and the composer f
     assert.equal(
       composer(),
       `deploy,${HEBREW}|none`,
-      "no skill that is off, and none in a setup chat",
+      "no skill that is off, and none in a chat without skills",
     );
-    assert.ok(container.textContent!.includes(`$${HEBREW}`));
+    // Without the isolate, the "$" moves to the other side of the name in a right-to-left sentence.
+    assert.ok(container.textContent!.includes(`\u2066$${HEBREW}\u2069`));
     assert.equal(container.textContent!.match(/Loads only/g)!.length, 1);
 
     await click("Turn deploy on or off");
@@ -195,6 +196,7 @@ void test("the tab lists, turns off, deletes and adds skills, and the composer f
     const before = changes.length;
     await click("Delete off");
     assert.equal(changes.length, before);
+    assert.ok(document.body.textContent!.includes("\u2068off\u2069"));
     await click(msg("settings.skills.delete"));
     assert.equal(changes.at(-1)!.method, "DELETE");
     assert.equal(changes.at(-1)!.path, "/agent/skills/id-off");

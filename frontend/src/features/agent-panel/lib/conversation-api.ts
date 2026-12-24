@@ -20,6 +20,7 @@ import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspa
 import { parseCompaction } from "./compaction";
 import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
+import { noteGuestChat } from "./guest-chats";
 import { hideKickoffs } from "./screen-agent";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
@@ -100,6 +101,7 @@ interface RawMessage {
 }
 
 interface RawDetail extends RawSummary {
+  owned?: unknown;
   messages: RawMessage[];
 }
 
@@ -299,6 +301,7 @@ export async function loadConversation(
     const raw = (await res.json()) as RawDetail;
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
+    noteGuestChat(conversationId, raw.owned);
     return {
       detail: { ...toSummary(raw, source), messages: toMessages(raw.messages) },
       missing: false,
