@@ -359,7 +359,7 @@ void test("web: a server that needs no sign-in connects with no sign-in tab", as
         }
       : undefined;
   await mount();
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   await type(document.getElementById("mcp-custom-name")!, "wiki");
   await type(document.getElementById("mcp-custom-url")!, "https://mcp.example.com/mcp");
   await click(buttonByText("Connect"));
@@ -410,7 +410,7 @@ void test("web: a failed start closes the blank tab", async () => {
 void test("a custom server shows the validation messages before any request", async () => {
   connections = [];
   await mount();
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   await type(document.getElementById("mcp-custom-name")!, "My Server");
   await type(document.getElementById("mcp-custom-url")!, "http://mcp.example.com/mcp?x=1");
   await click(buttonByText("Connect"));
@@ -1843,7 +1843,7 @@ void test("a directory that does not load shows an error and a retry", async () 
 void test("a custom server takes its name from the URL until the user edits it", async () => {
   connections = [connection({ id: SENTRY_ID, name: "acme", title: "acme" })];
   await mount();
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   const name = document.getElementById("mcp-custom-name") as HTMLInputElement;
   const url = document.getElementById("mcp-custom-url")!;
   await type(url, "https://mcp.acme.com/mcp");
@@ -1860,7 +1860,7 @@ void test("a custom server that fails keeps its form and shows the error there",
       ? { status: 400, body: { detail: { code: "mcp_connection.oauth_unsupported" } } }
       : undefined;
   await mount();
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   await type(document.getElementById("mcp-custom-url")!, "https://mcp.acme.com/mcp");
   await click(buttonByText("Connect"));
   assert.ok(document.getElementById("mcp-custom-url"));
@@ -1877,7 +1877,7 @@ void test("an access key connects at once, opens no tab and does not stay on the
     return { body: { connection: connections[0], authorize_url: null } };
   };
   await mount();
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   await type(document.getElementById("mcp-custom-url")!, "https://mcp.acme.com/mcp");
   const key = document.getElementById("mcp-custom-key") as HTMLInputElement;
   assert.equal(key.type, "password");
@@ -1891,7 +1891,7 @@ void test("an access key connects at once, opens no tab and does not stay on the
   });
   assert.equal(opened.length, 0);
   assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
-  await click(buttonByText("Add a custom server"));
+  await click(buttonByText("Add a server"));
   assert.equal((document.getElementById("mcp-custom-key") as HTMLInputElement).value, "");
   assert.ok(!logged.some((line) => line.includes("fake-key-for-test")));
 });
@@ -1926,133 +1926,4 @@ void test("a row with a refused key asks for a new key in place of a sign-in", a
     credentials: { token: "fake-new-key" },
   });
   assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
-});
-
-const PASTED = JSON.stringify({
-  mcpServers: {
-    linear: { url: "https://mcp.linear.app/mcp" },
-    acme: { url: "https://mcp.acme.com/mcp", headers: { Authorization: "Bearer fake-secret" } },
-    mine: { url: "https://mcp.mine.com/mcp" },
-    tool: { command: "npx", args: ["-y", "tool-mcp"], env: { TOOL_KEY: "fake-secret-value" } },
-    keyed: { url: "https://mcp.keyed.com/mcp?api_key=fake-secret" },
-  },
-});
-const importRow = (name: string) => {
-  const el = document.querySelector<HTMLElement>(`[data-mcp-import="${name}"]`);
-  assert.ok(el, `no import row ${name}`);
-  return el;
-};
-const checkbox = (name: string) => importRow(name).querySelector<HTMLInputElement>("input")!;
-
-/** Paste a configuration and open its preview. */
-async function openImport(text: string) {
-  await click(buttonByText("Import servers"));
-  await type(document.getElementById("mcp-import-text")!, text);
-  await click(buttonByText("Show servers"));
-}
-
-void test("web: an import previews first, skips what exists and opens no tab", async () => {
-  connections = [connection({ id: SENTRY_ID, name: "mine", title: "mine" })];
-  presets = DIRECTORY;
-  extra = (call) => {
-    if (call.method !== "POST") return undefined;
-    const body = call.body as { preset?: string; name?: string };
-    return body.preset
-      ? {
-          body: {
-            connection: connection({ status: "pending" }),
-            authorize_url: "https://linear.app/auth",
-          },
-        }
-      : { status: 400, body: { detail: { code: "mcp_connection.discovery_failed" } } };
-  };
-  await mount();
-  await openImport(PASTED);
-  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "nothing before the confirm");
-  assert.match(importRow("mine").textContent ?? "", /already have a server with this name/);
-  assert.match(importRow("tool").textContent ?? "", /only in the Mac app/);
-  assert.match(
-    importRow("keyed").textContent ?? "",
-    /https:\/\/mcp\.keyed\.com\/mcp\?•••.*can hold a secret/,
-  );
-  for (const name of ["mine", "tool", "keyed"]) assert.equal(checkbox(name).disabled, true);
-  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
-
-  await click(buttonByText("Add selected"));
-  assert.deepEqual(
-    calls.filter((c) => c.method === "POST").map((c) => c.body),
-    [
-      { preset: "linear", client: "web" },
-      { name: "acme", url: "https://mcp.acme.com/mcp", client: "web" },
-    ],
-  );
-  assert.equal(opened.length, 0);
-  assert.match(importRow("linear").textContent ?? "", /Select Connect on its row to sign in/);
-  assert.ok(importRow("acme").querySelector('[role="alert"]')?.textContent);
-  await click(buttonByText("Done"));
-  assert.ok(!document.querySelector("[data-mcp-import]"));
-  assert.ok(!logged.some((line) => line.includes("fake-secret")));
-});
-
-void test("mac: an imported command runs only after the user selects it", async () => {
-  testWindow.__APP_ENV__ = { localMode: true };
-  linkMac();
-  connections = [];
-  presets = DIRECTORY;
-  extra = (call) => {
-    if (call.path !== "/local/mcp/servers") return undefined;
-    return call.method === "GET" ? { body: { servers: [] } } : { body: {} };
-  };
-  await mount();
-  await openImport(
-    JSON.stringify({
-      tool: { command: "npx", args: ["-y", "tool-mcp"], env: { TOOL_KEY: "fake-secret-value" } },
-    }),
-  );
-  assert.match(importRow("tool").textContent ?? "", /npx -y tool-mcp/);
-  assert.match(importRow("tool").textContent ?? "", /Runs this command on your Mac/);
-  assert.match(importRow("tool").textContent ?? "", /TOOL_KEY/);
-  assert.equal(checkbox("tool").checked, false);
-  assert.equal((buttonByText("Add selected") as HTMLButtonElement).disabled, true);
-  await click(checkbox("tool"));
-  await click(buttonByText("Add selected"));
-  const post = calls.find((c) => c.method === "POST" && c.path === "/local/mcp/servers");
-  assert.deepEqual(post?.body, {
-    name: "tool",
-    type: "stdio",
-    command: "npx",
-    args: ["-y", "tool-mcp"],
-    env: ["TOOL_KEY"],
-  });
-  assert.match(importRow("tool").textContent ?? "", /Added on this Mac/);
-});
-
-void test("mac: an import shows the borders and the invisible characters of a command, and hides a value", async () => {
-  testWindow.__APP_ENV__ = { localMode: true };
-  linkMac();
-  connections = [];
-  presets = DIRECTORY;
-  extra = (call) => (call.path === "/local/mcp/servers" ? { body: { servers: [] } } : undefined);
-  await mount();
-  await openImport(
-    JSON.stringify({
-      odd: { command: "npx", args: ["/my files", "/a\u202eb"] },
-      flagged: { command: "npx", args: ["tool", "-H", "X-Any: fake-secret", "--port", "1"] },
-    }),
-  );
-  const odd = importRow("odd").querySelector("code")!;
-  assert.equal(odd.textContent, 'npx "/my files" "/a\\u{202e}b"');
-  assert.equal(odd.dir, "ltr");
-  assert.equal(importRow("flagged").querySelector("code")!.textContent, "npx tool -H ••• --port 1");
-  assert.equal(checkbox("flagged").disabled, true);
-  assert.doesNotMatch(document.body.innerHTML, /fake-secret/);
-});
-
-void test("an import with no server list says so and sends nothing", async () => {
-  connections = [];
-  await mount();
-  const before = calls.length;
-  await openImport("not json");
-  assert.match(document.body.textContent ?? "", /has no list of MCP servers/);
-  assert.equal(calls.length, before);
 });

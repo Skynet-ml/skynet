@@ -6,6 +6,7 @@ import { toast } from "react-toastify";
 import {
   ApiError,
   addMcpConnection,
+  deleteLocalMcpServer,
   deleteMcpConnection,
   finishMcpConnection,
   getMcpDirectory,
@@ -17,6 +18,8 @@ import {
   type McpConnection,
   type McpConnectionStart,
   type McpDirectoryEntry,
+  type LocalMcpServer,
+  type LocalMcpServerInput,
   type ConnectorProvider,
   type ConnectorStatus,
 } from "@/shared/lib/api";
@@ -34,8 +37,7 @@ import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, DownloadSimple, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -45,6 +47,7 @@ import Skeleton from "react-loading-skeleton";
 import { PanelHeading } from "@/shared/ui/panel-heading";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -57,12 +60,20 @@ import {
   useConnectors,
   useMcpConnections,
 } from "../hooks/use-connectors";
-import { NAME_RE, isValidMcpUrl, nameFromUrl, serverHost } from "../lib/mcp-servers";
+import {
+  NAME_RE,
+  isValidLocalUrl,
+  isValidMcpUrl,
+  nameFromUrl,
+  serverHost,
+} from "../lib/mcp-servers";
+import { shownUrl } from "../lib/shown-command";
 import { ConnectorDirectory, PRESET_MARKS } from "./ConnectorDirectory";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
-import { McpImportForm } from "./McpImportForm";
+import { CommandServerForm, LocalServerRow, useLocalMcpServers } from "./LocalMcpServers";
 import { McpToolApprovals, ToolsReveal } from "./McpToolApprovals";
 import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
+import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -201,27 +212,15 @@ function DatasetReconnect({
 }) {
   return (
     <>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onClick={onReconnect}
-        disabled={busy}
-        className="text-muted-foreground hover:text-foreground"
-        aria-label={formatMsg("connectors.mcp.reconnect", { name: label })}
-      >
-        {busy ? <Spinner /> : <ArrowsClockwise className="size-4" />}
-      </Button>
+      <ConnectAction name={label} busy={busy} onClick={onReconnect} />
       {signIn && meta.fields.length > 0 && (
-        <Button
-          variant="ghost"
-          size="icon-sm"
+        <RowAction
+          label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
           onClick={onAddKey}
           disabled={busy}
-          className="text-muted-foreground hover:text-foreground"
-          aria-label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
         >
-          <Key className="size-4" />
-        </Button>
+          <Key className="size-4 group-hover/btn:-rotate-45" />
+        </RowAction>
       )}
     </>
   );
@@ -483,42 +482,23 @@ function McpConnectionRow({
           ) : (
             !connected &&
             canReconnect && (
-              <Button
-                variant="outline"
-                size="sm"
+              <ConnectAction
+                name={connection.title}
+                first={connection.status === "pending"}
+                busy={busy}
                 onClick={onReconnect}
-                disabled={busy}
-                aria-label={formatMsg(
-                  connection.status === "pending"
-                    ? "connectors.mcp.connect"
-                    : "connectors.mcp.reconnect",
-                  { name: connection.title },
-                )}
-              >
-                {busy && <Spinner />}
-                {msg(
-                  connection.status === "pending"
-                    ? "connectors.mcp.connect_button"
-                    : "connectors.mcp.reconnect_button",
-                )}
-              </Button>
+              />
             )
           )}
           {connected && connection.enabled && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
+            <RowAction
+              label={formatMsg("connectors.mcp.tools", { name: connection.title })}
               onClick={() => setToolsOpen((open) => !open)}
               aria-expanded={toolsOpen}
-              className={cn(
-                // On the button: its icon-button [&_svg] timing beats a class on the icon itself.
-                "text-muted-foreground hover:text-foreground [&_svg]:duration-300 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)]",
-                toolsOpen && "text-foreground",
-              )}
-              aria-label={formatMsg("connectors.mcp.tools", { name: connection.title })}
+              className={cn(TOOLS_ACTION_CLASS, toolsOpen && "text-foreground")}
             >
               <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
-            </Button>
+            </RowAction>
           )}
           {!legacy && (
             <Switch
@@ -529,15 +509,13 @@ function McpConnectionRow({
               className="mx-1"
             />
           )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
+          <RowAction
+            label={formatMsg("connectors.mcp.disconnect", { name: connection.title })}
             onClick={() => setConfirmOpen(true)}
-            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            aria-label={formatMsg("connectors.mcp.disconnect", { name: connection.title })}
+            className="hover:bg-destructive/10 hover:text-destructive"
           >
-            <Trash className="size-4" />
-          </Button>
+            <Trash className="size-4 group-hover/btn:-rotate-12" />
+          </RowAction>
         </div>
       </div>
       {errorText && (
@@ -654,15 +632,13 @@ function DatasetLinkRow({
               onAddKey={onAddKey}
             />
           )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
+          <RowAction
+            label={formatMsg("connectors.mcp.disconnect", { name: meta.name })}
             onClick={() => setConfirmOpen(true)}
-            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            aria-label={formatMsg("connectors.mcp.disconnect", { name: meta.name })}
+            className="hover:bg-destructive/10 hover:text-destructive"
           >
-            <Trash className="size-4" />
-          </Button>
+            <Trash className="size-4 group-hover/btn:-rotate-12" />
+          </RowAction>
         </div>
       </div>
       {children}
@@ -685,11 +661,14 @@ function DatasetLinkRow({
  * The form for a server that is not in the directory: its URL, a name that
  * follows the URL until the user edits it, and an access key for a server with
  * no sign-in. With ``server`` it only asks for a new key of that connection.
+ * In the Mac app an address that the account cannot hold stays on this Mac.
  */
 function CustomServerForm({
   busy,
   taken,
   server,
+  mac,
+  autoFocus = true,
   error,
   onSubmit,
   onCancel,
@@ -697,9 +676,12 @@ function CustomServerForm({
   busy: boolean;
   taken: ReadonlySet<string>;
   server?: { name: string; url: string };
+  /** Mac app only: the names in use on this Mac, and whether the account can take a server. */
+  mac?: { taken: readonly string[]; accountOpen: boolean };
+  autoFocus?: boolean;
   /** The failure of the last try; the form stays open, so the user can correct it. */
   error: string | null;
-  onSubmit: (name: string, url: string, key: string) => void;
+  onSubmit: (name: string, url: string, key: string, onMac: boolean) => void;
   onCancel: () => void;
 }) {
   const [editedName, setName] = React.useState<string | null>(null);
@@ -709,14 +691,20 @@ function CustomServerForm({
   const trimmedUrl = server ? server.url : url.trim();
   const name = server ? server.name : (editedName ?? nameFromUrl(trimmedUrl, taken));
   const trimmedName = name.trim();
-  const nameOk = NAME_RE.test(trimmedName);
-  const urlOk = isValidMcpUrl(trimmedUrl);
+  const onAccount = isValidMcpUrl(trimmedUrl) && (!mac || mac.accountOpen);
+  const onMac = !onAccount && mac !== undefined && isValidLocalUrl(trimmedUrl);
+  const urlOk = onAccount || onMac;
+  const nameError = !NAME_RE.test(trimmedName)
+    ? msg("connectors.mcp.name_invalid")
+    : onMac && mac.taken.includes(trimmedName)
+      ? msg("connectors.local_mcp.name_taken")
+      : null;
   const keyOk = !server || key.trim() !== "";
 
   const submit = () => {
     setTouched(true);
-    if (!nameOk || !urlOk || !keyOk) return;
-    onSubmit(trimmedName, trimmedUrl, key.trim());
+    if (nameError || !urlOk || !keyOk) return;
+    onSubmit(trimmedName, trimmedUrl, onMac ? "" : key.trim(), onMac);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") onCancel();
@@ -758,50 +746,45 @@ function CustomServerForm({
   );
 
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-2.5",
-        server ? "mt-2.5" : "rounded-lg border border-border/50 px-3 py-2.5",
-      )}
-    >
+    <div className={cn("flex flex-col gap-2.5", server && "mt-2.5")}>
       {!server &&
         field(
           "mcp-custom-url",
           msg("connectors.mcp.field.url"),
-          touched && !urlOk ? msg("connectors.mcp.url_invalid") : null,
+          touched && !urlOk
+            ? msg(mac ? "connectors.local_mcp.url_invalid" : "connectors.mcp.url_invalid")
+            : null,
           {
             type: "url",
-            autoFocus: true,
+            autoFocus,
             placeholder: msg("connectors.mcp.field.url_placeholder"),
             value: url,
             onChange: (e) => setUrl(e.target.value),
           },
         )}
       {!server &&
+        field("mcp-custom-name", msg("connectors.mcp.field.name"), touched ? nameError : null, {
+          placeholder: msg("connectors.mcp.field.name_placeholder"),
+          value: name,
+          onChange: (e) => setName(e.target.value),
+        })}
+      {/* A server on this Mac signs in by itself and takes no key. */}
+      {!onMac &&
+        (!mac || mac.accountOpen) &&
         field(
-          "mcp-custom-name",
-          msg("connectors.mcp.field.name"),
-          touched && !nameOk ? msg("connectors.mcp.name_invalid") : null,
+          "mcp-custom-key",
+          msg(server ? "connectors.mcp.field.key" : "connectors.mcp.field.key_optional"),
+          touched && !keyOk ? msg("connectors.mcp.key_required") : null,
           {
-            placeholder: msg("connectors.mcp.field.name_placeholder"),
-            value: name,
-            onChange: (e) => setName(e.target.value),
+            type: "password",
+            autoFocus: server !== undefined,
+            // A password manager must not offer a site password here.
+            autoComplete: "new-password",
+            value: key,
+            onChange: (e) => setKey(e.target.value),
           },
+          server ? undefined : msg("connectors.mcp.field.key_hint"),
         )}
-      {field(
-        "mcp-custom-key",
-        msg(server ? "connectors.mcp.field.key" : "connectors.mcp.field.key_optional"),
-        touched && !keyOk ? msg("connectors.mcp.key_required") : null,
-        {
-          type: "password",
-          autoFocus: server !== undefined,
-          // A password manager must not offer a site password here.
-          autoComplete: "new-password",
-          value: key,
-          onChange: (e) => setKey(e.target.value),
-        },
-        server ? undefined : msg("connectors.mcp.field.key_hint"),
-      )}
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
@@ -815,6 +798,75 @@ function CustomServerForm({
         onSubmit={submit}
         onCancel={onCancel}
       />
+    </div>
+  );
+}
+
+type AddKind = "url" | "command";
+
+/** Add a server by its URL, or by a command (Mac app only). */
+function AddServerPanel({
+  busy,
+  taken,
+  mac,
+  error,
+  onAddUrl,
+  onAddCommand,
+  onSwitch,
+  onClose,
+}: {
+  busy: boolean;
+  taken: ReadonlySet<string>;
+  mac?: { taken: readonly string[]; accountOpen: boolean };
+  error: string | null;
+  onAddUrl: (name: string, url: string, key: string, onMac: boolean) => void;
+  onAddCommand: (body: LocalMcpServerInput) => void;
+  /** The user picked another way to add, so the last failure no longer applies. */
+  onSwitch: () => void;
+  onClose: () => void;
+}) {
+  const [kind, setKind] = React.useState<AddKind | null>(null);
+  const shown = kind ?? "url";
+  // Only the first form takes the focus: later it would leave the choice after one arrow key.
+  const autoFocus = kind === null;
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-border/50 px-3 py-3">
+      {mac && (
+        <Segmented<AddKind>
+          size="sm"
+          value={shown}
+          onChange={(next) => {
+            setKind(next);
+            onSwitch();
+          }}
+          options={[
+            { value: "url", label: msg("connectors.local_mcp.type.http") },
+            { value: "command", label: msg("connectors.local_mcp.type.stdio") },
+          ]}
+          label={msg("connectors.local_mcp.type")}
+          className="w-full"
+        />
+      )}
+      {shown === "url" || !mac ? (
+        <CustomServerForm
+          busy={busy}
+          taken={taken}
+          mac={mac}
+          autoFocus={autoFocus}
+          error={error}
+          onSubmit={onAddUrl}
+          onCancel={onClose}
+        />
+      ) : (
+        <CommandServerForm
+          busy={busy}
+          taken={mac.taken}
+          autoFocus={autoFocus}
+          error={error}
+          onSubmit={onAddCommand}
+          onCancel={onClose}
+        />
+      )}
     </div>
   );
 }
@@ -873,19 +925,18 @@ export function ConnectionsSkeleton() {
  * ``?settings=connectors&mcp=..``. The Mac app signs in in the system browser
  * and comes back through its own deep link: ``skynet://``, or
  * ``skynet-staging://`` in the staging app. Dataset connectors are
- * rows of the same list, built in by Skynet, with no server URL.
+ * rows of the same list, built in by Skynet, with no server URL. In the Mac
+ * app the servers that this Mac runs itself are rows of it too.
  */
 export function McpConnectionsList({
   focusProvider = null,
-  showHeading = true,
 }: {
   /** Deep-linked from an import of this provider: show its row or its connect step. */
   focusProvider?: string | null;
-  /** False inside the Connectors tabs, where the tab already names the list. */
-  showHeading?: boolean;
 }) {
   const { connections, loading, error, replace, refetch } = useMcpConnections();
   const links = useConnectors();
+  const mac = useLocalMcpServers();
   const local = isLocalMode();
   const account = useLinkedAccount();
   // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
@@ -897,8 +948,8 @@ export function McpConnectionsList({
   const [directoryLoaded, setDirectoryLoaded] = React.useState(false);
   const [directoryError, setDirectoryError] = React.useState(false);
   const [directoryTry, setDirectoryTry] = React.useState(0);
-  // The open form below the list: a server by URL, or many from a configuration.
-  const [adding, setAdding] = React.useState<"custom" | "import" | null>(null);
+  // The add panel below the list is open.
+  const [adding, setAdding] = React.useState(false);
   // The connection whose access key the user replaces.
   const [keyFor, setKeyFor] = React.useState<string | null>(null);
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -1151,12 +1202,25 @@ export function McpConnectionsList({
       : null;
   const connectPreset = (preset: McpDirectoryEntry) =>
     void begin(preset.name, () => addMcpConnection({ preset: preset.name, client }, "hosted"));
-  const openForm = (form: "custom" | "import" | null) => {
+  const openPanel = (open: boolean) => {
     setFormError(null);
     setKeyFor(null);
-    setAdding(form);
+    setAdding(open);
   };
-  const connectCustom = (name: string, url: string, key: string) => {
+  const addOnMac = async (body: LocalMcpServerInput) => {
+    setFormError(null);
+    try {
+      await mac.add(body);
+      openPanel(false);
+    } catch (err) {
+      setFormError(userErrorMessage(err, msg("connectors.toast.failed")));
+    }
+  };
+  const connectCustom = (name: string, url: string, key: string, onMac: boolean) => {
+    if (onMac) {
+      void addOnMac({ name, type: "http", url });
+      return;
+    }
     setFormError(null);
     if (key) {
       void connectWithKey(name, url, key);
@@ -1166,7 +1230,7 @@ export function McpConnectionsList({
       name,
       async () => {
         const started = await addMcpConnection({ name, url, client }, "hosted");
-        openForm(null);
+        openPanel(false);
         return started;
       },
       setFormError,
@@ -1182,7 +1246,7 @@ export function McpConnectionsList({
       );
       replace(connection.id, connection);
       setCallbackErrors(({ [connection.id]: _, ...rest }) => rest);
-      openForm(null);
+      openPanel(false);
       notifyConnectorsChanged();
     } catch (err) {
       setFormError(userErrorMessage(err, msg("connectors.toast.failed")));
@@ -1204,9 +1268,33 @@ export function McpConnectionsList({
       replace(connection.id, null);
       return started;
     });
+  // The account takes a server that needs only its URL and a sign-in: no key
+  // leaves the Mac. The account row then replaces the Mac row.
+  const canMove = (server: LocalMcpServer) =>
+    remoteOpen &&
+    !names.has(server.name) &&
+    !server.secret_names?.length &&
+    !server.bearer_token_env_var &&
+    isValidMcpUrl(server.url ?? "") &&
+    !shownUrl(server.url ?? "").hidden;
+  const moveToAccount = (server: LocalMcpServer) =>
+    void begin(server.name, async () => {
+      const started = await addMcpConnection(
+        directory.some((preset) => preset.name === server.name && preset.url === server.url)
+          ? { preset: server.name, client }
+          : { name: server.name, url: server.url ?? "", client },
+        "hosted",
+      );
+      // A failed removal must not stop the sign-in; the row then stays and the user can remove it.
+      void deleteLocalMcpServer(server.name).then(
+        () => mac.update(server.name, null),
+        (err) => showToast(userErrorMessage(err, msg("connectors.toast.failed"))),
+      );
+      return started;
+    });
   const reconnect = (connection: McpConnection) => {
     if (connection.uses_key && !connection.legacy) {
-      openForm(null);
+      openPanel(false);
       setKeyFor(connection.id);
       return;
     }
@@ -1235,6 +1323,13 @@ export function McpConnectionsList({
   const linkedOnly = DATASET_PROVIDERS.filter(
     (id) => !rowProviders.has(id) && links.byProvider(id)?.connected === true,
   ).map(providerMeta);
+  const rowCount = shown.length + linkedOnly.length + mac.servers.length;
+  // The first load waits for both reads, so no row pushes another one down.
+  const [settled, setSettled] = React.useState(false);
+  if (!settled && !loading && !mac.loading) setSettled(true);
+  const waiting = settled ? loading && rowCount === 0 : connections.length === 0 || mac.loading;
+  const loadFailed = error && connections.length === 0;
+  const macNames = mac.servers.map((server) => server.name);
   const hasEntry = (id: ConnectorProvider) =>
     rowProviders.has(id) || links.byProvider(id)?.connected === true;
   const signInOf = (meta: ProviderMeta) => datasetSignIn(meta, links.byProvider(meta.id)) !== null;
@@ -1254,7 +1349,7 @@ export function McpConnectionsList({
       ? KEY_ONLY_PROVIDERS.filter((id) => !hasEntry(id)).map(providerMeta)
       : [];
   const listsReady = listShown && linksShown && !linksFailed;
-  useRememberedCount(ROWS_KEY, listsReady ? shown.length + linkedOnly.length : null);
+  useRememberedCount(ROWS_KEY, listsReady && !mac.loading ? rowCount : null);
   useRememberedCount(
     PRESETS_KEY,
     listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
@@ -1287,15 +1382,13 @@ export function McpConnectionsList({
   return (
     <section
       ref={listRef}
-      aria-labelledby={showHeading ? "mcp-connections-heading" : undefined}
+      aria-labelledby="mcp-connections-heading"
       className="flex flex-col gap-2.5"
     >
       {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
-      {showHeading && (
-        <SettingsHeading id="mcp-connections-heading" icon={Plug}>
-          {msg("connectors.mcp.heading")}
-        </SettingsHeading>
-      )}
+      <SettingsHeading id="mcp-connections-heading" icon={Plug}>
+        {msg("connectors.mcp.heading")}
+      </SettingsHeading>
 
       {linksFailed && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
@@ -1306,16 +1399,24 @@ export function McpConnectionsList({
         </div>
       )}
 
-      {loading && connections.length === 0 ? (
-        <ConnectionsSkeleton />
-      ) : error && connections.length === 0 ? (
+      {!waiting && loadFailed && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p className="text-sm text-muted-foreground">{msg("connectors.mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />
         </div>
-      ) : connections.length === 0 && linkedOnly.length === 0 ? (
-        remoteOpen &&
-        adding === null && (
+      )}
+      {!waiting && mac.error && mac.servers.length === 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
+          <p className="text-sm text-muted-foreground">{msg("connectors.local_mcp.error")}</p>
+          <RetryIconButton label={msg("connectors.retry")} onClick={() => void mac.reload()} />
+        </div>
+      )}
+      {waiting ? (
+        <ConnectionsSkeleton />
+      ) : rowCount === 0 ? (
+        !loadFailed &&
+        !mac.error &&
+        !adding && (
           <EmptyState
             variant="list"
             icon={Plug}
@@ -1362,7 +1463,7 @@ export function McpConnectionsList({
                     server={{ name: connection.name, url: connection.server_url }}
                     error={formError}
                     onSubmit={connectCustom}
-                    onCancel={() => openForm(null)}
+                    onCancel={() => openPanel(false)}
                   />
                 )}
               </McpConnectionRow>
@@ -1385,7 +1486,45 @@ export function McpConnectionsList({
               )}
             </DatasetLinkRow>
           ))}
+          {mac.servers.map((server) => (
+            <LocalServerRow
+              key={`mac:${server.name}`}
+              server={server}
+              busy={mac.busy.has(server.name) || starting === server.name}
+              onConnect={() => void mac.connect(server.name)}
+              onMove={canMove(server) ? () => moveToAccount(server) : undefined}
+              onChange={(next) => mac.update(server.name, next)}
+              onRemoved={() => mac.update(server.name, null)}
+            />
+          ))}
         </ul>
+      )}
+
+      {adding ? (
+        <AddServerPanel
+          busy={starting !== null || mac.submitting}
+          taken={new Set([...names, ...macNames])}
+          mac={local ? { taken: macNames, accountOpen: remoteOpen } : undefined}
+          error={formError}
+          onAddUrl={connectCustom}
+          onAddCommand={(body) => void addOnMac(body)}
+          onSwitch={() => setFormError(null)}
+          onClose={() => openPanel(false)}
+        />
+      ) : (
+        !waiting &&
+        (local || listShown) && (
+          // Matches the Secrets section's add button.
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => openPanel(true)}
+            className="w-full"
+          >
+            <Plus aria-hidden="true" />
+            {msg("connectors.mcp.add")}
+          </Button>
+        )
       )}
 
       {local && !remoteOpen && (
@@ -1398,29 +1537,6 @@ export function McpConnectionsList({
             onClick={() => void startHostedSignIn()}
           >
             {msg("local_identity.sign_in")}
-          </Button>
-        </div>
-      )}
-
-      {remoteOpen && adding === "custom" && (
-        <CustomServerForm
-          busy={starting !== null}
-          taken={names}
-          error={formError}
-          onSubmit={connectCustom}
-          onCancel={() => openForm(null)}
-        />
-      )}
-      {remoteOpen && adding === "import" && <McpImportForm onClose={() => openForm(null)} />}
-      {listShown && remoteOpen && adding === null && (
-        <div className="flex flex-wrap gap-1.5">
-          <Button variant="outline" size="sm" onClick={() => openForm("custom")}>
-            <Plus className="size-4" aria-hidden="true" />
-            {msg("connectors.mcp.add_custom")}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => openForm("import")}>
-            <DownloadSimple className="size-4" aria-hidden="true" />
-            {msg("connectors.import.open")}
           </Button>
         </div>
       )}

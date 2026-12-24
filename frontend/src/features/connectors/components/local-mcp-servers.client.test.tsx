@@ -116,6 +116,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
+  // This Mac has no linked account, so the account part of the list is empty.
+  if (call.path.endsWith("/mcp/connections/directory")) return reply({ presets: [] });
+  if (call.path.endsWith("/mcp/connections")) return reply({ connections: [] });
+  if (call.path.endsWith("/connectors")) return reply({ connectors: [] });
   throw new Error(`unexpected request ${call.method} ${call.path}`);
 }) as typeof fetch;
 
@@ -128,7 +132,8 @@ toast.error = ((content: unknown) => {
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { LocalMcpServers, RETRY_DELAYS_MS, SIGN_IN_POLL_MS } = await import("./LocalMcpServers");
+const { McpConnectionsList } = await import("./McpConnectionsList");
+const { RETRY_DELAYS_MS, SIGN_IN_POLL_MS } = await import("./LocalMcpServers");
 
 after(() => dom.window.close());
 
@@ -154,7 +159,7 @@ async function mount({ local = true } = {}) {
   await React.act(async () => {
     root.render(
       <TooltipProvider>
-        <LocalMcpServers />
+        <McpConnectionsList />
       </TooltipProvider>,
     );
   });
@@ -252,10 +257,9 @@ function row(name: string): HTMLElement {
   return el;
 }
 
-void test("the web app shows no group and asks for no local server", async () => {
-  const container = await mount({ local: false });
-  assert.equal(container.textContent, "");
-  assert.equal(calls.length, 0);
+void test("the web app asks for no local server", async () => {
+  await mount({ local: false });
+  assert.ok(!calls.some((c) => c.path.startsWith("/local/mcp/")));
 });
 
 void test("the list shows each server with its status, command or URL, and error", async () => {
@@ -304,7 +308,8 @@ void test("add a stdio server sends the command, arguments and variable names, t
     return undefined;
   };
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await type(field("local-mcp-args"), "-y\n@acme/files-mcp\n");
@@ -332,7 +337,8 @@ void test("add a stdio server sends the command, arguments and variable names, t
 
 void test("the add form takes only variable names, never a value", async () => {
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await type(field("local-mcp-env"), "FILES_TOKEN=secret-value");
@@ -345,7 +351,8 @@ void test("the add form takes only variable names, never a value", async () => {
 void test("the add form refuses a name that a server on this Mac already uses", async () => {
   servers = [server()];
   await mount();
-  await click(buttonByText("Add a local server"));
+  await click(buttonByText("Add a server"));
+  await click(radio(byLabel("Server type"), "Command"));
   await type(field("local-mcp-name"), "files");
   await type(field("local-mcp-command"), "npx");
   await click(buttonByText("Add"));
@@ -416,22 +423,21 @@ void test("add a URL server sends only the name and the URL", async () => {
     return undefined;
   };
   await mount();
-  await click(buttonByText("Add a local server"));
-  await click(radio(byLabel("Server type"), "URL"));
-  await type(field("local-mcp-name"), "notes");
-  await type(field("local-mcp-url"), "ftp://notes");
-  await click(buttonByText("Add"));
+  await click(buttonByText("Add a server"));
+  await type(field("mcp-custom-name"), "notes");
+  await type(field("mcp-custom-url"), "ftp://notes");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   // The backend refuses any "@" before the host, also an empty user name.
-  await type(field("local-mcp-url"), "http://@localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http://@localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   // The backend needs "//" before the host.
-  await type(field("local-mcp-url"), "http:localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http:localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
-  await type(field("local-mcp-url"), "http://localhost:3000/mcp");
-  await click(buttonByText("Add"));
+  await type(field("mcp-custom-url"), "http://localhost:3000/mcp");
+  await click(buttonByText("Connect"));
   assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
     name: "notes",
     type: "http",
@@ -836,39 +842,4 @@ void test("a failed action shows its error", async () => {
   await click(byLabel("Use files in runs"));
   assert.equal(toastErrors.length, 1);
   assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
-});
-
-void test("an unlinked Mac imports a remote server to this Mac, and the list shows it", async () => {
-  servers = [];
-  const notes = server({
-    name: "notes",
-    type: "http",
-    command: null,
-    args: [],
-    env: [],
-    url: "https://notes.example.com/mcp",
-    status: "needs_auth",
-    tools: null,
-  });
-  extra = (call) => {
-    if (call.method !== "POST" || call.path !== "/local/mcp/servers") return undefined;
-    servers = [notes];
-    return { body: notes };
-  };
-  await mount();
-  await click(buttonByText("Import servers"));
-  await type(
-    document.getElementById("mcp-import-text")!,
-    JSON.stringify({ servers: { notes: { url: "https://notes.example.com/mcp" } } }),
-  );
-  await click(buttonByText("Show servers"));
-  // No call goes to the hosted account: this Mac has none.
-  assert.ok(!calls.some((c) => c.path.includes("/mcp/connections")));
-  await click(buttonByText("Add selected"));
-  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
-    name: "notes",
-    type: "http",
-    url: "https://notes.example.com/mcp",
-  });
-  assert.match(row("notes").textContent ?? "", /Needs sign-in/);
 });

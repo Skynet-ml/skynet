@@ -242,8 +242,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: HardDrives,
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
-    macRowKeys: ["connectors.tabs.remote", "connectors.tabs.local"],
-    webRowKeys: ["connectors.mcp.heading"],
+    rowKeys: ["connectors.mcp.heading"],
     group: "integrations",
   },
   secrets: {

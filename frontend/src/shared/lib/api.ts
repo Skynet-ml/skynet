@@ -3900,6 +3900,11 @@ export interface LocalMcpServer {
   env: string[];
   url: string | null;
   enabled: boolean;
+  /** The CLI on this Mac that the server came from, or null for one the user added. */
+  source?: string | null;
+  /** The variables or headers whose values the Keychain holds. */
+  secret_names?: string[];
+  bearer_token_env_var?: string | null;
   tool_approvals: Record<string, McpToolApproval>;
   /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
   status: string | null;

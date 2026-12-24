@@ -248,11 +248,9 @@ void test("the import menu lists linked providers from the link status, and alwa
   );
 });
 
-void test("the Mac app shows Remote and Local tabs, Remote open first, also after a deep link", async () => {
+void test("the Mac app shows one list with no tabs, also after a deep link", async () => {
   const env = dom.window as unknown as { __APP_ENV__?: unknown };
   env.__APP_ENV__ = { apiUrl: "https://api.example.test", localMode: true };
-  const selected = (container: HTMLElement) =>
-    container.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? "";
   try {
     for (const deepLink of [false, true]) {
       gets.length = 0;
@@ -274,9 +272,7 @@ void test("the Mac app shows Remote and Local tabs, Remote open first, also afte
         await React.act(async () => root.render(tree(false)));
         if (deepLink) await React.act(async () => settings!.openTo("connectors", "github"));
         await React.act(async () => root.render(tree(true)));
-        const tabs = [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-        assert.deepEqual(tabs, ["Remote servers", "Local servers"]);
-        assert.equal(selected(container), "Remote servers");
+        assert.equal(container.querySelectorAll('[role="tab"]').length, 0);
         assert.ok(container.querySelector('[data-setup="connectors"]'), "the tour marker shows");
       } finally {
         await React.act(async () => root.unmount());

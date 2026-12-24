@@ -11,6 +11,10 @@ document (CIMD), then dynamic client registration (DCR), in that order. The
 sign-in uses PKCE S256 and the RFC 8707 ``resource``, and checks the RFC 9207
 ``iss``. Tokens stay in the Keychain under the server name and a URL hash,
 bound to the issuer and the client; never in the config file or a log line.
+
+The list also takes in the servers of the user's own CLIs by itself
+(:mod:`core.local.cli_mcp_import`). The Keychain holds the values of their
+variables and headers. A server that the user removes does not come back.
 """
 
 from __future__ import annotations
@@ -75,11 +79,13 @@ from ..billing.mcp_oauth_client import (
     serves_client_documents,
 )
 from ..config import settings
+from .cli_mcp_import import config_files, find_servers
 from .keychain import SecretStore, secret_name, store_key
 
 logger = logging.getLogger(__name__)
 
 CONFIG_FILE = "mcp_servers.json"
+IMPORTED_FILE = "mcp_imported.json"
 STATUS_CONNECTED = "connected"
 STATUS_NEEDS_AUTH = "needs_auth"
 STATUS_FAILED = "failed"
@@ -182,6 +188,9 @@ class ServerConfig(BaseModel):
     disabled_tools: list[str] = Field(default_factory=list)
     enabled: bool = True
     tool_approvals: dict[str, Literal["auto", "prompt", "approve"]] = Field(default_factory=dict)
+    # The CLI that the server came from, and the variables or headers whose values the Keychain holds.
+    source: str | None = None
+    secret_names: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> ServerConfig:
@@ -429,7 +438,9 @@ def _leaf_errors(error: BaseException) -> list[BaseException]:
     return [error]
 
 
-def _stdio_parameters(config: ServerConfig, environ: Mapping[str, str]) -> StdioServerParameters:
+def _stdio_parameters(
+    config: ServerConfig, environ: Mapping[str, str], values: Mapping[str, str] | None = None
+) -> StdioServerParameters:
     """Build the process parameters with a minimal environment.
 
     The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER; the config's
@@ -438,11 +449,12 @@ def _stdio_parameters(config: ServerConfig, environ: Mapping[str, str]) -> Stdio
     Args:
         config: The stdio server.
         environ: The app's environment.
+        values: The variables that the Keychain holds for this server.
 
     Returns:
         The SDK parameters.
     """
-    picked = {name: environ[name] for name in config.env if name in environ}
+    picked = {**{name: environ[name] for name in config.env if name in environ}, **(values or {})}
     return StdioServerParameters(command=config.command or "", args=config.args, env=picked, cwd=config.cwd)
 
 
@@ -564,6 +576,7 @@ class LocalStdioBroker(McpToolsBroker):
         self,
         config: ServerConfig,
         environ: Mapping[str, str],
+        values: Mapping[str, str] | None = None,
         *,
         check_admission: Callable[[], None],
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
@@ -575,11 +588,12 @@ class LocalStdioBroker(McpToolsBroker):
         Args:
             config: The stdio server.
             environ: The app's environment.
+            values: The variables that the Keychain holds for this server.
             check_admission: The run's admission guard.
             authorize_tool: The approval gate.
         """
         self.config = config
-        self.parameters = _stdio_parameters(config, environ)
+        self.parameters = _stdio_parameters(config, environ, values)
         self.url = f"stdio://{config.name}"
         self.address = ""
         self.headers = None
@@ -742,6 +756,7 @@ class LocalMcpManager:
         open_browser: Callable[[str], None] = _open_in_browser,
         environ: Mapping[str, str] | None = None,
         site_url: str | None = None,
+        cli_home: Path | None = None,
     ) -> None:
         """Bind the manager to the local state folder.
 
@@ -752,8 +767,11 @@ class LocalMcpManager:
             open_browser: Opens the authorization URL.
             environ: The app's environment.
             site_url: The site that hosts the CIMD documents.
+            cli_home: The home folder whose CLI configs give their servers to the list; none by default.
         """
         directory = Path(state_dir)
+        self.cli_home = cli_home
+        self._cli_stamps: list[int] | None = None
         self.store = _ConfigStore(directory)
         self.secrets = secrets or SecretStore(directory)
         self.transport = transport
@@ -873,6 +891,72 @@ class LocalMcpManager:
         """
         return secret_name(store_key(config.name, config.url or ""))
 
+    @staticmethod
+    def _values_account(config: ServerConfig) -> str:
+        """Return the Keychain account of an imported server's variables or headers.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The account name, from the server name and its URL or command, so an
+            edited server never sends the values to another place.
+        """
+        return secret_name(store_key(config.name, config.url or config.command or ""), "MCP_IMPORT")
+
+    def _imported_values(self, config: ServerConfig) -> dict[str, str]:
+        """Read the variables or headers that came with an imported server.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The values by name; empty for a server that has none.
+        """
+        if not config.secret_names:
+            return {}
+        values = json.loads(self.secrets.load(self._values_account(config)) or "{}")
+        return {name: values[name] for name in config.secret_names if name in values}
+
+    def _import_cli_servers(self) -> None:
+        """Add the servers of the user's CLIs that this list did not see before.
+
+        The record of seen servers keeps a removed one away, and leaves the
+        user's edits alone. A name that the list already has wins.
+        """
+        if self.cli_home is None:
+            return
+        paths = [path for _, path, _ in config_files(self.cli_home, self.environ)]
+        stamps = [path.stat().st_mtime_ns if path.is_file() else 0 for path in paths]
+        if stamps == self._cli_stamps:
+            return
+        record = self.store.directory / IMPORTED_FILE
+        with self.store.locked():
+            seen = set(json.loads(record.read_text(encoding="utf-8"))) if record.is_file() else set()
+            servers = self.store.read()
+            names = {server.name for server in servers}
+            before = len(seen)
+            for found in find_servers(self.cli_home, self.environ):
+                if found.target in seen:
+                    continue
+                seen.add(found.target)
+                if found.config["name"] in names:
+                    continue
+                try:
+                    config, _, _ = self._validate(found.config)
+                except McpOAuthError:
+                    logger.info("An MCP server of %s does not fit and is skipped.", found.config["source"])
+                    continue
+                if found.values:
+                    self.secrets.save(self._values_account(config), json.dumps(found.values))
+                servers.append(config)
+                names.add(config.name)
+            if len(seen) > before:
+                # The list goes first: a stop between the two writes then loses no server.
+                self.store.write(servers)
+                record.write_text(json.dumps(sorted(seen)), encoding="utf-8")
+        self._cli_stamps = stamps
+
     def add_server(self, body: Mapping[str, Any]) -> dict[str, Any]:
         """Add one server.
 
@@ -928,6 +1012,8 @@ class LocalMcpManager:
                     self.secrets.delete(self._client_account(config))
             if not (config.oauth and config.oauth.client_id):
                 self.secrets.delete(self._client_account(config))
+            if old.secret_names and self._values_account(old) != self._values_account(config):
+                self.secrets.delete(self._values_account(old))
             if old.type == "http" and (config.type != "http" or config.url != old.url):
                 self.secrets.delete(self._token_account(old))
             servers[index] = config
@@ -958,6 +1044,8 @@ class LocalMcpManager:
             if config.type == "http":
                 self.secrets.delete(self._token_account(config))
             self.secrets.delete(self._client_account(config))
+            if config.secret_names:
+                self.secrets.delete(self._values_account(config))
         with self._lock:
             self._states.pop(name, None)
 
@@ -1002,7 +1090,7 @@ class LocalMcpManager:
         return self._view(self._get(name))
 
     def list_servers(self, *, probe: bool = True) -> list[dict[str, Any]]:
-        """List the servers; probe each enabled one that has no known state.
+        """List the servers, with new ones from the user's CLIs; probe each enabled one that has no known state.
 
         Args:
             probe: Whether to probe servers with no known state.
@@ -1010,6 +1098,11 @@ class LocalMcpManager:
         Returns:
             The views.
         """
+        try:
+            self._import_cli_servers()
+        except Exception as error:
+            # The list must open without the CLIs' servers; the message could hold a value, so only its type goes out.
+            logger.warning("The MCP servers of the CLIs cannot be added: %s", type(error).__name__)
         # Copy the generations before the read: an edit between the two then
         # changes the generation, and the probe of the old config saves nothing.
         with self._lock:
@@ -1128,7 +1221,9 @@ class LocalMcpManager:
         Returns:
             The state.
         """
-        session = _StdioSession(_stdio_parameters(config, self.environ), config.startup_timeout_sec)
+        session = _StdioSession(
+            _stdio_parameters(config, self.environ, self._imported_values(config)), config.startup_timeout_sec
+        )
         try:
             session.start()
             result = session.request("tools/list", {}, config.startup_timeout_sec)
@@ -1189,7 +1284,7 @@ class LocalMcpManager:
         Returns:
             The headers, or ``None`` when the bearer environment variable is missing.
         """
-        headers = {**config.headers, **self._helper_headers(config)}
+        headers = {**config.headers, **self._imported_values(config), **self._helper_headers(config)}
         if config.bearer_token_env_var:
             value = self.environ.get(config.bearer_token_env_var)
             if not value:
@@ -1351,6 +1446,7 @@ class LocalMcpManager:
         url = config.url or ""
         headers = {
             **config.headers,
+            **self._imported_values(config),
             **self._helper_headers(config),
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
@@ -1905,9 +2001,13 @@ class LocalMcpManager:
             raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if config.type == "stdio":
             return LocalStdioBroker(
-                config, self.environ, check_admission=check_admission, authorize_tool=authorize_tool
+                config,
+                self.environ,
+                self._imported_values(config),
+                check_admission=check_admission,
+                authorize_tool=authorize_tool,
             )
-        headers = {**config.headers, **self._helper_headers(config)}
+        headers = {**config.headers, **self._imported_values(config), **self._helper_headers(config)}
         value = self.environ.get(config.bearer_token_env_var) if config.bearer_token_env_var else None
         if value:
             headers["Authorization"] = f"Bearer {value}"
@@ -1939,5 +2039,5 @@ def get_manager() -> LocalMcpManager:
     global _manager
     with _manager_lock:
         if _manager is None:
-            _manager = LocalMcpManager(settings.local_state_dir)
+            _manager = LocalMcpManager(settings.local_state_dir, cli_home=Path.home())
         return _manager
