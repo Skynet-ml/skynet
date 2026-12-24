@@ -8,18 +8,25 @@ import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any
 
 import dspy
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from ...storage.models import AgentConversationModel, Base
+from ...storage.scratch_files import ScratchFiles
 from ..agents import code_mode as code_mode_module
 from ..agents import code_mode_text, generalist, pi_bridge
 from ..agents import speculative_calls as module
 from ..agents.code_mode import RUN_CODE_TOOL, observe_calls
 from ..agents.generalist import ApprovalRegistry, _wrap_tool_with_approval, approval_key
+from ..agents.late_helpers import LateTurn
 from ..agents.pi_bridge import turn_stopped
 from ..agents.read_only_tools import READ_ONLY_TOOLS
+from ..agents.scratch_tools import scratch_tools
 from ..agents.speculative_calls import (
     EARLY_TOOLS,
     EarlyCalls,
@@ -33,7 +40,7 @@ from .test_code_mode import _Driver, _part, _until
 
 _READ = "read_repo_file"
 _WRITE = "write_workspace_file"
-_ALL = [_READ, "read_scratch_file", _WRITE, "bash", "subagent", "get_wallet_wallet_get"]
+_ALL = [_READ, _WRITE, "bash", "subagent", "get_wallet_wallet_get"]
 
 
 class _Files:
@@ -90,7 +97,7 @@ class _Files:
 def test_only_checked_free_reads_may_start_early() -> None:
     """No write, command, paid, private or question tool is on the list."""
     assert EARLY_TOOLS < READ_ONLY_TOOLS
-    assert len(EARLY_TOOLS) == 11
+    assert len(EARLY_TOOLS) == 9
     # A branch, a tag or a release can move on GitHub with no sign in the turn.
     assert not EARLY_TOOLS & {
         "get_commit",
@@ -255,6 +262,55 @@ async def test_a_subagent_that_begins_makes_the_guess_old(when: str) -> None:
     # The last run is the real call.
     assert not files.runs[-1][2]
     assert calls.hits == 0
+
+
+@pytest.mark.parametrize("name", ["read_scratch_file", "list_scratch_files"])
+@pytest.mark.parametrize("writer", ["own subagent", "subagent of another editor", "second turn"])
+async def test_a_scratch_file_read_sees_each_writer_of_the_chat(tmp_path: Path, writer: str, name: str) -> None:
+    """The turn cannot see every writer of the chat's files, so a script reads them only when it asks.
+
+    Args:
+        tmp_path: Holds the database.
+        writer: Who saves the file after the script's text shows the read.
+        name: The read.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="ann", title="Notes"))
+        session.commit()
+    mine, other = ({str(tool.name): tool.func for tool in scratch_tools(ScratchFiles(engine, "c1"))} for _ in range(2))
+    await mine["write_scratch_file"]("notes.md", "old")
+    args = {"path": "notes.md"} if name == "read_scratch_file" else {}
+
+    async def run(tool: str, given: dict[str, Any]) -> Any:
+        """Run a scratch tool of this turn.
+
+        Args:
+            tool: The tool.
+            given: Its arguments.
+
+        Returns:
+            Its result.
+        """
+        return await mine[tool](**given)
+
+    late = LateTurn("c1", "bob" if writer == "subagent of another editor" else "ann", "ann")
+    if writer != "second turn":
+        late.runs = SubagentRuns(lambda _event: None, (), outlive=True)
+        late.runs.add(_subagent())
+        late.hand_over("Reply.", asyncio.Queue(), ("sub-1",), None)
+    try:
+        runs = SubagentRuns(lambda _event: None, LateTurn("c1", "ann", "ann").earlier, outlive=True)
+        calls = EarlyCalls(run, set(mine), runs.any_working)
+        guess = calls.guess(name, args)
+        if guess is not None:
+            await asyncio.wait({guess.task})
+        await other["write_scratch_file"]("notes.md", "new text")
+        assert await calls.run(name, args, lambda: run(name, args)) == await run(name, args)
+    finally:
+        late.leave()
+        engine.dispose()
 
 
 async def test_an_old_guess_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:

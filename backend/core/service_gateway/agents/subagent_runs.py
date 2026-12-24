@@ -296,7 +296,7 @@ class SubagentRuns:
 
         Returns:
             True for a subagent that waits to start too. One that cannot change the chat's folder also
-            counts, because it can still write the chat's notes.
+            counts: the cost is only that a read does not start early.
         """
         return any(not run.ended.is_set() for run in self.reachable())
 

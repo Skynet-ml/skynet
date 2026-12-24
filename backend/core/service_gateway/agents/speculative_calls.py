@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 # Free reads of data that changes only through the turn's own tools, or not at all. Left out of
 # READ_ONLY_TOOLS on purpose: GitHub searches (small quota of the user's token), the public search
 # (paid embedding), the terminal, wallet, job, run and analytics reads (they change outside the
-# turn), artifacts (background work can write them), secrets (private), settings and mods (they can
+# turn), artifacts (background work can write them), the chat's scratch files (another turn or another
+# editor of the chat can write them with no sign here), secrets (private), settings and mods (they can
 # reach other services), and GitHub reads (a branch, tag or release can move with no sign here).
 EARLY_TOOLS = READ_ONLY_TOOLS & {
     "blackbox_engines_blackbox_engines_get",
@@ -54,11 +55,9 @@ EARLY_TOOLS = READ_ONLY_TOOLS & {
     "list_models_for_agent",
     "list_repo_folder",
     "list_sample_datasets_datasets_samples_get",
-    "list_scratch_files",
     "list_settings",
     "optimizer_catalog_optimizers_get",
     "read_repo_file",
-    "read_scratch_file",
     "search_docs",
 }
 MAX_RUNNING = 8
