@@ -1,5 +1,7 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
+
 import { Desktop, Globe } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -24,6 +26,8 @@ const PLACES = [
   },
 ] as const;
 
+const noSubscribe = () => () => {};
+
 /**
  * The first question of a linked Mac's setup (SKY-340): Remote or Local. The
  * models, engines and prices of every later step follow this choice. An
@@ -31,7 +35,13 @@ const PLACES = [
  */
 export function RunPlaceCard() {
   const shell = useWizardV2ShellOptional();
-  if (!shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
+  // The server cannot see the web account link, so the choice shows after hydration.
+  const hydrated = useSyncExternalStore(
+    noSubscribe,
+    () => true,
+    () => false,
+  );
+  if (!hydrated || !shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
   const { runOn, setRunOn, submitting } = shell;
   return (
     <div className="flex flex-col gap-1.5">
