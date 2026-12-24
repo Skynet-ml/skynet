@@ -44,6 +44,7 @@ from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _ensure_conversation, _turn_owner
+from .message_reads import message_reads
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
@@ -235,7 +236,10 @@ def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
                 conversation_id=chat_id,
                 role="assistant",
                 content="I did a search, then `mcp__web__fetch_page`.",
-                router_metadata={"cli_tools": ["mcp__payroll__search", "mcp__web__fetch_page"]},
+                router_metadata={
+                    "cli_tools": ["mcp__payroll__search", "mcp__web__fetch_page"],
+                    "tools_user": "alice",
+                },
                 created_at=datetime.now(UTC),
             )
         )
@@ -397,7 +401,7 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
                 role="assistant",
                 content="I did a search, then `mcp__web__fetch_page`.",
                 allowed_tools=every,
-                router_metadata={"cli_tools": every, "plan": "p"},
+                router_metadata={"cli_tools": every, "plan": "p", "tools_user": "alice"},
                 created_at=datetime.now(UTC),
             )
         )
@@ -411,6 +415,48 @@ def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
         row = session.scalars(select(AgentMessageModel).where(AgentMessageModel.allowed_tools.is_not(None))).all()[-1]
         assert row.allowed_tools == kept
         assert row.router_metadata == {"cli_tools": kept, "plan": "p"}
+
+
+@pytest.mark.parametrize("mark", [{}, {"tools_user": "alice"}])
+def test_an_owner_sees_no_connector_of_another_user(mark: dict[str, str]) -> None:
+    """A chat transferred before the transfer dropped names still hides the old owner's connector.
+
+    Args:
+        mark: The turn's user, which rows from before the mark do not have.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    every = ["mcp__payroll__search", "mcp__web__fetch_page"]
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                allowed_tools=every,
+                router_metadata={"cli_tools": every, **mark},
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.execute(
+            update(AgentConversationModel).where(AgentConversationModel.id == chat_id).values(username="bob")
+        )
+        session.commit()
+    names = _client(store, _BOB).get(f"/agent/conversations/{chat_id}").json()["tool_names"]
+    assert names == ["mcp__web__fetch_page"]
+
+
+def test_transfer_locks_the_messages_that_it_rewrites() -> None:
+    """The transfer rewrites whole metadata values, so a save of a late label must wait for it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    with message_reads() as reads:
+        assert (
+            alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+        )
+    assert any(lock and fresh for lock, fresh in reads)
 
 
 def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:

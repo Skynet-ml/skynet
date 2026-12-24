@@ -228,6 +228,7 @@ def test_reload_names_only_the_tools_that_the_chat_text_mentions() -> None:
                 router_metadata={
                     "thinking": [{"text": "resolve-library-id fits"}],
                     "cli_tools": ["mcp__web__fetch_page", "mcp__ctx__resolve-library-id", "mcp__private__payroll"],
+                    "tools_user": "alice",
                 },
                 created_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
@@ -252,7 +253,7 @@ def test_fork_keeps_the_names_of_the_tools_that_its_text_mentions() -> None:
                 role="assistant",
                 content="Use `share_plan` or `fetch_page`.",
                 allowed_tools=["share_plan", "read_file"],
-                router_metadata={"cli_tools": ["mcp__web__fetch_page"]},
+                router_metadata={"cli_tools": ["mcp__web__fetch_page"], "tools_user": "alice"},
                 created_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )

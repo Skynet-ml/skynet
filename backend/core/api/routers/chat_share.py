@@ -98,6 +98,8 @@ def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> 
         The copy, or ``None`` when the source row has none.
     """
     copy = _fork_metadata(meta, held)
+    if copy:
+        copy.pop("tools_user", None)
     if copy and copy.get("cli_tools"):
         copy["cli_tools"] = [name for name in copy["cli_tools"] if name in named]
     return copy
@@ -110,8 +112,15 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
         session: Open DB session; the caller commits.
         conversation_id: The chat that gets a new owner.
     """
-    msgs = session.scalars(select(AgentMessageModel).where(AgentMessageModel.conversation_id == conversation_id)).all()
-    named = _named_tools(msgs, own=False)
+    # A turn's late labels and stats replace the same whole value, so each row stays locked until the commit.
+    msgs = session.scalars(
+        select(AgentMessageModel)
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    named = _named_tools(msgs, owner=None)
 
     def kept(names: list[str]) -> list[str]:
         """Keep the named tools and the tools that belong to no connector.
@@ -129,7 +138,9 @@ def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
             m.allowed_tools = kept(m.allowed_tools)
         meta = m.router_metadata
         if isinstance(meta, dict) and meta.get("cli_tools"):
-            m.router_metadata = {**meta, "cli_tools": kept(meta["cli_tools"])}
+            meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
+        if isinstance(meta, dict):
+            m.router_metadata = {key: value for key, value in meta.items() if key != "tools_user"}
 
 
 class ChatSharingMember(BaseModel):
@@ -695,7 +706,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.flush()
             held = copy_chat_media(session, source.id, media_ids, current_user.username, row.id)
             # The copy's owner must not learn the source owner's connectors from the stored tool lists.
-            named = _named_tools(msgs, own=False)
+            named = _named_tools(msgs, owner=None)
             session.add_all(
                 AgentMessageModel(
                     conversation_id=row.id,

@@ -1911,7 +1911,8 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
         updates: The keys to replace, e.g. ``thinking``, ``stats`` or ``cli_session``.
     """
     with Session(job_store.engine) as session:
-        message = session.get(AgentMessageModel, message_id)
+        # Another save can replace the same value, so this one reads it again under a lock.
+        message = session.get(AgentMessageModel, message_id, with_for_update=True, populate_existing=True)
         if message is None:
             return
         message.router_metadata = {**(message.router_metadata or {}), **updates}
@@ -2610,6 +2611,8 @@ async def _wrap_with_persistence(
                         ("notices", notices),
                         ("context", context_state),
                         ("cli_tools", cli_tools),
+                        # Whose connectors the turn had; the chat can get another owner later.
+                        ("tools_user", (cli_tools or allowed_tools) and turn_end.owner),
                     )
                     if value
                 }
@@ -3773,7 +3776,11 @@ def _save_compaction(
             # A count that differs from the browser's means a message there was
             # never saved, so no offset names the anchor row with certainty.
             anchor_id = found[skip] if len(found) == prior + 1 + skip else None
-        row = session.get(AgentMessageModel, anchor_id) if anchor_id is not None else None
+        row = (
+            session.get(AgentMessageModel, anchor_id, with_for_update=True, populate_existing=True)
+            if anchor_id is not None
+            else None
+        )
         if row is None or row.conversation_id != conversation_id or row.role != "user":
             logger.warning("No user message %s to store the compaction on in %s", anchor_id, conversation_id)
             return
@@ -3803,7 +3810,8 @@ def _add_side_cents(
         query = session.query(AgentMessageModel).filter(AgentMessageModel.conversation_id == conversation_id)
         if message_id is not None:
             query = query.filter(AgentMessageModel.id == message_id)
-        row = query.order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc()).first()
+        query = query.order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        row = query.with_for_update().populate_existing().first()
         if row is None:
             return
         meta = row.router_metadata or {}

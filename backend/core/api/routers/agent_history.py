@@ -1014,23 +1014,27 @@ def _texts(value: object) -> Iterator[str]:
             yield from _texts(item)
 
 
-def _named_tools(msgs: Sequence[AgentMessageModel], *, own: bool) -> list[str]:
+def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> list[str]:
     """Find the tools the chat offered its agent that the chat's own text names.
 
     Only these go out: a shared chat must not show which connectors its owner has.
 
     Args:
         msgs: The chat's stored turns.
-        own: Whether the reader owns the chat. For any other reader a connector's
-            tool counts only when the text holds its full name.
+        owner: The reader, when they own the chat; ``None`` for any other reader. A
+            connector's tool counts by its short name only in the turns that the owner ran.
 
     Returns:
         The full tool names, sorted.
     """
     offered: set[str] = set()
+    owners: set[str] = set()
     for m in msgs:
         meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
-        offered.update(cast("list[str] | None", m.allowed_tools) or [], meta.get("cli_tools") or [])
+        names = {*(m.allowed_tools or []), *(meta.get("cli_tools") or [])}
+        offered |= names
+        if owner is not None and meta.get("tools_user") == owner:
+            owners |= names
     if not offered:
         return []
     words: set[str] = set()
@@ -1042,8 +1046,9 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, own: bool) -> list[str]:
             words.update(_WORDS.findall(shown_text))
             words.update(_HYPHENATED.findall(shown_text))
     # The text can name a connector's tool without the connector: "search" for "mcp__docs__search".
-    # A plain word like that would show another reader a connector that the chat never named.
-    return sorted(name for name in offered if name in words or (own and name.rsplit("__", 1)[-1] in words))
+    # A plain word like that would show a reader another user's connector that the chat never named.
+    # A turn with no stored user can come from before a transfer, so it needs the full name too.
+    return sorted(name for name in offered if name in words or (name in owners and name.rsplit("__", 1)[-1] in words))
 
 
 def conversation_detail(
@@ -1118,7 +1123,7 @@ def conversation_detail(
             created_at=cast(datetime, row.created_at),
             updated_at=messages[-1].created_at if messages else cast(datetime, row.created_at),
             messages=messages,
-            tool_names=_named_tools(msgs, own=own),
+            tool_names=_named_tools(msgs, owner=row.username if own else None),
         )
     return ConversationDetail(
         id=cast(str, row.id),
@@ -1130,7 +1135,7 @@ def conversation_detail(
         messages=messages,
         workspace=row_workspace(row),
         pane_tabs=_pane_tabs(row),
-        tool_names=_named_tools(msgs, own=own),
+        tool_names=_named_tools(msgs, owner=row.username if own else None),
     )
 
 
