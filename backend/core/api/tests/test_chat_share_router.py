@@ -334,6 +334,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
         assert row is not None
         row.repo_path = "/Users/alice/private"
         row.repo_branch = "dev"
+        row.environment_id = "alice-env"
         row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
         session.commit()
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
@@ -349,6 +350,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
             None,
             None,
         )
+        assert row.environment_id is None
         paths = session.scalars(
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
         ).all()

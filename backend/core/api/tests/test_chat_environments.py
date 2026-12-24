@@ -1,0 +1,301 @@
+"""Tests for the environments of the web chat: routes, ownership and the chat's choice."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from ...config import settings
+from ...service_gateway.agents.chat_environment import (
+    SETUP_SCRIPT_MAX_BYTES,
+    VARIABLES_MAX_BYTES,
+    VariablesError,
+    default_environment_id,
+    environment_of_chat,
+    read_variables,
+)
+from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatEnvironmentModel
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
+from ..routers.agent_history import create_agent_history_router
+from ..routers.chat_environments import ENVIRONMENTS_MAX, create_chat_environments_router
+from ..routers.generalist_agent import _ensure_conversation
+
+_ALICE = "alice@example.com"
+_BOB = "bob@example.com"
+_PATH = "/agent/environments"
+
+
+@pytest.fixture
+def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """Serve the routes over an in-memory database, with a caller that a test can change.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Yields:
+        ``client``, ``engine`` and ``user``, the name of the caller.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    server = FastAPI()
+    state = SimpleNamespace(engine=engine, user=_ALICE)
+
+    @server.exception_handler(DomainError)
+    async def _domain_error(_request: Request, exc: DomainError) -> JSONResponse:
+        """Render a domain error as the app does.
+
+        Args:
+            _request: The request.
+            exc: The error.
+
+        Returns:
+            The error response.
+        """
+        return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "params": exc.params})
+
+    store = SimpleNamespace(engine=engine)
+    server.include_router(create_chat_environments_router(job_store=store))
+    server.include_router(create_agent_history_router(job_store=store))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=state.user, role="user", groups=()
+    )
+    state.client = TestClient(server)
+    yield state
+    engine.dispose()
+
+
+def _create(app: SimpleNamespace, **values: Any) -> dict[str, Any]:
+    """Create an environment for the current caller.
+
+    Args:
+        app: The served routes.
+        **values: The body, beside a name.
+
+    Returns:
+        The response body.
+    """
+    response = app.client.post(_PATH, json={"name": "Web", **values})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _chat(app: SimpleNamespace, owner: str, environment_id: str | None) -> str:
+    """Store a chat that names an environment.
+
+    Args:
+        app: The served routes.
+        owner: The chat's owner.
+        environment_id: The stored id, right or wrong.
+
+    Returns:
+        The chat's id.
+    """
+    with Session(app.engine) as session:
+        session.add(AgentConversationModel(id="chat-1", username=owner, title="t", environment_id=environment_id))
+        session.commit()
+    return "chat-1"
+
+
+def test_each_user_has_a_default_environment_before_the_first_save(app: SimpleNamespace) -> None:
+    """The list shows the default one, and reading it writes nothing."""
+    (default,) = app.client.get(_PATH).json()["environments"]
+
+    assert (default["id"], default["is_default"]) == (default_environment_id(_ALICE), True)
+    assert (default["setup_script"], default["variables"], default["allowed_hosts"]) == ("", "", [])
+    with Session(app.engine) as session:
+        assert session.query(ChatEnvironmentModel).count() == 0
+
+
+def test_the_default_environment_can_be_changed_but_not_archived(app: SimpleNamespace) -> None:
+    """A first save creates its row, a second one replaces it, and it always stays."""
+    path = f"{_PATH}/{default_environment_id(_ALICE)}"
+
+    for script in ("one", "two"):
+        assert app.client.put(path, json={"name": "Mine", "setup_script": script}).status_code == 200
+    refused = app.client.post(f"{path}/archive")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.environment.default_stays")
+    assert [row["setup_script"] for row in app.client.get(_PATH).json()["environments"]] == ["two"]
+
+
+def test_variables_come_back_as_written_and_are_encrypted_at_rest(app: SimpleNamespace) -> None:
+    """The owner reads the same text; the database holds no value."""
+    text = '# keys\nTOKEN="abc 123"\nEMPTY=\n'
+    created = _create(app, variables=text)
+
+    assert created["variables"] == text
+    with Session(app.engine) as session:
+        stored = session.scalars(select(ChatEnvironmentModel.variables)).one() or ""
+    assert stored
+    assert "TOKEN" not in stored
+    assert "abc" not in stored
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("A=1\nB=2", {"A": "1", "B": "2"}),
+        ("A='x y'", {"A": "x y"}),
+        ("A=x # note", {"A": "x"}),
+        ('A="one\ntwo"', {"A": "one\ntwo"}),
+        ("A=", {"A": ""}),
+        ("", {}),
+    ],
+)
+def test_the_env_format_is_read(text: str, values: dict[str, str]) -> None:
+    """Quotes, comments, values over more lines and empty values work."""
+    assert read_variables(text) == values
+
+
+@pytest.mark.parametrize(
+    ("text", "line"), [("A=1\nnot a line", 2), ("A=1\n1B=2", 2), ('A="open', 1), ("\nSKYNET_COMMAND_ID=x", 2)]
+)
+def test_a_bad_line_is_refused_with_its_number(app: SimpleNamespace, text: str, line: int) -> None:
+    """No line is dropped in silence, and the error never shows a value."""
+    with pytest.raises(VariablesError) as caught:
+        read_variables(text)
+    response = app.client.post(_PATH, json={"name": "Web", "variables": text})
+
+    assert caught.value.line == line
+    assert (response.status_code, response.json()) == (
+        422,
+        {"code": "agent.environment.variables_invalid", "params": {"line": line}},
+    )
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"name": "  "},
+        {"setup_script": "x" * (SETUP_SCRIPT_MAX_BYTES + 1)},
+        {"setup_script": "א" * (SETUP_SCRIPT_MAX_BYTES // 2 + 1)},
+        {"variables": "A=" + "x" * VARIABLES_MAX_BYTES},
+        {"allowed_hosts": ["re:.*"]},
+        {"allowed_hosts": ["https://example.com/path"]},
+        {"image": "node:22", "dockerfile": "FROM node:22"},
+    ],
+)
+def test_values_that_a_sandbox_cannot_use_are_refused(app: SimpleNamespace, values: dict[str, Any]) -> None:
+    """Limits count bytes, and the firewall takes only names and ``*.suffix``."""
+    assert app.client.post(_PATH, json={"name": "Web", **values}).status_code == 422
+
+
+def test_a_user_reaches_only_their_own_environments(app: SimpleNamespace) -> None:
+    """Every route answers 404 for another user's environment, and the list hides it."""
+    environment_id = _create(app)["id"]
+    chat = _chat(app, _BOB, None)
+    app.user = _BOB
+
+    statuses = [
+        app.client.put(f"{_PATH}/{environment_id}", json={"name": "x"}).status_code,
+        app.client.post(f"{_PATH}/{environment_id}/archive").status_code,
+        app.client.put(f"{_PATH}/{default_environment_id(_ALICE)}", json={"name": "x"}).status_code,
+        app.client.patch(f"/agent/conversations/{chat}", json={"environment_id": environment_id}).status_code,
+    ]
+
+    assert statuses == [404] * 4
+    assert [row["id"] for row in app.client.get(_PATH).json()["environments"]] == [default_environment_id(_BOB)]
+
+
+def test_a_chat_takes_an_environment_and_gives_it_back(app: SimpleNamespace) -> None:
+    """The choice is stored on the chat; an explicit null goes back to the default."""
+    environment_id = _create(app, setup_script="make")["id"]
+    path = f"/agent/conversations/{_chat(app, _ALICE, None)}"
+
+    chosen = app.client.patch(path, json={"environment_id": environment_id})
+    assert (chosen.status_code, chosen.json()["environment_id"]) == (200, environment_id)
+    assert environment_of_chat(app.engine, _ALICE, "chat-1").setup_script == "make"
+
+    assert app.client.patch(path, json={"environment_id": None}).json()["environment_id"] is None
+    assert environment_of_chat(app.engine, _ALICE, "chat-1").id == default_environment_id(_ALICE)
+
+
+def test_a_new_chat_keeps_the_environment_of_its_first_message(app: SimpleNamespace) -> None:
+    """The first turn stores the choice, and refuses another user's environment."""
+    environment_id = _create(app)["id"]
+
+    chat_id, _ = _ensure_conversation(
+        app.engine, conversation_id=None, username=_ALICE, user_message="hi", environment_id=environment_id
+    )
+    with pytest.raises(DomainError, match="does not exist"):
+        _ensure_conversation(
+            app.engine, conversation_id=None, username=_BOB, user_message="hi", environment_id=environment_id
+        )
+
+    assert environment_of_chat(app.engine, _ALICE, chat_id).id == environment_id
+
+
+def test_a_fork_keeps_the_environment(app: SimpleNamespace) -> None:
+    """A copy of a chat runs in the environment of its source."""
+    environment_id = _create(app)["id"]
+    chat = _chat(app, _ALICE, environment_id)
+    with Session(app.engine) as session:
+        session.add(AgentMessageModel(conversation_id=chat, role="user", content="hi"))
+        session.commit()
+
+    fork = app.client.post(f"/agent/conversations/{chat}/fork", json={"user_turns": 1})
+
+    assert fork.status_code == 200, fork.text
+    assert environment_of_chat(app.engine, _ALICE, fork.json()["id"]).id == environment_id
+
+
+def test_an_archived_environment_serves_its_chats_but_no_new_one(app: SimpleNamespace) -> None:
+    """Archive hides it from the list and from a choice; the chat that uses it keeps it."""
+    environment_id = _create(app, setup_script="make")["id"]
+    chat = _chat(app, _ALICE, environment_id)
+
+    assert app.client.post(f"{_PATH}/{environment_id}/archive").status_code == 204
+
+    assert len(app.client.get(_PATH).json()["environments"]) == 1
+    again = app.client.patch(f"/agent/conversations/{chat}", json={"environment_id": environment_id})
+    assert again.status_code == 404
+    assert environment_of_chat(app.engine, _ALICE, chat).setup_script == "make"
+
+
+@pytest.mark.parametrize("stored", ["missing", "foreign"])
+def test_a_chat_never_loads_another_users_environment(app: SimpleNamespace, stored: str) -> None:
+    """A wrong id on the chat gives the owner's default one."""
+    foreign = _create(app, setup_script="alice's script", variables="TOKEN=abc")["id"]
+    chat = _chat(app, _BOB, foreign if stored == "foreign" else "gone")
+
+    loaded = environment_of_chat(app.engine, _BOB, chat)
+
+    assert (loaded.id, loaded.username, loaded.setup_script, loaded.variables) == (
+        default_environment_id(_BOB),
+        _BOB,
+        "",
+        {},
+    )
+
+
+def test_a_user_has_a_limited_number_of_environments(app: SimpleNamespace) -> None:
+    """One more than the limit is refused; an archived one makes room."""
+    ids = [_create(app)["id"] for _ in range(ENVIRONMENTS_MAX)]
+
+    refused = app.client.post(_PATH, json={"name": "Web"})
+    app.client.post(f"{_PATH}/{ids[0]}/archive")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "agent.environment.limit")
+    assert app.client.post(_PATH, json={"name": "Web"}).status_code == 201
+
+
+def test_variables_reach_a_command_as_literal_text(app: SimpleNamespace) -> None:
+    """A value with shell signs is data in the command, and the values never show in the repr."""
+    environment_id = _create(app, variables="A='$(touch x); `id`'")["id"]
+    loaded = environment_of_chat(app.engine, _ALICE, _chat(app, _ALICE, environment_id))
+
+    assert loaded.export_variables("env") == "export A='$(touch x); `id`'\nenv"
+    assert "touch" not in repr(loaded)

@@ -88,6 +88,7 @@ from ..storage.models import (
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
@@ -244,6 +245,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     theme_row = session.get(AppThemePreferenceModel, username)
     mod_rows = session.scalars(
         select(UserModModel).where(UserModModel.username == username).order_by(UserModModel.name)
+    )
+    environment_rows = session.scalars(
+        select(ChatEnvironmentModel)
+        .where(ChatEnvironmentModel.username == username)
+        .order_by(ChatEnvironmentModel.created_at)
     )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
@@ -694,6 +700,20 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for mod in mod_rows
         ],
+        # The variables can hold a secret, so the export says only that there are some.
+        "chat_environments": [
+            {
+                "name": row.name,
+                "setup_script": row.setup_script,
+                "has_variables": row.variables is not None,
+                "allowed_hosts": row.allowed_hosts,
+                "image": row.image,
+                "dockerfile": row.dockerfile,
+                "created_at": _iso(row.created_at),
+                "archived_at": _iso(row.archived_at),
+            }
+            for row in environment_rows
+        ],
     }
 
 
@@ -952,6 +972,15 @@ def delete_account(
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
     _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
     _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    # The saved sandbox files go after the commit, with the snapshots of the chats.
+    trees.snapshots.extend(
+        copy
+        for copy in session.scalars(
+            select(ChatEnvironmentModel.saved_copy).where(ChatEnvironmentModel.username == username)
+        )
+        if copy
+    )
+    _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
     tombstone = _deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))

@@ -76,6 +76,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
+from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat
 from .connectors import local_folder
 
@@ -100,6 +101,7 @@ ACTIVITY_QUESTION = "question"
 # may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
+ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
@@ -148,6 +150,7 @@ class ConversationSummary(BaseModel):
     updated_at: datetime
     preview: str | None = Field(default=None, description="Trimmed first user message.")
     workspace: ConversationWorkspace | None = None
+    environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     activity: Literal["idle", "working", "waiting"] = Field(
         default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
     )
@@ -184,6 +187,7 @@ class ConversationDetail(BaseModel):
     updated_at: datetime
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
+    environment_id: str | None = Field(default=None, description=ENVIRONMENT_ID_TEXT)
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
 
 
@@ -233,6 +237,8 @@ class ConversationPatchRequest(BaseModel):
     workspace: ConversationWorkspace | None = None
     # Replaces the saved tabs; an explicit null clears them. A tab change is not chat activity.
     pane_tabs: PaneTabs | None = None
+    # The caller's environment for the chat's next sandbox; an explicit null goes back to the default one.
+    environment_id: str | None = Field(default=None, max_length=36)
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
@@ -259,6 +265,7 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
         workspace=row_workspace(row),
+        environment_id=row.environment_id,
         activity=row_activity(row),
         last_seen_at=row.last_seen_at,
     )
@@ -556,7 +563,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             _end_lost_shells(detail)
             if row.username != user.username:
                 # The owner's workspace binding and pane tabs (a local path) stay private.
-                detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
+                detail = detail.model_copy(update={"workspace": None, "environment_id": None, "pane_tabs": None})
             return detail
 
     @router.patch(
@@ -588,7 +595,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 folder binding is refused (see :func:`bind_workspace`).
         """
         sent = req.model_fields_set
-        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs"}:
+        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs", "environment_id"}:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
@@ -602,6 +609,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
+            if "environment_id" in sent:
+                row.environment_id = (
+                    usable_environment(session, user.username, req.environment_id).id if req.environment_id else None
+                )
             if "pane_tabs" in sent:
                 row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
             # Saving the open tabs alone does not move the chat up the list or mark it changed.
@@ -749,6 +760,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repository=source.repository,
                 repo_path=source.repo_path,
                 repo_branch=source.repo_branch,
+                environment_id=source.environment_id,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
@@ -1054,6 +1066,7 @@ def conversation_detail(
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
         workspace=row_workspace(row),
+        environment_id=row.environment_id,
         pane_tabs=_pane_tabs(row),
     )
 

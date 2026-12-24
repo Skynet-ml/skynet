@@ -1,0 +1,338 @@
+"""The caller's environments for the sandboxes of the web chat. [INTERNAL]"""
+
+from __future__ import annotations
+
+import contextlib
+from datetime import UTC, datetime
+from typing import Annotated, Any
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ...connectors.saved_secrets import clean_allowed_hosts
+from ...models.blackbox import SECRET_HOST_REGEX_PREFIX
+from ...service_gateway.agents.chat_environment import (
+    DOCKERFILE_MAX_BYTES,
+    SETUP_SCRIPT_MAX_BYTES,
+    VARIABLES_MAX_BYTES,
+    VariablesError,
+    default_environment_id,
+    new_default,
+    open_variables,
+    owned_environment,
+    read_variables,
+    seal_variables,
+)
+from ...storage.models import ChatEnvironmentModel
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
+
+AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+ENVIRONMENTS_MAX = 50
+ALLOWED_HOSTS_MAX = 200
+
+
+def _within(text: str, limit: int) -> str:
+    """Refuse a text that is too long in bytes.
+
+    Args:
+        text: The text.
+        limit: The most bytes.
+
+    Returns:
+        The text unchanged.
+
+    Raises:
+        ValueError: When the text is longer.
+    """
+    if len(text.encode()) > limit:
+        raise ValueError(f"The text must have at most {limit} bytes.")
+    return text
+
+
+# What the user writes. The setup script does not get the variables, and the agent can read them.
+class ChatEnvironmentBody(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    setup_script: str = Field(default="", description="Bash that runs as root before the agent starts.")
+    variables: str = Field(default="", description="Environment variables in .env format. The agent can read them.")
+    allowed_hosts: list[str] = Field(
+        default_factory=list,
+        max_length=ALLOWED_HOSTS_MAX,
+        description="Hosts that the sandbox may reach: exact names or *.suffix. Empty means no network.",
+    )
+    image: str | None = Field(default=None, max_length=512, description="An image that replaces the default machine.")
+    dockerfile: str | None = Field(default=None, description="Dockerfile text, built in place of an image.")
+
+    @field_validator("name")
+    @classmethod
+    def _trim_name(cls, name: str) -> str:
+        """Drop the outer whitespace of the name.
+
+        Args:
+            name: The name as given.
+
+        Returns:
+            The trimmed name.
+
+        Raises:
+            ValueError: When nothing is left.
+        """
+        if not name.strip():
+            raise ValueError("The name must not be blank.")
+        return name.strip()
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _clean_hosts(cls, hosts: list[str]) -> list[str]:
+        """Normalize the hosts. The sandbox firewall takes no regular expression.
+
+        Args:
+            hosts: The hosts as given.
+
+        Returns:
+            The cleaned hosts, in order, without repeats.
+
+        Raises:
+            ValueError: For a host that is not a name or ``*.suffix``.
+        """
+        if any(host.strip().startswith(SECRET_HOST_REGEX_PREFIX) for host in hosts):
+            raise ValueError("An allowed host must be a name or *.suffix.")
+        return clean_allowed_hosts(hosts)
+
+    @model_validator(mode="after")
+    def _check_sizes(self) -> ChatEnvironmentBody:
+        """Check the byte limits, and take a blank image or Dockerfile as none.
+
+        Returns:
+            The checked body.
+
+        Raises:
+            ValueError: For a text that is too long, or both an image and a Dockerfile.
+        """
+        _within(self.setup_script, SETUP_SCRIPT_MAX_BYTES)
+        _within(self.variables, VARIABLES_MAX_BYTES)
+        _within(self.dockerfile or "", DOCKERFILE_MAX_BYTES)
+        self.image = (self.image or "").strip() or None
+        self.dockerfile = self.dockerfile if (self.dockerfile or "").strip() else None
+        if self.image and self.dockerfile:
+            raise ValueError("Give an image or a Dockerfile, not both.")
+        return self
+
+
+# The state and the output of the environment's last setup.
+class ChatEnvironmentSetup(BaseModel):
+    state: str
+    step: str | None = None
+    output: str = ""
+    at: datetime
+
+
+class ChatEnvironmentView(ChatEnvironmentBody):
+    id: str
+    is_default: bool
+    # When the saved file system after the setup was made; null when there is none.
+    saved_at: datetime | None = None
+    setup: ChatEnvironmentSetup | None = None
+
+
+class ChatEnvironmentList(BaseModel):
+    environments: list[ChatEnvironmentView]
+
+
+def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
+    """Project a stored environment for its owner.
+
+    Args:
+        row: The stored row.
+
+    Returns:
+        The response, with the variables as the user wrote them.
+    """
+    # ``model_construct`` keeps a stored value that a later, stricter rule would refuse.
+    return ChatEnvironmentView.model_construct(
+        id=row.id,
+        is_default=row.id == default_environment_id(row.username),
+        name=row.name,
+        setup_script=row.setup_script,
+        variables=open_variables(row.variables),
+        allowed_hosts=list(row.allowed_hosts),
+        image=row.image,
+        dockerfile=row.dockerfile,
+        saved_at=(row.saved_copy or {}).get("created_at"),
+        setup=ChatEnvironmentSetup.model_validate(row.setup) if row.setup else None,
+    )
+
+
+def _write(row: ChatEnvironmentModel, body: ChatEnvironmentBody) -> None:
+    """Put the user's values on a row.
+
+    Args:
+        row: The row; the caller commits it.
+        body: The checked values.
+
+    Raises:
+        DomainError: 422 when a line of the variables cannot be read.
+    """
+    try:
+        read_variables(body.variables)
+    except VariablesError as exc:
+        raise DomainError("agent.environment.variables_invalid", status=422, line=exc.line) from exc
+    row.name = body.name
+    row.setup_script = body.setup_script
+    row.variables = seal_variables(body.variables)
+    row.allowed_hosts = body.allowed_hosts
+    row.image = body.image
+    row.dockerfile = body.dockerfile
+    row.updated_at = datetime.now(UTC)
+
+
+def usable_environment(session: Session, username: str, environment_id: str) -> ChatEnvironmentModel:
+    """Find an active environment of the caller, and create the row of the default one.
+
+    Args:
+        session: An open session; the caller commits it.
+        username: The caller.
+        environment_id: The id.
+
+    Returns:
+        The row.
+
+    Raises:
+        DomainError: 404 when the caller has no such environment.
+    """
+    row = owned_environment(session, username, environment_id)
+    if row is None and environment_id == default_environment_id(username):
+        # The caller's transaction goes on when another request of the same user made the row first.
+        with contextlib.suppress(IntegrityError), session.begin_nested():
+            session.add(new_default(username))
+        row = owned_environment(session, username, environment_id)
+    if row is None or row.archived_at is not None:
+        raise DomainError("agent.environment.not_found", status=404)
+    return row
+
+
+def create_chat_environments_router(*, job_store: Any) -> APIRouter:
+    """Build the caller-scoped router of the chat environments.
+
+    Args:
+        job_store: Job-store instance whose engine holds the environments.
+
+    Returns:
+        A router with list, create, replace and archive routes.
+    """
+    router = APIRouter()
+
+    @router.get(
+        "/agent/environments",
+        response_model=ChatEnvironmentList,
+        summary="List the caller's chat environments",
+    )
+    def list_environments(user: AuthenticatedUserDep) -> ChatEnvironmentList:
+        """Return the caller's active environments, the default one first.
+
+        Args:
+            user: Authenticated caller.
+
+        Returns:
+            The environments. The default one is in the list also before its first save.
+        """
+        default_id = default_environment_id(user.username)
+        with Session(job_store.engine) as session:
+            rows = list(
+                session.scalars(
+                    select(ChatEnvironmentModel)
+                    .where(ChatEnvironmentModel.username == user.username, ChatEnvironmentModel.archived_at.is_(None))
+                    .order_by(ChatEnvironmentModel.created_at, ChatEnvironmentModel.id)
+                )
+            )
+            default = next((row for row in rows if row.id == default_id), None) or new_default(user.username)
+            others = [row for row in rows if row.id != default_id]
+            return ChatEnvironmentList(environments=[_view(row) for row in (default, *others)])
+
+    @router.post(
+        "/agent/environments",
+        response_model=ChatEnvironmentView,
+        status_code=201,
+        summary="Create a chat environment",
+    )
+    def create_environment(body: ChatEnvironmentBody, user: AuthenticatedUserDep) -> ChatEnvironmentView:
+        """Store a new environment.
+
+        Args:
+            body: Its values.
+            user: Authenticated caller, who owns it.
+
+        Returns:
+            The stored environment.
+
+        Raises:
+            DomainError: 409 at the most environments of one user, 422 for bad variables.
+        """
+        with Session(job_store.engine) as session:
+            count = session.scalar(
+                select(func.count())
+                .select_from(ChatEnvironmentModel)
+                .where(ChatEnvironmentModel.username == user.username, ChatEnvironmentModel.archived_at.is_(None))
+            )
+            if (count or 0) >= ENVIRONMENTS_MAX:
+                raise DomainError("agent.environment.limit", status=409, limit=ENVIRONMENTS_MAX)
+            row = ChatEnvironmentModel(id=str(uuid4()), username=user.username, created_at=datetime.now(UTC))
+            _write(row, body)
+            session.add(row)
+            session.commit()
+            return _view(row)
+
+    @router.put(
+        "/agent/environments/{environment_id}",
+        response_model=ChatEnvironmentView,
+        summary="Replace the values of a chat environment",
+    )
+    def put_environment(
+        environment_id: str, body: ChatEnvironmentBody, user: AuthenticatedUserDep
+    ) -> ChatEnvironmentView:
+        """Replace an environment's values. The next sandbox of its chats uses them.
+
+        Args:
+            environment_id: The environment.
+            body: The new values.
+            user: Authenticated caller; must own it.
+
+        Returns:
+            The stored environment.
+
+        Raises:
+            DomainError: 404 when the caller has no such environment, 422 for bad variables.
+        """
+        with Session(job_store.engine) as session:
+            row = usable_environment(session, user.username, environment_id)
+            _write(row, body)
+            session.commit()
+            return _view(row)
+
+    @router.post(
+        "/agent/environments/{environment_id}/archive",
+        status_code=204,
+        summary="Archive a chat environment",
+    )
+    def archive_environment(environment_id: str, user: AuthenticatedUserDep) -> None:
+        """Hide an environment from new chats. The chats that use it keep it.
+
+        Args:
+            environment_id: The environment.
+            user: Authenticated caller; must own it.
+
+        Raises:
+            DomainError: 404 when the caller has no such environment, 409 for the default one.
+        """
+        if environment_id == default_environment_id(user.username):
+            raise DomainError("agent.environment.default_stays", status=409)
+        with Session(job_store.engine) as session:
+            usable_environment(session, user.username, environment_id).archived_at = datetime.now(UTC)
+            session.commit()
+
+    return router

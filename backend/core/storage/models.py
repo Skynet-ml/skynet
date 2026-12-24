@@ -1982,6 +1982,8 @@ class AgentConversationModel(Base):
     repository: Mapped[str | None] = mapped_column(String(255), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The owner's ``chat_environments`` row; NULL, or a row of another user, means the owner's default (SKY-1406).
+    environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -2039,6 +2041,37 @@ class ChatWorkspaceModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),)
+
+
+class ChatEnvironmentModel(Base):
+    """What a user's chat sandboxes start with: setup script, variables, hosts and image (SKY-1406).
+
+    Each user has a default environment, whose id comes from the username, so
+    two requests cannot create two defaults. ``variables`` is the encrypted
+    ``.env`` text. ``saved_copy`` names the provider's image of the file
+    system after the setup script ran, with the key of the inputs that made
+    it. ``setup`` is the state and the output of the last setup.
+    """
+
+    __tablename__ = "chat_environments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    setup_script: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    variables: Mapped[str | None] = mapped_column(Text, nullable=True)
+    allowed_hosts: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dockerfile: Mapped[str | None] = mapped_column(Text, nullable=True)
+    saved_copy: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    setup: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
 
 
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.

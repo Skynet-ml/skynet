@@ -1,0 +1,244 @@
+"""The environments of the web chat: what a user's sandboxes start with (SKY-1406).
+
+An environment holds a setup script, environment variables, the hosts that a
+sandbox may reach, and an optional image. A chat names one environment of its
+owner. Every read filters on the owner, so a chat that changes owner, or a
+wrong id, gives the new owner's default and never another user's environment.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shlex
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid5
+
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+
+from ...connectors.env_file import parse_env
+from ...connectors.vault import vault_cipher
+from ...storage.models import AgentConversationModel, ChatEnvironmentModel
+
+SETUP_SCRIPT_MAX_BYTES = 64 * 1024
+VARIABLES_MAX_BYTES = 32 * 1024
+DOCKERFILE_MAX_BYTES = 64 * 1024
+DEFAULT_NAME = "Default"
+_DEFAULTS = UUID("6c0c5bd2-5b0c-4a52-9c9b-0a8f5a0f1d6e")
+# The agent's own marks in a command, for example the id that a file save looks for.
+_RESERVED_NAME = re.compile(r"^SKYNET_", re.IGNORECASE)
+
+
+class VariablesError(ValueError):
+    """A line of the ``.env`` text that cannot be used. It never carries a value."""
+
+    def __init__(self, line: int, name: str | None = None) -> None:
+        """Keep the place of the bad line.
+
+        Args:
+            line: The line number, from 1.
+            name: The variable's name, when it is safe to show.
+        """
+        super().__init__(f"Line {line} of the environment variables cannot be read.")
+        self.line = line
+        self.name = name
+
+
+def read_variables(text: str) -> dict[str, str]:
+    """Read ``.env`` text, and refuse it when a line cannot be used.
+
+    Args:
+        text: One ``NAME=value`` for each line; a quoted value can run over more lines.
+
+    Returns:
+        The names and values, in order.
+
+    Raises:
+        VariablesError: At the first bad line, or for a name that Skynet uses itself.
+    """
+    parsed = parse_env(text)
+    values = dict(parsed.values)
+    for skip in parsed.skipped:
+        if skip.reason != "empty_value" or skip.name is None:
+            raise VariablesError(skip.line, skip.name)
+        values.setdefault(skip.name, "")
+    for name in values:
+        if _RESERVED_NAME.match(name):
+            line = next(
+                number
+                for number, text_line in enumerate(text.splitlines(), 1)
+                if re.match(rf"\s*(export\s+)?{re.escape(name)}\s*=", text_line)
+            )
+            raise VariablesError(line, name)
+    return values
+
+
+@dataclass(frozen=True)
+class ChatEnvironment:
+    """One environment as a sandbox uses it."""
+
+    id: str
+    username: str
+    name: str
+    setup_script: str = ""
+    variables: dict[str, str] = field(default_factory=dict, repr=False)
+    allowed_hosts: tuple[str, ...] = ()
+    image: str | None = None
+    dockerfile: str | None = None
+    saved_copy: dict[str, Any] | None = None
+
+    def copy_key(self, base: str) -> str:
+        """Name the inputs of a saved copy, so a change to one of them makes a new copy.
+
+        Args:
+            base: The image that the sandbox starts from.
+
+        Returns:
+            A hash of the script, the allowed hosts and the image.
+        """
+        inputs = json.dumps([self.setup_script, sorted(self.allowed_hosts), base])
+        return hashlib.sha256(inputs.encode()).hexdigest()
+
+    def export_variables(self, command: str) -> str:
+        """Give the environment variables to one agent command.
+
+        They are in the command's text and not in the sandbox call's
+        environment, because a sandbox that got values there keeps no image.
+
+        Args:
+            command: The agent's shell command.
+
+        Returns:
+            The command, after one ``export`` for each variable.
+        """
+        return "".join(f"export {name}={shlex.quote(value)}\n" for name, value in self.variables.items()) + command
+
+
+def default_environment_id(username: str) -> str:
+    """Return the id of a user's default environment.
+
+    Args:
+        username: The user.
+
+    Returns:
+        The same id each time, so two requests cannot create two defaults.
+    """
+    return str(uuid5(_DEFAULTS, username))
+
+
+def seal_variables(text: str) -> str | None:
+    """Encrypt the ``.env`` text for storage.
+
+    Args:
+        text: The text as the user wrote it.
+
+    Returns:
+        The encrypted text, or ``None`` for no text.
+    """
+    return vault_cipher().encrypt(text.encode()).decode("ascii") if text.strip() else None
+
+
+def open_variables(stored: str | None) -> str:
+    """Decrypt the ``.env`` text.
+
+    Args:
+        stored: What :func:`seal_variables` returned.
+
+    Returns:
+        The text as the user wrote it.
+    """
+    return vault_cipher().decrypt(stored.encode("ascii")).decode() if stored else ""
+
+
+def owned_environment(session: Session, username: str, environment_id: str | None) -> ChatEnvironmentModel | None:
+    """Find a user's environment.
+
+    Args:
+        session: An open session.
+        username: The user who must own the row.
+        environment_id: The id, or ``None`` for the default.
+
+    Returns:
+        The row, or ``None`` when the user has no such environment.
+    """
+    return session.scalars(
+        select(ChatEnvironmentModel).where(
+            ChatEnvironmentModel.id == (environment_id or default_environment_id(username)),
+            ChatEnvironmentModel.username == username,
+        )
+    ).one_or_none()
+
+
+def new_default(username: str) -> ChatEnvironmentModel:
+    """Make the row of a user's default environment: no script, no variables, no network.
+
+    Args:
+        username: The user.
+
+    Returns:
+        A row that is not in the database yet.
+    """
+    now = datetime.now(UTC)
+    return ChatEnvironmentModel(
+        id=default_environment_id(username),
+        username=username,
+        name=DEFAULT_NAME,
+        setup_script="",
+        allowed_hosts=[],
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def environment_of_chat(engine: Engine, username: str, conversation_id: str) -> ChatEnvironment:
+    """Load the environment that a chat's next sandbox starts with.
+
+    An archived environment still serves the chats that use it.
+
+    Args:
+        engine: The engine that holds the chat.
+        username: The chat's owner, who pays for the sandbox.
+        conversation_id: The chat.
+
+    Returns:
+        The chat's environment, or the owner's default when the chat names
+        none or one of another user.
+    """
+    with Session(engine) as session:
+        environment_id = session.scalar(
+            select(AgentConversationModel.environment_id).where(
+                AgentConversationModel.id == conversation_id, AgentConversationModel.username == username
+            )
+        )
+        row = (
+            owned_environment(session, username, environment_id)
+            or owned_environment(session, username, None)
+            or new_default(username)
+        )
+        return loaded_environment(row)
+
+
+def loaded_environment(row: ChatEnvironmentModel) -> ChatEnvironment:
+    """Read a stored environment.
+
+    Args:
+        row: The stored row.
+
+    Returns:
+        The environment with its variables decrypted.
+    """
+    return ChatEnvironment(
+        id=row.id,
+        username=row.username,
+        name=row.name,
+        setup_script=row.setup_script,
+        variables=read_variables(open_variables(row.variables)),
+        allowed_hosts=tuple(row.allowed_hosts),
+        image=row.image,
+        dockerfile=row.dockerfile,
+        saved_copy=row.saved_copy,
+    )

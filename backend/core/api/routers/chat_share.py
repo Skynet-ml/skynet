@@ -468,6 +468,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             row.repository = None
             row.repo_path = None
             row.repo_branch = None
+            row.environment_id = None
             row.pane_tabs = None
             session.execute(
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)

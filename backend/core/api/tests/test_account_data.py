@@ -55,6 +55,7 @@ from ...storage.models import (
     Base,
     BillingCustomerModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
     ChatWorkspaceModel,
     DatasetModel,
@@ -582,12 +583,29 @@ def test_delete_drops_only_the_account_sandbox_images(
                     snapshot={"id": f"snap-{name}"},
                 )
             )
+            session.add(
+                ChatEnvironmentModel(
+                    id=f"env-{name}",
+                    username=owner,
+                    name="Web",
+                    setup_script="make",
+                    variables="sealed",
+                    allowed_hosts=[],
+                    saved_copy={"id": f"copy-{name}"},
+                )
+            )
         session.commit()
+    exported = harness.client.get("/account/export").json()
 
     assert harness.client.post("/account/delete").status_code == 200
 
-    assert dropped == [{"id": "snap-mine"}]
+    assert dropped == [{"id": "snap-mine"}, {"id": "copy-mine"}]
     assert rows_left == ["ws-theirs"]
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatEnvironmentModel.id)).all() == ["env-theirs"]
+    (environment,) = exported["chat_environments"]
+    assert (environment["setup_script"], environment["has_variables"]) == ("make", True)
+    assert "sealed" not in str(environment)
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:

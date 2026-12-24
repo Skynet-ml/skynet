@@ -160,6 +160,7 @@ from .agent_history import (
 )
 from .agent_instructions import load_agent_instructions
 from .billing import byok_catalog_for_user
+from .chat_environments import usable_environment
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -463,6 +464,14 @@ class GeneralistAgentRequest(BaseModel):
             "The repository or local folder the chat is about. The server stores it only when this "
             "turn creates the conversation; later turns keep the stored binding. A local folder "
             "binding needs the desktop app and a folder the user picked in it."
+        ),
+    )
+    environment_id: str | None = Field(
+        default=None,
+        max_length=36,
+        description=(
+            "The environment that the chat's sandboxes start with; null means the default one. The server "
+            "stores it only when this turn creates the conversation."
         ),
     )
 
@@ -1086,6 +1095,7 @@ def _ensure_conversation(
     media_name: str = "",
     session: Session | None = None,
     workspace: ConversationWorkspace | None = None,
+    environment_id: str | None = None,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1102,6 +1112,7 @@ def _ensure_conversation(
         session: The caller's open session; None opens one and commits it.
         workspace: The repository or local folder binding a new conversation
             gets; an existing conversation keeps its own.
+        environment_id: The caller's environment for a new conversation.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1109,8 +1120,8 @@ def _ensure_conversation(
 
     Raises:
         DomainError: 403 when ``conversation_id`` exists and the caller is
-            neither its owner nor an editor; 404 when an explicit id is unknown; 400 when a
-            local folder binding is refused (see ``bind_workspace``).
+            neither its owner nor an editor; 404 when an explicit id is unknown or the caller
+            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``).
     """
     now = datetime.now(UTC)
     with _write_session(job_store, session) as session:
@@ -1138,6 +1149,8 @@ def _ensure_conversation(
             last_seen_at=now,
         )
         bind_workspace(row, workspace)
+        if environment_id is not None:
+            row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
         return new_id, title
 
@@ -3806,6 +3819,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         media[0].filename if media else "",
                         session=session,
                         workspace=req.workspace,
+                        environment_id=req.environment_id,
                     )
                     carried = None
                     # The discard deletes the rows, so the steers are read first.
