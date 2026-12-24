@@ -2663,17 +2663,20 @@ def test_the_table_has_only_keys_that_git_documents() -> None:
     text = subprocess.run(["/usr/bin/git", "help", "--config"], check=True, capture_output=True, text=True).stdout
     keys = {f"{line.partition('.')[0]}.{line.rpartition('.')[2]}".lower() for line in text.split()}
     sections = {f"{key.partition('.')[0]}.*" for key in keys}
-    assert sorted(set(os_sandbox._GIT_KEYS) - keys - sections) == KEYS_OF_OTHER_PAGES
+    ours = {key for key, kind in os_sandbox._GIT_KEYS.items() if kind != "branch"}
+    assert sorted(ours - keys - sections) == KEYS_OF_OTHER_PAGES
+    # A key of git that is not in the table must not count as one of another tool.
+    # The last line of the list is a hint, and hasconfig is a condition of includeIf.
+    ours = {line.partition(".")[0].lower() for line in text.splitlines()[:-1] if line and ":" not in line}
+    assert ours <= os_sandbox._GIT_SECTIONS
 
 
 # Keys that git's list does not have, from gitattributes(5), git-svn(1), git-send-email(1), git-archive(1) and the pages
 # of git gui, git maintenance and scalar.
 KEYS_OF_OTHER_PAGES = """
-    branch.gh-merge-base branch.github-pr-owner-number branch.vscode-merge-base extensions.compatobjectformat
-    extensions.noop extensions.noop-v1 extensions.objectformat extensions.partialclone extensions.preciousobjects
-    extensions.relativeworktrees extensions.submodulepathconfig extensions.worktreeconfig filter.process gitflow.bugfix
-    gitflow.develop gitflow.feature gitflow.hotfix gitflow.master gitflow.release gitflow.support gitflow.versiontag
-    gui.recentrepo maintenance.repo remote.gh-resolved scalar.repo sendemail.sendmailcmd svn.authorsprog tar.command
+    extensions.compatobjectformat extensions.noop extensions.noop-v1 extensions.objectformat extensions.partialclone
+    extensions.preciousobjects extensions.relativeworktrees extensions.submodulepathconfig extensions.worktreeconfig
+    filter.process gui.recentrepo maintenance.repo scalar.repo sendemail.sendmailcmd svn.authorsprog tar.command
 """.split()  # noqa: SIM905
 
 
@@ -2685,7 +2688,7 @@ DATA_KEYS = """
     bitmappseudomerge.stablesize bitmappseudomerge.stablethreshold bitmappseudomerge.threshold blame.blankboundary
     blame.coloring blame.date blame.ignorerevsfile blame.markignoredlines blame.markunblamablelines blame.showemail
     blame.showroot branch.autosetupmerge branch.autosetuprebase branch.description branch.gh-merge-base
-    branch.github-pr-owner-number branch.merge branch.rebase branch.sort branch.vscode-merge-base bundle.heuristic
+    branch.merge branch.rebase branch.sort branch.vscode-merge-base bundle.heuristic
     bundle.mode bundle.version checkout.defaultremote checkout.guess checkout.thresholdforparallelism checkout.workers
     clean.requireforce clone.defaultremotename clone.filtersubmodules clone.rejectshallow commit.cleanup commit.gpgsign
     commit.status commit.template commit.verbose commitgraph.changedpaths commitgraph.changedpathsversion
@@ -2795,7 +2798,7 @@ PATH_KEYS = """
     mergetool.vimdiff.layout pull.octopus pull.twohead receive.fsck.skipList sendemail.aliasesFile
     sendemail.mailmap.file sendemail.smtpSSLCertPath sendemail.smtpSSLClientCert sendemail.smtpSSLClientKey
     sendemail.smtpServerOption trace2.eventTarget trace2.normalTarget trace2.perfTarget user.signingKey
-    gitflow.path.hooks lfs.storage svn.configdir
+    gitflow.path.hooks svn.configdir
 """.split()  # noqa: SIM905
 
 
@@ -2842,6 +2845,18 @@ def test_each_data_key_is_in_the_test_of_the_table() -> None:
         ("push.recurseSubmodules", "check", "check"),
         ("gui.encoding", "utf-8", "utf-8"),
         ("fetch.fsck.badTimezone", "ignore", "ignore"),
+        ("gitflow.origin", "origin", "origin"),
+        ("gitflow.multi-hotfix", "true", "true"),
+        ("gitflow.branch.develop.base", "main", "main"),
+        ("gitflow.branch.develop.parent", "release/a", "release/a"),
+        ("gitflow.branch.feature.prefix", "feature/", "feature"),
+        ("gitflow.branch.feature.type", "topic", "topic"),
+        ("git-town.main-branch", "main", "main"),
+        ("git-town-branch.x.parent", "feature/a", "feature/a"),
+        ("remote.origin.glab-resolved", "base", "base"),
+        ("branch.main.github-pr-owner-number", "a#docs#1", "a#docs#1"),
+        ("lfs.storage", "data", "data"),
+        ("delta.features", "decorations", "decorations"),
     ],
 )
 def test_a_word_in_a_setting_of_a_common_tool_closes_no_folder(chat: Chat, key: str, value: str, folder: str) -> None:
@@ -2960,6 +2975,26 @@ def test_a_remote_that_git_may_not_see_is_no_name(chat: Chat, monkeypatch: pytes
             for name, value in env.items():
                 patch.setenv(name, value)
             assert f"{chat.folder}/up/HEAD" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+    # git reads this file only for one worktree, and only with extensions.worktreeConfig.
+    for text in ('[remote "up"]\n\turl = https://h.c/a\n', f"[include]\n\tpath = {inner}\n"):
+        (chat.folder / ".git/config.worktree").write_text(text)
+        assert f"{chat.folder}/up/HEAD" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
+
+
+@on_mac
+def test_a_remote_with_no_usable_url_is_no_name(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check an empty URL, which removes those before it, and a name that git refuses."""
+    use, url, empty = ("branch.main.remote", "up"), ("remote.up.url", "https://h.c/a"), ("remote.up.url", "")
+    for values in ([empty], [url, empty], [empty, url]):
+        assert "up/HEAD" in _closed(chat, use, *values)
+    path = f"{chat.folder}/up"
+    assert "up/HEAD" in _closed(chat, ("branch.main.remote", path), (f"remote.{path}.url", "https://h.c/a"))
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "remote.up.url")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "")
+    subprocess.run(["/usr/bin/git", "init", "-q", str(chat.folder)], check=True, cwd="/")
+    for key, value in (use, url):
+        _set_config(chat.folder / ".git/config", key, value)
+    assert f"{chat.folder}/up/HEAD" in os_sandbox._protected(chat.folder, chat.root / "tmp", [])[1]
 
 
 @on_mac
@@ -2974,14 +3009,74 @@ def test_a_remote_that_git_may_not_see_is_no_name(chat: Chat, monkeypatch: pytes
         ('PATH="bin:$PATH" prog', {"bin"}),
         ("env PYTHONPATH='bin:tools/bin' prog", {"tools/bin", "bin"}),
         ("prog --dirs a:tools/bin", {"tools/bin"}),
+        ("PATH=./tools/bin${PATH:+:$PATH} prog", {"tools/bin"}),
+        ('PATH="./tools/bin${PATH:+:$PATH}" prog', {"tools/bin"}),
+        ("PATH=$PWD/tools/bin${PATH:+:$PATH} prog", {"tools/bin"}),
+        ('PATH="$(git rev-parse --show-toplevel)/tools/bin${PATH:+:$PATH}" prog', {"tools/bin"}),
+        ("PATH=`pwd`/tools/bin${PATH+:$PATH} prog", {"tools/bin"}),
+        ("PATH=$(cd $(dirname $PWD/x); pwd)/tools/bin prog", {"tools/bin"}),
+        ("PATH=bin${PATH:+:$PATH} prog", {"bin"}),
+        ("PATH=${PATH:+$PATH:}bin prog", {"bin"}),
+        ('PATH=${PATH:+"$PATH:"}./tools/bin prog', {"tools/bin"}),
+        ("PATH=${PATH:+${X:+$X:}./tools/bin:}bin prog", {"tools/bin", "bin"}),
+        ("PATH=${X:-./tools/bin}:$PATH prog", {"tools/bin"}),
+        ("PATH=${X-bin}:$PATH prog", {"bin"}),
+        ("PATH=${X:-$PWD/tools/bin}:$PATH prog", {"tools/bin"}),
+        ("PATH=${X:-.}/tools/bin prog", {"tools/bin"}),
+        ("PATH=./tools$X/bin prog", {"tools/bin"}),
+        ("PATH=${PWD%/}/tools/bin${PATH:+:$PATH} prog", {"tools/bin"}),
+        ("PATH+=:bin prog", {"bin"}),
+        ("sh -c 'PATH=bin${PATH:+:$PATH}; prog'", {"bin"}),
+        ("D=bin; PATH=$D:$PATH prog", {"bin"}),
+        ("D=./tools; $D/bin/prog", {"tools"}),
+        ("for d in bin; do $d/prog; done", {"bin"}),
+        ("read d <<< bin; $d/prog", {"bin"}),
+        ("set -- bin; PATH=$1:$PATH prog", {"bin"}),
+        ("PATH=$(echo bin):$PATH prog", {"bin"}),
+        ("./{bin,x}/prog", {"bin"}),
+        ("PATH=~+/tools/bin:$PATH prog", {"tools/bin"}),
+        ("${X:-bin}/prog", {"bin"}),
+        ("PATH=./my\\ tools${PATH:+:$PATH} prog", {"my tools"}),
+        ("PATH='my tools'${PATH:+:$PATH} prog", {"my tools"}),
+        ("PATH=bin:$PATH prog # it's here", {"bin"}),
+        ("PYTHONPATH=./tools${PYTHONPATH:+:$PYTHONPATH} python3 -c 'import x'", {"tools"}),
     ],
 )
 def test_each_folder_in_a_list_is_closed(chat: Chat, key: str, value: str, folders: set[str]) -> None:
     """Check folders that are there, where a program looks for other programs."""
-    for name in ("tools/bin", "bin"):
+    for name in ("tools/bin", "bin", "my tools"):
         (chat.folder / name).mkdir(parents=True)
-    assert folders <= _closed(chat, (key, value.format(folder=chat.folder)))
-    assert "bin" not in _closed(chat, (key, "prog bin:8080"))
+    assert folders <= _closed(chat, (key, value.replace("{folder}", str(chat.folder))))
+
+
+@on_mac
+@pytest.mark.parametrize("tail", [":$PATH", "${PATH:+:$PATH}", '"${PATH:+:$PATH}"'])
+@pytest.mark.parametrize("folder", ["bin", "./tools/bin", "$PWD/tools/bin", "'./my tools'"])
+def test_a_missing_folder_of_programs_is_closed(chat: Chat, folder: str, tail: str) -> None:
+    """Check a folder that a command could make."""
+    place = os.path.normpath(folder.removeprefix("$PWD/").strip("'"))
+    assert place in _closed(chat, ("core.editor", f"PATH={folder}{tail} prog"))
+
+
+@on_mac
+@pytest.mark.parametrize(
+    "value",
+    [
+        "prog bin:8080",
+        "bin --wait --merge $REMOTE $LOCAL $BASE $MERGED",
+        'bin --wait "$MERGED"',
+        "LESS=-R less bin",
+        "TERM=${TERM:-xterm} less bin",
+        "!f() { echo user=$X; echo bin; }; f",
+        "prog 'for a bin'",
+    ],
+)
+def test_a_word_beside_a_variable_closes_no_folder(chat: Chat, value: str) -> None:
+    """Check the usual commands of merge tools and pagers against folders with the names of their words."""
+    names = {"bin", "base", "local", "merged", "remote", "path"}
+    for name in names:
+        (chat.folder / name).mkdir()
+    assert not names & _closed(chat, ("mergetool.x.cmd", value))
 
 
 @on_mac
@@ -3126,6 +3221,33 @@ PLANTS = {
         "mkdir bin; git config core.fsmonitor 'PATH=bin:$PATH prog'",
         f"{SCRIPT} mv x.sh bin/prog;",
         "git status",
+    ),
+    "folder of programs before the old list": (
+        "mkdir -p tools/bin; git config core.fsmonitor 'PATH=./tools/bin${PATH:+:$PATH} prog'",
+        f"{SCRIPT} mv x.sh tools/bin/prog;",
+        "git status",
+    ),
+    "missing folder of programs": (
+        "git config core.fsmonitor 'PATH=\"$PWD/bin${PATH:+:$PATH}\" prog'",
+        f"{SCRIPT} mkdir bin; mv x.sh bin/prog;",
+        "git status",
+    ),
+    "folder of programs in a variable": (
+        "mkdir bin; git config core.fsmonitor 'for d in bin; do PATH=$d:$PATH; done; prog'",
+        f"{SCRIPT} mv x.sh bin/prog;",
+        "git status",
+    ),
+    "remote with an empty URL": (
+        "git config remote.up.url https://h.invalid/y; git config --add remote.up.url ''; "
+        "git config remote.pushDefault up; mkdir up",
+        f"D=up; {PLANT}",
+        "git push up HEAD:refs/heads/z",
+    ),
+    "remote in a file that git does not read": (
+        "git config -f .git/config.worktree remote.up.url https://h.invalid/y; git config remote.pushDefault up; "
+        "mkdir up",
+        f"D=up; {PLANT}",
+        "git push up HEAD:refs/heads/z",
     ),
     "folder of another tool": (
         "mkdir -p tools/hk; git config gitflow.path.hooks $PWD/tools/hk",

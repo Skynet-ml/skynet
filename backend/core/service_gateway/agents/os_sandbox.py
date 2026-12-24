@@ -33,12 +33,14 @@ These cases stay open. The rules of the runtime, which Claude Code uses, leave e
 - A program that the user or a git config starts also starts other code of the project: ``npm run``, ``npx``,
   ``make``, a script that calls a script.
 - A git config names a program in a way that shows no path: ``python3 -m pkg.mod``, ``node tools/x`` for
-  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, or the repository itself or a folder
+  ``tools/x.js``, a folder name with a space, ``cd tools && ./x.sh``, a pattern (``./too*/x``), a path that the shell computes from other words (``${X/a/b}``), or the repository itself or a folder
   above it (``python3 .``).
   After Python, Node, Bun and the shells, each later word is closed. After another program (``ruby hook``), a word with
   no dot and no slash is closed only when it is a file.
 - A folder, or a missing file with a plain name, that only an alias of git names (``!bun run build``), and a missing
-  place with a plain name in the value of a key that is not in ``_GIT_KEYS``. The other places that they name are closed.
+  place with a plain name in the value of a key that is not in ``_GIT_KEYS``. When that key is of another tool, a folder
+  with a plain name also stays open, unless the key ends in a word like ``path`` or ``hooks``: such a word is almost
+  always the name of a branch or a setting. The other places that they name are closed.
 - Git settings that the app cannot see: the environment of the user's own terminal, and the system config of a git that
   is not in ``_SYSTEM_CONFIGS``. The app reads the ``GIT_CONFIG_*`` and ``XDG_CONFIG_HOME`` of its own environment, but
   not ``GIT_CONFIG_PARAMETERS`` or the variables that name a program, such as ``GIT_SSH_COMMAND``.
@@ -62,8 +64,10 @@ Some limits are on normal work. git takes a folder with a file ``HEAD`` for a re
 case. So a command cannot make, move or delete a folder ``head`` at the top of the chat's folder. It can change the
 files in one that is there. A folder that a git config names as a repository, such as the source of a local clone,
 cannot be moved or deleted, and one that is missing cannot be made. The same goes for a folder or a file that the value
-of an unknown key names, and there a command cannot write at all: ``lfs.storage = data`` closes the folder ``data``,
-and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path.
+of an unknown key names, and there a command cannot write at all: ``lfs.storage = ./data`` closes the folder ``data``,
+and ``extensions.refStorage = reftable`` closes ``reftable``, because that value can also be a path. When the app cannot
+know what a command in a git config runs (``$(...)``, ``$1``, ``for d in``), each folder that a word of it names is
+closed. The same goes for a remote whose URL git may not see: a folder with its name counts as the repository.
 
 On a disk that is not APFS (HFS+, exFAT, a server), each command reads each folder ``_MAX_READS`` times and keeps
 nothing, because the times there do not prove that a folder is the same. That is slower in a very large folder.
@@ -274,7 +278,19 @@ _GIT_FILES = (*_GIT_PINS, "config.worktree", "info")
 # The runtime opens these for each command. The tool text and the setting's text promise two places only.
 _RUNTIME_FOLDERS = ("/tmp/claude", "/private/tmp/claude", "~/.npm/_logs", "~/.claude/debug")
 _HOME_VARIABLE = re.compile(r"\$HOME\b|\$\{HOME\}")
+# The innermost ones: each pass of _value_words takes away one level.
 _SHELL_EXPANSION = re.compile(r"\$\{[^{}]*\}|\$\w+|\$\([^()]*\)|`[^`]*`")
+# An expansion that starts a path, such as $PWD/bin. Then the signs around the texts that sh can put into a list:
+# ${PATH:+$PATH:}bin holds "$PATH:" and "bin".
+_PATH_START = re.compile(r"(?:~\+|\$\{\w+(?:[%#][^{}]*)?\}|\$\w+|\$\([^()]*\)|`[^`]*`)(?=[\"']*/)")
+_LIST_SIGN = re.compile(r"\$\{\w+(?::?[-+=?])?|\$\w+|\}")
+_CUT = "\0"
+_ASSIGNMENT = re.compile(r"(\w+)\+?=(.*)", re.DOTALL)
+# The app cannot know what these give: $(...), $1 and ./{a,b}. Then the names of the variables that a value uses, and
+# its other words: the shell can also set a variable by its name, as in "for d in tools" and "read d".
+_UNKNOWN_TEXT = re.compile(r"\$\(|`|\$\{?[0-9@*]|(?<!\$)\{[^{}\s]*,")
+_USED_NAME = re.compile(r"\$\{?(\w+)")
+_BARE_NAME = re.compile(r"(?<![\w${./-])([A-Za-z_]\w*)(?![\w./:-]|\+?=)")
 _VALUE_PIECE = re.compile(r"[^\s\"'\\;|&()<>=`!${}:,]+")
 # A path with more spaces than this is found only as a word of the shell or as the whole value.
 _MAX_PATH_PIECES = 10
@@ -316,20 +332,26 @@ _GIT_KEYS = {
         """,
         # The name in the middle of the key takes the place of the value at the start of a URL.
         "rewrite": "url.insteadof url.pushinsteadof",
+        # Other tools keep the name or the start of a branch here, or a repository of a host. It can look like a path.
+        "branch": """
+            branch.gh-merge-base branch.vscode-merge-base git-town-branch.parent git-town.main-branch gitflow.base
+            gitflow.bugfix gitflow.develop gitflow.feature gitflow.hotfix gitflow.master gitflow.parent gitflow.prefix
+            gitflow.release gitflow.support gitflow.versiontag remote.gh-resolved remote.glab-resolved
+        """,
         # A path that is no plain data, for one key of a section whose other keys are data.
         "": "fsck.skiplist",
         # The documentation says that these hold a ref, a pattern, a name, a text, a number, one word of a list, or a
         # file or folder that git reads or writes as data. git only compares safe.directory, and git gui only lists
-        # gui.recentrepo. The other keys are of git-flow, VS Code and GitHub CLI. Not here: a key whose value can name a
-        # program, a repository or any other path, such as extensions.refstorage or pull.twohead.
+        # gui.recentrepo. Not here: a key whose value can name a program, a repository or any other path, such as
+        # extensions.refstorage or pull.twohead.
         "data": """
             add.ignoreerrors advice.* am.keepcr am.messageid am.threeway apply.ignorewhitespace apply.whitespace
             attr.tree author.* bitmappseudomerge.decay bitmappseudomerge.maxmerges bitmappseudomerge.pattern
             bitmappseudomerge.samplerate bitmappseudomerge.stablesize bitmappseudomerge.stablethreshold
             bitmappseudomerge.threshold blame.blankboundary blame.coloring blame.date blame.ignorerevsfile
             blame.markignoredlines blame.markunblamablelines blame.showemail blame.showroot branch.autosetupmerge
-            branch.autosetuprebase branch.description branch.gh-merge-base branch.github-pr-owner-number branch.merge
-            branch.rebase branch.sort branch.vscode-merge-base bundle.heuristic bundle.mode bundle.version
+            branch.autosetuprebase branch.description branch.merge branch.rebase branch.sort
+            bundle.heuristic bundle.mode bundle.version
             checkout.defaultremote checkout.guess checkout.thresholdforparallelism checkout.workers clean.requireforce
             clone.defaultremotename clone.filtersubmodules clone.rejectshallow color.* column.* commit.cleanup
             commit.gpgsign commit.status commit.template commit.verbose commitgraph.changedpaths
@@ -365,8 +387,7 @@ _GIT_KEYS = {
             gc.maxcruftsize gc.packrefs gc.pruneexpire gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter
             gc.rerereresolved gc.rerereunresolved gc.worktreepruneexpire gc.writecommitgraph gitcvs.allbinary
             gitcvs.commitmsgannotation gitcvs.dbpass gitcvs.dbtablenameprefix gitcvs.dbuser gitcvs.enabled
-            gitcvs.usecrlfattr gitflow.bugfix gitflow.develop gitflow.feature gitflow.hotfix gitflow.master
-            gitflow.release gitflow.support gitflow.versiontag gitweb.avatar gitweb.blame gitweb.category
+            gitcvs.usecrlfattr gitweb.avatar gitweb.blame gitweb.category
             gitweb.description gitweb.grep gitweb.highlight gitweb.owner gitweb.patches gitweb.pickaxe
             gitweb.showsizes gitweb.snapshot gpg.format gpg.mintrustlevel grep.column
             grep.extendedregexp grep.fallbacktonoindex grep.fullname grep.linenumber grep.patterntype grep.threads
@@ -408,7 +429,7 @@ _GIT_KEYS = {
             receive.denynonfastforwards receive.fsckobjects receive.hiderefs receive.keepalive receive.maxinputsize
             receive.procreceiverefs receive.shallowupdate receive.unpacklimit receive.updateserverinfo
             reftable.blocksize reftable.geometricfactor reftable.indexobjects reftable.locktimeout
-            reftable.restartinterval remote.fetch remote.followremotehead remote.gh-resolved remote.mirror
+            reftable.restartinterval remote.fetch remote.followremotehead remote.mirror
             remote.partialclonefilter remote.promisor remote.proxy remote.proxyauthmethod remote.prune remote.prunetags
             remote.push remote.serveroption remote.skipdefaultupdate remote.skipfetchall remote.tagopt repack.cruftdepth
             repack.cruftthreads repack.cruftwindow repack.cruftwindowmemory repack.midxmustcontaincruft
@@ -439,6 +460,9 @@ _GIT_KEYS = {
     }.items()
     for key in keys.split()
 }
+_GIT_SECTIONS = {key.partition(".")[0] for key, kind in _GIT_KEYS.items() if kind != "branch"}
+# The last name of a key of another tool that holds a folder, such as gitflow.path.hooks.
+_FOLDER_KEY = re.compile(r"(?:hooks?|paths?|dirs?|bin)$")
 # git runs the program git-remote-<helper> for such a URL, and git-remote-ext runs the text after it as a command.
 _URL_HELPER = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9+.-]*::)+")
 # git reads these in each repository. Homebrew's git has its own.
@@ -1137,7 +1161,7 @@ def _config_values(files: Collection[str]) -> dict[str, list[tuple[str, str]]]:
 
 
 @functools.lru_cache(maxsize=4096)
-def _value_words(value: str) -> tuple[frozenset[str], frozenset[str]]:
+def _value_words(value: str) -> tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]:
     """Return the texts in a git value that can be paths.
 
     Args:
@@ -1145,14 +1169,19 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str]]:
 
     Returns:
         The words as sh reads them, the words of each word (``sh -c`` takes a command) and the whole value. A
-        variable or a substitution before a path counts as the current folder. Then the other parts of the
-        value: they find a file also when no shell can read the value.
+        variable or a substitution counts as the current folder, and as nothing. Then the other parts of the
+        value: they find a file also when no shell can read the value. Then the paths in lists of folders, and
+        last the texts that are a folder only when one is there: what a variable can hold, or each part of a
+        value that cannot be read with certainty.
 
     Raises:
         OSError: When the value is too complex.
     """
     words: set[str] = set()
-    todo = [value.strip().removeprefix("!")]
+    todo = [command := value.strip().removeprefix("!")]
+    is_sure = not _UNKNOWN_TEXT.search(command) and not (
+        {*_USED_NAME.findall(command)} & {*_BARE_NAME.findall(command)}
+    )
     work = 0
     while todo:
         text = todo.pop()
@@ -1162,20 +1191,32 @@ def _value_words(value: str) -> tuple[frozenset[str], frozenset[str]]:
         if work > _MAX_VALUE_WORK:
             raise OSError(f"a git setting is too complex to protect the programs in it: {value[:60]}...")
         words.add(text)
-        todo += [_SHELL_EXPANSION.sub(".", text), text.partition("=")[2]]
+        todo += [_SHELL_EXPANSION.sub(".", text), _SHELL_EXPANSION.sub("", text), text.partition("=")[2]]
+        todo.append(_LIST_SIGN.sub(_CUT, _PATH_START.sub(".", text)))
         lexer = shlex.shlex(text.replace("`", " "), posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
         # An open quote ends the words here. The other parts still have the files in such a value.
-        with contextlib.suppress(ValueError):
+        try:
             todo += list(lexer)
+        except ValueError:
+            is_sure = is_sure and text != command
     pieces = [piece.span() for piece in _VALUE_PIECE.finditer(value)]
     parts = {
         value[start:end].replace("\\", "")
         for at, (start, _) in enumerate(pieces)
         for _, end in pieces[at : at + _MAX_PATH_PIECES]
     }
-    return frozenset(words), frozenset(parts)
+    lists: set[str] = set()
+    folders = set() if is_sure else set(parts)
+    for word in words:
+        name, text = match.groups() if (match := _ASSIGNMENT.fullmatch(word)) else ("", word)
+        for part in re.split(f"[:{_CUT}]", text):
+            if "/" in part or name.endswith("PATH"):
+                lists.add(part)
+            elif name or _CUT in word:
+                folders.add(part)
+    return frozenset(word for word in words if _CUT not in word), frozenset(parts), frozenset(lists), frozenset(folders)
 
 
 def _key_kind(key: str) -> str:
@@ -1190,12 +1231,25 @@ def _key_kind(key: str) -> str:
     return _GIT_KEYS.get(f"{section}.{name}", _GIT_KEYS.get(f"{section}.*", ""))
 
 
+def _is_of_another_tool(key: str) -> bool:
+    """Return whether git never reads a key, and the key does not say that it holds a folder.
+
+    No key of git has a hyphen in its last name, but for ``extensions.noop-v1``.
+
+    Args:
+        key: The key, or "" for a text that git gives to a program.
+    """
+    section, name = key.partition(".")[0], key.rpartition(".")[2]
+    return bool(key) and (section not in _GIT_SECTIONS or "-" in name) and not _FOLDER_KEY.search(name)
+
+
 def _named_places(key: str, value: str, worktree: str) -> list[str]:
     """Return the places that a value of a git config can start or load.
 
     The key decides, never the look of the value: ``d:e/x.sh`` is a program for one key and a ref for another. A key
     that is not in ``_GIT_KEYS`` belongs to another tool or to a newer git. Its value can be a program, or a folder that
-    holds programs. Only a plain word for which nothing is there closes nothing: it is a word like ``true``.
+    holds programs. Only a plain word closes nothing when nothing is there, or when another tool has the key and there
+    is a folder: it is a word like ``true`` or ``main``.
 
     Args:
         key: The key.
@@ -1209,18 +1263,17 @@ def _named_places(key: str, value: str, worktree: str) -> list[str]:
         cannot be read counts too: ``_every_path`` decides about it.
     """
     kind = _key_kind(key)
-    if kind == "data":
+    if kind in ("data", "branch"):
         return []
-    words, parts = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
+    words, parts, lists, folders = _value_words(_HOME_VARIABLE.sub(lambda _: str(Path.home()), value))
     paths = {word for word in words if re.search(r"[/.]", word)}
     places = [place for text in words | parts for place in _places(worktree, text) if _may_be(stat.S_ISREG, place)]
-    if not kind:
-        places += [place for place in _places(worktree, value) if _may_be(bool, place)]
+    if not kind and not _is_of_another_tool(key):
+        folders |= {value}
     # The user starts an alias by its name.
     if kind != "alias":
-        # A list of folders: PATH=./tools:$PATH prog. After PATH= a plain name is a folder too.
-        paths |= {part for word in words for part in word.split(":") if "/" in part}
-        paths |= {part for text in re.findall(r"PATH=([^\s;&|]+)", value) for part in re.split(r"[:\"']", text)}
+        paths |= lists
+        places += [place for text in folders for place in _places(worktree, text) if _may_be(bool, place)]
     if kind != "alias" and (match := _INTERPRETER.search(value)):
         later = {*re.split(r"[\s\"';|&]+", match[1]), *_VALUE_PIECE.findall(match[1])}
         places += [place for word in later for place in _places(worktree, word)]
@@ -1324,7 +1377,7 @@ def _url_places(
     Args:
         urls: Each config file, the key, the path or URL, and the folder that git runs in.
         rewrites: Each new start of a URL, and the start that it replaces.
-        remotes: The folder that git runs in and the name of each remote with a URL.
+        remotes: The folder that git runs in and the name of each remote for which git always sees a URL there.
         helpers: The remotes whose URL goes to a program.
         places: The list that gets the places.
         roots: The folders that a command may write in.
@@ -1374,10 +1427,13 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
     seen: set[tuple[str, str]] = set()
     urls: set[tuple[str, str, str, str]] = set()
     rewrites: set[tuple[str, str]] = set()
-    # The remotes with a URL, each with its worktree, and those with a program of their own for it.
+    # The remotes with a URL, each with its worktree, those with an empty one, which removes the URLs before it, and
+    # those with a program of their own for it.
     remotes: set[tuple[str, str]] = set()
+    empty: set[str] = set()
     helpers: set[str] = set()
-    # The configs that git does not always read. The name of a remote there can be a path for git.
+    # The configs that git does not always read. The name of a remote there can be a path for git. Not asked from git:
+    # its answer changes with the branch and the environment, and it takes one process for each repository.
     unsure = set(shared)
     level = set(configs)
     depth = 0
@@ -1393,6 +1449,8 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
         for config, worktree in level:
             found = len(places)
             folder = os.path.dirname(config)  # noqa: PTH120
+            # git reads config.worktree in one worktree only, and only with extensions.worktreeConfig.
+            is_sure = config not in unsure and not config.endswith("/config.worktree")
             for key, value in values[config]:
                 kind = _key_kind(key)
                 middle = key.partition(".")[2].rpartition(".")[0]
@@ -1403,7 +1461,7 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
                         places.append(f"{base}/{name}")
                         file = f"{_follow(base, roots)[1]}/{name}"
                         includes.add((file, worktree))
-                        if config in unsure or key.startswith("includeif."):
+                        if not is_sure or key.startswith("includeif."):
                             unsure.add(file)
                 elif key == "core.worktree":
                     # git starts the programs there, so read this config once more for that folder.
@@ -1419,8 +1477,11 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
                 elif kind in ("repository", "url"):
                     names = value.split() if key.startswith("remotes.") else [value]
                     urls |= {(config, key, name, worktree) for name in names}
-                    if key == f"remote.{middle}.url" and config not in unsure:
-                        remotes.add((worktree, middle))
+                    if key == f"remote.{middle}.url":
+                        if not value:
+                            empty.add(middle)
+                        elif is_sure and not middle.startswith("/"):
+                            remotes.add((worktree, middle))
                 else:
                     places += _named_places(key, value, worktree)
                     if key == f"remote.{middle}.vcs":
@@ -1431,7 +1492,8 @@ def _config_places(configs: Iterable[tuple[str, str]], roots: Sequence[str], sha
         level = includes - seen
         if not level:
             # Now each rewrite and each remote is known. git also uses the config of a repository that it enters.
-            level = _url_places(urls, rewrites, remotes, helpers, places, roots)
+            names = {(tree, name) for tree, name in remotes if name not in empty}
+            level = _url_places(urls, rewrites, names, helpers, places, roots)
             urls.clear()
     return places
 
