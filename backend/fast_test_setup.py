@@ -13,7 +13,7 @@ import threading
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import MetaData, create_engine
+from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 
@@ -25,41 +25,40 @@ os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 _SERVER_POLL_SECONDS = 0.02
 
 _real_create_all = MetaData.create_all
-_templates: WeakKeyDictionary[MetaData, tuple[Any, sqlite3.Connection]] = WeakKeyDictionary()
+_templates: WeakKeyDictionary[MetaData, dict[tuple[Any, ...], sqlite3.Connection]] = WeakKeyDictionary()
 _lock = threading.Lock()
 
 
-def _schema_key(metadata: MetaData) -> tuple[Any, ...]:
-    """Identify the tables that ``metadata`` holds now, because a later import can add more.
+def _schema_key(tables: list[Table]) -> tuple[Any, ...]:
+    """Identify the tables to create, because a later import can add more.
 
     Args:
-        metadata: The metadata to describe.
+        tables: The tables to describe.
 
     Returns:
         A key that changes when a table, column, index or constraint is added or removed.
     """
-    return tuple(
-        (table, len(table.columns), len(table.indexes), len(table.constraints)) for table in metadata.tables.values()
-    )
+    return tuple((table, len(table.columns), len(table.indexes), len(table.constraints)) for table in tables)
 
 
-def _template(metadata: MetaData) -> sqlite3.Connection:
-    """Return an in-memory database that the real ``create_all`` filled for ``metadata``.
+def _template(metadata: MetaData, tables: list[Table] | None) -> sqlite3.Connection:
+    """Return an in-memory database that the real ``create_all`` filled.
 
     Args:
-        metadata: The metadata whose tables the database holds.
+        metadata: The metadata that owns the tables.
+        tables: The tables that the database holds, or ``None`` for all.
 
     Returns:
         The template connection. The caller holds ``_lock``.
     """
-    key = _schema_key(metadata)
-    cached = _templates.get(metadata)
-    if cached is not None and cached[0] == key:
-        return cached[1]
+    key = _schema_key(list(metadata.tables.values()) if tables is None else tables)
+    known = _templates.setdefault(metadata, {})
+    if key in known:
+        return known[key]
     connection = sqlite3.connect(":memory:", check_same_thread=False)
     engine = create_engine("sqlite://", creator=lambda: connection, poolclass=StaticPool)
-    _real_create_all(metadata, engine)
-    _templates[metadata] = (key, connection)
+    _real_create_all(metadata, engine, tables=tables)
+    known[key] = connection
     return connection
 
 
@@ -73,8 +72,13 @@ def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any =
         checkfirst: Passed to the real function.
         **kwargs: Passed to the real function.
     """
-    whole_schema = tables is None and checkfirst is True and not kwargs
-    if whole_schema and isinstance(bind, Engine) and bind.dialect.name == "sqlite" and not bind.get_execution_options():
+    if (
+        checkfirst is True
+        and not kwargs
+        and isinstance(bind, Engine)
+        and bind.dialect.name == "sqlite"
+        and not bind.get_execution_options()
+    ):
         with bind.connect() as connection:
             target = connection.connection.driver_connection
             if (
@@ -83,7 +87,7 @@ def _create_all(self: MetaData, bind: Any, tables: Any = None, checkfirst: Any =
                 and target.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
             ):
                 with _lock:
-                    _template(self).backup(target)
+                    _template(self, None if tables is None else list(tables)).backup(target)
                 return
     _real_create_all(self, bind, tables=tables, checkfirst=checkfirst, **kwargs)
 
