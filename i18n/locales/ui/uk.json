@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "Не вдалося завантажити моделі CLI.",
   "cli_models.not_available": "В акаунті цього чату немає {model}. Виберіть іншу модель або інший акаунт.",
   "cli_models.antigravity": "Antigravity завантажує свої моделі. Якщо відкриється вікно браузера, увійдіть там.",
+  "cli_models.antigravity_failed": "Не вдалося завантажити моделі Antigravity.",
   "cli_accounts.menu.manage": "Керувати акаунтами",
   "cli_accounts.menu.switch": "Наступне повідомлення почне новий сеанс {cli} в акаунті {name}. Цей акаунт отримає текст чату, але без відомостей про інструменти.",
   "cli_accounts.menu.removed": "Акаунт цього чату видалено. Виберіть інший.",

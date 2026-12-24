@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "Die CLI-Modelle konnten nicht geladen werden.",
   "cli_models.not_available": "Das Konto dieses Chats hat {model} nicht. Wähle ein anderes Modell oder Konto.",
   "cli_models.antigravity": "Antigravity lädt seine Modelle. Wenn sich ein Browserfenster öffnet, melde dich dort an.",
+  "cli_models.antigravity_failed": "Die Antigravity-Modelle konnten nicht geladen werden.",
   "cli_accounts.menu.manage": "Konten verwalten",
   "cli_accounts.menu.switch": "Ihre nächste Nachricht startet eine neue {cli}-Sitzung mit {name}. Dieses Konto erhält den Text dieses Chats, aber keine Tool-Details.",
   "cli_accounts.menu.removed": "Das Konto dieses Chats wurde entfernt. Wählen Sie ein anderes.",

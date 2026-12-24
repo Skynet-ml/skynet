@@ -25,6 +25,8 @@ class SignIn:
         self.proven = False
         # The models of the last listing that answered; ``SignedOutModels`` when agy said so.
         self.models: list[ProviderModel] = []
+        # Whether the last listing that ended gave no answer; not when the user stopped it.
+        self.failed = False
         # Subagents start one at a time, so a sign-out that Skynet did not see costs one start, not one each.
         self.subagent_start = asyncio.Lock()
         self._listing: asyncio.Task[list[ProviderModel]] | None = None
@@ -56,15 +58,19 @@ class SignIn:
         listing = self._listing
         # ``wait`` leaves the listing running when the request that asked for it ends.
         await asyncio.wait({listing})
+        self.failed = False
         if listing.cancelled():
             return
         if (error := listing.exception()) is not None:
             logger.warning("The Antigravity model list failed", exc_info=error)
+            self.failed = True
             return
         models = listing.result()
         # A plain empty answer is a failure, which must not lose the models.
         if models or isinstance(models, SignedOutModels):
             self.models = models
+        else:
+            self.failed = True
 
     async def joined(self) -> bool:
         """Wait for a listing that runs, so a message sent during the sign-in does not open a second one.

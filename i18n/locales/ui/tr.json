@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "CLI modelleri yüklenemedi.",
   "cli_models.not_available": "Bu sohbetin hesabında {model} yok. Başka bir model veya hesap seçin.",
   "cli_models.antigravity": "Antigravity modellerini yüklüyor. Bir tarayıcı penceresi açılırsa oradan oturum açın.",
+  "cli_models.antigravity_failed": "Antigravity modelleri yüklenemedi.",
   "cli_accounts.menu.manage": "Hesapları yönet",
   "cli_accounts.menu.switch": "Sonraki mesajınız {name} hesabında yeni bir {cli} oturumu başlatır. O hesap bu sohbetin metnini alır, araç ayrıntılarını almaz.",
   "cli_accounts.menu.removed": "Bu sohbetin hesabı kaldırıldı. Başka bir hesap seçin.",

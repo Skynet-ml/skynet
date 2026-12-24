@@ -49,6 +49,7 @@ interface CliPart {
 }
 /** A request that runs. `keys` names the parts that it brings. */
 interface CliLoad {
+  number: number;
   only?: string;
   keys: string[];
   done: Promise<void>;
@@ -115,8 +116,14 @@ function partsOf(accounts: string): CliPart[] {
   );
 }
 
-/** Whether a load that runs brings `key`. */
-const loadRuns = (key: string) => [...hostCliRunning].some((load) => load.keys.includes(key));
+/** Whether load `number` can hold a CLI's models from before the last change to its accounts. */
+const beforeChange = (number: number, cli: string) => number <= (hostCliChanged.get(cli) ?? 0);
+
+/** Whether a load that runs brings `key`. One from before a change to the CLI's accounts does not. */
+const loadRuns = (key: string) =>
+  [...hostCliRunning].some(
+    (load) => load.keys.includes(key) && !beforeChange(load.number, key.slice(0, key.lastIndexOf("@"))),
+  );
 
 /** Whether the list of `accounts` is known, still loads, or did not load. */
 function hostCliState(accounts: string | null): CliListState {
@@ -127,8 +134,7 @@ function hostCliState(accounts: string | null): CliListState {
 }
 
 /** Ask the local backend for the models of every CLI, or of `only`, and keep them under `accounts`. */
-async function fetchHostCliModels(accounts: string, only?: string): Promise<void> {
-  let load = ++hostCliLoads;
+async function fetchHostCliModels(load: number, accounts: string, only?: string): Promise<void> {
   const query = new URLSearchParams(accounts);
   if (only) query.set("provider", only);
   const search = query.size ? `?${query}` : "";
@@ -139,7 +145,9 @@ async function fetchHostCliModels(accounts: string, only?: string): Promise<void
   const body = (await res.json()) as {
     models: HostCliModel[];
     signed_out?: SignedOutCli[];
+    failed?: boolean;
   };
+  if (body.failed) throw new Error(`host CLI models: ${only} did not list them`);
   // Its sign-in can take minutes. A list of every CLI in that time has only Antigravity's default.
   if (only === ANTIGRAVITY) load = ++hostCliLoads;
   const signedOut = body.signed_out ?? [];
@@ -149,7 +157,7 @@ async function fetchHostCliModels(accounts: string, only?: string): Promise<void
   for (const cli of only ? [only] : new Set([...ACCOUNT_CLIS, ...known, ...answered])) {
     if (!cli) continue;
     const key = partKey(cli, accounts);
-    if (load < Math.max(hostCliParts.get(key)?.load ?? 0, hostCliChanged.get(cli) ?? 0)) continue;
+    if (load < (hostCliParts.get(key)?.load ?? 0) || beforeChange(load, cli)) continue;
     hostCliParts.set(key, {
       load,
       rows: body.models.filter((row) => hostCliProvider(row.value) === cli),
@@ -167,9 +175,9 @@ function loadHostCliModels(accounts: string, only?: string): Promise<void> {
     ? [partKey(only, accounts)]
     : [EVERY_CLI, ...ACCOUNT_CLIS.map((cli) => partKey(cli, accounts))];
   for (const key of keys) hostCliFailed.delete(key);
-  const load: CliLoad = { only, keys, done: Promise.resolve() };
+  const load: CliLoad = { number: ++hostCliLoads, only, keys, done: Promise.resolve() };
   hostCliRunning.add(load);
-  load.done = fetchHostCliModels(accounts, only)
+  load.done = fetchHostCliModels(load.number, accounts, only)
     .catch(() => {
       for (const key of keys) hostCliFailed.add(key);
     })
@@ -223,13 +231,23 @@ const modelNotAvailable = (model: string) =>
 /** Whether Antigravity lists its models now, for a pick. The user may have to sign in for it. */
 const antigravityLists = () => [...hostCliRunning].some((load) => load.only === ANTIGRAVITY);
 
+/** List Antigravity's models for a user action, one list at a time. */
+function listAntigravity(): void {
+  if (!antigravityLists()) void loadHostCliModels("", ANTIGRAVITY);
+}
+
+/** Whether the last list of Antigravity's models failed, while the menu has Antigravity. */
+function antigravityFailed(): boolean {
+  const key = partKey(ANTIGRAVITY, "");
+  return !antigravityLists() && hostCliFailed.has(key) && !!hostCliParts.get(key)?.rows.length;
+}
+
 /**
  * List a CLI again because the user picked `model`. Only Antigravity needs it: its list opens a
- * browser sign-in when nobody is signed in, so no other list starts it. One list at a time.
+ * browser sign-in when nobody is signed in, so no other list starts it.
  */
 export function listPickedCli(model: string | null): void {
-  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY && !antigravityLists())
-    void loadHostCliModels("", ANTIGRAVITY);
+  if (isLocalMode() && hostCliProvider(model) === ANTIGRAVITY) listAntigravity();
 }
 
 /** Stop the Antigravity list that a pick started, and its sign-in. */
@@ -358,8 +376,10 @@ export function useLocalAgentMenuModels(
   pickName?: string;
   /** Why a send with this pick would not start; null when it can, or can wait for the list. */
   refusal?: ModelNotSentError | null;
-  /** Ends the Antigravity list that a pick started; absent while none runs. */
+  /** Ends the Antigravity list that a pick started, on either side; absent while none runs. */
   cancelAntigravity?: () => void;
+  /** Lists Antigravity's models again; present only after that list failed. */
+  retryAntigravity?: () => void;
 } {
   const local = isLocalMode();
   const [hostedModels, setHostedModels] = React.useState<CatalogModel[] | null>(
@@ -406,9 +426,13 @@ export function useLocalAgentMenuModels(
       void loadHostCliModels(shownAccounts);
       return;
     }
-    // Another chat or account changes only the CLIs whose account differs.
-    for (const cli of ACCOUNT_CLIS)
-      if (partKey(cli, asked.accounts) !== partKey(cli, shownAccounts)) void loadHostCliModels(shownAccounts, cli);
+    // Another chat or account changes only the CLIs whose account differs. A change to an account
+    // while no list was on screen left its part empty.
+    for (const cli of ACCOUNT_CLIS) {
+      const key = partKey(cli, shownAccounts);
+      if (partKey(cli, asked.accounts) !== key || !(hostCliParts.has(key) || loadRuns(key)))
+        void loadHostCliModels(shownAccounts, cli);
+    }
   }, [local, web, providerChanges, listAccounts]);
   React.useEffect(() => {
     if (!local || web) return;
@@ -446,7 +470,8 @@ export function useLocalAgentMenuModels(
   }, [local, hostedTries]);
   return React.useMemo(() => {
     if (!local) return { models: undefined, allModels: undefined, side: undefined };
-    if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web" };
+    const cancelAntigravity = antigravityLists() ? () => void cancelAntigravityList() : undefined;
+    if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web", cancelAntigravity };
     const cliList = retryAccounts ? "failed" : hostCliState(listAccounts);
     const rows = localMenuModels(hostCliRowsOf(listAccounts), customModels, hostedModels, pick);
     const own = hostCliModelCapabilities(hostCliCaps, pick);
@@ -467,7 +492,8 @@ export function useLocalAgentMenuModels(
         else if (listAccounts !== null) void loadHostCliModels(listAccounts);
       },
       pickName: pick ? hostCliNames.get(pick) : undefined,
-      cancelAntigravity: antigravityLists() ? () => void cancelAntigravityList() : undefined,
+      cancelAntigravity,
+      retryAntigravity: antigravityFailed() ? listAntigravity : undefined,
     };
     // `cliChanges` stands for the CLI parts.
   }, [local, web, hostedModels, cliChanges, listAccounts, retryAccounts, customModels, pick, openRouterOnly]);

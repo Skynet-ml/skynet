@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "بارگیری مدل‌های CLI ممکن نشد.",
   "cli_models.not_available": "حساب این گفتگو {model} را ندارد. مدل یا حساب دیگری انتخاب کنید.",
   "cli_models.antigravity": "Antigravity در حال بارگیری مدل‌هایش است. اگر پنجره مرورگر باز شد، آنجا وارد شوید.",
+  "cli_models.antigravity_failed": "بارگیری مدل‌های Antigravity ممکن نشد.",
   "cli_accounts.menu.manage": "مدیریت حساب‌ها",
   "cli_accounts.menu.switch": "پیام بعدی شما یک نشست تازهٔ {cli} را در {name} شروع می‌کند. آن حساب متن این گفتگو را می‌گیرد، اما جزئیات ابزارها را نه.",
   "cli_accounts.menu.removed": "حساب این گفتگو حذف شده است. حساب دیگری انتخاب کنید.",

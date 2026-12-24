@@ -1048,6 +1048,7 @@
   "cli_models.load_failed": "載入唔到 CLI 模型。",
   "cli_models.not_available": "呢個對話嘅帳戶冇 {model}。請揀另一個模型或者帳戶。",
   "cli_models.antigravity": "Antigravity 載入緊佢嘅模型。如果彈出瀏覽器視窗，請喺嗰度登入。",
+  "cli_models.antigravity_failed": "載入唔到 Antigravity 嘅模型。",
   "cli_accounts.menu.manage": "管理帳戶",
   "cli_accounts.menu.switch": "你下一個訊息會喺 {name} 開始新嘅 {cli} 工作階段。嗰個帳戶會收到呢個對話嘅文字，但冇工具詳情。",
   "cli_accounts.menu.removed": "呢個對話嘅帳戶已經移除。請揀另一個。",

@@ -60,6 +60,8 @@ const { useChatCliAccount, useChatCliAccounts } = await import("./use-cli-accoun
 const { listPickedCli, localAgentModel, ModelNotSentError, useLocalAgentMenuModels } = await import("./use-local-models");
 const { tellAccountsChanged } = await import("../lib/cli-accounts");
 const { useLocalSkills } = await import("./use-local-skills");
+const { ComposerModelMenu } = await import("@/shared/ui/agent/composer-model-menu");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { act } = React;
 
 after(() => dom.window.close());
@@ -514,6 +516,321 @@ void test("picks of Antigravity share one list, which the user can cancel", asyn
   assert.equal(m.now().cancelAntigravity, undefined);
   await m.unmount();
 });
+
+/** The hook with the real menu, wired as in GeneralistPanel. */
+async function openMenu(account: string) {
+  let now = {} as ReturnType<typeof useLocalAgentMenuModels>;
+  let setAccount: (accounts: string | null) => void = () => {};
+  let setWeb: (web: boolean) => void = () => {};
+  function Probe() {
+    const [accounts, set] = React.useState<string | null>(`codex_account=${account}`);
+    const [web, setSide] = React.useState(false);
+    const list = useLocalAgentMenuModels("kiro/auto", web, false, accounts);
+    React.useEffect(() => {
+      now = list;
+      setAccount = set;
+      setWeb = setSide;
+    });
+    return (
+      <TooltipProvider>
+        <ComposerModelMenu
+          value="kiro/auto"
+          onChange={() => {}}
+          effort={null}
+          onEffortChange={() => {}}
+          models={list.models}
+          allModels={list.allModels}
+          side={list.side}
+          onAddProvider={() => {}}
+          cliModels={
+            list.cliList || list.cancelAntigravity
+              ? {
+                  state: list.cliList ?? "ready",
+                  onRetry: () => list.reload?.(),
+                  onCancelAntigravity: list.cancelAntigravity,
+                  onRetryAntigravity: list.retryAntigravity,
+                }
+              : undefined
+          }
+        />
+      </TooltipProvider>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => root.render(<Probe />));
+  await act(async () => {
+    container.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await flush();
+  const buttons = (name: string) =>
+    [...document.querySelectorAll('[role="menuitem"]')].filter((el) => el.textContent === name);
+  return {
+    account: (accounts: string | null) => act(async () => setAccount(accounts)),
+    web: (web: boolean) => act(async () => setWeb(web)),
+    press: async (name: string) => {
+      assert.equal(buttons(name).length, 1, `one ${name}`);
+      await act(async () => buttons(name)[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await flush();
+    },
+    /** What the user sees of one CLI: its models, the messages, Retry and Cancel, and whether it is signed out. */
+    view: (cli: string) => ({
+      list: (now.models ?? []).map((r) => r.value).filter((value) => value.startsWith(`${cli}/`)),
+      says: [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent),
+      retry: buttons("Try again").length,
+      cancel: buttons("Cancel").length,
+      signedOut: !!now.signedOut?.some((out) => out.provider === cli),
+    }),
+    unmount: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+const LOADING = "Loading the CLI models…";
+const LOAD_FAILED = "Could not load the CLI models.";
+const SIGN_IN = "Antigravity is loading its models. If a browser window opens, sign in there.";
+const SIGN_IN_FAILED = "Could not load the Antigravity models.";
+const QUIET = { says: [] as string[], retry: 0, cancel: 0, signedOut: false };
+type View = typeof QUIET & { list: string[] };
+type Menu = Awaited<ReturnType<typeof openMenu>>;
+
+/** The fake backend of one row. Each request waits until the row answers it. */
+function backend() {
+  const waiting: Array<{ only: string; done: (response: Response) => void }> = [];
+  models = (_account, only) => new Promise((done) => waiting.push({ only, done }));
+  const reply = async (only: string, response: Response) => {
+    const at = waiting.findIndex((request) => request.only === only);
+    assert.ok(at >= 0, `a request for "${only}" waits`);
+    waiting.splice(at, 1)[0]!.done(response);
+    await flush();
+  };
+  const ok = (rows: string[], more = {}) => json({ models: rows.map(cliModel), signed_out: [], ...more });
+  return {
+    all: (codex: string) => reply("", ok([codex, "antigravity/default", "kiro/auto"])),
+    codex: (...rows: string[]) => reply("codex-cli", ok(rows)),
+    antigravity: (...rows: string[]) => reply("antigravity", ok(["antigravity/default", ...rows])),
+    ok,
+    reply,
+    waits: (only: string) => waiting.filter((request) => request.only === only).length,
+  };
+}
+type Backend = ReturnType<typeof backend>;
+
+const tell = async (login: string, usable: boolean) => {
+  await act(async () => tellAccountsChanged(login, usable));
+  await flush();
+};
+const pickAntigravity = async () => {
+  await act(async () => listPickedCli("antigravity/default"));
+  await flush();
+};
+const signedOut = (cli: string) => ({ signed_out: [{ provider: cli, provider_label: cli }] });
+const OLD = "codex-cli/old";
+const NEW = "codex-cli/new";
+const AGY = "antigravity/default";
+const PRO = "antigravity/pro";
+const agyRuns = { ...QUIET, list: [AGY], says: [SIGN_IN], cancel: 1 };
+
+const STATES: Array<[state: string, cli: string, steps: (m: Menu, b: Backend) => Promise<void>, seen: View]> = [
+  ["loading", "codex-cli", async () => {}, { ...QUIET, list: [], says: [LOADING] }],
+  ["loaded", "codex-cli", (_, b) => b.all(NEW), { ...QUIET, list: [NEW] }],
+  ["failed", "codex-cli", (_, b) => b.reply("", json({}, 500)), { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 }],
+  [
+    "failed, then Retry",
+    "codex-cli",
+    async (m, b) => {
+      await b.reply("", json({}, 500));
+      await m.press("Try again");
+      await b.all(NEW);
+    },
+    { ...QUIET, list: [NEW] },
+  ],
+  [
+    "signed out",
+    "codex-cli",
+    (_, b) => b.reply("", b.ok([AGY, "kiro/auto"], signedOut("codex-cli"))),
+    { ...QUIET, list: [], signedOut: true },
+  ],
+  [
+    // Its sign-in runs in Settings, so the menu keeps the list and has nothing to cancel.
+    "sign-in running",
+    "codex-cli",
+    (_, b) => b.all(NEW),
+    { ...QUIET, list: [NEW] },
+  ],
+  [
+    "sign-in canceled",
+    "codex-cli",
+    async (_, b) => {
+      await b.all(OLD);
+      await tell("codex-cli", false);
+      await b.reply("codex-cli", b.ok([], signedOut("codex-cli")));
+    },
+    { ...QUIET, list: [], signedOut: true },
+  ],
+  [
+    "account changed during a load, new list loads",
+    "codex-cli",
+    async (_, b) => {
+      await tell("codex-cli", true);
+      await b.all(OLD);
+    },
+    { ...QUIET, list: [], says: [LOADING] },
+  ],
+  [
+    "account changed during a load, new list loaded",
+    "codex-cli",
+    async (_, b) => {
+      await tell("codex-cli", true);
+      await b.codex(NEW);
+      await b.all(OLD);
+    },
+    { ...QUIET, list: [NEW] },
+  ],
+  [
+    "account changed during a load, new list failed",
+    "codex-cli",
+    async (_, b) => {
+      await tell("codex-cli", true);
+      await b.all(OLD);
+      await b.reply("codex-cli", json({}, 500));
+    },
+    { ...QUIET, list: [], says: [LOAD_FAILED], retry: 1 },
+  ],
+  [
+    "account changed during a load, while the chat's accounts were not known",
+    "codex-cli",
+    async (m, b) => {
+      await m.account(null);
+      await tell("codex-cli", true);
+      await m.account("codex_account=unknown");
+      await b.all(OLD);
+      await b.codex(NEW);
+    },
+    { ...QUIET, list: [NEW] },
+  ],
+  ["loaded", "antigravity", async (_, b) => (await b.all(NEW), await pickAntigravity(), b.antigravity(PRO)), { ...QUIET, list: [AGY, PRO] }],
+  ["loading, with its sign-in running", "antigravity", async (_, b) => (await b.all(NEW), pickAntigravity()), agyRuns],
+  [
+    "sign-in running while the other CLIs load",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await m.account("codex_account=other-loads");
+    },
+    { ...agyRuns, list: [], says: [LOADING, SIGN_IN] },
+  ],
+  [
+    "sign-in running while the other CLIs failed",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await m.account("codex_account=other-failed");
+      await b.reply("codex-cli", json({}, 500));
+    },
+    { ...agyRuns, list: [], says: [LOAD_FAILED, SIGN_IN], retry: 1 },
+  ],
+  [
+    "sign-in running on the Web side",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await m.web(true);
+    },
+    // The fake server has no Web models.
+    { ...agyRuns, list: [], says: [SIGN_IN, "No matching modelsTry another name or provider."] },
+  ],
+  ...[json({}, 500), json({ models: [cliModel(AGY)], signed_out: [], failed: true })].map(
+    (response): (typeof STATES)[number] => [
+      `failed with HTTP ${response.status}`,
+      "antigravity",
+      async (_, b) => {
+        await b.all(NEW);
+        await pickAntigravity();
+        await b.reply("antigravity", response);
+        // Another list neither starts Antigravity nor hides its error.
+        await act(async () => window.dispatchEvent(new Event("skynet:host-cli-providers-changed")));
+        await b.all(NEW);
+        assert.equal(b.waits("antigravity"), 0);
+      },
+      { ...QUIET, list: [AGY], says: [SIGN_IN_FAILED], retry: 1 },
+    ],
+  ),
+  [
+    "failed, then Retry",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await b.reply("antigravity", json({}, 500));
+      await m.press("Try again");
+      assert.equal(b.waits("antigravity"), 1);
+      assert.deepEqual(m.view("antigravity"), agyRuns);
+      await b.antigravity(PRO);
+    },
+    { ...QUIET, list: [AGY, PRO] },
+  ],
+  [
+    "signed out",
+    "antigravity",
+    async (_, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await b.reply("antigravity", b.ok([AGY], signedOut("antigravity")));
+    },
+    { ...QUIET, list: [AGY], signedOut: true },
+  ],
+  [
+    "sign-in canceled",
+    "antigravity",
+    async (m, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      const before = cancels;
+      await m.press("Cancel");
+      assert.equal(cancels, before + 1);
+      await b.antigravity();
+    },
+    { ...QUIET, list: [AGY] },
+  ],
+  [
+    "account changed during a load",
+    "antigravity",
+    async (_, b) => {
+      await b.all(NEW);
+      await pickAntigravity();
+      await tell("antigravity", false);
+      assert.equal(b.waits("antigravity"), 1);
+    },
+    agyRuns,
+  ],
+];
+
+for (const [n, [state, cli, steps, seen]] of STATES.entries()) {
+  void test(`the menu of ${cli}: ${state}`, async () => {
+    const b = backend();
+    // An account of its own, so no row starts with the models of another one.
+    const m = await openMenu(state.includes("not known") ? "unknown" : `row-${n}`);
+    try {
+      await steps(m, b);
+      await flush();
+      assert.deepEqual(m.view(cli), seen);
+    } finally {
+      // End the lists that still run, with no failure left for the next row.
+      for (const only of ["", "codex-cli", "antigravity"])
+        while (b.waits(only)) await b.reply(only, b.ok([AGY, "kiro/auto"]));
+      await pickAntigravity();
+      await b.antigravity();
+      await m.unmount();
+    }
+  });
+}
 
 void test("the skills menu never shows another account's skills", async () => {
   let shown: ReturnType<typeof useLocalSkills>;

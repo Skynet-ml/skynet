@@ -214,6 +214,19 @@ async def _warmed() -> None:
     await local_model_menu._cli_warmup
 
 
+async def _pick_failed() -> bool:
+    """Pick Antigravity.
+
+    Returns:
+        Whether the answer says that its list failed.
+    """
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        return (await client.get("/local/host-cli/models?provider=antigravity")).json()["failed"]
+
+
 @pytest.mark.parametrize("trigger", ["menu", "account_menu", "first_turn", "subagent_call", "tag"])
 async def test_no_listing_without_a_pick_starts_antigravity(clis: _Clis, trigger: str) -> None:
     """The composer's mount, a switch to Local, a provider change, a turn and a subagent call start no ``agy``.
@@ -278,6 +291,28 @@ async def test_a_signed_out_or_failed_antigravity_starts_again_only_for_a_pick(c
     clis.sign("broken")
     assert await _menu(pick) == listed
     assert clis.starts == 3
+
+
+@pytest.mark.parametrize(
+    ("state", "failed"), [("signed_in", False), ("signed_out", False), ("broken", True), ("cancel", False)]
+)
+async def test_a_pick_says_when_antigravity_did_not_list(clis: _Clis, state: str, failed: bool) -> None:
+    """Only a failure is an error: not a sign-out, and not a sign-in that the user stopped.
+
+    Args:
+        clis: The fake CLIs.
+        state: How the listing ends.
+        failed: Whether the answer says that it failed.
+    """
+    # An earlier failure must not stay.
+    clis.sign("broken")
+    assert await _pick_failed()
+    clis.sign("slow" if state == "cancel" else state)
+    pick = asyncio.create_task(_pick_failed())
+    if state == "cancel":
+        await clis.started(2)
+        await antigravity_sign_in.SIGN_IN.cancel()
+    assert await pick is failed
 
 
 async def test_a_tagged_codex_model_lists_only_codex_once_for_each_account(clis: _Clis) -> None:

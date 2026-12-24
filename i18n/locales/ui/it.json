@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "Impossibile caricare i modelli CLI.",
   "cli_models.not_available": "L'account di questa chat non ha {model}. Scegli un altro modello o account.",
   "cli_models.antigravity": "Antigravity sta caricando i suoi modelli. Se si apre una finestra del browser, accedi da lì.",
+  "cli_models.antigravity_failed": "Impossibile caricare i modelli di Antigravity.",
   "cli_accounts.menu.manage": "Gestisci account",
   "cli_accounts.menu.switch": "Il prossimo messaggio avvia una nuova sessione {cli} su {name}. Quell'account riceve il testo di questa chat, ma non i dettagli degli strumenti.",
   "cli_accounts.menu.removed": "L'account di questa chat è stato rimosso. Scegline un altro.",

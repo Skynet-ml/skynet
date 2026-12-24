@@ -148,11 +148,14 @@ def create_local_runtime_router() -> APIRouter:
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
             ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
+            ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
+            what it answered before.
         """
         models, signed_out = await registry.host_cli_listing(
             codex_account, claude_account, provider, user_asked=provider is not None
         )
-        return {"models": models, "signed_out": signed_out}
+        failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
+        return {"models": models, "signed_out": signed_out, "failed": failed}
 
     @router.delete(
         "/local/host-cli/antigravity/listing",

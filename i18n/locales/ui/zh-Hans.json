@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "无法加载 CLI 模型。",
   "cli_models.not_available": "此对话的账户没有 {model}。请选择其他模型或账户。",
   "cli_models.antigravity": "Antigravity 正在加载模型。如果打开了浏览器窗口，请在那里登录。",
+  "cli_models.antigravity_failed": "无法加载 Antigravity 模型。",
   "cli_accounts.menu.manage": "管理账户",
   "cli_accounts.menu.switch": "你的下一条消息会在 {name} 上开始新的 {cli} 会话。该账户会收到此对话的文本，但不包含工具详情。",
   "cli_accounts.menu.removed": "此对话的账户已移除。请选择其他账户。",

@@ -109,6 +109,8 @@ export interface ModelMenuCliModels {
   pickName?: string;
   /** Stops the Antigravity sign-in that a pick started; present only while it runs. */
   onCancelAntigravity?: () => void;
+  /** Lists Antigravity's models again; present only after that failed. */
+  onRetryAntigravity?: () => void;
 }
 
 /** The accounts a chat can use for the CLI that runs its model. */
@@ -492,25 +494,24 @@ export function ComposerModelMenu({
       tip: msg("agent.model_menu.source_managed_tip"),
     },
   };
-  let cliNotice: {
+  const retryIcon = <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />;
+  // Antigravity lists its models apart from the other CLIs, so its notice shows next to theirs.
+  const cliNotices: Array<{
     text: string;
     busy: boolean;
     action?: { label: string; icon: React.ReactNode; run: () => void };
-  } | null = null;
+  }> = [];
   if (cliModels?.state === "failed") {
-    cliNotice = {
+    cliNotices.push({
       text: msg("cli_models.load_failed"),
       busy: false,
-      action: {
-        label: msg("local_providers.retry"),
-        icon: <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />,
-        run: cliModels.onRetry,
-      },
-    };
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetry },
+    });
   } else if (cliModels?.state === "loading") {
-    cliNotice = { text: msg("cli_models.loading"), busy: true };
-  } else if (cliModels?.onCancelAntigravity) {
-    cliNotice = {
+    cliNotices.push({ text: msg("cli_models.loading"), busy: true });
+  }
+  if (cliModels?.onCancelAntigravity) {
+    cliNotices.push({
       text: msg("cli_models.antigravity"),
       busy: true,
       action: {
@@ -518,7 +519,13 @@ export function ComposerModelMenu({
         icon: <X aria-hidden className="size-3.5 shrink-0" />,
         run: cliModels.onCancelAntigravity,
       },
-    };
+    });
+  } else if (cliModels?.onRetryAntigravity) {
+    cliNotices.push({
+      text: msg("cli_models.antigravity_failed"),
+      busy: false,
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
+    });
   }
   const modelRows = (
     <div
@@ -615,8 +622,8 @@ export function ComposerModelMenu({
           </div>
         )}
       </div>
-      {cliNotice && (
-        <div className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+      {cliNotices.map((cliNotice) => (
+        <div key={cliNotice.text} className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
           {cliNotice.busy && <Spinner className="size-3.5 shrink-0" />}
           <p role="status" className="min-w-0 flex-1">
             {cliNotice.text}
@@ -635,7 +642,7 @@ export function ComposerModelMenu({
             </DropdownMenuItem>
           )}
         </div>
-      )}
+      ))}
       <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
         <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
@@ -778,7 +785,7 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(noModels || !!cliNotice);
+          setModelsOpen(noModels || cliNotices.length > 0);
           setSearch("");
           setSection(null);
           setSlide(null);

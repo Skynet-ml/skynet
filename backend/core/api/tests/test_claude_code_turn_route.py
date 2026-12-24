@@ -233,6 +233,7 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     assert TestClient(app).get("/local/host-cli/models").json() == {
         "models": rows,
         "signed_out": signed_out,
+        "failed": False,
     }
     TestClient(app).get("/local/host-cli/models?codex_account=work&claude_account=home")
     TestClient(app).get("/local/host-cli/models?provider=antigravity")

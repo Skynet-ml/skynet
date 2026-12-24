@@ -60,6 +60,7 @@ logger = logging.getLogger(__name__)
 _APP_DATA_DIR = "antigravity-acp"
 _REQUEST_SECONDS = 60.0
 # The user signs in inside these requests; ten minutes is also the limit of the sign-ins under Settings.
+# It applies to each of the three requests of ``_OPENING``, so an opening can take 30 minutes at most.
 _SIGN_IN_SECONDS = 600.0
 _OPENING = frozenset({"initialize", "authenticate", "session/new"})
 # T3 ANTIGRAVITY_LINKED_CONFIG_ENTRIES: what the private profile borrows from ~/.gemini.

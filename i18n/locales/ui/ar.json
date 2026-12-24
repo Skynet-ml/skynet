@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "تعذّر تحميل نماذج CLI.",
   "cli_models.not_available": "حساب هذه المحادثة لا يوفّر {model}. اختر نموذجًا أو حسابًا آخر.",
   "cli_models.antigravity": "يحمّل Antigravity نماذجه. إذا فُتحت نافذة متصفح، فسجّل الدخول فيها.",
+  "cli_models.antigravity_failed": "تعذّر تحميل نماذج Antigravity.",
   "cli_accounts.menu.manage": "إدارة الحسابات",
   "cli_accounts.menu.switch": "تبدأ رسالتك التالية جلسة {cli} جديدة على {name}. يتلقى ذلك الحساب نص هذه المحادثة من دون تفاصيل الأدوات.",
   "cli_accounts.menu.removed": "أُزيل حساب هذه المحادثة. اختر حسابًا آخر.",

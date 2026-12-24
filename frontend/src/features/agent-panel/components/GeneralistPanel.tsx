@@ -2151,11 +2151,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
         cliModels={
-          localMenu.cliList && {
-            state: localMenu.cliList,
+          // The Web side has no CLI list, but a running sign-in can still be cancelled there.
+          (localMenu.cliList || localMenu.cancelAntigravity) && {
+            state: localMenu.cliList ?? "ready",
             onRetry: () => localMenu.reload?.(),
             pickName: localMenu.pickName,
             onCancelAntigravity: localMenu.cancelAntigravity,
+            onRetryAntigravity: localMenu.retryAntigravity,
           }
         }
         accounts={

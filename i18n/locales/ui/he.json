@@ -254,6 +254,7 @@
   "cli_models.load_failed": "לא הצלחנו לטעון את מודלי ה-CLI.",
   "cli_models.not_available": "{model} לא זמין בחשבון של השיחה הזו. יש לבחור מודל או חשבון אחר.",
   "cli_models.antigravity": "Antigravity טוען את המודלים שלו. אם נפתח חלון דפדפן, יש להתחבר שם.",
+  "cli_models.antigravity_failed": "לא הצלחנו לטעון את המודלים של Antigravity.",
   "cli_accounts.menu.manage": "ניהול חשבונות",
   "cli_accounts.menu.switch": "ההודעה הבאה תפתח הפעלה חדשה של {cli} בחשבון {name}. החשבון הזה יקבל את הטקסט של השיחה, בלי פרטי הכלים.",
   "cli_accounts.menu.removed": "החשבון של השיחה הזו הוסר. צריך לבחור חשבון אחר.",

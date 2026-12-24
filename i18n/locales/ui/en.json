@@ -254,6 +254,7 @@
   "cli_models.load_failed": "Could not load the CLI models.",
   "cli_models.not_available": "This chat's account does not have {model}. Choose another model or account.",
   "cli_models.antigravity": "Antigravity is loading its models. If a browser window opens, sign in there.",
+  "cli_models.antigravity_failed": "Could not load the Antigravity models.",
   "cli_accounts.menu.manage": "Manage accounts",
   "cli_accounts.menu.switch": "Your next message starts a new {cli} session on {name}. That account gets the text of this chat, but no tool details.",
   "cli_accounts.menu.removed": "This chat's account was removed. Choose another one.",

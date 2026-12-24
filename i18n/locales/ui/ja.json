@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "CLI のモデルを読み込めませんでした。",
   "cli_models.not_available": "このチャットのアカウントでは {model} を使えません。別のモデルまたはアカウントを選んでください。",
   "cli_models.antigravity": "Antigravity がモデルを読み込んでいます。ブラウザのウィンドウが開いたら、そこでサインインしてください。",
+  "cli_models.antigravity_failed": "Antigravity のモデルを読み込めませんでした。",
   "cli_accounts.menu.manage": "アカウントを管理",
   "cli_accounts.menu.switch": "次のメッセージで、{name} の新しい {cli} セッションが始まります。そのアカウントにはこのチャットのテキストが渡りますが、ツールの詳細は渡りません。",
   "cli_accounts.menu.removed": "このチャットのアカウントは削除されました。別のアカウントを選んでください。",

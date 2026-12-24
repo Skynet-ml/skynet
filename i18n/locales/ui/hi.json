@@ -1773,6 +1773,7 @@
   "cli_models.load_failed": "CLI मॉडल लोड नहीं हो सके।",
   "cli_models.not_available": "इस चैट के खाते में {model} नहीं है। कोई दूसरा मॉडल या खाता चुनें।",
   "cli_models.antigravity": "Antigravity अपने मॉडल लोड कर रहा है। अगर ब्राउज़र विंडो खुले, तो वहाँ साइन इन करें।",
+  "cli_models.antigravity_failed": "Antigravity के मॉडल लोड नहीं हो सके।",
   "cli_accounts.menu.manage": "खाते प्रबंधित करें",
   "cli_accounts.menu.switch": "आपका अगला संदेश {name} पर नया {cli} सत्र शुरू करेगा। उस खाते को इस चैट का टेक्स्ट मिलेगा, लेकिन टूल का विवरण नहीं।",
   "cli_accounts.menu.removed": "इस चैट का खाता हटा दिया गया है। दूसरा खाता चुनें।",
