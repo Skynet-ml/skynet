@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import subprocess
@@ -36,6 +37,7 @@ from ...service_gateway.agents.chat_environment import (
     read_variables,
 )
 from ...service_gateway.agents.chat_environment_setup import COPY_LIFE, SetupFailedError
+from ...service_gateway.agents.chat_network import DEFAULT_NETWORK_LEVEL
 from ...service_gateway.agents.chat_workspace import WorkspaceError
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatEnvironmentModel
 from .. import observability
@@ -671,3 +673,61 @@ def test_the_sweeper_deletes_only_copies_whose_paid_time_is_over(
     with Session(app.engine) as session:
         assert session.get_one(ChatEnvironmentModel, ids[0]).saved_copy is None
         assert session.get_one(ChatEnvironmentModel, ids[1]).saved_copy is not None
+
+
+def _network(environment: dict[str, Any]) -> tuple[Any, ...]:
+    """Read the network settings of an environment.
+
+    Args:
+        environment: A response body.
+
+    Returns:
+        The level, the package setting and the hosts.
+    """
+    return environment["network_level"], environment["allow_package_managers"], environment["allowed_hosts"]
+
+
+def test_a_new_environment_gets_the_default_network_level(app: SimpleNamespace) -> None:
+    """The unsaved default environment and a new one start at the same level."""
+    (default,) = app.client.get(_PATH).json()["environments"]
+
+    assert _network(default) == _network(_create(app)) == (DEFAULT_NETWORK_LEVEL, True, [])
+
+
+def test_a_save_without_a_level_keeps_the_level(app: SimpleNamespace) -> None:
+    """A tab from before the levels cannot open or close the network."""
+    environment_id = _create(app, network_level="none", allow_package_managers=False)["id"]
+
+    kept = app.client.put(f"{_PATH}/{environment_id}", json={"name": "New", "allowed_hosts": ["a.example.com"]}).json()
+    changed = app.client.put(f"{_PATH}/{environment_id}", json={"name": "New", "network_level": "full"}).json()
+
+    assert _network(kept) == ("none", False, ["a.example.com"])
+    assert _network(changed) == ("full", False, [])
+
+
+@pytest.mark.parametrize("host", ["169.254.169.254", "localhost", "db.internal", "*", "a.example.com:22"])
+def test_the_list_takes_no_private_host(app: SimpleNamespace, host: str) -> None:
+    """The same check covers the editor and the card of the agent."""
+    response = app.client.post(_PATH, json={"name": "Web", "allowed_hosts": [host]})
+
+    assert (response.status_code, response.json()["code"]) == (422, "agent.environment.host_invalid")
+
+
+def test_a_level_that_does_not_exist_is_refused(app: SimpleNamespace) -> None:
+    """Only the three levels are stored."""
+    assert app.client.post(_PATH, json={"name": "Web", "network_level": "open"}).status_code == 422
+
+
+def test_the_key_of_a_saved_copy_follows_the_network() -> None:
+    """A setup can download other things at another level; an environment from before keeps its copy."""
+    hosts = ("b.example.com", "a.example.com")
+    old = hashlib.sha256(json.dumps(["echo", sorted(hosts), "base"]).encode()).hexdigest()
+    keys = [
+        ChatEnvironment(
+            "1", _ALICE, "Web", "echo", allowed_hosts=hosts, network_level=level, allow_package_managers=packages
+        ).copy_key("base")
+        for level, packages in (("limited", False), ("limited", True), ("full", False), ("none", False))
+    ]
+
+    assert keys[0] == old
+    assert len(set(keys)) == 4

@@ -1126,6 +1126,9 @@ class UserSecretModel(Base):
     allowed_hosts: Mapped[list[str]] = mapped_column(
         JSON_STORE, nullable=False, default=list, server_default=text("'[]'")
     )
+    # Set for a network secret (SKY-1408): the firewall of the chat sandboxes adds the value under this header,
+    # and nothing may give the value to a run or a sandbox.
+    header: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2061,6 +2064,9 @@ class ChatEnvironmentModel(Base):
     setup_script: Mapped[str] = mapped_column(Text, nullable=False, default="")
     variables: Mapped[str | None] = mapped_column(Text, nullable=True)
     allowed_hosts: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    # ``none``, ``limited`` or ``full``. A row that names no level stays closed (SKY-1408).
+    network_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none", server_default="none")
+    allow_package_managers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     image: Mapped[str | None] = mapped_column(Text, nullable=True)
     dockerfile: Mapped[str | None] = mapped_column(Text, nullable=True)
     saved_copy: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
