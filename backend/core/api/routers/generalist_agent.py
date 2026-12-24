@@ -28,7 +28,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1642,7 +1642,7 @@ def _persist_user_turn(
 
 
 def _chat_helpers(
-    engine: Engine | None, conversation_id: str, username: str
+    engine: Engine | None, conversation_id: str, username: str, *, away: bool = False
 ) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
     """Read the finished subagent tasks of a stored chat, and the ends that its main agent did not get.
 
@@ -1651,6 +1651,9 @@ def _chat_helpers(
         conversation_id: The chat's id.
         username: Whose turn asks. The ends of another user's subagents wait for that user's next
             message, unless that user can no longer write in the chat.
+        away: Whether Skynet starts the turn by itself. Such a turn runs with the user's rights while
+            nobody looks, so it gets only the subagents that the user's own turns started, whether or
+            not the other user can still write. A turn with an unknown author counts as another user's.
 
     Returns:
         The tasks and the ends, oldest first; none when the chat cannot be read, so the turn still runs.
@@ -1677,25 +1680,34 @@ def _chat_helpers(
     calls: list[Any] = []
     told: set[str] = set()
     author: str | None = None
+    own = author_mark(username)
+
+    def add(found: Iterable[Any]) -> None:
+        """Take the calls of the current author's turn.
+
+        Args:
+            found: The calls.
+        """
+        if away and author != own:
+            return
+        taken = list(found)
+        calls.extend(taken)
+        if author in others:
+            told.update(str(call.get("id")) for call in taken)
+
     for index, row in enumerate(rows):
-        before = len(calls)
-        calls += lost.get(index, [])
+        add(lost.get(index, []))
         if row.role == "assistant" and isinstance(row.tool_calls, list):
-            calls += with_lost_ends(row.tool_calls, row.router_metadata, live) or []
+            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
-        if author in others:
-            told.update(str(call.get("id")) for call in calls[before:])
-        if row.role == "user":
-            author = (row.router_metadata or {}).get(AUTHOR_KEY, author)
-    last = lost.get(len(rows), [])
-    calls += last
-    if author in others:
-        told.update(str(call.get("id")) for call in last)
+        if row.role == "user" and not (row.router_metadata or {}).get("steer"):
+            author = (row.router_metadata or {}).get(AUTHOR_KEY)
+    add(lost.get(len(rows), []))
     return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
-def _stored_history(engine: Engine, conversation_id: str) -> tuple[list[ChatTurn], str | None]:
+def _stored_history(engine: Engine, conversation_id: str, username: str) -> tuple[list[ChatTurn], str | None]:
     """Read a chat's prior turns as the panel sends them with a message.
 
     Skynet starts a turn by itself when a late subagent ends, and no panel sends the history then.
@@ -1704,6 +1716,8 @@ def _stored_history(engine: Engine, conversation_id: str) -> tuple[list[ChatTurn
     Args:
         engine: The database engine.
         conversation_id: The chat.
+        username: Whose rights the turn has. The subagent calls of another user's turns stay out: their
+            results can come after this user's last message.
 
     Returns:
         The turns from the latest compaction on, oldest first, and that compaction's summary.
@@ -1723,8 +1737,11 @@ def _stored_history(engine: Engine, conversation_id: str) -> tuple[list[ChatTurn
         )
     turns: list[ChatTurn] = []
     summary: str | None = None
+    author: str | None = None
     for row in rows:
         metadata = row.router_metadata or {}
+        if row.role == "user" and not metadata.get("steer"):
+            author = metadata.get(AUTHOR_KEY)
         if metadata.get("compaction"):
             turns, summary = [], metadata["compaction"].get("summary")
         user = row.role == "user"
@@ -1749,7 +1766,9 @@ def _stored_history(engine: Engine, conversation_id: str) -> tuple[list[ChatTurn
                         else None,
                     )
                     for call in row.tool_calls or ()
-                    if call.get("tool") != "submit" and call.get("status") != "running"
+                    if call.get("tool") != "submit"
+                    and call.get("status") != "running"
+                    and (call.get("tool") != SUBAGENT_TOOL or author == author_mark(username))
                 ],
             )
         )
@@ -4569,12 +4588,16 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             """
             held = [order]
             try:
-                _, ends = await asyncio.to_thread(_chat_helpers, engine, conversation_id, current_user.username)
+                _, ends = await asyncio.to_thread(
+                    _chat_helpers, engine, conversation_id, current_user.username, away=True
+                )
                 pending = {end.call_id for end in ends if end.state != "stopped"}
                 if not pending:
                     # The turn that ran meanwhile took the results, or the user stopped the subagents.
                     return
-                history, summary = await asyncio.to_thread(_stored_history, engine, conversation_id)
+                history, summary = await asyncio.to_thread(
+                    _stored_history, engine, conversation_id, current_user.username
+                )
                 # Checked after the history is read, so the turn reads no text that the check did not see.
                 permit = await asyncio.to_thread(wake_permit, engine, conversation_id, current_user.username, pending)
                 if permit == "paused":
@@ -4921,7 +4944,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     _RESULT_WAKES[conversation_id, current_user.username] = late_turn.wake
             if subagents is not None and conversation_id and req.conversation_id:
                 # Read after the turn is stored: an edit deletes the subagents of the turns it replaces.
-                earlier, ended = await asyncio.to_thread(_chat_helpers, engine, conversation_id, current_user.username)
+                earlier, ended = await asyncio.to_thread(
+                    _chat_helpers, engine, conversation_id, current_user.username, away=away
+                )
                 subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.

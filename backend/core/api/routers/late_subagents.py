@@ -230,7 +230,7 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
     """Tell whether Skynet may start a turn by itself for the results of late subagents.
 
     Such a turn runs with the owner's rights and wallet while nobody looks, so it never reads what
-    another user can write or wrote after the owner's last message.
+    another user can write or wrote after the owner's last message. An unknown author counts as another.
 
     Args:
         engine: The chat database.
@@ -257,7 +257,8 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
             .where(AgentMessageModel.conversation_id == conversation_id)
             .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
         ).all()
-    author, by_itself, chained = author_mark(owner), False, 0
+    by_itself, chained = False, 0
+    author: str | None = None
     asked: set[str] = set()
     for row in rows:
         metadata = row.router_metadata or {}
@@ -265,7 +266,7 @@ def wake_permit(engine: Engine, conversation_id: str, owner: str, pending: set[s
             if not by_itself:
                 asked.update(str(call.get("id")) for call in row.tool_calls or ())
         elif not metadata.get("steer"):
-            author = metadata.get(AUTHOR_KEY, author)
+            author = metadata.get(AUTHOR_KEY)
             by_itself = row.content == WAKE_MARK
             chained = chained + bool(metadata.get(CHAINED_KEY)) if by_itself else 0
     if author != author_mark(owner):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -55,6 +56,7 @@ class _Chat(_Turn):
         self.hold: asyncio.Event | None = None
         self.fails = False
         self.conversation_id = ""
+        self.loop = asyncio.get_running_loop()
         self.engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
         Base.metadata.create_all(self.engine)
         self.user = "alice"
@@ -190,6 +192,17 @@ class _Chat(_Turn):
                         conversation_id=self.conversation_id, grantee_username="bob", role=role, created_by="alice"
                     )
                 )
+            session.commit()
+
+    def forget_author(self, text: str) -> None:
+        """Remove the author's mark of a stored message.
+
+        Args:
+            text: The message.
+        """
+        with Session(self.engine) as session:
+            row = session.query(AgentMessageModel).filter_by(content=text).one()
+            row.router_metadata = {k: v for k, v in row.router_metadata.items() if k != late_subagents.AUTHOR_KEY}
             session.commit()
 
     def notices(self) -> list[dict[str, Any]]:
@@ -434,7 +447,7 @@ def test_the_wake_reads_the_history_that_the_panel_sends(tmp_path: Any) -> None:
             session.add(AgentMessageModel(conversation_id="c", **row))
             session.flush()
         session.commit()
-    turns, summary = agent_mod._stored_history(engine, "c")
+    turns, summary = agent_mod._stored_history(engine, "c", "alice")
     assert summary == "sum"
     assert [turn.content for turn in turns] == ["new", "new reply"]
     assert [(call.tool, call.status, call.result) for call in turns[1].tool_calls] == [
@@ -475,11 +488,14 @@ async def test_a_chat_that_an_editor_can_write_in_gets_no_turn_by_itself(chat: _
     assert "report of two" in chat.prompts[1]
 
 
-async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat) -> None:
+@pytest.mark.parametrize("marked", [True, False])
+async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat, marked: bool) -> None:
     """The owner did not write after the editor, so nothing runs on the owner's account by itself."""
     chat.share("editor")
     chat.user = "bob"
     await chat.send("Text of Bob.")
+    if not marked:
+        chat.forget_author("Text of Bob.")
     chat.share(None)
     chat.user = "alice"
     before = chat.rows()
@@ -490,6 +506,75 @@ async def test_no_turn_starts_over_the_text_of_an_editor_who_left(chat: _Chat) -
     assert "report of one" in chat.prompts[-1]
     chat.gates["two"].set()
     await _until(lambda: "report of two" in chat.prompts[-1])
+
+
+async def _bobs_subagent(chat: _Chat) -> str:
+    """Let Bob start a subagent as an editor, then let Alice write.
+
+    Args:
+        chat: The chat of Alice.
+
+    Returns:
+        The task of Bob's subagent, which still works.
+    """
+    chat.share("editor")
+    chat.user = "bob"
+    chat.nested = True
+    await chat.send("Text of Bob.")
+    chat.nested = False
+    chat.user = "alice"
+    await chat.send("Go on.")
+    return "nested 2"
+
+
+@pytest.mark.parametrize("marked", [True, False])
+async def test_a_turn_by_itself_takes_no_result_of_an_editor_who_left(chat: _Chat, marked: bool) -> None:
+    """The result of the removed editor waits for the owner's next message; an unknown author counts as another."""
+    task = await _bobs_subagent(chat)
+    chat.gates[task].set()
+    await _until(lambda: f"report of {task}" in chat.stored_reports() and not agent_mod._WAKE_TASKS)
+    chat.share(None)
+    if not marked:
+        chat.forget_author("Text of Bob.")
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.prompts[-1])
+    assert task not in chat.prompts[-1]
+    tasks, _ = agent_mod._chat_helpers(chat.engine, chat.conversation_id, "alice", away=True)
+    assert [done.task for done in tasks] == ["one"]
+    await _until(lambda: not agent_mod._WAKE_TASKS)
+    await chat.send("And now?")
+    assert f"report of {task}" in chat.prompts[-1]
+
+
+async def test_a_result_of_another_user_after_the_check_stays_out(chat: _Chat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn reads the results again when it starts, by the same rule as the check."""
+    task = await _bobs_subagent(chat)
+    chat.share(None)
+    check = agent_mod.wake_permit
+    seen: list[str] = []
+
+    def permit(*args: Any) -> str:
+        """Let Bob's result land between the check and the start of the turn."""
+        seen.append(check(*args))
+        if len(seen) == 1:
+            chat.share("editor")
+            chat.loop.call_soon_threadsafe(chat.gates[task].set)
+            for _ in range(500):
+                if f"report of {task}" in chat.stored_reports():
+                    break
+                time.sleep(0.02)
+            chat.share(None)
+        return seen[-1]
+
+    monkeypatch.setattr(agent_mod, "wake_permit", permit)
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in chat.prompts[-1])
+    assert seen == ["start"]
+    assert f"report of {task}" in chat.stored_reports()
+    assert task not in chat.prompts[-1]
+    await _until(lambda: not agent_mod._WAKE_TASKS)
+    await chat.send("And now?")
+    assert f"report of {task}" in chat.prompts[-1]
 
 
 async def test_an_editors_message_takes_no_subagent_of_the_owner(chat: _Chat) -> None:
