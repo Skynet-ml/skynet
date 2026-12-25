@@ -544,7 +544,7 @@ for (const [thinking, levels] of [[false, ["low", "high"]], [true, []], [true, [
     try {
       assert.deepEqual(m.calls.model, []);
       assert.deepEqual(m.calls.effort, []);
-      assert.equal(m.trigger.textContent, "GPT-5.5");
+      assert.equal(m.trigger.textContent?.replace(/^OpenAI/, ""), "GPT-5.5");
       assert.equal(document.querySelector<HTMLElement>('[role="slider"]')?.hidden, true);
       await click(byLabel("Choose a model: GPT-5.5")!);
       assert.deepEqual(menuRows(), ["GPT-5.5", "GPT-5.4 mini"]);

@@ -25,7 +25,8 @@ const wizardHook = fileURLToPath(new URL("../../hooks/use-unified-wizard.tsx", i
 const fakeHook = new Module(wizardHook);
 fakeHook.filename = wizardHook;
 fakeHook.loaded = true;
-fakeHook.exports = { useWizardV2: () => (globalThis as { __budgetWizard?: unknown }).__budgetWizard };
+const wizard = () => (globalThis as { __budgetWizard?: unknown }).__budgetWizard;
+fakeHook.exports = { useWizardV2: wizard, useWizardV2Shell: wizard };
 createRequire(import.meta.url).cache[wizardHook] = fakeHook;
 (globalThis as { React?: typeof React }).React = React;
 const { ExecutionBudgetProvider } = await import("../../hooks/use-execution-budget");

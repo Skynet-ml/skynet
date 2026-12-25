@@ -281,7 +281,7 @@ void test("a refused name keeps the form open", async () => {
 void test("each account signs in under its own id, the first one too", async () => {
   const m = await mount([first, work], { first: false, work: false });
   try {
-    const signIn = (id: string) => [...m.row(id)!.querySelectorAll("button")].find((b) => b.textContent === "Sign in");
+    const signIn = (id: string) => [...m.row(id)!.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Sign in");
     for (const id of ["first", "work"]) {
       await act(async () => signIn(id)!.click());
       const prompt = [...m.row(id)!.querySelectorAll("button")].find((b) => /Press Enter/.test(b.textContent ?? ""));
@@ -349,7 +349,7 @@ void test("a finished sign-in offers no second one while the new state loads", a
   const signedIn: Record<string, boolean> = { first: true, work: false };
   const m = await mount([first, work], signedIn);
   const inRow = (name: RegExp) =>
-    [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.textContent ?? ""));
+    [...m.row("work")!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""));
   let release = () => {};
   loginRefusal = "no_sign_in";
   try {
@@ -391,7 +391,7 @@ void test("a finished sign-in tells the rest of the app", async () => {
   const signedIn: Record<string, boolean> = { first: true, work: false };
   const view = await mount([first, work], signedIn);
   const button = (name: RegExp) =>
-    [...view.row("work")!.querySelectorAll("button")].find((b) => name.test(b.textContent ?? ""))!;
+    [...view.row("work")!.querySelectorAll("button")].find((b) => name.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))!;
   let changes = 0;
   const count = () => changes++;
   window.addEventListener("skynet:cli-accounts-changed", count);

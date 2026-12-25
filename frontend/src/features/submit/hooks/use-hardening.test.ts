@@ -280,6 +280,7 @@ if (!process.env.JITI_ALIAS) {
       taskModel: null,
       reflectionModel: { name: "anthropic/reflect", token_source: "managed" },
       extraReflectionModels: [],
+      proposer: {},
     };
 
     async function startWith(
@@ -587,7 +588,7 @@ if (!process.env.JITI_ALIAS) {
         state: {
           task: { repo: null },
           workspace: { metricCode: metric, metricModel: null, metricTimeoutSeconds: 60 },
-          optimizer: { choice: "gepa", taskModel: null, reflectionModel: null, extraReflectionModels: [] },
+          optimizer: { choice: "gepa", taskModel: null, reflectionModel: null, extraReflectionModels: [], proposer: {} },
         },
         ensureBudget: async () => ({ id: "budget-1" }),
         patchWorkspace: (patch: unknown) => patches.push(patch),

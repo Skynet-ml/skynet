@@ -8,7 +8,7 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (["./run-floor", "./inputs-mode", "./split-example-counts"].includes(specifier)) {
+    if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL?.startsWith(srcUrl)) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
