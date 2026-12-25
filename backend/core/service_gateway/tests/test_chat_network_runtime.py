@@ -696,7 +696,7 @@ def test_a_level_that_was_open_for_a_moment_ends_a_running_setup(tmp_path: Path)
         """
         rig.seconds += 31
         if rig.boxes and rig.boxes[0].policies:
-            rig.boxes[0].hangs = ""
+            # The script stays held: one that ends before the next look needs no stop.
             rig.edit(network_level="none")
         return rig.seconds
 
