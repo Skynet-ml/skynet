@@ -1025,6 +1025,37 @@ def recent_runs(session: Session, schedule_id: str, limit: int) -> list[Schedule
     )
 
 
+def recent_runs_by_schedule(session: Session, schedule_ids: list[str], limit: int) -> dict[str, list[ScheduleRunModel]]:
+    """List the last runs of many schedules in one read, with the rules of :func:`recent_runs`.
+
+    Args:
+        session: The open session.
+        schedule_ids: The schedules.
+        limit: The most rows for each schedule.
+
+    Returns:
+        The records of each schedule by its id, the newest first; an empty list for one with no run.
+    """
+    # The window sorts every kept run, so for one schedule the limited read is faster.
+    if len(schedule_ids) < 2:
+        return {schedule_id: recent_runs(session, schedule_id, limit) for schedule_id in schedule_ids}
+    found: dict[str, list[ScheduleRunModel]] = {schedule_id: [] for schedule_id in schedule_ids}
+    newest = (ScheduleRunModel.created_at.desc(), ScheduleRunModel.id.desc())
+    # The window holds only ids: a loop can have thousands of runs, and the sort must not carry their error texts.
+    ranked = (
+        select(
+            ScheduleRunModel.id,
+            func.row_number().over(partition_by=ScheduleRunModel.schedule_id, order_by=newest).label("place"),
+        )
+        .where(ScheduleRunModel.schedule_id.in_(schedule_ids), ScheduleRunModel.trigger != TRIGGER_RERUN)
+        .subquery()
+    )
+    shown = select(ranked.c.id).where(ranked.c.place <= limit)
+    for run in session.scalars(select(ScheduleRunModel).where(ScheduleRunModel.id.in_(shown)).order_by(*newest)):
+        found[run.schedule_id].append(run)
+    return found
+
+
 def _free_claim(session: Session, row: ChatScheduleModel, now: datetime, again_at: datetime | None = None) -> None:
     """Give a claim back whose turn never began: its slot is due again and nothing counts.
 
