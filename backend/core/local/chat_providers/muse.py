@@ -1129,7 +1129,8 @@ class MuseChatSession:
                 **({"modelId": model} if model else {}),
                 "providerId": _META,
                 "approvalMode": approval_mode(config.mode),
-                "permissionProfile": profile,
+                # A run's host keeps no session log, and Muse refuses a profile there: its launch flags decide.
+                **({} if config.launcher else {"permissionProfile": profile}),
             },
         )
         self._model = model

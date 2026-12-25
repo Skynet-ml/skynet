@@ -378,6 +378,23 @@ def test_command_ids_are_uuid7() -> None:
     assert str(first) < str(second)
 
 
+async def test_a_run_leaves_the_permissions_to_the_launch_flags(tmp_path: Path, fake_muse: Path) -> None:
+    """A run's host has no session log, and Muse refuses a permission profile there.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, launcher=fake_muse))
+    finally:
+        await session.close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert "--disable-sandbox" in _log(tmp_path)[0]["argv"]
+    assert "permissionProfile" not in _calls(tmp_path, "session/start")[0]
+
+
 @pytest.mark.parametrize(
     ("mode", "args", "approval", "profile"),
     [
