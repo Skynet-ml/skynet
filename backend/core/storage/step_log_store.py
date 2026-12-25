@@ -106,6 +106,10 @@ READ_WINDOW_BYTES = 8 * 1024 * 1024
 # Two ranges of one pack with at most this many unwanted bytes between them come in one GET: reading
 # the gap costs less than one more round trip.
 READ_GAP_BYTES = 64 * 1024
+# A larger object does not go into the read cache: the many small files of a repository make the trips.
+OBJECT_CACHE_ENTRY_MAX = 1024 * 1024
+# What the key, the ids and the dict slot of one cached object use in memory, so many tiny files stay in the cap.
+OBJECT_CACHE_ENTRY_OVERHEAD = 300
 OBJECT_ID = re.compile(r"[0-9a-f]{64}")
 _STEP_FIELDS = (
     "step_id",
@@ -371,6 +375,7 @@ class StepLogStore:
         flush_window_seconds: float | None = None,
         flush_max_bytes: int | None = None,
         shards: ShardMap | None = None,
+        object_cache_bytes: int = 0,
     ) -> None:
         """Bind the store and start its flusher thread.
 
@@ -385,6 +390,8 @@ class StepLogStore:
             flush_max_bytes: The buffer size cap, at least 1; ``None`` reads the setting.
             shards: The shard map over ``engine``; ``None`` reads ``STEP_LOG_SHARDS``,
                 and :meth:`close` closes the shard engines that this store creates.
+            object_cache_bytes: The memory for tree objects that this store wrote or read, so a
+                run's next read of one needs no database or object store; ``0`` keeps none.
 
         Raises:
             ValueError: When ``worker_id`` is empty, too long, not printable
@@ -436,6 +443,12 @@ class StepLogStore:
         self._steps: dict[str, dict[int, tuple[_Step, bytes]]] = {}
         # Keyed by run, so an unflushed object never reaches another account and each owner counts its own bytes.
         self._tree_objects: dict[tuple[str, str], bytes] = {}
+        # The read cache. The id is the hash of the bytes, so an entry cannot go stale. The key keeps the run, so a
+        # hit means that this run wrote the object or passed the owner check. It holds no pack location, because the
+        # compactor moves objects, and no miss, because another run of the account can store the object later.
+        self._object_cache: dict[tuple[str, str], bytes] = {}
+        self._object_cache_bytes = 0
+        self._object_cache_max = object_cache_bytes
         # Keyed by step id and generation: two generations of one step id get their own verdicts.
         self._waiters: dict[tuple[str, int], _Waiter] = {}
         # For a ``durable`` call that comes after the flush removed the step's waiter. Oldest first, with a cap.
@@ -675,11 +688,11 @@ class StepLogStore:
         return {**{name: getattr(step, name) for name in _STEP_FIELDS}, "body": json.loads(data)}
 
     def get_object(self, run_id: str, object_id: str, max_bytes: int | None = None) -> bytes | None:
-        """Return one tree object's stored bytes for a run, from the buffer when it is not flushed yet.
+        """Return one tree object's stored bytes for a run, from the buffer or the read cache when they hold it.
 
         Before its flush, an object is visible only to the run that wrote it.
         After the flush, each run of the same account can read it. With ``max_bytes``, the length comes from
-        the buffer or the pack row first, and an object above the cap does not load from its pack.
+        the buffer, the read cache or the pack row first, and an object above the cap does not load from its pack.
 
         Args:
             run_id: The job that reads the object; its owner must own the object.
@@ -697,6 +710,8 @@ class StepLogStore:
         """
         with self._cond:
             buffered = self._tree_objects.get((run_id, object_id))
+            if buffered is None:
+                buffered = self._object_cache.get((run_id, object_id))
         if buffered is not None:
             if max_bytes is not None and len(buffered) > max_bytes:
                 raise ObjectTooLargeError(object_id, len(buffered))
@@ -706,7 +721,31 @@ class StepLogStore:
             return None
         if max_bytes is not None and location[2] > max_bytes:
             raise ObjectTooLargeError(object_id, location[2])
-        return self._objects.get(*location)
+        data = self._objects.get(*location)
+        with self._cond:
+            self._cache_object(run_id, object_id, data)
+        return data
+
+    def _cache_object(self, run_id: str, object_id: str, data: bytes) -> None:
+        """Keep an object in the read cache when it fits; the caller holds the lock.
+
+        Args:
+            run_id: The run that wrote or read the object.
+            object_id: The object's content hash.
+            data: The stored bytes.
+        """
+        key = (run_id, object_id)
+        size = len(data) + OBJECT_CACHE_ENTRY_OVERHEAD
+        # A full cache evicts nothing. Each read walks the whole tree, so with a repository above the cap an LRU
+        # would evict exactly the files that the next walk reads first.
+        if (
+            len(data) > OBJECT_CACHE_ENTRY_MAX
+            or self._object_cache_bytes + size > self._object_cache_max
+            or key in self._object_cache
+        ):
+            return
+        self._object_cache[key] = data
+        self._object_cache_bytes += size
 
     def get_objects(self, run_id: str, object_ids: Iterable[str]) -> Iterator[tuple[str, bytes | None]]:
         """Yield many tree objects' stored bytes for a run, in the order of the ids, with few queries and GETs.
@@ -756,9 +795,10 @@ class StepLogStore:
         """
         with self._cond:
             buffered = {
-                object_id: self._tree_objects[run_id, object_id]
+                object_id: held[run_id, object_id]
+                for held in (self._object_cache, self._tree_objects)
                 for object_id in object_ids
-                if (run_id, object_id) in self._tree_objects
+                if (run_id, object_id) in held
             }
         flushed = [object_id for object_id in dict.fromkeys(object_ids) if object_id not in buffered]
         locations = self._object_locations(run_id, flushed) if flushed else {}
@@ -780,6 +820,10 @@ class StepLogStore:
         except KeyError:
             # The compactor moved the rows and deleted the old pack after the query, so the rows name the new pack.
             stored.update(self._read_locations(self._object_locations(run_id, list(wanted))))
+        with self._cond:
+            for object_id in wanted:
+                if object_id in stored:
+                    self._cache_object(run_id, object_id, stored[object_id])
         return count, stored
 
     def _read_locations(self, locations: dict[str, tuple[str, int, int]]) -> dict[str, bytes]:
@@ -1098,7 +1142,9 @@ class StepLogStore:
                 if isinstance(item, _Object):
                     # A lost batch's objects are in the buffer again, so reads still find them there.
                     if not lost:
-                        self._tree_objects.pop((item.run_id, item.object_id), None)
+                        data = self._tree_objects.pop((item.run_id, item.object_id), None)
+                        if data is not None and error is None:
+                            self._cache_object(item.run_id, item.object_id, data)
                     continue
                 versions = self._steps.get(item.step_id)
                 if versions is not None:
