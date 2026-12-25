@@ -406,7 +406,7 @@ _NOW = pytest.mark.parametrize(
 @_KEPT
 @_STARTED
 @_NOW
-@pytest.mark.parametrize("message", ["hello", "/Users/me/notes.txt is my file"], ids=["text", "path"])
+@pytest.mark.parametrize("message", ["hello", "/tmp/notes.txt is my file"], ids=["text", "path"])
 async def test_a_message_leaves_only_a_session_that_started_with_code_mode(
     monkeypatch: pytest.MonkeyPatch,
     chat: Path,
