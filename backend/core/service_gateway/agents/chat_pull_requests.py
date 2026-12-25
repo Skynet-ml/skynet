@@ -272,7 +272,13 @@ def stop(engine: Any, pull: FollowedPull, reason: str) -> None:
 
 
 def take_events(
-    engine: Any, pull: FollowedPull, visible: Iterable[str], keys: Iterable[str], *, turn: bool
+    engine: Any,
+    pull: FollowedPull,
+    visible: Iterable[str],
+    keys: Iterable[str],
+    *,
+    turn: bool,
+    notice: str | None = None,
 ) -> frozenset[str]:
     """Mark events as used before their turn starts, so the same event never starts two turns.
 
@@ -282,6 +288,7 @@ def take_events(
         visible: The keys of all events that GitHub lists now. An older one cannot come back, so it is forgotten.
         keys: The events to mark.
         turn: Whether they start a turn, which counts against the limit.
+        notice: What the owner reads about new events that start no turn; follow-up stays on.
 
     Returns:
         The events that nobody used before; empty when follow-up is off or its turns are used up.
@@ -298,6 +305,8 @@ def take_events(
                 session.commit()
                 return frozenset()
             row.turns += 1
+        if notice and new:
+            row.stopped = notice
         row.seen = sorted((seen | new) & {*visible, *new})
         session.commit()
         return new

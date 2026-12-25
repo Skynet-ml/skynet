@@ -434,6 +434,19 @@ def turn_may_run(row: AgentConversationModel) -> bool:
     return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
 
+def follow_up_must_wait(row: AgentConversationModel) -> bool:
+    """Tell whether a pull request's follow-up may not start a turn in the chat now.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        True while a turn may run, and while the agent's question waits for the user: a turn that nobody
+        asked for would remove the question.
+    """
+    return row.activity == ACTIVITY_QUESTION or turn_may_run(row)
+
+
 def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
     """Read a conversation's repository or local folder binding.
 

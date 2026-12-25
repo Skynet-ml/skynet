@@ -120,23 +120,33 @@ _FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try a
 
 
 FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
-# GitHub or another CI service runs what these say, often with secrets, and .husky runs on the machines of the
+# GitHub or another CI service runs what these say, often with secrets, and git hooks run on the machines of the
 # people who work on the repository. In lower case, because some file systems do not tell the cases apart.
+# These are the usual names: a service can also point to a file with any name, or run a script of the repository.
 _CI_FOLDERS = frozenset({
     ".github", ".gitlab", ".circleci", ".buildkite", ".travis", ".woodpecker", ".semaphore", ".teamcity",
-    ".azure-pipelines", ".drone", ".forgejo", ".gitea", ".harness", ".husky",
+    ".azure-pipelines", ".drone", ".forgejo", ".gitea", ".harness",
 })  # fmt: skip
+# In any folder, because each package of a repository can have its own.
+_HOOK_FOLDERS = frozenset({".husky", ".githooks"})
 # In any folder, because a CI service can point to a file in one.
 _CI_FILES = (
     *(
         f"{name}.{end}"
         for name in (
             ".travis", ".drone", "appveyor", ".appveyor", "bitbucket-pipelines", ".cirrus", ".woodpecker",
-            "*.gitlab-ci", "buildspec", "cloudbuild", "codemagic", "bitrise", "wercker", ".buildkite",
+            "*.gitlab-ci", "buildspec*", "cloudbuild*", "codemagic", "bitrise", "wercker", ".buildkite", "buildkite*",
+            ".pre-commit-config", ".azure-pipelines*",
         )
         for end in ("yml", "yaml")
     ),
-    "azure-pipelines*", "jenkinsfile*", ".cirrus.star", ".pre-commit-config.yaml",
+    *(
+        f"{name}.{end}"
+        for name in ("lefthook", ".lefthook", "lefthook-local", ".lefthook-local")
+        for end in ("yml", "yaml", "toml", "json", "jsonc")
+    ),
+    "cloudbuild*.json", "buildkite*.json", ".buildkite*.json", "azure-pipelines*",
+    "jenkinsfile*", "*.jenkinsfile", ".cirrus.star", ".drone.star", ".drone.jsonnet", "prek.toml", ".huskyrc*",
 )  # fmt: skip
 
 
@@ -946,7 +956,7 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
 
 
 def _is_ci_file(path: str) -> bool:
-    """Tell whether GitHub or another CI service reads a file as its configuration.
+    """Tell whether a CI service or git's hooks read a file as their configuration.
 
     Args:
         path: The repository path.
@@ -955,7 +965,13 @@ def _is_ci_file(path: str) -> bool:
         True for such a file.
     """
     parts = unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold()).split("/")
-    return parts[0] in _CI_FOLDERS or any(fnmatchcase(parts[-1], name) for name in _CI_FILES)
+    return (
+        parts[0] in _CI_FOLDERS
+        or not _HOOK_FOLDERS.isdisjoint(parts)
+        or any(fnmatchcase(parts[-1], name) for name in _CI_FILES)
+        # Buildkite reads this folder too, and its name alone is an ordinary one.
+        or (parts[-2:-1] == ["buildkite"] and fnmatchcase(parts[-1], "pipeline.*"))
+    )
 
 
 def has_unpublished_changes(engine: Any, pull: FollowedPull, token: str) -> bool:

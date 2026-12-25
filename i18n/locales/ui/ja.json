@@ -5366,7 +5366,7 @@
   "agent.workspace.remove_repo": "このチャットから外す",
   "agent.tool.push_pull_request_fix.title": "プルリクエストに修正をプッシュ",
   "agent.follow_up.switch": "プルリクエスト #{number} をフォローアップ",
-  "agent.follow_up.explanation": "オンにすると、Skynet は失敗したチェックと、書き込み権限を持つ人のコメントに対応します。CI ファイルの変更は決してプッシュせず、プルリクエストにない変更がこのチャットにあると停止します。確認なしでコマンドを実行し、修正を次のブランチにプッシュします:",
+  "agent.follow_up.explanation": "オンにすると、Skynet は失敗したチェックと、書き込み権限を持つ人のコメントに対応します。CI ファイルの変更は決してプッシュせず、プルリクエストにない変更がこのチャットにあると停止します。このチャットに保存済みの変数がある、または過去にあった場合、コメントには対応しません。確認なしでコマンドを実行し、修正を次のブランチにプッシュします:",
   "agent.follow_up.failed": "設定は変更されませんでした。もう一度お試しください。",
   "agent.follow_up.stopped.closed": "フォローアップ停止: プルリクエストはクローズされています。",
   "agent.follow_up.stopped.moved": "フォローアップ停止: 他の人がブランチを変更したか、ブランチがなくなりました。",
@@ -5377,5 +5377,6 @@
   "agent.follow_up.stopped.disconnected": "フォローアップ停止: Skynet はプルリクエストまたはそのチェックにアクセスできません。GitHub の接続を確認してください。",
   "agent.follow_up.stopped.failed": "フォローアップ停止: エージェントがターンを開始できませんでした。",
   "agent.follow_up.stopped.ci_files": "フォローアップ停止: フォローアップは CI ファイルを変更しません。変更を確認し、この部分はこのチャットで自分で行ってください。",
-  "agent.follow_up.stopped.unpublished": "フォローアップ停止: このチャットには、プルリクエストにない変更があります。"
+  "agent.follow_up.stopped.unpublished": "フォローアップ停止: このチャットには、プルリクエストにない変更があります。",
+  "agent.follow_up.stopped.comments": "このチャットには保存済みの変数がある、または過去にあったため、Skynet はコメントに対応しません。コメントは GitHub で確認してください。"
 }

@@ -169,6 +169,18 @@ void test("a follow-up that needs the user says why it stopped", async () => {
   }
 });
 
+void test("a chat with saved variables says that comments start no turn, and follow-up stays on", async () => {
+  serve([pull({ follow_up: true, stopped: "comments" })]);
+  const view = await mount();
+  assert.equal(view.isOn(), "true");
+  assert.match(
+    view.host.querySelector("[role=status]")?.textContent ?? "",
+    /does not react to comments in this chat.*saved variables.*GitHub/,
+  );
+  assert.match(view.host.textContent ?? "", /does not react to comments when this chat has/);
+  view.unmount();
+});
+
 void test("the switch sends the chat's options, and a new start clears the stop reason", async () => {
   const calls = serve([pull({ stopped: "limit" })]);
   const view = await mount();

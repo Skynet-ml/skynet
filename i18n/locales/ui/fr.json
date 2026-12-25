@@ -5366,7 +5366,7 @@
   "agent.workspace.remove_repo": "Retirer de ce chat",
   "agent.tool.push_pull_request_fix.title": "Pousser un correctif vers la pull request",
   "agent.follow_up.switch": "Suivi de la pull request #{number}",
-  "agent.follow_up.explanation": "Lorsque cette option est activée, Skynet réagit aux vérifications échouées et aux commentaires des personnes ayant un accès en écriture. Il ne pousse jamais de modifications des fichiers de CI et s'arrête lorsque ce chat contient des modifications absentes de la pull request. Sans demander, il exécute des commandes et pousse ses corrections vers la branche",
+  "agent.follow_up.explanation": "Lorsque cette option est activée, Skynet réagit aux vérifications échouées et aux commentaires des personnes ayant un accès en écriture. Il ne pousse jamais de modifications des fichiers de CI et s'arrête lorsque ce chat contient des modifications absentes de la pull request. Il ne réagit pas aux commentaires si ce chat contient ou a contenu des variables enregistrées. Sans demander, il exécute des commandes et pousse ses corrections vers la branche",
   "agent.follow_up.failed": "Le réglage n'a pas changé. Réessayez.",
   "agent.follow_up.stopped.closed": "Suivi arrêté : la pull request est fermée.",
   "agent.follow_up.stopped.moved": "Suivi arrêté : une autre personne a modifié la branche, ou elle n'existe plus.",
@@ -5377,5 +5377,6 @@
   "agent.follow_up.stopped.disconnected": "Suivi arrêté : Skynet n'a pas accès à la pull request ou à ses vérifications. Vérifiez la connexion GitHub.",
   "agent.follow_up.stopped.failed": "Suivi arrêté : l'agent n'a pas pu démarrer son tour.",
   "agent.follow_up.stopped.ci_files": "Suivi arrêté : il ne modifie pas les fichiers de CI. Examinez les modifications et faites cette partie vous-même dans ce chat.",
-  "agent.follow_up.stopped.unpublished": "Suivi arrêté : ce chat contient des modifications absentes de la pull request."
+  "agent.follow_up.stopped.unpublished": "Suivi arrêté : ce chat contient des modifications absentes de la pull request.",
+  "agent.follow_up.stopped.comments": "Skynet ne réagit pas aux commentaires dans ce chat, car il contient ou a contenu des variables enregistrées. Lisez-les sur GitHub."
 }

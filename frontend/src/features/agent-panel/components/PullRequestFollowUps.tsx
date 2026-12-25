@@ -23,6 +23,8 @@ const STOPPED_LABELS = {
   failed: "agent.follow_up.stopped.failed",
   ci_files: "agent.follow_up.stopped.ci_files",
   unpublished: "agent.follow_up.stopped.unpublished",
+  // Follow-up stays on, and only the comments start no turn.
+  comments: "agent.follow_up.stopped.comments",
 } as const;
 
 /**

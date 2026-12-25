@@ -5366,7 +5366,7 @@
   "agent.workspace.remove_repo": "Bu sohbetten kaldır",
   "agent.tool.push_pull_request_fix.title": "Pull request'e düzeltme gönder",
   "agent.follow_up.switch": "#{number} numaralı pull request'i takip et",
-  "agent.follow_up.explanation": "Açık olduğunda Skynet, başarısız denetimlere ve yazma erişimi olan kişilerin yorumlarına yanıt verir. CI dosyalarındaki değişiklikleri asla göndermez ve bu sohbette pull request'te olmayan değişiklikler varsa durur. Sormadan komut çalıştırır ve düzeltmelerini şu dala gönderir:",
+  "agent.follow_up.explanation": "Açık olduğunda Skynet, başarısız denetimlere ve yazma erişimi olan kişilerin yorumlarına yanıt verir. CI dosyalarındaki değişiklikleri asla göndermez ve bu sohbette pull request'te olmayan değişiklikler varsa durur. Bu sohbette kayıtlı değişkenler varsa veya daha önce olduysa yorumlara yanıt vermez. Sormadan komut çalıştırır ve düzeltmelerini şu dala gönderir:",
   "agent.follow_up.failed": "Ayar değişmedi. Tekrar dene.",
   "agent.follow_up.stopped.closed": "Takip durdu: pull request kapalı.",
   "agent.follow_up.stopped.moved": "Takip durdu: dalı başka biri değiştirdi veya dal artık yok.",
@@ -5377,5 +5377,6 @@
   "agent.follow_up.stopped.disconnected": "Takip durdu: Skynet'in pull request'e veya denetimlerine erişimi yok. GitHub bağlantısını kontrol et.",
   "agent.follow_up.stopped.failed": "Takip durdu: ajan turunu başlatamadı.",
   "agent.follow_up.stopped.ci_files": "Takip durdu: takip, CI dosyalarını değiştirmez. Değişikliklere bak ve bu kısmı bu sohbette kendin yap.",
-  "agent.follow_up.stopped.unpublished": "Takip durdu: bu sohbette pull request'te olmayan değişiklikler var."
+  "agent.follow_up.stopped.unpublished": "Takip durdu: bu sohbette pull request'te olmayan değişiklikler var.",
+  "agent.follow_up.stopped.comments": "Skynet bu sohbetteki yorumlara yanıt vermez, çünkü sohbette kayıtlı değişkenler var veya daha önce vardı. Yorumları GitHub'da oku."
 }

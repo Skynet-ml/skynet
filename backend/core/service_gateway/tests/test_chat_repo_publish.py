@@ -1135,7 +1135,6 @@ _CI_FOLDER_NAMES = [
     ".forgejo",
     ".gitea",
     ".harness",
-    ".husky",
 ]
 _CI_YAML_NAMES = [
     ".travis",
@@ -1155,13 +1154,36 @@ _CI_YAML_NAMES = [
     "azure-pipelines",
     "azure-pipelines-release",
     "team.gitlab-ci",
+    "buildspec_debug",
+    "buildspec-release",
+    "cloudbuild-release",
+    "buildkite",
+    "buildkite.release",
+    ".azure-pipelines",
+    ".pre-commit-config",
+    "lefthook",
+    ".lefthook",
+    "lefthook-local",
+    ".lefthook-local",
 ]
 _CI_FILE_NAMES = [
     *(f"{name}.{end}" for name in _CI_YAML_NAMES for end in ("yml", "yaml")),
     "Jenkinsfile",
     "Jenkinsfile.release",
+    "release.jenkinsfile",
     ".cirrus.star",
-    ".pre-commit-config.yaml",
+    ".drone.star",
+    ".drone.jsonnet",
+    "cloudbuild.json",
+    "cloudbuild-release.json",
+    "buildkite.json",
+    "lefthook.toml",
+    "lefthook.json",
+    "lefthook.jsonc",
+    ".lefthook-local.toml",
+    "prek.toml",
+    ".huskyrc",
+    ".huskyrc.json",
 ]
 
 
@@ -1181,6 +1203,23 @@ def test_a_follow_up_leaves_each_ci_file_alone_at_any_depth(name: str) -> None:
         assert chat_repo_publish._is_ci_file(path), path
 
 
+@pytest.mark.parametrize("name", [".husky", ".githooks"])
+def test_a_follow_up_leaves_each_folder_of_git_hooks_alone_at_any_depth(name: str) -> None:
+    """A repository with many packages often has the hooks in one of them."""
+    for path in (name, f"{name}/pre-commit", f"frontend/{name}/pre-commit", f"a/b/{name.upper()}/_/x"):
+        assert chat_repo_publish._is_ci_file(path), path
+    for path in (f"docs/{name}.md", f"docs/{name[1:]}/x", f"{name}-notes/x"):
+        assert not chat_repo_publish._is_ci_file(path), path
+
+
+def test_a_ci_folder_with_no_leading_dot_counts_only_with_its_file() -> None:
+    """Buildkite also reads ``buildkite/pipeline.yml``; other files of such a folder are ordinary ones."""
+    for path in ("buildkite/pipeline.yml", "buildkite/pipeline.json", "packages/a/buildkite/pipeline.yaml"):
+        assert chat_repo_publish._is_ci_file(path), path
+    for path in ("buildkite/notes.md", "src/pipeline.yml", "pipeline.yml"):
+        assert not chat_repo_publish._is_ci_file(path), path
+
+
 def test_a_ci_name_with_a_letter_that_folds_to_ascii_counts() -> None:
     """The Kelvin sign and the long s are another spelling of k and s for case folding and normalisation."""
     assert chat_repo_publish._is_ci_file(".build\u212aite/pipeline.yml")
@@ -1197,6 +1236,12 @@ def test_a_ci_name_with_a_letter_that_folds_to_ascii_counts() -> None:
         "ci/test.sh",
         "package.json",
         "hooks.husky",
+        "docs/husky.md",
+        "docs/lefthook.md",
+        "docs/buildkite.md",
+        "src/buildspec_parser.py",
+        "cloudbuilder.ts",
+        "src/lefthook.ts",
     ],
 )
 def test_a_follow_up_can_change_a_file_with_a_similar_name(path: str) -> None:

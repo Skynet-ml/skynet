@@ -67,6 +67,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
+from ...service_gateway.agents.chat_environment import had_variables
 from ...service_gateway.agents.chat_pull_requests import FollowedPull
 from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
@@ -133,7 +134,7 @@ from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DE
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
-from ...worker.pull_request_follow_up import PullRequestFollowUpRunner
+from ...worker.pull_request_follow_up import PullRequestFollowUpRunner, hide_quotes
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
@@ -158,6 +159,7 @@ from .agent_history import (
     add_repositories,
     bind_workspace,
     ends_on_question,
+    follow_up_must_wait,
     is_steer,
     kept_session_index,
     mark_changed,
@@ -963,7 +965,7 @@ def _turn_owner(
             raise DomainError("agent.conversation.not_found", status=404)
         if row is None:
             return TurnClaim(username)
-        if alone and (row.username != username or turn_may_run(row)):
+        if alone and (row.username != username or follow_up_must_wait(row)):
             raise DomainError("agent.follow_up.busy", status=409)
         # A caller who may not send a turn must not mark the chat working:
         # that mark would block the owner's transfer.
@@ -3130,6 +3132,42 @@ def _auto_review_sender(
     return partial(send_protected_review, engine, username, settings.openrouter_api_key.get_secret_value())
 
 
+def _readable_texts(engine: Any, conversation_id: str | None, texts: list[str]) -> list[str]:
+    """Take the quotes of pull request follow-ups out of a chat's messages when the chat has or had saved variables.
+
+    Such a quote can come from before the first variable, and its writer could ask the agent for a variable.
+
+    Args:
+        engine: The SQLAlchemy engine, or None with no database.
+        conversation_id: The saved conversation, if any.
+        texts: The messages that the agent would read.
+
+    Returns:
+        The messages that it may read, in the same order.
+    """
+    hidden = [hide_quotes(text) for text in texts]
+    if engine is None or not conversation_id or hidden == texts:
+        return texts
+    with Session(engine) as session:
+        owner = session.scalar(
+            select(AgentConversationModel.username).where(AgentConversationModel.id == conversation_id)
+        )
+    return hidden if owner is None or had_variables(engine, owner, conversation_id) else texts
+
+
+def _with_texts(turns: list[ChatTurn], texts: list[str]) -> list[ChatTurn]:
+    """Copy turns with other texts.
+
+    Args:
+        turns: The turns.
+        texts: The text of each turn.
+
+    Returns:
+        The copies.
+    """
+    return [turn.model_copy(update={"content": text}) for turn, text in zip(turns, texts, strict=True)]
+
+
 def _anchor_by_text(
     turns: list[ChatTurn], cut: int, newest_id: int | None
 ) -> tuple[str, int | None, int | None, int, int]:
@@ -4212,7 +4250,13 @@ def create_generalist_agent_router(
                 The compaction events, if any, then the agent's events.
             """
             nonlocal compaction_cents, sent_state
-            full_history = history_for_agent(req.chat_history)
+            texts = [*(turn.content for turn in req.chat_history), agent_message]
+            *texts, own_text = await asyncio.to_thread(_readable_texts, engine, conversation_id, texts)
+            if follow_up is not None:
+                # Its quotes are this turn's own, and the follow-up decided what they show.
+                own_text = agent_message
+            turns = _with_texts(req.chat_history, texts)
+            full_history = history_for_agent(turns)
             summary = req.compaction_summary
             history = full_history
             context_state: dict[str, Any] | None = None
@@ -4265,7 +4309,7 @@ def create_generalist_agent_router(
                         async for event in _compaction_events(
                             model_config=model_config,
                             usage_sink=usage_sink,
-                            turns=req.chat_history[:cut],
+                            turns=turns[:cut],
                             previous_summary=summary,
                             instructions=None,
                             window=window,
@@ -4323,7 +4367,7 @@ def create_generalist_agent_router(
             async for event in run_generalist_agent(
                 wizard_state=wizard_state,
                 chat_history=compaction.history_with_summary(summary, history),
-                user_message=agent_message,
+                user_message=own_text,
                 trust_mode=req.trust_mode,
                 auth_header=authorization,
                 approval_owner=current_user.username,
@@ -4529,7 +4573,11 @@ def create_generalist_agent_router(
             measured = last.get("system_and_tools") if last else None
             # The same overhead as the automatic check, so the notice matches the context meter (SKY-1334).
             overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
-            history = history_for_agent(req.chat_history)
+            texts = [turn.content for turn in req.chat_history]
+            turns = _with_texts(
+                req.chat_history, await asyncio.to_thread(_readable_texts, engine, req.conversation_id, texts)
+            )
+            history = history_for_agent(turns)
             # As in the turn: a model with no known window compacts at the default window (SKY-1334).
             compact_window = window or compaction.DEFAULT_CONTEXT_WINDOW
             cut = compaction.manual_cut(history, compaction.keep_tokens(compact_window))
@@ -4541,7 +4589,7 @@ def create_generalist_agent_router(
                 async for event in _compaction_events(
                     model_config=model_config,
                     usage_sink=usage_sink,
-                    turns=req.chat_history[:cut],
+                    turns=turns[:cut],
                     previous_summary=req.compaction_summary,
                     instructions=req.instructions,
                     window=window,

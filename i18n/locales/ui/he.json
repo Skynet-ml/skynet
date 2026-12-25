@@ -5366,7 +5366,7 @@
   "agent.workspace.remove_repo": "הסרה מהצ'אט הזה",
   "agent.tool.push_pull_request_fix.title": "דחיפת תיקון ל-pull request",
   "agent.follow_up.switch": "מעקב אחר pull request ‎#{number}",
-  "agent.follow_up.explanation": "כשהאפשרות פעילה, Skynet מגיב לבדיקות שנכשלו ולתגובות של אנשים עם הרשאת כתיבה. הוא אף פעם לא דוחף שינויים בקובצי CI, והוא נעצר כשיש בצ'אט הזה שינויים שלא נמצאים ב-pull request. בלי לשאול, הוא מריץ פקודות ודוחף את התיקונים שלו לענף",
+  "agent.follow_up.explanation": "כשהאפשרות פעילה, Skynet מגיב לבדיקות שנכשלו ולתגובות של אנשים עם הרשאת כתיבה. הוא אף פעם לא דוחף שינויים בקובצי CI, והוא נעצר כשיש בצ'אט הזה שינויים שלא נמצאים ב-pull request. הוא לא מגיב לתגובות כשיש או היו בצ'אט הזה משתנים שמורים. בלי לשאול, הוא מריץ פקודות ודוחף את התיקונים שלו לענף",
   "agent.follow_up.failed": "ההגדרה לא השתנתה. כדאי לנסות שוב.",
   "agent.follow_up.stopped.closed": "המעקב נעצר: ה-pull request סגור.",
   "agent.follow_up.stopped.moved": "המעקב נעצר: מישהו אחר שינה את הענף, או שהענף נמחק.",
@@ -5377,5 +5377,6 @@
   "agent.follow_up.stopped.disconnected": "המעקב נעצר: ל-Skynet אין גישה ל-pull request או לבדיקות שלו. כדאי לבדוק את החיבור ל-GitHub.",
   "agent.follow_up.stopped.failed": "המעקב נעצר: הסוכן לא הצליח להתחיל את הסבב.",
   "agent.follow_up.stopped.ci_files": "המעקב נעצר: הוא לא משנה קובצי CI. כדאי לעבור על השינויים ולטפל בחלק הזה בעצמך בצ'אט הזה.",
-  "agent.follow_up.stopped.unpublished": "המעקב נעצר: יש בצ'אט הזה שינויים שלא נמצאים ב-pull request."
+  "agent.follow_up.stopped.unpublished": "המעקב נעצר: יש בצ'אט הזה שינויים שלא נמצאים ב-pull request.",
+  "agent.follow_up.stopped.comments": "Skynet לא מגיב לתגובות בצ'אט הזה, כי יש או היו בו משתנים שמורים. אפשר לקרוא אותן ב-GitHub."
 }
