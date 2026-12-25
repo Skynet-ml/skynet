@@ -42,6 +42,7 @@ with an old map never writes a run's steps to the wrong database.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -727,7 +728,7 @@ class StepLogStore:
         return data
 
     def _cache_object(self, run_id: str, object_id: str, data: bytes) -> None:
-        """Keep an object in the read cache when it fits; the caller holds the lock.
+        """Keep an object in the read cache when it fits and matches its id; the caller holds the lock.
 
         Args:
             run_id: The run that wrote or read the object.
@@ -742,6 +743,8 @@ class StepLogStore:
             len(data) > OBJECT_CACHE_ENTRY_MAX
             or self._object_cache_bytes + size > self._object_cache_max
             or key in self._object_cache
+            # A damaged read must not stay: the next read of the object goes to the pack again.
+            or hashlib.sha256(data).hexdigest() != object_id
         ):
             return
         self._object_cache[key] = data

@@ -432,6 +432,20 @@ def test_the_read_cache_does_not_keep_a_miss(step_log, cached_log) -> None:
     assert TreeStore(cached_log).get_blob("job-ada", blob) == b"later"
 
 
+def test_the_read_cache_does_not_keep_a_damaged_read(step_log, cached_log, monkeypatch) -> None:
+    """A read that does not match its id fails one time; the next read gets the object from its pack again."""
+    blob = TreeStore(step_log).put_blob("job-ada", b"hello")
+    step_log.flush()
+    trees = TreeStore(cached_log)
+    get = LocalObjectStore.get
+    with monkeypatch.context() as damaged:
+        damaged.setattr(LocalObjectStore, "get", lambda *args: get(*args)[:-1] + b"?")
+        with pytest.raises(ValueError, match="does not match"):
+            trees.get_blob("job-ada", blob)
+
+    assert trees.get_blob("job-ada", blob) == b"hello"
+
+
 def test_a_capped_read_refuses_a_cached_object(cached_log, trips) -> None:
     """The byte cap of a read also holds for a hit, with the file's length in the error."""
     trees = TreeStore(cached_log)
