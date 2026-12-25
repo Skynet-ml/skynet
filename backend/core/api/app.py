@@ -66,6 +66,7 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
+from ..i18n_en import t_en
 from ..local import app_terminal, cli_update
 from ..local.chat_providers import kept_clis
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
@@ -660,6 +661,8 @@ def _format_validation_loc(loc: Iterable[Any]) -> str:
 # psycopg2 raises this class for SQLSTATE 53100. Its type stubs do not
 # declare ``errors.DiskFull``, so look the class up by code.
 _PG_DISK_FULL = pg_errors.lookup("53100")
+_PG_UNTRANSLATABLE = pg_errors.lookup("22P05")
+_PG_INVALID_TEXT = pg_errors.lookup("22P02")
 
 
 def _is_disk_full(exc: BaseException) -> bool:
@@ -683,6 +686,29 @@ def _is_disk_full(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _is_unstorable_text(exc: BaseException) -> bool:
+    """Return whether ``exc`` reports text that PostgreSQL or UTF-8 cannot hold: a NUL or half a character.
+
+    Args:
+        exc: The unhandled exception.
+
+    Returns:
+        True for the server's refusal of either in JSONB (SQLSTATE 22P05 and
+        22P02), the driver's refusal of a NUL, and an encode of half a character,
+        in the driver or in the answer.
+    """
+    error = getattr(exc, "orig", None) or exc
+    if isinstance(error, _PG_UNTRANSLATABLE):
+        return True
+    # The server gives 22P02 for each bad literal, so only its text names half a character.
+    if isinstance(error, _PG_INVALID_TEXT):
+        return "surrogate" in str(error)
+    # Pydantic wraps an encode error in its own ValueError and keeps only the text.
+    return isinstance(error, ValueError) and (
+        "cannot contain NUL" in str(error) or "surrogates not allowed" in str(error)
+    )
 
 
 def _cache_control_for(path: str, query_string: bytes) -> str | None:
@@ -1327,7 +1353,8 @@ def create_app(
 
         Returns:
             A 500 :class:`JSONResponse` with a generic ``internal_error`` envelope,
-            or a 507 ``local.disk_full`` envelope when the Mac app's disk is full.
+            a 507 ``local.disk_full`` envelope when the Mac app's disk is full, or a
+            422 ``artifacts.text_unstorable`` envelope for text that cannot be stored.
         """
         if settings.local_mode and _is_disk_full(exc):
             # The Mac app has no storage budget (SKY-1187), so a full disk is
@@ -1339,6 +1366,19 @@ def create_app(
                 error_type="insufficient_storage",
                 detail="The disk is full. Free up space on your Mac and try again.",
                 code="local.disk_full",
+                headers=_cors_headers_for(request),
+            )
+        if _is_unstorable_text(exc):
+            # The request holds the text, so it is not a crash. Log only the type and the
+            # route's template: the database error's text and the path can hold the user's text.
+            route = getattr(request.scope.get("route"), "path", "?")
+            logger.warning("Text that cannot be stored in %s %s (%s)", request.method, route, type(exc).__name__)
+            return _problem_response(
+                request,
+                status=422,
+                error_type="invalid_request",
+                detail=t_en("artifacts.text_unstorable"),
+                code="artifacts.text_unstorable",
                 headers=_cors_headers_for(request),
             )
         capture_exception(exc)

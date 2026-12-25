@@ -220,13 +220,12 @@ def create_hardening_router(*, job_store) -> APIRouter:
                 BudgetService(engine=job_store.engine).get(body.binding_id, user.username)
             except BudgetError as error:
                 raise budget_http_error(error) from error
-        draft_id = make_storable(body.draft_id)
         with Session(job_store.engine) as session:
             active = session.scalars(
                 select(HardeningJobModel.id)
                 .where(
                     HardeningJobModel.username == user.username,
-                    HardeningJobModel.draft_id == draft_id,
+                    HardeningJobModel.draft_id == body.draft_id,
                     HardeningJobModel.status.in_(ACTIVE_STATUSES),
                 )
                 .limit(1)
@@ -249,7 +248,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                     "artifact": HardeningArtifact(),
                 }
             )
-            row = HardeningJobModel(id=job.id, username=user.username, draft_id=draft_id)
+            row = HardeningJobModel(id=job.id, username=user.username, draft_id=body.draft_id)
             job = _store(row, job)
             row.created_at = row.updated_at
             session.add(row)
@@ -306,7 +305,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                 select(HardeningJobModel)
                 .where(
                     HardeningJobModel.username == user.username,
-                    HardeningJobModel.draft_id == make_storable(draft_id),
+                    HardeningJobModel.draft_id == draft_id,
                 )
                 .order_by(HardeningJobModel.created_at.desc(), HardeningJobModel.id.desc())
                 .limit(1)
