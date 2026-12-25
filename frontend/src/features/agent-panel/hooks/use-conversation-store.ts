@@ -50,6 +50,33 @@ const POLL_MS = 15_000;
 // tells the others to read the list again, so both show the same chats.
 const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
 
+const pollers = new Set<() => void>();
+let pollTimer = 0;
+
+function pollAll(): void {
+  if (document.visibilityState === "hidden") return;
+  for (const read of pollers) read();
+}
+
+/**
+ * Call `read` on each poll tick, until the returned function runs. All stores
+ * use one timer and one listener: only reads of one task share a request, and
+ * a browser runs each timer and each listener on its own.
+ */
+function startPolling(read: () => void): () => void {
+  if (pollers.size === 0) {
+    pollTimer = window.setInterval(pollAll, POLL_MS);
+    document.addEventListener("visibilitychange", pollAll);
+  }
+  pollers.add(read);
+  return () => {
+    pollers.delete(read);
+    if (pollers.size > 0) return;
+    window.clearInterval(pollTimer);
+    document.removeEventListener("visibilitychange", pollAll);
+  };
+}
+
 type LastSeenMap = Record<string, string>;
 
 // The seen marks this tab made, shared by every store in the tab, until a
@@ -266,16 +293,7 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
 
   React.useEffect(() => {
     if (!enabled || !poll) return;
-    const visible = () => document.visibilityState !== "hidden";
-    const onVisible = () => {
-      if (visible()) void refresh(lastParams.current);
-    };
-    const timer = window.setInterval(onVisible, POLL_MS);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    return startPolling(() => void refresh(lastParams.current));
   }, [enabled, poll, refresh]);
 
   React.useEffect(() => {
