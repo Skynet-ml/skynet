@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChatsCircle, Compass, House, UserCircle, type Icon } from "@/shared/ui/icons";
+import { ChatsCircle, Compass, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -37,7 +37,7 @@ function TabLink({
   setupAnchor,
 }: {
   href: string;
-  icon: Icon;
+  icon: FillableIcon;
   label: string;
   active: boolean;
   /** ``data-setup`` anchor for the tab a first-login setup stop points at. */

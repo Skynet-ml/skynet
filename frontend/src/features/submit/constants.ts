@@ -1,7 +1,7 @@
 import type { ModelConfig } from "@/shared/types/api";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import { msg } from "@/shared/lib/messages";
-import { Database, Gauge, Lightbulb, type Icon, Engine } from "@/shared/ui/icons";
+import { Database, Gauge, Lightbulb, type FillableIcon, Engine } from "@/shared/ui/icons";
 
 import { WIZARD_STAGE_ORDER, type WizardStageId } from "./lib/wizard-steps";
 
@@ -25,7 +25,7 @@ const STAGE_LABELS: Record<WizardStageId, () => string> = {
 };
 
 // The stepper and the setup draft dialog show the same icon for each step.
-export const WIZARD_STAGE_ICONS: Record<WizardStageId, Icon> = {
+export const WIZARD_STAGE_ICONS: Record<WizardStageId, FillableIcon> = {
   task: Lightbulb,
   inputs: Database,
   optimizer: Engine,
