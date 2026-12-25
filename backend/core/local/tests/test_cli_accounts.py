@@ -556,3 +556,45 @@ def test_a_fork_gets_its_sources_accounts(calls: Path, tmp_path: Path) -> None:
     cli_accounts.copy_choices(tmp_path / "source", tmp_path / "fork")
     assert cli_accounts.recorded("codex-cli", tmp_path / "fork") == work
     assert cli_accounts.recorded("claude-code", tmp_path / "fork") == FIRST
+
+
+def test_the_latest_message_sets_the_picks_of_scheduled_runs(calls: Path, tmp_path: Path) -> None:
+    """The picks replace each other, stay apart from the chat's own account, and go to a fork."""
+    work = cli_accounts.add("codex-cli", "Work").id
+    chat = tmp_path / "chat"
+    cli_accounts.keep_picks({}, chat)
+    assert not chat.exists()
+    assert cli_accounts.subagent_picks(chat) == {}
+
+    cli_accounts.keep_picks({"codex-cli": work, "muse": "x"}, chat)
+    assert cli_accounts.subagent_picks(chat) == {"codex-cli": work}
+    assert cli_accounts.recorded("codex-cli", chat) is None
+    cli_accounts.remember("codex-cli", FIRST, chat)
+    assert cli_accounts.subagent_picks(chat) == {"codex-cli": work}
+    cli_accounts.copy_choices(chat, tmp_path / "fork")
+    assert cli_accounts.subagent_picks(tmp_path / "fork") == {"codex-cli": work}
+
+    cli_accounts.keep_picks({"claude-code": ""}, chat)
+    assert cli_accounts.subagent_picks(chat) == {"claude-code": "", "codex-cli": FIRST}
+    cli_accounts.keep_picks({}, chat)
+    assert cli_accounts.subagent_picks(chat) == {"codex-cli": FIRST}
+
+
+@_CHAT_DAMAGE
+def test_a_damaged_file_gives_scheduled_runs_no_account_until_a_pick(
+    calls: Path, tmp_path: Path, name: str, text: str
+) -> None:
+    """A message without a pick changes nothing; a pick counts for its CLI only, and the file's text stays."""
+    work = cli_accounts.add("codex-cli", "Work").id
+    chat = tmp_path / "chat"
+    chat.mkdir()
+    (chat / name).write_text(text)
+    cli_accounts.keep_picks({}, chat)
+    assert cli_accounts.subagent_picks(chat) == dict.fromkeys(cli_accounts.VENDORS, "")
+
+    cli_accounts.keep_picks({"codex-cli": work}, chat)
+    assert cli_accounts.subagent_picks(chat) == {"claude-code": "", "codex-cli": work}
+    assert text in [path.read_text() for path in chat.iterdir()]
+    for provider in cli_accounts.VENDORS:
+        with pytest.raises(AccountError):
+            cli_accounts.choose(provider, None, chat)

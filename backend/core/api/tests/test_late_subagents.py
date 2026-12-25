@@ -303,6 +303,26 @@ async def test_each_result_wakes_the_main_agent_after_its_reply(chat: _Chat) -> 
     assert not late_helpers.late_turns(chat.conversation_id)
 
 
+async def test_a_result_wakes_the_main_agent_with_the_accounts_that_the_user_picked(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent that the wake turn starts is paid by the pick of the chat's latest message."""
+    routed: list[dict[str, str]] = []
+    real = agent_mod.run_generalist_agent
+
+    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note the picks of a turn, and run it."""
+        routed.append(dict(kwargs["subagents"].accounts))
+        return real(**kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    picks = {"codex-cli": "a" * 32}
+    await chat.send("And now?", subagent_accounts=picks)
+    chat.gates["one"].set()
+    await _until(lambda: "answer 3" in chat.rows())
+    assert routed == [picks, picks]
+
+
 async def test_each_late_subagent_is_billed_once_on_its_own_source(chat: _Chat) -> None:
     """A CLI subagent has no model client, so only the other chats get a bill."""
     for gate in chat.gates.values():

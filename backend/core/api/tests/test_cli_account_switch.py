@@ -79,6 +79,7 @@ class _SwitchingChat(_WakingChat):
         self.folder = folder
         self.work = cli_accounts.add(_CLAUDE, "Work").id
         self.home = cli_accounts.add(_CLAUDE, "Home").id
+        self.routed: list[dict[str, str]] = []
 
     async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Run a turn on the real provider, as the agent does.
@@ -90,6 +91,7 @@ class _SwitchingChat(_WakingChat):
             The turn's events.
         """
         events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.routed.append(dict(kwargs["subagents"].accounts) if kwargs.get("subagents") else {})
         cid = kwargs["feedback_target"].conversation_id
         task = asyncio.create_task(
             cli_turn.run_host_cli_turn(
@@ -119,13 +121,16 @@ class _SwitchingChat(_WakingChat):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    async def owe(self) -> kept_clis.KeptCli:
+    async def owe(self, **fields: Any) -> kept_clis.KeptCli:
         """Run the first turn on "Work" and end its background task.
+
+        Args:
+            **fields: More request fields.
 
         Returns:
             The kept CLI, which owes a reply.
         """
-        first = asyncio.create_task(self.send("one", conversation_id=None, cli_account=self.work))
+        first = asyncio.create_task(self.send("one", conversation_id=None, cli_account=self.work, **fields))
         await _until(lambda: self.fed.prompts() == 1)
         self.fed.feed(_INIT, _task_line("task_started"), _said("first"), _RESULT, _SUGGESTION)
         stream = await asyncio.wait_for(first, 10)
@@ -351,6 +356,21 @@ async def test_a_sign_out_before_a_turn_takes_the_due_reply_tells_that_it_is_los
     assert reply == "first"
     assert message.startswith("The account was signed out. Claude Code may not have replied")
     assert await _gone(old.proc.pid)
+
+
+async def test_a_reply_of_background_work_keeps_the_picked_subagent_accounts(switching: _SwitchingChat) -> None:
+    """The turn that the CLI starts itself pays its subagents from the accounts of the user's message.
+
+    Args:
+        switching: The chat.
+    """
+    picks = {"codex-cli": cli_accounts.add("codex-cli", "Work").id}
+    await switching.owe(subagent_accounts=picks)
+    await switching.begin_reply()
+    switching.fed.feed(_RESULT, _SUGGESTION, cli=0)
+    await _until(lambda: switching.rows()[-1:] == ["own"])
+    await switching.settle()
+    assert switching.routed == [picks, picks]
 
 
 async def test_a_message_after_a_stopped_switch_gives_the_due_reply_in_its_place(switching: _SwitchingChat) -> None:

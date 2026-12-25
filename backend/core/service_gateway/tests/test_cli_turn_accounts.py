@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
 
 from core.config import settings
 from core.exceptions import ServiceError
@@ -31,6 +32,7 @@ from core.local.cli_accounts import FIRST
 from core.models import ModelConfig
 from core.service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, generalist
 from core.service_gateway.agents.cli_turn import CliTurnSettings
+from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.tests.test_cli_turn import _events, _FakeFactory, _FakeProvider, _never, _program
 
 _OK = _events(TextDelta("ok"), TurnCompleted(resume_id="s-1", stop_reason="end_turn"))
@@ -402,6 +404,44 @@ async def test_the_driver_reads_auto_from_the_account_that_the_chat_keeps(
     assert mode() is ChatMode.SUPERVISED
     cli_accounts.remember("claude-code", "0" * 32, chat)
     assert mode() is ChatMode.SUPERVISED
+
+
+async def test_a_turn_gives_the_driver_the_chats_folder_for_auto(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat's account has no Auto and the default has it, so the turn of that chat asks first."""
+    work = cli_accounts.add("claude-code", "Work").id
+    (cli_accounts.folder("claude-code", work) / "settings.json").write_text('{"disableAutoMode": "disable"}')
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path / "first")})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path / "managed")
+    monkeypatch.setattr(registry, "PROVIDERS", {"claude-code": claude.PROVIDER})
+    cli_accounts.remember("claude-code", work, attachment_sandbox.local_workspace("on-work"))
+    driven: list[str] = []
+
+    async def drive(**kwargs: Any) -> str:
+        """Record the driver's chat mode.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The reply.
+        """
+        driven.append(kwargs["trust_mode"])
+        return "ok"
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    for chat in ("on-work", "other"):
+        async for _event in generalist.run_generalist_agent(
+            wizard_state={},
+            chat_history=[],
+            user_message="hi",
+            model_config=ModelConfig(name="claude-code/m1"),
+            trust_mode="auto",
+            feedback_target=FeedbackTarget(create_engine("sqlite://"), "alice", chat, None),
+        ):
+            pass
+    assert driven == [ChatMode.SUPERVISED.value, ChatMode.AUTO.value]
 
 
 @_BOTH

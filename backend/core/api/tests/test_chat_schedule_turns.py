@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -27,10 +28,11 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK
-from ...local import cli_busy, cli_update
-from ...local.chat_providers.base import ProviderEvent, SessionConfig, TurnCompleted
+from ...local import cli_accounts, cli_busy, cli_update
+from ...local.chat_providers import registry
+from ...local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
 from ...models import ModelConfig
-from ...service_gateway.agents import generalist, pi_react, schedule_tools
+from ...service_gateway.agents import cli_turn, generalist, pi_react, schedule_tools
 from ...service_gateway.agents.cli_turn import _user_text, turn_prompt
 from ...service_gateway.agents.model_text import mark_model_text
 from ...service_gateway.agents.subagents import SubagentCatalog
@@ -1978,3 +1980,168 @@ async def test_a_run_in_its_new_chat_does_not_close_the_other_chats(world: _Worl
         assert (await world.say("Thanks.", "Welcome.", chat=chat)).status_code == 200
     gate.set()
     await asyncio.wait_for(asyncio.gather(*tasks), 60)
+
+
+_CODEX = "codex-cli"
+_ASK_CODEX = ("subagent", {"task": "look", "model": "codex-cli/m1", "wait": True})
+
+
+class _CodexHelpers:
+    """The Mac app with the Codex accounts "Work" and "Home" and a fake Codex CLI for the subagents."""
+
+    def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Set the app up.
+
+        Args:
+            world: The world, whose schedule exists already.
+            monkeypatch: Replaces the model list, the CLI and the sign-in check.
+            tmp_path: The app's state folder.
+        """
+        _helper_world(world, monkeypatch, tmp_path)
+
+        async def catalog(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
+            """List the one Codex model.
+
+            Args:
+                *_args: Unused.
+                **_kwargs: Unused.
+
+            Returns:
+                The list.
+            """
+            return SubagentCatalog({"codex-cli/m1": ()}, "codex-cli/m1", cli_models=frozenset({"codex-cli/m1"}))
+
+        monkeypatch.setattr(agent_mod, "_subagent_catalog", catalog)
+        monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: "")
+        monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, _account: True)
+        self.world = world
+        self.factory = _install_fake_cli(
+            monkeypatch, _fake_cli_events(TextDelta("ok"), TurnCompleted(resume_id="s", stop_reason="end_turn"))
+        )
+        monkeypatch.setattr(self.factory, "provider_id", _CODEX)
+        monkeypatch.setattr(self.factory, "binary", cli_accounts.VENDORS[_CODEX].binary)
+        monkeypatch.setattr(registry, "PROVIDERS", {_CODEX: self.factory})
+        self.work = cli_accounts.add(_CODEX, "Work").id
+        self.home = cli_accounts.add(_CODEX, "Home").id
+        self.chat = world.rows()[0].conversation_id
+        self.folder = agent_mod.local_workspace(self.chat)
+
+    def _new_accounts(self, before: int) -> list[str]:
+        """Name the account of each subagent that started.
+
+        Args:
+            before: The number of CLI sessions that existed before the turn.
+
+        Returns:
+            The account ids.
+        """
+        names = {
+            json.dumps(cli_accounts.folder_env(_CODEX, account.id)): account.id
+            for account in cli_accounts.accounts(_CODEX)
+        }
+        return [
+            names[json.dumps(config.env)] for session in self.factory.sessions[before:] for config in session.configs
+        ]
+
+    def _outcome(self, before: int) -> tuple[list[str], str]:
+        """Read what the last turn's subagent call did.
+
+        Args:
+            before: The number of CLI sessions that existed before the turn.
+
+        Returns:
+            The accounts that ran, and the call's result as the main agent reads it.
+        """
+        last = self.world.models[-1].requests[-1]["messages"][-1]
+        return self._new_accounts(before), json.dumps(last.get("content"), sort_keys=True)
+
+    async def message(self, **picks: str) -> tuple[list[str], str]:
+        """Send a message whose agent starts a Codex subagent.
+
+        Args:
+            **picks: ``codex``: the account that the composer sends.
+
+        Returns:
+            The outcome.
+        """
+        before = len(self.factory.sessions)
+        extra: dict[str, Any] = {"subagent_accounts": {_CODEX: picks["codex"]}} if picks else {}
+        response = await self.world.say("Look", _ASK_CODEX, "Looked.", chat=self.chat, **extra)
+        assert response.status_code == 200, response.text
+        return self._outcome(before)
+
+    async def run(self) -> tuple[list[str], str]:
+        """Run the schedule once; its agent starts a Codex subagent.
+
+        Returns:
+            The outcome.
+        """
+        before = len(self.factory.sessions)
+        self.world.now = _next(self.world)
+        assert await self.world.sweep(_ASK_CODEX, "Looked.") == 1
+        return self._outcome(before)
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+async def test_a_scheduled_runs_cli_subagent_uses_the_account_that_the_user_picked(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, new_chat: bool
+) -> None:
+    """The pick of the chat's last message pays, a later pick counts, and a message with no pick takes it back."""
+    await _loop_chat(world, **({"new_chat_each_run": True} if new_chat else {}))
+    codex = _CodexHelpers(world, monkeypatch, tmp_path)
+
+    assert (await codex.message(codex=codex.work))[0] == [codex.work]
+    assert (await codex.run())[0] == [codex.work]
+    assert (await codex.message(codex=codex.home))[0] == [codex.home]
+    assert (await codex.run())[0] == [codex.home]
+    assert (await codex.message())[0] == [cli_accounts.FIRST]
+    assert (await codex.run())[0] == [cli_accounts.FIRST]
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+async def test_a_scheduled_runs_cli_subagent_follows_the_chats_record_and_its_later_pick(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, new_chat: bool
+) -> None:
+    """Codex ran in the chat on "Home"; a pick for the subagents wins and leaves the record of Codex's session."""
+    await _loop_chat(world, **({"new_chat_each_run": True} if new_chat else {}))
+    codex = _CodexHelpers(world, monkeypatch, tmp_path)
+    cli_accounts.remember(_CODEX, codex.home, codex.folder)
+
+    assert (await codex.message())[0] == [codex.home]
+    assert (await codex.run())[0] == [codex.home]
+    # A run stores no pick, so a later change of the chat's own account counts for the next run.
+    cli_accounts.remember(_CODEX, codex.work, codex.folder)
+    assert (await codex.run())[0] == [codex.work]
+    cli_accounts.remember(_CODEX, codex.home, codex.folder)
+    assert (await codex.message(codex=codex.work))[0] == [codex.work]
+    assert (await codex.run())[0] == [codex.work]
+    assert cli_accounts.recorded(_CODEX, codex.folder) == codex.home
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize("fault", ["removed", "paused", "signed_out", "unknown", "damaged"])
+async def test_a_scheduled_run_refuses_a_bad_account_as_a_message_does(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str, new_chat: bool
+) -> None:
+    """The subagent never moves to another account: the agent reads the error that a message's agent reads."""
+    await _loop_chat(world, **({"new_chat_each_run": True} if new_chat else {}))
+    codex = _CodexHelpers(world, monkeypatch, tmp_path)
+    pick = "" if fault == "unknown" else codex.work
+    await codex.message(codex=pick)
+    if fault == "removed":
+        shutil.rmtree(cli_accounts.folder(_CODEX, codex.work))
+        await cli_accounts.remove(_CODEX, codex.work)
+    elif fault == "paused":
+        cli_accounts.update(_CODEX, codex.work, paused=True)
+    elif fault == "damaged":
+        (codex.folder / cli_accounts.CHOICE_FILE).write_text("{")
+
+    ran = await codex.run()
+    if fault == "signed_out":
+        # The vendor's CLI itself reports it, on the picked account.
+        assert ran[0] == [codex.work]
+        return
+    assert ran[0] == []
+    # With a damaged file a message has no pick to read either, so its composer sends none.
+    said = await (codex.message() if fault == "damaged" else codex.message(codex=pick))
+    assert ran == said
