@@ -88,6 +88,13 @@ class ShellBox:
         self.late = 0
         # The last read of the counters in the box, or None after a read that failed.
         self.measured: int | None = 0
+        self.counted = 0
+        # As on Vercel, only a stop reads the receipt, and the delete of the box removes a receipt that nobody read.
+        self.ended = False
+        self.receipt = False
+        self.deleted = False
+        # Run inside the stop, as a slow provider gives other work time to run.
+        self.on_stop: Callable[[], None] | None = None
         self.unreadable = False
         # The hosts of the connections that a program opened. As on Vercel, new rules close none of them.
         self._connections: list[str] = []
@@ -115,13 +122,15 @@ class ShellBox:
 
     def network_use(self) -> NetworkUse:
         """Return the provider's count of the transfer, and the last count from inside the box."""
-        count = self.transferred + self.late if self.stopped else 0
-        return NetworkUse(count, final=self.stopped, measured=self.measured)
+        # The box's own count stands in for a receipt that never came.
+        count = self.transferred + self.late if self.receipt else self.counted if self.ended else 0
+        return NetworkUse(count, final=self.ended, measured=self.measured)
 
     async def read_network_use(self) -> None:
         """Read the counters in the box."""
         if not self.stopped:
             self.measured = None if self.unreadable or self.measured is None else self.transferred
+            self.counted = self.measured or self.counted
 
     def connect(self, host: str) -> bool:
         """Open a connection that lives as long as the box.
@@ -231,6 +240,12 @@ class ShellBox:
         """Stop the box until the provider confirms it, so failed stops do not matter."""
         self.halts += 1
         self.stopped = True
+        self._read_receipt()
+
+    def _read_receipt(self) -> None:
+        """Take the provider's final count, when the box was not deleted before."""
+        self.receipt = self.receipt or not self.deleted
+        self.ended = True
 
     async def stop(self) -> None:
         """Stop answering.
@@ -241,7 +256,10 @@ class ShellBox:
         if self.stop_failures:
             self.stop_failures -= 1
             raise ConnectionError("provider down")
+        if self.on_stop is not None:
+            await asyncio.to_thread(self.on_stop)
         self.stopped = True
+        self._read_receipt()
 
     async def upload_files(self, files: Mapping[str, str]) -> None:
         """Write text files.
@@ -353,6 +371,7 @@ class FolderSnapshots:
         self.fails = False
         # The stored bytes that the provider reports; 0 when it reports none.
         self.size = 0
+        self._builders: dict[str, Any] = {}
 
     def take(self, env: Any) -> dict[str, Any]:
         """Stop a box and copy its files.
@@ -372,10 +391,11 @@ class FolderSnapshots:
         name = f"snap-{len(self.events)}"
         shutil.copytree(env.root, self.root / name, symlinks=True)
         env.stopped = True
+        self._builders[name] = env
         return {"id": name, "builder": "box", "size": self.size}
 
     def drop(self, snapshot: Mapping[str, Any]) -> bool:
-        """Delete a copy.
+        """Delete a copy and the box that made it.
 
         Args:
             snapshot: The snapshot.
@@ -384,6 +404,8 @@ class FolderSnapshots:
             True, because nobody pays here.
         """
         self.events.append(f"drop {snapshot['id']}")
+        if snapshot["id"] in self._builders:
+            self._builders[snapshot["id"]].deleted = True
         shutil.rmtree(self.root / snapshot["id"], ignore_errors=True)
         return True
 
