@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from ...config import settings
 from ...constants import WAKE_MARK
@@ -614,6 +614,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             default=None,
             description="When set, filter to pinned (true) or unpinned (false) rows only.",
         ),
+        previews: bool = Query(default=True, description="Set to false to leave every ``preview`` null."),
         limit: int = Query(default=DEFAULT_LIST, ge=1, le=MAX_LIST),
         offset: int = Query(default=0, ge=0),
     ) -> list[ConversationSummary]:
@@ -626,12 +627,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             user: Authenticated caller; only their conversations are returned.
             q: Optional case-insensitive substring filter on title.
             pinned: Optional pinned/unpinned filter.
+            previews: Whether to look up the first user message of each chat.
             limit: Page size, clamped to ``MAX_LIST``.
             offset: Number of rows to skip for paging.
 
         Returns:
             A list of ``ConversationSummary`` rows, pinned first then newest.
         """
+        # The saved pane tabs can be large, and no list row shows them.
+        no_tabs = defer(AgentConversationModel.pane_tabs)
         with Session(job_store.engine) as session:
             query_clean = (q or "").strip()
             if query_clean and _can_use_semantic_search(session, user.username):
@@ -645,18 +649,23 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     rows_by_id = {
                         cast(str, row.id): row
                         for row in session.query(AgentConversationModel)
+                        .options(no_tabs)
                         .filter(AgentConversationModel.id.in_(page_ids))
                         .all()
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
-                    previews = _fetch_previews(session, list(rows_by_id.keys()))
+                    texts = _fetch_previews(session, list(rows_by_id.keys())) if previews else {}
                     marks = _start_marks(session, ordered, user.username)
                     schedules = schedule_marks(session, page_ids)
                     return [
-                        _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                        _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
                         for r in ordered
                     ]
-            query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
+            query = (
+                session.query(AgentConversationModel)
+                .options(no_tabs)
+                .filter(AgentConversationModel.username == user.username)
+            )
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
             if query_clean:
@@ -685,12 +694,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if not rows:
                 return []
             ids = [cast(str, r.id) for r in rows]
-            previews = _fetch_previews(session, ids)
+            texts = _fetch_previews(session, ids) if previews else {}
             marks = _start_marks(session, rows, user.username)
             schedules = schedule_marks(session, [r.id for r in rows])
             return [
-                _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
-                for r in rows
+                _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id)) for r in rows
             ]
 
     @router.get(

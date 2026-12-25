@@ -2296,3 +2296,31 @@ def test_previews_are_trimmed_and_cut_by_postgres() -> None:
         _check_previews(engine)
     finally:
         engine.dispose()
+
+
+def test_a_list_without_previews_reads_no_message() -> None:
+    """``previews=false`` skips the message lookup, and no list reads the saved pane tabs."""
+    client, store = _client(_ALICE)
+    chat = str(uuid4())
+    with Session(store._engine) as session:
+        session.add(AgentConversationModel(id=chat, username="alice", title="t", pane_tabs={"tabs": []}))
+        session.flush()
+        session.add(AgentMessageModel(conversation_id=chat, role="user", content="first"))
+        session.commit()
+    statements: list[str] = []
+
+    def note_statement(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Keep each statement that a list sends."""
+        statements.append(statement)
+
+    event.listen(store._engine, "before_cursor_execute", note_statement)
+    (full,) = client.get("/agent/conversations").json()
+    with_previews = statements.copy()
+    statements.clear()
+    (short,) = client.get("/agent/conversations", params={"previews": False}).json()
+
+    assert full["preview"] == "first"
+    assert short == {**full, "preview": None}
+    assert len(statements) == len(with_previews) - 1
+    assert not any("agent_messages" in sql for sql in statements)
+    assert not any("pane_tabs" in sql for sql in with_previews + statements)
