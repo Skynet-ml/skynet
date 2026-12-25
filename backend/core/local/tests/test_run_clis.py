@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.local import cli_session, run_clis
-from core.local.chat_providers import registry
+from core.local.chat_providers import antigravity_sign_in, registry
 from core.local.cli_accounts import AccountError
 from core.models.blackbox import CliSetup
 
@@ -87,3 +87,25 @@ def test_a_cli_that_cannot_work_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     assert "account of your chats" in (run_clis.cli_problem("codex-cli") or "")
     monkeypatch.setitem(registry.PROVIDERS, "pi", SimpleNamespace(label="Pi", available=lambda: False))
     assert run_clis.cli_problem("pi") == "Pi is not installed on this Mac."
+
+
+@pytest.mark.parametrize(
+    ("kind", "has_key", "refused"),
+    [("agent-platform", False, True), ("agent-platform", True, False), ("oauth-business", False, False)],
+)
+def test_a_google_cloud_login_without_a_key_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kind: str, has_key: bool, refused: bool
+) -> None:
+    """The check before a run says that it needs an API key.
+
+    Args:
+        monkeypatch: Sets the sign-in type of Antigravity.
+        kind: The sign-in type.
+        has_key: Whether an API key is saved.
+        refused: Whether the run refuses the CLI.
+    """
+    method = antigravity_sign_in.Method(kind, "project", "global", has_key)
+    monkeypatch.setattr(antigravity_sign_in, "sign_in_method", lambda: method)
+    problem = run_clis.cli_problem("antigravity")
+    assert ("Add an API key" in (problem or "")) is refused
+    assert run_clis.cloud_login_problem("claude-code") is None

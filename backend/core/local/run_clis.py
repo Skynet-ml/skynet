@@ -14,7 +14,7 @@ from typing import Any
 
 from core.api.model_catalog import REASONING_EFFORTS
 from core.local import cli_session
-from core.local.chat_providers import registry
+from core.local.chat_providers import antigravity_sign_in, registry
 from core.local.cli_accounts import AccountError
 from core.models.blackbox import CliSetup
 
@@ -157,6 +157,26 @@ def cli_label(provider_id: str) -> str:
     return provider.label if provider else provider_id
 
 
+def cloud_login_problem(provider_id: str) -> str | None:
+    """Say when a CLI would need the user's whole Google Cloud login, which stays closed to a run.
+
+    Args:
+        provider_id: The chat provider.
+
+    Returns:
+        The message for the user, or ``None``.
+    """
+    if provider_id != _ANTIGRAVITY:
+        return None
+    method = antigravity_sign_in.sign_in_method()
+    if method.kind != "agent-platform" or method.has_key:
+        return None
+    return (
+        "A local run cannot use Antigravity with Google's Agent Platform and no API key. "
+        "Add an API key in the Antigravity settings, or choose another sign-in type."
+    )
+
+
 def cli_problem(provider_id: str, setup: CliSetup | None = None) -> str | None:
     """Say why a local run cannot use a CLI. It can start a CLI's own status command, but no model.
 
@@ -177,6 +197,8 @@ def cli_problem(provider_id: str, setup: CliSetup | None = None) -> str | None:
         return f"{name} is not installed on this Mac."
     if parts := unsupported_parts(provider_id, setup):
         return f"{name} cannot turn off {' and '.join(parts)} for one run. Turn that back on, or choose another CLI."
+    if limit := cloud_login_problem(provider_id):
+        return limit
     try:
         signed_in = cli_session.chat_sign_in(provider_id)
     except AccountError:
