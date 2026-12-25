@@ -25,7 +25,7 @@ from core.api.routers import agent_history, generalist_agent
 from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.api.tests.turn_ends import crash_app, quiet_background
 from core.config import settings
-from core.local import cli_login_folders, cli_update
+from core.local import cli_login_folders, cli_session, cli_update
 from core.local.chat_providers import acp_registry, kept_clis, registry
 from core.local.chat_providers.base import (
     BackgroundEnded,
@@ -74,6 +74,8 @@ class _Cli:
     model: str = "default"
     # The calls that the second turn leaves open: a command, and a subagent where the CLI has them.
     calls: tuple[str, ...] = ("o1",)
+    # Whether the user can stop the work of a kept CLI after the reply; ACP has no message for it.
+    stops: bool = True
 
 
 _ACP = _Cli(False, acp_fakes._FAKE_AGENT, "FAKE_LOG", prompts=("hello", "open-work"), calls=("c1", "o1"))
@@ -95,7 +97,7 @@ CLIS = {
         left={"FAKE_CODEX_SCENARIO": "background"},
         calls=("c1",),
     ),
-    "antigravity": _ACP,
+    "antigravity": _Cli(True, acp_fakes._FAKE_AGENT, "FAKE_LOG", prompts=("hello", "open-tool"), stops=False),
     "kiro": _ACP,
     "copilot": _ACP,
     _REGISTRY_AGENT: _ACP,
@@ -129,6 +131,16 @@ CLIS = {
 KEPT = tuple(name for name, cli in CLIS.items() if cli.keeps)
 
 
+@pytest.fixture(autouse=True)
+def _no_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the sign-in routes from starting a CLI of this Mac.
+
+    Args:
+        monkeypatch: Replaces the probe.
+    """
+    monkeypatch.setattr(cli_session, "ready", lambda *_a, **_k: None)
+
+
 @pytest.fixture
 async def ends() -> AsyncIterator[list[BackgroundEnded]]:
     """Collect the ends that come after a turn, and leave no kept CLI.
@@ -157,6 +169,17 @@ async def _keep(provider_id: str, request: pytest.FixtureRequest, tmp_path: Path
     if provider_id == "codex-cli":
         fake = request.getfixturevalue("fake_codex")
         await codex_fakes._keep(tmp_path, fake, ends, "background_session")
+    elif provider_id == "antigravity":
+        program = tmp_path / "fake-agy"
+        program.write_text(f"#!{sys.executable}\n{acp_fakes._FAKE_AGENT}")
+        program.chmod(0o755)
+        session: Any = registry.PROVIDERS[provider_id].create()
+        session._binary = str(program)
+        env = {"FAKE_LOG": str(tmp_path / "log.jsonl")}
+        config = acp_fakes._config(tmp_path, env=env, keep_alive=True, on_background_end=ends.extend)
+        async for _event in session.run_turn(config, "open-tool"):
+            pass
+        await session.close()
     else:
         request.getfixturevalue("fake_cli")
         session = claude_fakes.claude.PROVIDER.create()
@@ -472,6 +495,8 @@ async def test_a_stored_row_says_whether_it_offers_a_stop(chat: _Chat, monkeypat
     for payload in left:
         if not chat.cli.keeps:
             assert payload["backgroundEnd"]
+        elif not chat.cli.stops:
+            assert payload["stoppable"] is False
         elif payload["kind"] == "subagent":
             assert payload["stoppable"] is True
         else:
@@ -504,7 +529,7 @@ async def test_the_end_after_the_reply_reaches_the_row(chat: _Chat, monkeypatch:
 
 @pytest.mark.parametrize("provider_id", KEPT)
 async def test_a_stop_after_the_reply_ends_the_row(chat: _Chat) -> None:
-    """The Stop of one row ends that work as cancelled.
+    """The Stop of one row ends that work as cancelled; work without a Stop goes on.
 
     Args:
         chat: The chat.
@@ -512,6 +537,10 @@ async def test_a_stop_after_the_reply_ends_the_row(chat: _Chat) -> None:
     await chat.turn()
     [call] = chat.cli.calls
     assert await cli_turn.stop_cli_background_call("c-1", "nobody") is None
+    if not chat.cli.stops:
+        assert await cli_turn.stop_cli_background_call("c-1", call) is None
+        assert chat.states()[call] == (True, None, None)
+        return
     assert await cli_turn.stop_cli_background_call("c-1", call) == "cancelled"
     await codex_fakes._until(lambda: bool(chat.ends))
     assert chat.states()[call] == (True, "cancelled", None)
@@ -722,7 +751,7 @@ async def test_a_sign_out_ends_the_kept_cli_of_that_provider_only(
         return
     assert not kept_clis.kept
     await codex_fakes._until(lambda: bool(ends))
-    title = "npm run dev" if provider_id == "codex-cli" else ""
+    title = {"codex-cli": "npm run dev", "antigravity": "ls"}.get(provider_id, "")
     assert ends == [BackgroundEnded(call, "lost", kept_clis.LOST_SIGNED_OUT, title=title) for call in calls]
     pids = [pid]
     if provider_id == "codex-cli":

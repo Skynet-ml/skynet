@@ -91,7 +91,7 @@ export default function ChatSharePage() {
     <div className="flex h-dvh flex-col">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border/40 px-4">
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[13px] font-medium text-foreground" dir="auto">
+          <h1 className="truncate text-[13px]! font-medium! text-foreground" dir="auto">
             {title}
           </h1>
           <p className="truncate text-xs text-muted-foreground">

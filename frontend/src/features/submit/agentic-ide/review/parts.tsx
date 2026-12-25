@@ -534,9 +534,12 @@ export function DiffView({
   };
   // Comments live on the draft's lines only: a removed line has no place to stay.
   const draftText = React.useRef("");
+  const draftBox = React.useRef<HTMLTextAreaElement>(null);
   const addFor = (line?: DiffLine) =>
     line && line.kind !== "del" && onComment
       ? () => {
+          // Another line does not take the box while it has words.
+          if (draftBox.current?.value.trim()) return draftBox.current.focus();
           draftText.current = line.text;
           setDrafting(idOf(line));
         }
@@ -590,6 +593,7 @@ export function DiffView({
         ))}
         {drafting === idOf(line) && onComment && (
           <CommentDraft
+            box={draftBox}
             onCancel={() => setDrafting(null)}
             onSave={(text) => {
               onComment({ path: file.path, line: ref.no, text });
@@ -731,18 +735,28 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
   );
 }
 
-/** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it. */
+/** Hears when a comment box opens (1) and closes (-1), so its owner can keep the diff under it. */
+export const CommentBoxes = React.createContext<((change: 1 | -1) => void) | null>(null);
+
+/** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it when it has no new words. */
 function CommentDraft({
   onSave,
   onCancel,
   initial = "",
+  box,
 }: {
   onSave: (text: string) => void;
   onCancel: () => void;
   /** An edit starts from the saved text. */
   initial?: string;
+  box?: React.Ref<HTMLTextAreaElement>;
 }) {
   const [text, setText] = React.useState(initial);
+  const count = React.useContext(CommentBoxes);
+  React.useEffect(() => {
+    count?.(1);
+    return () => count?.(-1);
+  }, [count]);
   const editing = initial !== "";
   const canSave = !!text.trim() && text.trim() !== initial;
   const save = () => canSave && onSave(text.trim());
@@ -761,6 +775,8 @@ function CommentDraft({
         >
           <CommentHead />
           <textarea
+            ref={box}
+            data-comment-draft={canSave ? "unsaved" : ""}
             autoFocus
             dir="auto"
             rows={2}
@@ -771,7 +787,7 @@ function CommentDraft({
                 e.preventDefault();
                 save();
               }
-              if (e.key === "Escape") onCancel();
+              if (e.key === "Escape" && !canSave) onCancel();
             }}
             placeholder={msg("submit.agentic_ide.review.comment_placeholder")}
             className="mt-2 block w-full resize-none bg-transparent text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground"

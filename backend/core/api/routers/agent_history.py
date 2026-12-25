@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import shutil
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal, TypeVar, cast
@@ -92,7 +92,7 @@ from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
-from .chat_media import attach_media_to_chat
+from .chat_media import attach_media_to_chat, tool_media_ids
 from .connectors import local_folder
 from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
 
@@ -978,7 +978,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     allowed_tools=m.allowed_tools,
                     created_at=m.created_at,
                 )
-                for m, calls in zip(kept, _forked_tool_calls(source.id, kept), strict=True)
+                for m, calls in zip(kept, _forked_tool_calls(source.id, kept, held), strict=True)
             )
             # The scratch store keys on the chat id, so the fork gets its own
             # copies of the files that its copied turns can name.
@@ -1069,7 +1069,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
     return router
 
 
-def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) -> list[list[dict[str, Any]] | None]:
+def _forked_tool_calls(
+    source_id: str, messages: Sequence[AgentMessageModel], held: Mapping[str, str]
+) -> list[list[dict[str, Any]] | None]:
     """Copy the tool calls of a chat for its fork, with the ends of their background work that are known now.
 
     Work that is still open belongs to the source chat, which alone hears how it ends. The copy says so.
@@ -1077,6 +1079,7 @@ def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) ->
     Args:
         source_id: The source chat.
         messages: The source's stored turns that the fork keeps. They do not change.
+        held: The fork's own file ids by the source's ids.
 
     Returns:
         The calls of each turn.
@@ -1093,10 +1096,14 @@ def _forked_tool_calls(source_id: str, messages: Sequence[AgentMessageModel]) ->
     _end_lost_work(source_id, copies)
     for copy in copies:
         for index, call in enumerate(copy.tool_calls or []):
-            payload = call.get("payload") or {}
+            payload: dict[str, Any] = call.get("payload") or {}
             if copy.tool_calls and left_work_running(call) and not payload.get("backgroundEnd"):
-                end = {"backgroundEnd": "lost", "backgroundReason": _LOST_SOURCE_CHAT}
-                copy.tool_calls[index] = {**call, "payload": {**payload, **end}}
+                end: dict[str, Any] = {"backgroundEnd": "lost", "backgroundReason": _LOST_SOURCE_CHAT}
+                payload = {**payload, **end}
+                copy.tool_calls[index] = {**call, "payload": payload}
+            if copy.tool_calls and payload.get("media"):
+                media = [{**i, "id": held.get(i["id"], i["id"])} if i.get("id") else i for i in payload["media"]]
+                copy.tool_calls[index] = {**call, "payload": {**payload, "media": media}}
     return [copy.tool_calls for copy in copies]
 
 
@@ -1409,13 +1416,13 @@ def _media_ids(m: AgentMessageModel) -> list[str]:
         m: A stored turn.
 
     Returns:
-        The ids in ``router_metadata["media"]``, or an empty list.
+        The ids in ``router_metadata["media"]``, then those of the images of its tool calls.
     """
     meta = m.router_metadata
     media = meta.get("media") if isinstance(meta, dict) else None
-    if not isinstance(media, list):
-        return []
-    return [item["id"] for item in media if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    sent = media if isinstance(media, list) else []
+    ids = [item["id"] for item in sent if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    return ids + tool_media_ids(m.tool_calls)
 
 
 def kept_session_index(kept: list[AgentMessageModel], dropped_steer: bool) -> tuple[str, int] | None:

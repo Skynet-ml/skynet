@@ -102,7 +102,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "billing.byok_key_undecryptable": "The stored key for '{provider}' can't be decrypted; re-enter it.",
     "billing.byok_key_rejected": "The provider rejected this key. Check it and try again.",
     "billing.byok_key_unverifiable": f"{APP_NAME} could not reach the provider to check this key. Try again.",
-    "billing.byok_missing_connection": "No saved key for {provider}. Add a connection in Settings → Providers to run with your own key.",
+    "billing.byok_missing_connection": "No saved key for {provider}. Add a connection in Settings → Bring your own key to run with your own key.",
     "billing.openrouter_oauth_failed": "OpenRouter sign-in didn't complete. Try again.",
     "billing.openrouter_oauth_state_invalid": "The OpenRouter sign-in link is invalid or expired. Start again.",
     "billing.openrouter_unreachable": "OpenRouter could not be reached. Try again in a moment.",
@@ -306,7 +306,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "share.not_found": "Shared optimization not found or the link was revoked.",
     "submission.capacity_reached": f"{APP_NAME} is at capacity right now. Please try again shortly.",
     "submission.staged_dataset_not_found": "staged_dataset_id '{staged_dataset_id}' not found for this user — re-upload the dataset and retry.",
-    "submission.validation_failed": "Payload validation failed. Check the optimizer, module, and column mapping.",
+    "submission.validation_failed": "The setup check failed. Check the run settings, then try again.",
     "submission.vision_required": "Dataset contains image columns ({fields}) but the selected model ('{model}') does not support image inputs. Pick a vision-capable model.",
     "submit.no_models_available": "No models available in the catalog — configure a provider API key first.",
     "submit.unified.optimizer_not_allowed": "The optimizer '{optimizer}' does not fit this setup. Choose one of: {allowed}.",
@@ -367,7 +367,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "wizard.split_fractions_not_number": "split_fractions values must be numbers: {error}",
     "wizard.split_fractions_not_object": "split_fractions must be an object with train/val/test keys.",
     "wizard.split_fractions_sum": "split_fractions must sum to 1.0, got {total}",
-    "workflow.validation_failed": "Workflow validation failed: {error}",
+    "workflow.validation_failed": "The setup check failed: {error}",
     "optimization.dspy_run_retired": (
         "Skynet now optimizes repositories only. DSPy program runs can no longer be started, resumed, cloned, "
         "served or scheduled. Start a new repository optimization instead."

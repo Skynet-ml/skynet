@@ -104,7 +104,9 @@ export function endToolCalls(calls: readonly AgentToolCall[], cause: LiveTurnCau
     }
     const subagent = row.payload?.kind === "subagent";
     const command = row.payload?.kind === "command" || row.tool === "exec_command";
-    if (scripts.has(row.id) && !(subagent || command)) {
+    // The user's Stop ends an image that an agent makes; that is no error.
+    const stoppedImage = cause === "stopped" && row.payload?.kind === "image_generation";
+    if (stoppedImage || (scripts.has(row.id) && !(subagent || command))) {
       return { ...row, status: "done", endedAt: now, payload: { ...row.payload, stopped: true } };
     }
     if (cause === "failed" || !(subagent || command)) return { ...row, status: "error", endedAt: now };
