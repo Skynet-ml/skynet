@@ -687,7 +687,6 @@ export function WizardV2Provider({
   const pricing = usePricingTerms();
   const budget = useExecutionBudget();
   const budgetSession = budget.session;
-  const ensureBudget = useCallback(() => budgetSession.ensure(), [budgetSession]);
 
   const patchTask = useCallback(
     (patch: Partial<TaskSlice>) => dispatch({ type: "patch", slice: "task", patch }),
@@ -837,6 +836,10 @@ export function WizardV2Provider({
     localRun &&
     cliReflects(runProposer, state.optimizer.choice) &&
     submittedModels.length === 0;
+  const ensureBudget = useCallback(
+    () => budgetSession.ensure(noApiModels),
+    [budgetSession, noApiModels],
+  );
 
   const stepIssue = useCallback(
     (step: WizardStepId) =>
