@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.connectors import github
+from core.service_gateway.agents import chat_repo, repo_programs
 from core.service_gateway.agents import repo_box_programs as box
-from core.service_gateway.agents import repo_programs
 from core.service_gateway.agents.attachment_sandbox import command_tools
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
 from core.service_gateway.agents.chat_box_hold import BoxHold
@@ -377,6 +377,79 @@ def test_the_agent_learns_what_skynet_does_not_use(tmp_path: Path, monkeypatch: 
     assert "PermissionRequest" not in _run(chat, programs, "echo mine")
 
 
+def test_a_notice_waits_for_a_complete_answer_of_the_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call that stops because the box fails does not use up the notice about another guard (RC-c-1)."""
+    settings = _hooks([_group("exit 2", **{"if": "Bash(git *)"}), _group("true")])
+    chat, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+    with monkeypatch.context() as broken:
+        broken.setattr(chat.runner, "run_program", lambda *_args: "")
+        assert "This call did not run" in _run(chat, programs, "echo mine")
+    notice = "1 PreToolUse hooks"
+    assert notice in _run(chat, programs, "echo mine")
+    assert notice not in _run(chat, programs, "echo mine")
+
+
+@pytest.mark.parametrize(
+    "matcher",
+    [
+        "^Edit$",
+        "Edit.*",
+        "^(Edit|Write)$",
+        "(Edit|Write|MultiEdit)",
+        "^(?:Edit|Write).*",
+        r"\bWrite\b",
+        "^Edit$|^Write$",
+    ],
+)
+def test_a_pattern_only_for_file_tools_gives_a_notice(matcher: str) -> None:
+    """Files change through commands here, so such a guard protects nothing (RC-c-2)."""
+    groups, notes = repo_programs.event_groups(json.loads(_hooks([_group("exit 2", matcher=matcher)])), "PreToolUse")
+    assert len(groups) == 1
+    assert "only for tools that Skynet does not have: " in "".join(notes)
+    assert not box.matches(matcher, ["Bash"])
+
+
+@pytest.mark.parametrize(
+    "matcher",
+    ["^Bash$", "Ba.*", "Edit|.*", "(Edit)*", "(Edit|Write)?", "^(?!Edit$).*", "[^E]*", "[Read]+", "Edit|mcp__.*|^B"],
+)
+def test_a_pattern_that_can_match_a_command_gives_no_notice_and_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matcher: str
+) -> None:
+    """A pattern that names a file tool can still be a guard of commands."""
+    settings = _hooks([_group("echo rule 4 >&2; exit 2", matcher=matcher)])
+    _, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+    result = programs.around_command("x", None, lambda: pytest.fail("it ran"))
+    assert "so it did not run: rule 4" in result
+    assert "does not have" not in result
+
+
+def test_a_list_with_no_name_gives_a_notice() -> None:
+    """Such a guard is for no tool, so it never runs."""
+    _, notes = repo_programs.event_groups(json.loads(_hooks([_group("exit 2", matcher="|")])), "PreToolUse")
+    assert "only for tools that Skynet does not have" in "".join(notes)
+
+
+@pytest.mark.parametrize(
+    "matcher",
+    ["(Edit", "Edit)", "*Edit", "(" * 50_000 + "Edit", "Edit" + ".*" * 30_000 + "!", "|" * 60_000 + "$"],
+    ids=["open", "closed", "star", "many groups", "many stars", "many parts"],
+)
+def test_an_odd_pattern_never_stops_the_reading_of_the_hooks(matcher: str) -> None:
+    """The backend only looks at the names in a pattern, so a bad or long one costs nothing."""
+    started = time.monotonic()
+    hooks = json.loads(_hooks([_group("exit 2", matcher=matcher), _group("exit 2")]))
+    assert len(repo_programs.event_groups(hooks, "PreToolUse")[0]) == 2
+    assert time.monotonic() - started < 2
+
+
+def test_a_list_of_names_can_hold_a_hyphen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name with a hyphen does not make a list a pattern, which would match nothing."""
+    settings = _hooks([_group("echo rule 5 >&2; exit 2", matcher="my-tool, Bash")])
+    _, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+    assert "so it did not run: rule 5" in programs.around_command("x", None, lambda: pytest.fail("it ran"))
+
+
 @pytest.mark.parametrize("hooks", [5, [], {"PreToolUse": {"matcher": "Bash"}}], ids=["number", "list", "no list"])
 def test_a_hooks_part_of_another_shape_gives_a_note(hooks: Any) -> None:
     """The user must not believe that such hooks run."""
@@ -453,13 +526,14 @@ def test_only_supported_hooks_run_up_to_the_limit() -> None:
         {"type": "command", "command": " "},
         3,
         {"type": "command", "command": "x", "async": True},
+        {"type": "command", "command": "x", "asyncRewake": True},
     ]
     odd += [{"type": "command", "command": "x", "if": "Bash(git *)"}, {"type": "command", "command": "x", "args": [1]}]
     listed: list[Any] = [{"hooks": odd}, {"matcher": 5, "hooks": []}, _group(*["true"] * 25, timeout=10**9)]
     groups, notes = repo_programs.event_groups({"hooks": {"PreToolUse": listed}}, "PreToolUse")
     assert [len(group["hooks"]) for group in groups] == [20]
     assert {hook["timeout"] for hook in groups[0]["hooks"]} == {60}
-    assert notes[0].startswith("7 PreToolUse hooks")
+    assert notes[0].startswith("8 PreToolUse hooks")
     assert notes[1].startswith("5 PreToolUse hooks are over the limit")
     assert repo_programs.event_groups({"disableAllHooks": True, "hooks": {"PreToolUse": listed}}, "PreToolUse") == (
         [],
@@ -748,7 +822,10 @@ def test_the_user_learns_that_hooks_behind_a_linked_folder_do_not_run(
         raise DomainError("connectors.not_found", status=404)
 
     monkeypatch.setattr(github, "get_json", answer)
-    object.__setattr__(choice, "read", partial(github.config_file_at, None, "octo/app", "c0"))
+    monkeypatch.setattr(chat_repo.repo_hosts, "resolve_commit", lambda *_args: "c0")
+    # The chat's own choice must use the read that looks at the folder (RC-c-3).
+    real = chat_repo._choice(lambda: TOKEN, "alice", "octo/app", "dev")
+    object.__setattr__(choice, "read", real.read)
     result = _run(chat, _turn(chat), "echo fine")
     assert ".claude/settings.json is not a regular file" in result
     assert "fine" in result
