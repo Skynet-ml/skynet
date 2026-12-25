@@ -75,23 +75,27 @@ export interface Inbox {
 }
 
 /**
- * The inbox behind the bell: the unread counts and the selected tab's list,
- * both polled while the user is signed in so the panel opens on a list that
- * is already there, and refreshed again the moment it opens. A
+ * The inbox behind the bell: the unread counts and the selected tab's list.
+ * The counts are polled while the user is signed in. The list is read first,
+ * when the polled counts change, and on each poll while the panel is open, so
+ * the panel opens on a list that is already there. Opening reads it again. A
  * read is applied on screen at once and sent in the background; a removal
  * too, rolled back with a toast if the server refuses it.
  */
 export function useInbox({
+  account,
   enabled,
   open,
   tab,
 }: {
+  /** The signed-in user; another one starts the inbox over. */
+  account: string;
   enabled: boolean;
   open: boolean;
   tab: NotificationTab;
 }): Inbox {
   const [accountRevision, setAccountRevision] = React.useState(0);
-  const identity = `${tab}:${accountRevision}`;
+  const identity = `${tab}:${accountRevision}:${account}`;
   // A link change or a Local/Web switch moves the inbox to another side.
   React.useEffect(() => {
     const bump = () => setAccountRevision((n) => n + 1);
@@ -114,6 +118,11 @@ export function useInbox({
   }, [identity]);
   // Older pages are only fetched once the head has set where they start.
   const headLoaded = React.useRef(false);
+  // No list read finished yet, or the last one failed: the next poll reads it.
+  const headDue = React.useRef(true);
+  // The last polled server counts, to see a change. Not `counts`: that also
+  // holds local reads and removals the server may refuse.
+  const listCounts = React.useRef<NotificationUnreadCounts | null>(null);
   // Ids removed on screen but maybe not on the server yet: a poll racing the
   // DELETE must not bring them back.
   const removing = React.useRef(new Set<string>());
@@ -122,13 +131,6 @@ export function useInbox({
       removing.current.size ? list.filter((item) => !removing.current.has(item.id)) : list,
     [],
   );
-
-  const refreshCounts = React.useCallback(() => {
-    const requested = identity;
-    getNotificationUnreadCount()
-      .then((next) => { if (tabRef.current === requested) setCounts(next); })
-      .catch(() => undefined);
-  }, [identity]);
 
   const refreshHead = React.useCallback(() => {
     const requested = identity;
@@ -140,18 +142,33 @@ export function useInbox({
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
         headLoaded.current = true;
+        headDue.current = false;
         setStatus("ready");
       })
       .catch(() => {
         if (tabRef.current !== requested) return;
+        headDue.current = true;
         // A failed background poll keeps what is on screen.
         if (!headLoaded.current) setStatus("error");
       });
   }, [tab, identity, withoutRemoving]);
 
+  const refreshCounts = React.useCallback(() => {
+    const requested = identity;
+    return getNotificationUnreadCount()
+      .then((next) => {
+        if (tabRef.current !== requested) return null;
+        setCounts(next);
+        return next;
+      })
+      .catch(() => null);
+  }, [identity]);
+
   // Switching tabs starts that list over; the poll below fetches it at once.
   React.useEffect(() => {
     headLoaded.current = false;
+    headDue.current = true;
+    listCounts.current = null;
     removing.current.clear();
     setCounts(NO_UNREAD);
     setLoadingMore(false);
@@ -160,14 +177,24 @@ export function useInbox({
     setStatus("loading");
   }, [identity]);
 
-  const refreshAll = () => {
-    refreshHead();
-    refreshCounts();
+  const refresh = () => {
+    const readList = open || headDue.current;
+    if (readList) refreshHead();
+    // The user can read or remove items while the panel is open, so the first
+    // poll after it closes reads the list whatever the counts say.
+    if (open) listCounts.current = null;
+    void refreshCounts().then((next) => {
+      if (!next || open) return;
+      const known = listCounts.current;
+      listCounts.current = next;
+      if (readList) return;
+      if (known?.focused !== next.focused || known.everything !== next.everything) refreshHead();
+    });
   };
-  usePolling(refreshAll, INBOX_POLL_MS, enabled, identity);
+  usePolling(refresh, INBOX_POLL_MS, enabled, identity);
 
   // Opening the panel shows what was prefetched and checks for anything newer.
-  const onOpen = React.useEffectEvent(refreshAll);
+  const onOpen = React.useEffectEvent(refresh);
   React.useEffect(() => {
     if (enabled && open) onOpen();
   }, [enabled, open]);
@@ -240,7 +267,7 @@ export function useInbox({
         })
         .finally(() => {
           ids.delete(item.id);
-          refreshCounts();
+          void refreshCounts();
         });
     },
     [tab, identity, refreshCounts],
@@ -268,7 +295,7 @@ export function useInbox({
       })
       .finally(() => {
         snapshot.forEach((item) => ids.delete(item.id));
-        refreshCounts();
+        void refreshCounts();
       });
   }, [items, cursor, tab, identity, refreshCounts]);
 
