@@ -38,8 +38,8 @@ delete console.createTask;
 // for the owner stacks of its warnings. Report that the limit is reached, as
 // React does. The tests start their .tsx files with JITI_ALIAS.
 if (process.env.JITI_ALIAS) {
-  const internals = require("react")
-    .__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const internals =
+    require("react").__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   if (internals) {
     Object.defineProperty(internals, "recentlyCreatedOwnerStacks", { get: () => 1e4, set() {} });
   }
