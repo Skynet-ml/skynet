@@ -759,3 +759,9 @@ for (const denied of [false, true]) {
     await React.act(async () => root.unmount());
   });
 }
+
+void test("another tool's server and tool arguments do not show as a server call", async () => {
+  const { container, root } = await mount({ arguments: { server: "docs", tool: "search" } });
+  assert.equal(container.querySelector('[data-testid="approval-mcp-call"]'), null);
+  await React.act(async () => root.unmount());
+});
