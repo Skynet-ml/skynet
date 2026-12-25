@@ -13,12 +13,15 @@ import gzip
 import os
 import signal
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi._compat import v2 as fastapi_models
+from fastapi import FastAPI
+from fastapi._compat.v2 import ModelField
+from fastapi.exceptions import FastAPIError
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
@@ -127,24 +130,24 @@ def app_client(mock_worker, mock_job_store):
             yield client, mock_worker, mock_job_store
 
 
-def test_create_app_accepts_each_model_with_the_model_search_of_fastapi(
+def test_create_app_accepts_each_field_with_the_field_code_of_fastapi(
     mock_worker: MagicMock, mock_job_store: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The app builds as in production, where FastAPI refuses a model that it cannot validate.
+    """The app builds as in production, where FastAPI refuses a field that it cannot validate.
 
     Args:
         mock_worker: Worker mock.
         mock_job_store: Job store mock.
-        monkeypatch: Puts FastAPI's own model search back, which the other tests replace.
+        monkeypatch: Puts back FastAPI's own field code, which the other tests delay.
     """
-    search = MagicMock(wraps=fast_test_setup.real_flat_models_from_model)
-    monkeypatch.setattr(fastapi_models, "get_flat_models_from_model", search)
+    monkeypatch.setattr(ModelField, "__post_init__", fast_test_setup.real_field_post_init)
+    with pytest.raises(FastAPIError):
+        FastAPI().get("/", response_model=threading.Thread)(lambda: None)
     with (
         patch("core.api.app.get_job_store", return_value=mock_job_store),
         patch("core.api.app.get_worker", return_value=mock_worker),
     ):
         create_app(registry=ServiceRegistry())
-    search.assert_called()
 
 
 def _start_app(stack: contextlib.ExitStack, job_store: MagicMock, get_worker: MagicMock) -> TestClient:

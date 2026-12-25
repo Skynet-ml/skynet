@@ -12,16 +12,21 @@ import socketserver
 import sqlite3
 import sys
 import threading
-from types import ModuleType, SimpleNamespace
+from functools import cached_property
+from types import ModuleType
 from typing import Any
 from weakref import WeakKeyDictionary
 
 # DSPy puts a lazy stand-in for numpy in ``sys.modules``. When it comes first, a later ``import pyarrow`` fails.
 import numpy as np  # noqa: F401
-from fastapi._compat import v2 as fastapi_models
-from sqlalchemy import MetaData, Table, create_engine
-from sqlalchemy.engine import Engine
+from fastapi._compat.v2 import ModelField
+from pydantic import TypeAdapter
+from sqlalchemy import MetaData, Table, create_engine, event
+from sqlalchemy.engine import Dialect, Engine
+from sqlalchemy.engine.interfaces import CompiledCacheType
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.elements import ClauseElement
+from sqlalchemy.util import LRUCache
 
 # litellm downloads its price table from github.com at import. Each child process that imports it does this again, so a
 # test waited for the network. The value makes litellm read the copy in the package.
@@ -37,9 +42,10 @@ _TEST_GC_THRESHOLD = gc.get_threshold()
 gc.set_threshold(*_IMPORT_GC_THRESHOLD)
 
 _real_create_all = MetaData.create_all
-real_flat_models_from_model = fastapi_models.get_flat_models_from_model
+real_field_post_init = ModelField.__post_init__
 _templates: WeakKeyDictionary[MetaData, dict[tuple[Any, ...], sqlite3.Connection]] = WeakKeyDictionary()
 _lock = threading.Lock()
+_field_lock = threading.Lock()
 
 # A fixture changes these modules before each test. To import them costs about 3 s of CPU and 250 MB, because they need
 # litellm and Stripe. Many test files and the xdist controller do not use them, so no conftest.py imports them.
@@ -78,23 +84,33 @@ def unloaded_guarded_modules() -> set[str]:
     return {name for name in _GUARDED_MODULES if name not in sys.modules}
 
 
-def _flat_models_from_model(model: type[Any], known_models: set[Any] | None = None) -> set[Any]:
-    """Find the models that a model's fields use, without FastAPI's validator for each field.
+def _build_type_adapter(field: ModelField) -> TypeAdapter[Any]:
+    """Build the validator of a FastAPI field at its first use.
 
-    FastAPI's own version builds about 4,700 validators for one ``create_app()`` and reads only the annotation of
-    each field. That was a quarter of the CPU time of the call. The validators also refuse some field types, and
-    ``test_create_app_accepts_each_model_with_the_model_search_of_fastapi`` keeps that check.
+    FastAPI makes about 8,500 fields for one ``create_app()`` and builds the validator of each at once. Only the
+    OpenAPI schema and the requests use a validator, and they use about 1,500. FastAPI also refuses a field
+    type here, and ``test_create_app_accepts_each_field_with_the_field_code_of_fastapi`` keeps that check.
 
     Args:
-        model: The Pydantic model to read.
-        known_models: The models found so far. The function adds to this set.
+        field: The route parameter, body, response or model field.
 
     Returns:
-        The set of models and enums.
+        The validator.
     """
-    known_models = known_models or set()
-    fields: list[Any] = [SimpleNamespace(field_info=info) for info in model.model_fields.values()]
-    return fastapi_models.get_flat_models_from_fields(fields, known_models=known_models)
+    # FastAPI changes the warning filters of the process here, and requests in two threads must not mix that.
+    with _field_lock:
+        if "_type_adapter" not in vars(field):
+            real_field_post_init(field)
+    return vars(field)["_type_adapter"]
+
+
+_real_compile_w_cache = ClauseElement._compile_w_cache
+# Every plain SQLite engine compiles with this dialect. It belongs to no test, so a cached statement keeps none alive.
+_sqlite_dialect = create_engine("sqlite://").dialect
+_compiled_statements: LRUCache[Any, Any] = LRUCache(2000)
+# What ``create_engine`` can set. A dialect adds other names later, but it derives them from these and from its class.
+# Each dialect also makes its own type compiler and identifier preparer, from the same settings.
+_DIALECT_SETTINGS = vars(_sqlite_dialect).keys() - {"identifier_preparer", "type_compiler", "type_compiler_instance"}
 
 
 def _schema_key(tables: list[Table]) -> tuple[Any, ...]:
@@ -174,8 +190,62 @@ def pytest_collection_finish() -> None:
     gc.freeze = lambda: None  # ty: ignore[invalid-assignment]
 
 
+def _is_plain_sqlite(dialect: Dialect) -> bool:
+    """Tell whether a dialect writes the same SQL as the shared one.
+
+    Args:
+        dialect: The dialect of an engine.
+
+    Returns:
+        Whether it has the same class and the same settings.
+    """
+    own, shared = vars(dialect), vars(_sqlite_dialect)
+    return type(dialect) is type(_sqlite_dialect) and all(own[name] == shared[name] for name in _DIALECT_SETTINGS)
+
+
+def _compile_w_cache(
+    self: ClauseElement, dialect: Dialect, *, compiled_cache: CompiledCacheType | None, **kwargs: Any
+) -> Any:
+    """Compile a statement once for all plain SQLite engines of this process.
+
+    SQLAlchemy keys its caches by dialect object, and each test makes a new engine with a new one. So each test
+    compiled the same statements again. The rest of SQLAlchemy's key stays as it is.
+
+    Args:
+        self: The statement.
+        dialect: The dialect of the engine. One with other settings keeps its own cache.
+        compiled_cache: The cache of the engine or the mapper. ``None`` or a cache of the caller is not replaced.
+        **kwargs: Passed to the real function.
+
+    Returns:
+        What the real function returns.
+    """
+    if type(compiled_cache) is LRUCache and _is_plain_sqlite(dialect):
+        dialect, compiled_cache = _sqlite_dialect, _compiled_statements
+    return _real_compile_w_cache(self, dialect, compiled_cache=compiled_cache, **kwargs)
+
+
+def _skip_disk_wait(connection: Any, _record: Any) -> None:
+    """Let a commit return before the disk has the data.
+
+    Only a crash of the operating system can lose such a commit. Another connection or process sees it at once, also
+    after a test kills the process that wrote it.
+
+    Args:
+        connection: The new database connection.
+        _record: The pool's record of the connection.
+    """
+    if isinstance(connection, sqlite3.Connection) and not connection.in_transaction:
+        connection.execute("PRAGMA synchronous=OFF").close()
+
+
 def install() -> None:
-    """Install the template database, the short model search and the short server poll in this process."""
+    """Install the template database, the late field validators, the shared SQL and the short waits in this process."""
     MetaData.create_all = _create_all  # type: ignore[method-assign]
-    fastapi_models.get_flat_models_from_model = _flat_models_from_model  # ty: ignore[invalid-assignment]
+    adapter = cached_property(_build_type_adapter)
+    adapter.__set_name__(ModelField, "_type_adapter")
+    ModelField._type_adapter = adapter  # ty: ignore[invalid-attribute-access]
+    ModelField.__post_init__ = lambda self: None  # type: ignore[method-assign]
+    ClauseElement._compile_w_cache = _compile_w_cache  # type: ignore[method-assign]
+    event.listen(Engine, "connect", _skip_disk_wait)
     socketserver.BaseServer.serve_forever.__defaults__ = (_SERVER_POLL_SECONDS,)
