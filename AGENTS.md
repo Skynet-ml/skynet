@@ -57,10 +57,8 @@ just ci                                     # all checks in one session, one lin
   `.dagger/modules/skynet-ci/`. Add a new CI gate there and in its
   `run_all`, not only in `ci.yml`.
 
-- Write each new or changed UI string in every full catalog of
-  `i18n/locales/ui/`, not only in `he.json` (base) and `en.json`. A full
-  catalog has all keys of `he.json`; the regional files (`en-GB.json`) hold
-  only differences. Then run `python3 scripts/generate_i18n.py`.
+- New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
+  **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
 - `backend/tests/test_llm_integration.py` needs a running server and paid
   model credentials. It is not part of the credential-free PR gate.
 - Billing changes must also pass `core/billing/tests/test_budgets_postgres.py`
