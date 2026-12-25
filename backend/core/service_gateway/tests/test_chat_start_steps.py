@@ -211,3 +211,17 @@ def test_a_hostile_repository_starts_nothing(tmp_path: Path, monkeypatch: pytest
     assert len(chat.boxes) >= 2
     assert not marker.exists()
     assert TOKEN not in repr(chat.box_options)
+
+
+def test_a_setup_that_an_image_without_sudo_cannot_run_is_skipped(tmp_path: Path) -> None:
+    """The chat opens without its setup, so the list never says that the setup is done."""
+    rig = Rig(tmp_path)
+    rig.has_sudo = False
+    runner = rig.runner()
+    seen = listen(runner)
+
+    assert "has no `sudo`" in run(runner, "echo hello")
+    runner.close()
+
+    assert seen[-1]["setup"]["state"] == "skipped"
+    assert "done" not in [steps["setup"]["state"] for steps in seen if "setup" in steps]

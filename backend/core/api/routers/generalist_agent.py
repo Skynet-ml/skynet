@@ -5461,6 +5461,18 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if (
+                settings.local_mode
+                and conversation_id
+                and schedule is None
+                and req.user_message != _WAKE_MARK
+                and not guest
+                and not chat_deleted(conversation_id)
+            ):
+                # Only the app's window holds the picks, and it can be closed when a scheduled run starts.
+                await asyncio.to_thread(
+                    cli_accounts.keep_picks, req.subagent_accounts, local_workspace(conversation_id)
+                )
             late_turn: LateTurn | None = None
             if subagents is not None and conversation_id and engine is not None and _rewinds(req):
                 await asyncio.to_thread(forget_deleted_turns, engine, conversation_id)
@@ -6014,6 +6026,13 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 The response.
             """
             history, summary, workspace = await asyncio.to_thread(read_chat)
+            # A new chat has no accounts of its own, so the chat that holds the schedule decides.
+            home_chat = run.conversation_id or run.home_conversation_id
+            picks = (
+                await asyncio.to_thread(cli_accounts.subagent_picks, local_workspace(home_chat))
+                if settings.local_mode
+                else {}
+            )
             req = GeneralistAgentRequest(
                 user_message=run.prompt,
                 chat_history=history,
@@ -6025,6 +6044,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 compaction_summary=summary,
                 timezone=run.timezone,
                 workspace=workspace,
+                subagent_accounts=picks,
             )
             user = AuthenticatedUser(run.username, "user", ())
             return await _start_turn(
