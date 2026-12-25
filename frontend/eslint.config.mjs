@@ -12,7 +12,20 @@ const canonicalTermLiteralSelectors = [
 
 const hebrewLiteralSelectors = ["Literal[value=/[א-ת]/u]", "TemplateElement[value.raw=/[א-ת]/u]"];
 
-const config = defineConfig([
+// `npm run lint` keeps the result of each unchanged file (scripts/lint.mjs), so
+// every rule here must read one file at a time. A rule that needs type
+// information goes in .oxlintrc.json: a change in one file can change its result
+// in another file.
+export default defineConfig([
+  {
+    // ESLint puts settings in its cache key, but not the version of each plugin.
+    // The installed lockfile makes every package change drop the cache.
+    settings: {
+      lintCacheKey: ["node_modules/.package-lock.json", "eslint.config.mjs"].map((file) =>
+        readFileSync(new URL(file, import.meta.url), "utf8"),
+      ),
+    },
+  },
   {
     files: ["src/**/*.{ts,tsx}"],
     plugins: {
@@ -20,10 +33,6 @@ const config = defineConfig([
     },
     languageOptions: {
       parser: tseslint.parser,
-      parserOptions: {
-        projectService: true,
-        tsconfigRootDir: import.meta.dirname,
-      },
     },
     rules: {
       "@typescript-eslint/array-type": ["error", { default: "array-simple" }],
@@ -36,7 +45,6 @@ const config = defineConfig([
           prefer: "type-imports",
         },
       ],
-      "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-inferrable-types": "error",
       "no-restricted-imports": [
         "error",
@@ -151,50 +159,3 @@ const config = defineConfig([
     "src/**/*.test.ts",
   ]),
 ]);
-
-// `npm run lint` splits the rules into two passes; plain `eslint` runs them all.
-// These rules read type information, so a change in one file can change the
-// result of another file. Their pass must never use the ESLint cache. Add each
-// new rule that uses types here.
-const typedRules = new Set([
-  "@typescript-eslint/no-floating-promises",
-  "i18next/no-literal-string",
-]);
-
-const pickRules = (typed) =>
-  config.map((entry) =>
-    entry.rules
-      ? {
-          ...entry,
-          rules: Object.fromEntries(
-            Object.entries(entry.rules).filter(([name]) => typedRules.has(name) === typed),
-          ),
-        }
-      : entry,
-  );
-
-const passes = {
-  typed: () => [
-    ...pickRules(true),
-    // Directives for the rules of the other pass look unused here.
-    { linterOptions: { reportUnusedDisableDirectives: "off" } },
-  ],
-  cached: () => [
-    ...pickRules(false),
-    {
-      files: ["src/**/*.{ts,tsx}"],
-      languageOptions: { parserOptions: { projectService: false } },
-    },
-    // ESLint puts settings in its cache key, but not the version of each plugin.
-    // The installed lockfile makes every package change drop the cache.
-    {
-      settings: {
-        lintCacheKey: ["node_modules/.package-lock.json", "eslint.config.mjs"].map((file) =>
-          readFileSync(new URL(file, import.meta.url), "utf8"),
-        ),
-      },
-    },
-  ],
-};
-
-export default process.env.LINT_PASS ? passes[process.env.LINT_PASS]() : config;

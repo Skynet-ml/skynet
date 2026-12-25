@@ -1,9 +1,9 @@
 /**
  * Run the lint checks in parallel. Exits 1 when any of them fails.
  *
- * ESLint runs in two passes (see `eslint.config.mjs`). Only the pass whose rules
- * read one file at a time uses a cache. The cache is in `.next/` and not in
- * `node_modules/`, because worktrees can share one `node_modules/`.
+ * ESLint keeps the result of each unchanged file. The cache is in `.next/` and
+ * not in `node_modules/`, because worktrees can share one `node_modules/`.
+ * oxlint runs the rule that needs type information on every file, each time.
  */
 
 import { spawn } from "node:child_process";
@@ -12,22 +12,31 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const eslint = join(
-  dirname(createRequire(import.meta.url).resolve("eslint/package.json")),
-  "bin/eslint.js",
-);
+const require = createRequire(import.meta.url);
+const bin = (name) => {
+  const manifest = require.resolve(`${name}/package.json`);
+  return join(dirname(manifest), require(manifest).bin[name]);
+};
 
-const run = (args, env) =>
+const run = (args) =>
   new Promise((resolve) => {
-    spawn(process.execPath, args, { cwd: root, env: { ...process.env, ...env }, stdio: "inherit" })
+    spawn(process.execPath, args, { cwd: root, stdio: "inherit" })
       .on("error", () => resolve(false))
       .on("close", (code) => resolve(code === 0));
   });
 
 const cache = ["--cache", "--cache-strategy", "content", "--cache-location", ".next/cache/eslint/"];
 const passed = await Promise.all([
-  run([eslint, "."], { LINT_PASS: "typed" }),
-  run([eslint, ".", "--concurrency", "2", ...cache], { LINT_PASS: "cached" }),
+  // With a full cache, ESLint warns that two workers are not needed.
+  run([
+    "--disable-warning=ESLintPoorConcurrencyWarning",
+    bin("eslint"),
+    ".",
+    "--concurrency",
+    "2",
+    ...cache,
+  ]),
+  run([bin("oxlint"), "src"]),
   run(["scripts/check-module-scope-i18n.mjs"]),
 ]);
 
