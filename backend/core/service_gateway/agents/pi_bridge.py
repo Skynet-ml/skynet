@@ -53,6 +53,7 @@ from starlette.routing import Route
 
 from ...async_tasks import cancel_and_wait, log_failure
 from ...billing.signals import BudgetReached
+from ...storage.artifacts import make_well_formed
 from .code import _NativeSubmitArgExtractor
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
@@ -441,7 +442,8 @@ class _BridgeApp:
             return Response(status_code=401)
         body = await request.json()
         name = str(body.get("tool") or "")
-        args = body.get("args") if isinstance(body.get("args"), dict) else {}
+        # Pi sends half a character of the model's text as an ASCII escape, which reads back as a half.
+        args = make_well_formed(body.get("args")) if isinstance(body.get("args"), dict) else {}
 
         async def reply() -> dict[str, Any]:
             """Run the call and shape its reply.

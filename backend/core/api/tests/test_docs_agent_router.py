@@ -816,6 +816,17 @@ def test_half_a_character_in_a_paid_answer_is_replaced(
     assert hint.json() == {"suggestion": "what about ? budgets"}
 
 
+def test_half_a_character_in_a_search_ends_no_answer(docs_root: Path, redis_double: fakeredis.FakeStrictRedis) -> None:
+    """Half a character in the model's search words is replaced, so the search runs and the answer arrives (SM-i-2)."""
+    lm = _ScriptedLM(_tool_output("run budgets \ud83d"), {"text": "Answer."})
+    resp = _client(docs_root, lm).post("/docs-agent/ask", json={"question": "How do I add funds?"})
+    assert '{"query": "run budgets ?"}' in resp.text
+    assert "Answer." in resp.text
+    assert "event: done" in resp.text
+    assert "Run budgets" in lm.calls[1]["messages"][-1]["content"]
+    json.dumps(lm.calls[1]["messages"], ensure_ascii=False).encode()
+
+
 def test_suggestion_model_has_thinking_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hint runs on the hosted side-task model through the no-thinking builder, or not at all."""
     built: list[tuple[str, float]] = []

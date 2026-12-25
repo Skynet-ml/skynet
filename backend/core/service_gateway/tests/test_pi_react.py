@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
+import shutil
 import threading
 import time
 from collections.abc import AsyncIterator, Iterable
@@ -40,7 +42,7 @@ from core.service_gateway.agents.generalist import (
     screen_tools,
     tools_for,
 )
-from core.service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, _BridgeApp, turn_stopped
+from core.service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, _BridgeApp, run_pi_turn, turn_stopped
 from core.service_gateway.agents.pi_react import ModelToolsUnsupportedError, ReactOnPi
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox
 from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
@@ -181,6 +183,10 @@ def _call_parts(chunk: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         part for choice in chunk.get("choices") or [] for part in (choice.get("delta") or {}).get("tool_calls") or []
     ]
+
+
+_REAL_PI = os.environ.get("PI_BINARY") or shutil.which("pi")
+_needs_pi = pytest.mark.skipif(not _REAL_PI, reason="needs the pinned pi binary (set PI_BINARY)")
 
 
 async def _simulated_pi(
@@ -1314,6 +1320,105 @@ async def test_relay_streams_through_the_metered_lm(monkeypatch: pytest.MonkeyPa
     ]
 
 
+@pytest.mark.parametrize(
+    ("parts", "expected"),
+    [
+        (["half \ud83d x"], "half ? x"),
+        (["ok \ud83d", "\ude00 end"], "ok 😀 end"),
+        (["שלום 😀", " end"], "שלום 😀 end"),
+    ],
+    ids=["alone", "split", "whole"],
+)
+@pytest.mark.parametrize("field", ["content", "reasoning_content", "arguments", "escaped"])
+@pytest.mark.parametrize("real", [False, pytest.param(True, marks=_needs_pi)], ids=["in-process", "real-pi"])
+async def test_a_cut_character_in_the_stream_ends_no_turn(
+    monkeypatch: pytest.MonkeyPatch, real: bool, field: str, parts: list[str], expected: str
+) -> None:
+    """Half a character in any part of the stream leaves the turn alive, and a cut emoji is whole again (SM-i-1).
+
+    Args:
+        monkeypatch: Replaces LiteLLM's call.
+        real: Whether the pinned Pi runs the turn, through the real bridge.
+        field: Where the text is; ``escaped`` is a submit call whose JSON holds ASCII escapes.
+        parts: The text of each chunk.
+        expected: The text that the reader gets.
+    """
+    requests: list[dict[str, Any]] = []
+    in_submit = field in ("arguments", "escaped")
+
+    def delta(index: int, part: str) -> Delta:
+        """Build the chunk of one part.
+
+        Args:
+            index: The part's position.
+            part: The text.
+
+        Returns:
+            The delta.
+        """
+        if not in_submit:
+            texts: dict[str, Any] = {field: part}
+            return Delta(**texts)
+        text = json.dumps(part)[1:-1] if field == "escaped" else part
+        start = f'{{"{_REPLY}": "' if index == 0 else ""
+        end = '"}' if index == len(parts) - 1 else ""
+        call = {"index": 0, "type": "function", "function": {"arguments": start + text + end}}
+        if index == 0:
+            call["id"] = "c1"
+            call["function"]["name"] = "submit"
+        return Delta(tool_calls=[call])
+
+    def chunk(delta: Delta, finish: str | None = None) -> ModelResponseStream:
+        """Build one chunk.
+
+        Args:
+            delta: Its delta.
+            finish: Its finish reason.
+
+        Returns:
+            The chunk.
+        """
+        return ModelResponseStream(
+            id="r1", model="fake", choices=[StreamingChoices(index=0, delta=delta, finish_reason=finish)]
+        )
+
+    cut = [chunk(delta(index, part)) for index, part in enumerate(parts)]
+    script = [[*cut, chunk(Delta(), "tool_calls")], _stream_chunks("submit", {_REPLY: "FINAL"})]
+    if not in_submit:
+        script[0][-1:] = _stream_chunks("_lookup", {"name": "a" if "😀" in parts[0] else "a \ud83d"})
+
+    async def fake_acompletion(**request: Any) -> AsyncIterator[ModelResponseStream]:
+        """Stream the next scripted response.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            An async chunk iterator.
+        """
+        requests.append(request)
+
+        async def stream() -> AsyncIterator[ModelResponseStream]:
+            """Yield the chunks."""
+            for item in script.pop(0):
+                yield item
+
+        return stream()
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+    if field == "escaped" and expected == "half ? x" and not real:
+        pytest.skip("the bridge repairs the arguments, and the in-process stand-in has none")
+    handlers, events = _handlers(MeteredLM(model="openai/gpt-4o-mini", cache=False))
+    run = run_pi_turn if real else _simulated_pi
+    await run(binary=str(_REAL_PI), handlers=handlers, translator=handlers._translator, prompt="hi")
+    assert handlers.reply == (expected if in_submit else "FINAL")
+    json.dumps([request["messages"] for request in requests], ensure_ascii=False).encode()
+    json.dumps(events, ensure_ascii=False).encode()
+    thinking = [event["data"]["chunk"] for event in events if event["event"] == "reasoning_patch"]
+    if real and field == "reasoning_content":
+        assert expected in "".join(thinking)
+
+
 async def test_lm_failure_reaches_the_bridge_as_itself() -> None:
     """A provider or budget error from the LM propagates out of the relay unchanged."""
 
@@ -1824,6 +1929,17 @@ async def test_empty_reply_before_the_limit_gets_a_forced_submit(monkeypatch: py
     assert handlers.reply == "forced"
     assert len(lm.requests) == 3
     assert lm.requests[2]["tool_choice"] == "auto"
+
+
+async def test_a_forced_submit_gives_a_reply_without_half_a_character(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The forced call does not go through Pi's bridge, so the turn repairs its arguments itself (SM-i-1)."""
+    # The arguments hold the halves as ASCII escapes, so only the parsed value shows them.
+    lm = _ScriptedLM(["", ("submit", json.dumps({_REPLY: "שלום \ud83d\ude00 half \ud83d x"}))])
+
+    handlers = await _program_turn(lm, monkeypatch)
+
+    assert len(lm.requests) == 2
+    assert ascii(handlers.reply) == ascii("שלום 😀 half ? x")
 
 
 async def test_thinking_only_reply_before_the_limit_gets_a_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -106,6 +106,11 @@ _FAKE = textwrap.dedent(
             note("item/started", item={"itemId": "x", "kind": "agentMessage", "status": "inProgress",
                                        "revision": 1, "turnId": "another-turn", "text": "no"})
             done()
+        elif scenario == "cut":
+            item("item/started", "m1", "agentMessage")
+            note("item/delta", itemId="m1", delta="ok \\ud83d")
+            item("item/completed", "m1", "agentMessage", "completed", text="ok \\U0001f600 the rest")
+            done()
         elif scenario == "approval":
             send({"id": "srv-1", "method": "approval/request", "params": {}})
             note("approval/requested", approvalId="a1", turnId=state["turn"], itemId="t1", toolName="shell",
@@ -426,6 +431,22 @@ async def test_launch_per_mode(
     assert turn["input"] == [{"type": "text", "text": "Be brief."}, {"type": "text", "text": "hi"}]
     assert (turn["displayText"], turn["workspaceRoots"], turn["ifBusy"]) == ("hi", [str(tmp_path)], "queue")
     assert "tok-123" not in json.dumps(start)
+
+
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_muse: Path) -> None:
+    """A delta that ends inside an emoji is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00 the rest"])
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -> None:

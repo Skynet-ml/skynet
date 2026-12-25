@@ -67,6 +67,7 @@ from core.local.chat_providers.base import (
     UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    unsent_text,
 )
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
@@ -1433,8 +1434,7 @@ class CodexChatSession:
                 self._final_texts.add(text)
             if duplicate:
                 return
-        rest = text[len(streamed) :] if text.startswith(streamed) else ""
-        if rest:
+        if rest := unsent_text(text, streamed):
             self._emit(TextDelta(rest, _text_phase(phase), parent))
 
     def _on_collab_completed(self, item: dict[str, Any], parent: str | None) -> None:
