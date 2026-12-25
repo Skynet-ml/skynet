@@ -173,6 +173,8 @@ export function markdownBlocks(
     const start = startOf(nodes[done]!);
     const cut = text.lastIndexOf("\n", start - 1) + 1;
     if (cut === 0 || text.slice(cut, start).trim()) return blocks;
+    // `openFenceEnd` does not count a last block of spaces only, so a fence before it still shows as open.
+    if (!text.slice(start).trim()) return blocks;
     settledText = source.slice(0, settledText.length + cut);
     settled = blocks.slice(0, settled.length + done);
     while (images[settledImages] && images[settledImages]!.at < cut) settledImages += 1;

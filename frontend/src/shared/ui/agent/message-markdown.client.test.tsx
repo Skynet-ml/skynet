@@ -877,6 +877,7 @@ void test("a streaming reply looks the same as the same text drawn whole", async
     "See [d] and[^1].\n\nTwo\n\nThree\n\n[d]: https://d.test\n[^1]: note\n\nEnd",
     `${image("a")}\n\nOne\n\n${image("b")} ${image("c")}\n\nTwo\n\nThree\n\n${image("d")}`,
     "$$\nx\n\n+1\n$$\n\nText `a\n\nMore ` text\n\n**bold\n\nEnd",
+    "```a``` text\n\n- a\n  ```\nout\n  ```\n\n\u00a0\n\nEnd",
     "A\n\nB\r\rC\n\nD\r\n\r\nE\n\nF",
     "A\n\n```py\n\nx\n\n\ty\n```\n![i](x)\n\n~~~\rz\r\n\n[^1]: n",
     "A[^1]\n\n---\n```a``` text\n\n[^1]: n\n\n```js\nx\n",
