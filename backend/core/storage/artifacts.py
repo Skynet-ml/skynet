@@ -1735,6 +1735,7 @@ class ArtifactLibraryStore:
             self._artifacts._owned(session, username, artifact_id)
             rows = session.scalars(
                 select(ArtifactShareModel)
+                .options(defer(ArtifactShareModel.content))
                 .where(ArtifactShareModel.artifact_id == artifact_id, ArtifactShareModel.created_by == username)
                 .order_by(ArtifactShareModel.created_at.desc())
             )
@@ -1752,6 +1753,7 @@ class ArtifactLibraryStore:
         with Session(self._engine) as session:
             rows = session.scalars(
                 select(ArtifactShareModel)
+                .options(defer(ArtifactShareModel.content))
                 .where(
                     ArtifactShareModel.recipient_username == normalize_username(username),
                     ArtifactShareModel.status == "pending",

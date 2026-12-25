@@ -1588,6 +1588,36 @@ def test_stop_and_decline_end_a_pending_share(engine: Engine) -> None:
         library.stop(_OWNER, second.id)
 
 
+def test_share_lists_do_not_load_the_code_and_accept_still_copies_it(engine: Engine) -> None:
+    """The sent and received lists leave the code in the database; an accept reads it."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="code")
+    share = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
+    loaded: list[bool] = []
+
+    def on_load(target: ArtifactShareModel, _context: object) -> None:
+        """Record whether one loaded share holds its code.
+
+        Args:
+            target: The loaded row.
+            _context: The query context.
+        """
+        loaded.append("content" in target.__dict__)
+
+    event.listen(ArtifactShareModel, "load", on_load)
+    try:
+        [sent] = library.sent(_OWNER, page.id)
+        [received] = library.received(_OTHER)
+    finally:
+        event.remove(ArtifactShareModel, "load", on_load)
+    assert loaded == [False, False]
+    assert (sent.id, sent.columns, received.id, received.columns) == (share.id, ["text"], share.id, ["text"])
+    entry = library.accept(_OTHER, share.id)
+    assert library.get(_OTHER, entry.id)[1] == "code"
+
+
 def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:
     """A declined share and a share to an unknown email both show as pending to the owner."""
     _receiver(engine)
