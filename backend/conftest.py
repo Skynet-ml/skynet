@@ -7,6 +7,7 @@ from collections.abc import Iterator
 import pytest
 
 import fast_test_setup
+import orphan_worker_guard
 from core.local import app_terminal, git_access
 from core.local.tests import real_cli_guard
 from core.service_gateway.agents import local_command_runner
@@ -18,9 +19,14 @@ from required_tests import pytest_make_collect_report, pytest_runtest_makereport
 fast_test_setup.install()
 
 
-def pytest_configure() -> None:
-    """Hide this Mac's vendor CLIs before the first test module loads."""
+def pytest_configure(config: pytest.Config) -> None:
+    """Hide this Mac's vendor CLIs before the first test module loads, and end a worker that lost its controller.
+
+    Args:
+        config: The pytest configuration.
+    """
     real_cli_guard.install()
+    orphan_worker_guard.install(config)
 
 
 @pytest.fixture(autouse=True)
