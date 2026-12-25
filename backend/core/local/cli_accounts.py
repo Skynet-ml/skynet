@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import settings
+from core.local import cli_settings
 from core.local.chat_providers import kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
@@ -777,7 +778,7 @@ def login_changed(provider_id: str, account_id: str) -> None:
         listener(provider_id, account_id)
 
 
-def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
+def login_line(provider_id: str, account_id: str, binary: str, login: tuple[str, ...] | None = None) -> list[str]:
     """Return the vendor's sign-in command for an account, to run on the Mac.
 
     ``env`` sets the folder on the command itself, because the user's shell start-up files run
@@ -788,6 +789,7 @@ def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
         provider_id: The provider.
         account_id: The account.
         binary: The CLI's path.
+        login: The arguments of one sign-in method, or ``None`` for the vendor's default.
 
     Returns:
         The command and its arguments.
@@ -801,7 +803,7 @@ def login_line(provider_id: str, account_id: str, binary: str) -> list[str]:
     vendor = VENDORS[provider_id]
     env = folder_env(provider_id, account_id) or cli_folder_env(vendor.folder_variable)
     pairs = [f"{name}={value}" for name, value in env.items()] or ["-u", vendor.folder_variable]
-    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *pairs, binary, *vendor.login]
+    return ["/usr/bin/env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", *pairs, binary, *(login or vendor.login)]
 
 
 def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: float) -> int | None:
@@ -825,6 +827,7 @@ def _command(provider_id: str, account_id: str, args: tuple[str, ...], seconds: 
         raise AccountError("not_installed")
     env = {
         **cli_env(),
+        **cli_settings.user_env(provider_id),
         **cli_folder_env(vendor.folder_variable),
         "PATH": search_path(),
         **folder_env(provider_id, account_id),
@@ -860,6 +863,22 @@ def signed_in(provider_id: str, account_id: str) -> bool | None:
     if account_id == FIRST and provider_id == "claude-code" and claude_login_token(settings):
         # A chat on the first account uses the sign-in made in Skynet, not the Mac's own one.
         return True
+    return own_sign_in(provider_id, account_id)
+
+
+def own_sign_in(provider_id: str, account_id: str) -> bool | None:
+    """Ask the vendor's CLI whether an account's own folder is signed in, without a sign-in made in Skynet.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        Whether it is signed in, or ``None`` when the CLI gave no answer.
+
+    Raises:
+        AccountError: ``not_installed`` or ``removed``.
+    """
     code = _command(provider_id, account_id, VENDORS[provider_id].status, _STATUS_SECONDS)
     # Both CLIs answer 1 when signed out. Another code is a failure, such as an old CLI without the command.
     return {0: True, 1: False}.get(code) if code is not None else None

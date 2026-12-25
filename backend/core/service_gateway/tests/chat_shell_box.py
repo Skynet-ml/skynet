@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import math
+import os
 import re
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -55,6 +56,20 @@ for arg; do
 done
 exec /usr/bin/find "${args[@]}"
 """
+
+
+def without_root_rights(argv: Sequence[str]) -> list[str]:
+    """Return the command line that runs a command with no right of root over files, users and processes.
+
+    A box runs its commands as an ordinary user, and CI runs the PostgreSQL tests as root. Root with no capability
+    is bound by file modes too, and unlike another user it can enter pytest's private folders.
+
+    Args:
+        argv: The command line.
+    """
+    if os.geteuid() != 0:
+        return list(argv)
+    return ["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--", *argv]
 
 
 class ShellBox:
@@ -308,7 +323,7 @@ class ShellBox:
         self.seen.append(command)
         run = partial(
             subprocess.run,
-            ["bash", "-c", command.replace("/proc/", f"{self.proc}/")],
+            without_root_rights(["bash", "-c", command.replace("/proc/", f"{self.proc}/")]),
             cwd=self.root,
             capture_output=True,
             check=False,

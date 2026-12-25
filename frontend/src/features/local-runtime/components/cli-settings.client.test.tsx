@@ -1,0 +1,257 @@
+/*
+ * Mounts the settings rows of one CLI in jsdom on a fake backend.
+ * cli-settings.render.test.ts spawns it through jiti inside `npm run test:unit`.
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import type { CliSettings, CliSettingsField } from "@/shared/lib/api";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  customElements: dom.window.customElements,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+const matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+dom.window.matchMedia = matchMedia;
+Object.assign(globalThis, { matchMedia });
+dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
+dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
+Object.assign(globalThis, { BroadcastChannel: undefined });
+
+const { createRoot } = await import("react-dom/client");
+const { FieldRow, SharedRows } = await import("./CliSettingsFields");
+const { useCliSettings } = await import("../hooks/use-cli-settings");
+const { act } = React;
+
+after(() => dom.window.close());
+
+const field = (key: string, kind: CliSettingsField["kind"], value: CliSettingsField["value"], more = {}) =>
+  ({ key, kind, value, default: null, group: "settings", available: true, stored: false, ...more }) as CliSettingsField;
+
+const FIELDS = () => [
+  field("chrome", "toggle", false),
+  field("autoCompactTokens", "number", 50_000, { min: 1, max: 900_000 }),
+  field("extraFolders", "paths", ["/a"]),
+  field("serverPassword", "secret", null, { stored: true }),
+];
+
+function Rows() {
+  const { settings, save } = useCliSettings("claude-code");
+  if (!settings) return null;
+  return (
+    <>
+      {settings.fields.map((each) => (
+        <FieldRow key={each.key} field={each} save={save} />
+      ))}
+      <SharedRows settings={settings} save={save} />
+    </>
+  );
+}
+
+type Change = { env?: Record<string, string>; values?: Record<string, CliSettingsField["value"]> };
+
+const CHROME = "Claude in Chrome";
+const NUMBER = "Auto-compact limit";
+const FOLDERS = "Extra folders";
+const SECRET = "Server password";
+const REMOVE_SECRET = "Remove saved value";
+
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  });
+
+let unmount = async () => {};
+afterEach(() => unmount());
+
+/** Mount the rows. `answer` holds back, or refuses with a code, the change with that number. */
+async function mount(answer: (change: number) => Promise<string | void> | string | void = () => {}) {
+  let state = {
+    program: null,
+    found_program: null,
+    env: [
+      { name: "ONE", value: "1" },
+      { name: "TWO", value: "2" },
+    ],
+    fields: FIELDS(),
+  } as unknown as CliSettings;
+  const sent: Change[] = [];
+  globalThis.fetch = async (_input, init) => {
+    if (init?.method === "PUT") {
+      const change = JSON.parse(String(init.body)) as Change;
+      const code = await answer(sent.push(change));
+      if (code) return new Response(JSON.stringify({ detail: code, code }), { status: 422 });
+      state = {
+        ...state,
+        env: change.env ? Object.entries(change.env).map(([name, value]) => ({ name, value })) : state.env,
+        fields: state.fields.map((each) =>
+          change.values && each.key in change.values ? { ...each, value: change.values[each.key]! } : each,
+        ),
+      };
+    }
+    return new Response(JSON.stringify(state));
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  unmount = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  };
+  await act(async () => root.render(<Rows />));
+  await flush();
+  const named = (label: string, at = 0) => {
+    const el = host.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`)[at];
+    assert.ok(el, `no ${label}`);
+    return el;
+  };
+  return {
+    sent,
+    named,
+    alerts: () => [...host.querySelectorAll("[role=alert]")].map((el) => el.textContent),
+    click: async (label: string, at = 0) => {
+      const el = named(label, at);
+      await act(async () => {
+        el.focus();
+        el.click();
+      });
+      await flush();
+    },
+    /** Type a value, and leave the field unless `stay` is set. */
+    type: async (label: string, value: string, at = 0, stay = false) => {
+      const el = named(label, at) as HTMLInputElement;
+      const proto = el.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
+      await act(async () => {
+        el.focus();
+        Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
+        el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+      if (!stay) await act(async () => el.blur());
+      await flush();
+    },
+  };
+}
+
+void test("a removal of a changed variable does not save the change first", async () => {
+  const m = await mount();
+  const value = m.named("Value", 0) as HTMLInputElement;
+  await act(async () => {
+    value.focus();
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(value, "9");
+    value.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await m.click("Remove variable", 0);
+  assert.deepEqual(m.sent, [{ env: { TWO: "2" } }]);
+});
+
+void test("a value without a name says why it is not saved", async () => {
+  const m = await mount();
+  await m.click("Add variable");
+  await m.type("Value", "secretless", 2);
+  assert.deepEqual(m.sent, []);
+  assert.match(m.alerts().join(), /Use letters, digits/);
+  assert.equal(m.named("Name", 2).getAttribute("aria-invalid"), "true");
+  await m.type("Name", "THREE", 2);
+  assert.deepEqual(m.sent, [{ env: { ONE: "1", TWO: "2", THREE: "secretless" } }]);
+  assert.deepEqual(m.alerts(), []);
+});
+
+void test("a stored secret that is not removed says so", async () => {
+  const m = await mount(() => "value");
+  await m.click(REMOVE_SECRET);
+  assert.deepEqual(m.sent, [{ values: { serverPassword: null } }]);
+  assert.equal(m.alerts().length, 1);
+  assert.ok(m.named(SECRET).getAttribute("aria-describedby"));
+});
+
+for (const [label, wrong, right] of [
+  [NUMBER, "7", "50000"],
+  [FOLDERS, "/b", "/a"],
+] as const) {
+  void test(`${label}: the error is tied to the field, and goes when the saved value is back`, async () => {
+    const m = await mount(() => "value");
+    await m.type(label, wrong);
+    assert.equal(m.alerts().length, 1);
+    const input = m.named(label);
+    assert.equal(input.getAttribute("aria-invalid"), "true");
+    assert.ok(document.getElementById(input.getAttribute("aria-describedby") ?? "none"));
+    await m.type(label, right);
+    assert.equal(m.sent.length, 1);
+    assert.deepEqual(m.alerts(), []);
+  });
+}
+
+void test("changes reach the backend one after the other, and the last one shows", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const m = await mount((change) => (change === 1 ? held : undefined));
+  await m.click(CHROME);
+  await m.click(CHROME);
+  assert.deepEqual(m.sent, [{ values: { chrome: true } }], "the second change waits");
+  release();
+  await flush();
+  assert.deepEqual(m.sent, [{ values: { chrome: true } }, { values: { chrome: false } }]);
+  assert.equal(m.named(CHROME).getAttribute("aria-checked"), "false");
+});
+
+for (const [label, first, second, saved] of [
+  [NUMBER, "60000", "70000", "50000"],
+  [FOLDERS, "/b", "/c", "/a"],
+  ["Value", "3", "4", "1"],
+] as const) {
+  for (const next of [second, saved]) {
+    void test(`${label}: an edit to ${next} during an open save is kept and saved`, async () => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const m = await mount((change) => (change === 1 ? held : undefined));
+      await m.type(label, first);
+      // The new text can still be unsaved when the answer of the first save arrives.
+      await m.type(label, next, 0, true);
+      release();
+      await flush();
+      await act(async () => m.named(label).blur());
+      await flush();
+      assert.equal(m.sent.length, 2);
+      assert.ok(JSON.stringify(m.sent[1]).includes(next));
+      const value = (m.named(label) as HTMLInputElement).value;
+      assert.equal(label === NUMBER ? value.replace(/\D/g, "") : value, next);
+    });
+  }
+}

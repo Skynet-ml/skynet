@@ -1610,7 +1610,12 @@ async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch:
 
     monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
     stream = generalist.run_generalist_agent(
-        wizard_state={}, chat_history=[], user_message="hi", approval_registry=registry, turn_context=turn_context
+        wizard_state={},
+        chat_history=[],
+        user_message="hi",
+        approval_registry=registry,
+        turn_context=turn_context,
+        command_variables=True,
     )
     assert (await anext(stream))["event"] == "message_patch"
     task = turn_context.task

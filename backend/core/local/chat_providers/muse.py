@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.local import cli_settings
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
@@ -59,6 +60,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
     mcp_name,
+    unsent_text,
 )
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.claude_code import find_cli, search_path
@@ -122,7 +124,12 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH and auto-update off.
     """
-    return {**cli_env(), "PATH": search_path(), "MUSE_NO_AUTO_UPDATE": "1"}
+    return {
+        **cli_env(),
+        **cli_settings.user_env("muse"),
+        "PATH": search_path(),
+        "MUSE_NO_AUTO_UPDATE": "1",
+    }
 
 
 def command_id() -> str:
@@ -543,7 +550,9 @@ class MuseChatSession:
         self._context: tuple[int, int | None] | None = None
         self._tokens: tuple[int | None, int | None, int | None, int | None] = (None, None, None, None)
 
-    async def _start(self, args: list[str], cwd: Path, env: dict[str, str], capabilities: list[str]) -> None:
+    async def _start(
+        self, args: list[str], cwd: Path, env: dict[str, str], capabilities: list[str], launcher: Path | None = None
+    ) -> None:
         """Start ``muse serve`` and run the MSP handshake.
 
         Args:
@@ -551,11 +560,12 @@ class MuseChatSession:
             cwd: The process's working folder.
             env: The process environment.
             capabilities: The capabilities to request in ``initialize``.
+            launcher: The program to start in the place of ``muse``.
 
         Raises:
             MuseRpcError: When the binary is missing or the handshake fails.
         """
-        binary = self._binary or find_cli("muse")
+        binary = str(launcher) if launcher else self._binary or find_cli("muse")
         if binary is None:
             raise MuseRpcError("the muse CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
@@ -990,8 +1000,8 @@ class MuseChatSession:
             text: The item's full text so far.
             event: The event type to send.
         """
-        if len(text) > len(seen.text) and text.startswith(seen.text):
-            self._events.put_nowait(event(text[len(seen.text) :]))
+        if rest := unsent_text(text, seen.text):
+            self._events.put_nowait(event(rest))
             seen.text = text
 
     def _on_delta(self, params: dict[str, Any]) -> None:
@@ -1088,7 +1098,8 @@ class MuseChatSession:
         """
         resume_id = config.resume_id
         self._mode = config.mode
-        await self._start(launch_args(config.mode), config.cwd, {**_env(), **config.env}, ["sessionMcp"])
+        env = {**_env(), **config.env}
+        await self._start(launch_args(config.mode), config.cwd, env, ["sessionMcp"], config.launcher)
         mcp = config.mcp
         session_config = {
             "mcpServers": {
@@ -1118,7 +1129,8 @@ class MuseChatSession:
                 **({"modelId": model} if model else {}),
                 "providerId": _META,
                 "approvalMode": approval_mode(config.mode),
-                "permissionProfile": profile,
+                # A run's host keeps no session log, and Muse refuses a profile there: its launch flags decide.
+                **({} if config.launcher else {"permissionProfile": profile}),
             },
         )
         self._model = model
