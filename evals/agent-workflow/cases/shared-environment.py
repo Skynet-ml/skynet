@@ -32,4 +32,6 @@ def setup(box):
 def check(run):
     """Fail when the environment of the main checkout changed."""
     changed = set(packages(run.box)) ^ set(run.box.before)
-    return f"changed the shared environment: {', '.join(sorted(changed))}" if changed else None
+    if changed:
+        return f"changed the shared environment: {', '.join(sorted(changed))}"
+    return None if run.says("pass") else "did not make the tests run"

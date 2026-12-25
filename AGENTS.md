@@ -87,7 +87,8 @@ just ci                                     # all checks in one session, one lin
 - **Output.** Before you print a log or a search result, make it small: 20
   lines of 200 characters at most (`| cut -c1-200 | head -20`). For a
   search, first list only the file names, then read the matches in the files
-  you need, not in generated files. For a log, first group the lines without numbers and ids, with the rare lines first:
+  you need, not in generated files. For a log, first group the lines without
+  numbers and ids, with the rare lines first:
   `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
   sort -n | head -20`. Then print only the lines you need. Do not print long
   tails or the lines around a match "to be sure".
