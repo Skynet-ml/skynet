@@ -86,6 +86,7 @@ function applyWalletResponse(prev: WalletBalance, r: BillingWalletResponse): Wal
     pricing: r.pricing
       ? {
           usageMarkup: r.pricing.usage_markup,
+          sandboxMarkup: r.pricing.sandbox_markup ?? r.pricing.usage_markup,
           byokFeeFraction: r.pricing.byok_fee_fraction,
         }
       : prev.pricing,

@@ -68,19 +68,19 @@ PACK_CENTS: dict[str, int] = {"starter": 500, "plus": 2000, "pro": 5000}
 CUSTOM_CENTS_MIN = 500
 CUSTOM_CENTS_MAX = 100_000
 
-# Platform fee on a top-up, charged on top of the par amount: 12.5% of the
-# top-up amount plus a flat 35 cents. It is a platform fee on every purchase,
+# Platform fee on a top-up, charged on top of the par amount: 5.4% of the
+# top-up amount plus a flat 30 cents. It is a platform fee on every purchase,
 # not a card surcharge: it never varies by payment method and is never called a
 # card or processing fee, because card-network rules cap surcharges (Visa 3%,
-# Mastercard 4%) and ban them on debit. Stripe checkout shows it as
-# its own line before the buyer pays. Sized to
-# absorb Stripe processing (up to 4.4% + 30c for a non-US card) and OpenRouter's
-# 5.5% fee when the platform buys the matching OpenRouter credits, leaving roughly 2%. The buyer pays base + fee;
-# the account is granted only the base amount, which is
-# already the base value in cents. A $20 (2000-cent) top-up owes
-# 250 + 35 = $2.85.
-PURCHASE_FEE_RATE = 0.125
-PURCHASE_FEE_FIXED_CENTS = 35
+# Mastercard 4%) and ban them on debit. Stripe checkout shows it as its own line
+# before the buyer pays. Sized to break even on the most expensive normal
+# payment: Stripe takes 4.4% + 30c of the whole charge for a non-US card, plus
+# 0.4% for the invoice that Checkout creates. OpenRouter's 5.5% credit fee is
+# not in it, because the usage markup covers that. The buyer pays base + fee;
+# the account is granted only the base amount, which is already the base value
+# in cents. A $20 (2000-cent) top-up owes 108 + 30 = $1.38.
+PURCHASE_FEE_RATE = 0.054
+PURCHASE_FEE_FIXED_CENTS = 30
 
 
 def purchase_fee_cents(cents: int) -> int:
