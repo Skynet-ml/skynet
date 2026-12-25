@@ -49,8 +49,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...async_tasks import log_failure
 from ...config import settings
-from ...local import cli_update, provider_usage
-from ...local.chat_providers import kept_clis
+from ...local import cli_session, cli_update, provider_usage
+from ...local.chat_providers import antigravity_sign_in, kept_clis
 from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
@@ -276,17 +276,26 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         folder, the answer is ``error``. A sign-out also stops the processes that
         the CLI's chats keep, because they hold the old login.
 
+        The user's own CLI on this Mac stays signed in. For Antigravity the
+        chats' Google sign-in, which only Skynet uses, goes too.
+
         Args:
             cli: The CLI to sign out.
             user: The signed-in local user.
 
         Returns:
-            ``{status}`` from :func:`sign_out_cli`.
+            ``{status}`` from :func:`sign_out_cli`, or ``mac_signed_in`` when chats and
+            runs can still use a sign-in on this Mac.
         """
         del user
+        if cli == "antigravity":
+            # A chat's agy that still runs could write its token file again.
+            await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
         try:
-            return await asyncio.to_thread(sign_out_cli, cli, settings)
+            return await asyncio.to_thread(cli_session.sign_out_state, cli, settings, sign_out_cli)
         finally:
+            if cli == "antigravity":
+                antigravity_sign_in.SIGN_IN.lost(signed_out=True)
             # After the token files are gone: a turn or prewarm that read the old token before
             # then has an older sign-out count and keeps no CLI.
             await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
@@ -294,19 +303,23 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
     )
-    def cli_login_folder(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
-        """Report the CLI's state in its Mac login folder.
+    def cli_login_folder(
+        cli: CliProvider, user: AuthenticatedUserDep, runs: Annotated[bool, Query()] = False
+    ) -> dict[str, str]:
+        """Report the sign-in that local runs can use.
 
         Args:
             cli: The CLI to check.
             user: The signed-in local user.
+            runs: Ask about the default account, which a run uses, not about the first account.
 
         Returns:
-            ``{status}`` from :func:`login_state`. A signed-in Claude Code login
+            ``signed_in`` with ``source`` ``mac`` when runs can use the sign-in on this Mac,
+            else ``{status}`` from :func:`login_state`. A Claude Code login made in Skynet
             also has ``expires_at``.
         """
         del user
-        return login_state(cli, settings)
+        return cli_session.login_folder_state(cli, settings, login_state, runs=runs)
 
     @router.post("/local/cli-usage/{cli}/install", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_install(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

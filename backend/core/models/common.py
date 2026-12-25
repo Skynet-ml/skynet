@@ -10,21 +10,66 @@ from __future__ import annotations
 
 import math
 from enum import StrEnum
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
 ProviderSort = Literal["price", "throughput", "latency"]
-# The CLIs whose subscription login a Mac app proposer box can mount (SKY-1217, SKY-1218).
-SubscriptionCli = Literal["codex", "claude", "antigravity"]
+# The chat providers whose CLI can run a local optimization run's agent step on the user's Mac. An agent that the
+# user added from the ACP registry is ``acp:<agent id>``.
+RUN_CLI_PROVIDERS = ("claude-code", "codex-cli", "antigravity", "copilot", "opencode", "kiro", "pi", "muse", "fx")
+RUN_CLI_PATTERN = rf"^(?:{'|'.join(RUN_CLI_PROVIDERS)}|acp:[a-z0-9][a-z0-9._-]*)$"
+# The names that older drafts, stored runs and clients use for the same CLIs. OpenCode v1 and v2 are one provider.
+_RUN_CLI_ALIASES = {"claude": "claude-code", "codex": "codex-cli", "opencode_v2": "opencode"}
+# A model id goes to the CLI as one argument, so it may not start like a flag or hold a control character. The
+# rest is open, because each CLI names its models its own way.
+CLI_MODEL_PATTERN = r"^[^\-\s\x00-\x1f\x7f][^\x00-\x1f\x7f]*$"
+
+
+def run_cli_id(value: Any) -> Any:
+    """Return the chat provider id of a CLI name, also of an older name for it.
+
+    Args:
+        value: The raw CLI name.
+
+    Returns:
+        The provider id for an older name; any other value unchanged.
+    """
+    return _RUN_CLI_ALIASES.get(value, value) if isinstance(value, str) else value
+
+
+RunCli = Annotated[str, BeforeValidator(run_cli_id), StringConstraints(max_length=128, pattern=RUN_CLI_PATTERN)]
+CliModelId = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=CLI_MODEL_PATTERN)]
 # A stored run's payload passes this key in its validation context; :mod:`core.models.blackbox` explains why.
 STORED_PAYLOAD_KEY = "stored_payload"
 # A CLI login stays out of every box that runs the user's code or a metric (SKY-1247), and Antigravity's terms
 # forbid its harness as a model backend for another program (SKY-1246). So only the proposer takes a subscription.
 SUBSCRIPTION_PROPOSER_ONLY = "A CLI subscription runs only the proposer. Pick a managed or BYOK model here."
 PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
+
+
+def cli_model_name(cli: str, model: str | None) -> str:
+    """Return the name under which a run reports a model of the user's own CLI.
+
+    Args:
+        cli: The CLI's chat provider id.
+        model: The CLI's model id, or ``None`` for its default model.
+
+    Returns:
+        A name that is never empty.
+    """
+    return model or f"{cli}/default"
 
 
 def is_subscription_model_id(name: str) -> bool:

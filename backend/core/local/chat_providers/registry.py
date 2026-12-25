@@ -18,6 +18,7 @@ from typing import Any
 
 from core.api.model_catalog import REASONING_EFFORTS
 from core.config import settings
+from core.local import cli_settings
 from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
 from core.local.cli_accounts import FIRST, AccountError, choose, listing_env
@@ -365,11 +366,13 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
 
     Returns:
         ``{id, name, label, kind, binary, installed, enabled, added, login_command, install_command,
-        install_url, description}``.
+        install_url, description, own_plan}``.
     """
     if isinstance(provider, acp_registry.RegistryProviderFactory):
         # A version bump must not hide an agent Skynet installed before; its next run installs the new one.
-        registry_agent, agent, installed = True, provider.agent(), provider.installed_any_version()
+        # The user's own program needs no install.
+        registry_agent, agent = True, provider.agent()
+        installed = provider.installed_any_version() or cli_settings.own_program(provider.provider_id) is not None
     else:
         registry_agent, agent, installed = False, None, provider.available()
     return {
@@ -385,6 +388,7 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         "install_command": provider_choices.INSTALL_COMMANDS.get(provider.provider_id),
         "install_url": acp_registry.website(agent) or provider_choices.INSTALL_URLS.get(provider.provider_id),
         "description": (agent or {}).get("description"),
+        "own_plan": provider_choices.own_plan(provider.provider_id),
     }
 
 
@@ -445,6 +449,8 @@ async def registry_agents(query: str = "") -> list[dict[str, Any]]:
             agent = provider.agent()
             if agent is None or not provider_choices.matches(agent, query):
                 continue
+            if not provider_choices.own_plan(provider.provider_id):
+                continue
             if not provider.available():
                 continue
             choice = choices.get(provider.provider_id)
@@ -455,7 +461,7 @@ async def registry_agents(query: str = "") -> list[dict[str, Any]]:
                     "description": agent.get("description"),
                     "install_url": acp_registry.website(agent),
                     "installed": provider.installed(),
-                    "added": choice is not None and choice.enabled,
+                    "added": choice is not None and not choice.removed,
                 }
             )
         return rows
@@ -478,6 +484,19 @@ async def _known(provider_id: str) -> bool:
     if provider_id not in PROVIDERS:
         await _refresh()
     return provider_id in PROVIDERS
+
+
+async def check_provider(provider_id: str) -> None:
+    """Refuse a provider that has no settings here.
+
+    Args:
+        provider_id: The provider.
+
+    Raises:
+        KeyError: When no provider has the id, or outside the Mac app.
+    """
+    if _choices_path() is None or not await _known(provider_id):
+        raise KeyError(provider_id)
 
 
 async def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None:
