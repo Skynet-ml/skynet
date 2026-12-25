@@ -297,9 +297,9 @@ class BackgroundWorker:
                 downward API in the Helm chart) or, failing that, the
                 hostname.
             lease_seconds: Initial lease window granted by ``claim_next_job``.
-                The worker loop renews it via ``_touch_activity`` on every
-                cancel-poll tick; should comfortably exceed
-                ``cancel_poll_interval × 3``.
+                While a run's child process lives, ``_watch_run`` renews it
+                after each sixth of the window; should comfortably exceed
+                ``cancel_poll_interval × 6``.
         """
         self._job_store = job_store
         self._num_workers = num_workers
@@ -329,6 +329,8 @@ class BackgroundWorker:
 
         self._last_activity: dict[int, float] = {}
         self._activity_lock = threading.Lock()
+        # Worker id -> (run id, wall time) of the last lease renewal that succeeded.
+        self._lease_renewals: dict[int, tuple[str, float]] = {}
         self._sweep_stop = threading.Event()
         # Background box stops that still run after their jobs ended.
         self._sandbox_stops: set[threading.Thread] = set()
@@ -1203,8 +1205,8 @@ class BackgroundWorker:
                 execution_username = execution_payload.username
                 execution_payload = None  # type: ignore[assignment]
 
-                # Stall watchdog: the lease heartbeat (_touch_activity) renews
-                # on every tick regardless of progress, so a child wedged on a
+                # Stall watchdog: the lease heartbeat (_watch_run) renews
+                # regardless of progress, so a child wedged on a
                 # timeout-less blocking call (e.g. a hung LLM socket read) would
                 # otherwise be kept "running" forever. Track the last time the
                 # child emitted any event and fail the run if it goes silent past
@@ -1214,8 +1216,7 @@ class BackgroundWorker:
                 last_event_at = time.monotonic()
                 while run_process.is_alive():
                     self._raise_if_interrupted(cancel_event, optimization_id)
-                    self._touch_activity(worker_id)
-                    self._raise_if_store_cancelled(optimization_id)
+                    self._watch_run(worker_id, optimization_id)
                     run_process.join(timeout=self._cancel_poll_interval)
                     drained_result, drained_error, drained_count = self._drain_subprocess_events(
                         optimization_id,
@@ -1969,8 +1970,11 @@ class BackgroundWorker:
             self._last_activity[worker_id] = time.monotonic()
             current_job = self._thread_current_job.get(worker_id)
         if current_job is not None and current_job in self._claimed_jobs:
+            started = time.time()
             try:
                 still_owned = self._job_store.extend_lease(current_job, self._pod_name, self._lease_seconds)
+                if still_owned:
+                    self._lease_renewals[worker_id] = (current_job, started)
             except AttributeError:
                 still_owned = True
             except Exception:
@@ -1988,6 +1992,56 @@ class BackgroundWorker:
                     event = self._cancel_events.get(current_job)
                 if event is not None:
                     event.set()
+
+    def _watch_run(self, worker_id: int, optimization_id: str) -> None:
+        """Do one tick of the watch on a run: renew its lease when due, and see a lost claim or a cancel.
+
+        A renewal rewrites the row and all its indexes, so most ticks only
+        read the status and the claim. A claim that is gone goes to the
+        renewal at once, which cancels the run.
+
+        Args:
+            worker_id: Index of the worker thread that owns the run.
+            optimization_id: The run whose child process lives.
+
+        Raises:
+            CancellationError: When the persisted status is cancelled/paused.
+        """
+        read_claim = getattr(self._job_store, "get_job_claim", None)
+        if read_claim is None or self._lease_renewal_due(worker_id, optimization_id):
+            self._touch_activity(worker_id)
+            self._raise_if_store_cancelled(optimization_id)
+            return
+        with self._activity_lock:
+            self._last_activity[worker_id] = time.monotonic()
+        try:
+            status, claimed_by = read_claim(optimization_id)
+        except KeyError:
+            status = claimed_by = None
+        except Exception:
+            # A transient read failure must not abort an otherwise-healthy run;
+            # the next tick retries.
+            return
+        if claimed_by != self._pod_name:
+            self._touch_activity(worker_id)
+        if status in ("cancelled", "paused"):
+            raise CancellationError()
+
+    def _lease_renewal_due(self, worker_id: int, optimization_id: str) -> bool:
+        """Tell whether a sixth of the lease window passed since the run's last renewal.
+
+        Wall time, as in the stored lease: monotonic time stops while a Mac
+        sleeps, so after the wake it would call an expired lease fresh.
+
+        Args:
+            worker_id: Index of the worker thread that owns the run.
+            optimization_id: The run that holds the lease.
+
+        Returns:
+            ``True`` when a renewal is due, also when the clock moved back.
+        """
+        renewed_job, renewed_at = self._lease_renewals.get(worker_id, (None, 0.0))
+        return renewed_job != optimization_id or not 0 <= time.time() - renewed_at < self._lease_seconds / 6
 
     def _pace_run_budget(
         self,
