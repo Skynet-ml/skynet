@@ -6,9 +6,9 @@ This audit changed no code. It is a list of candidates, not a change plan.
 ## 1. Result
 
 - The audit read 3,503 hand-written files, 1,266,833 lines. No folder is left over. Section 7 lists the files outside the audit.
-- 2,531 findings survived the defence. Together they can remove about **40,363 lines** (3.2% of the lines read).
-- 23,467 of these lines are in test files. 16,896 lines are in source files.
-- Low risk: 32,600 lines. Medium risk: 7,488 lines. High risk: 275 lines.
+- 2,564 findings survived the defence. Together they can remove about **41,175 lines** (3.3% of the lines read).
+- 23,552 of these lines are in test files. 17,623 lines are in source files.
+- Low risk: 32,896 lines. Medium risk: 8,004 lines. High risk: 275 lines.
 - The audit also found 168 real bugs (3 high, 50 medium, 115 low). Section 6 lists them.
 - Security problems are not in this file. The owner gets them on a private path.
 
@@ -27,17 +27,17 @@ For copied logic, the count is the lines saved after a merge into one shared hel
 | Step | Count |
 | --- | ---: |
 | Slop findings from the readers | 3,181 |
-| Second agent: slop | 2,714 |
+| Second agent: slop | 2,749 |
 | Second agent: needed (removed from this report) | 303 |
 | Second agent: not sure (removed from this report) | 129 |
-| No second verdict (removed from this report) | 35 |
-| Third agent: finding stands | 1,362 |
+
+| Third agent: finding stands | 1,396 |
 | Third agent: refuted or not sure (removed from this report) | 27 |
-| Third agent did not check (small, low-risk copies, repeated tests and comments) | 1,325 |
-| Merged as the other side of the same copy | 54 |
+| Third agent did not check (small, low-risk copies, repeated tests and comments) | 1,326 |
+| Merged as the other side of the same copy | 55 |
 | Merged because another finding covers the same lines | 37 |
-| True, but no whole line goes away | 65 |
-| **Findings in this report** | **2,531** |
+| True, but no whole line goes away | 66 |
+| **Findings in this report** | **2,564** |
 
 ## 3. Catalog of slop
 
@@ -70,17 +70,17 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 
 | Type | Findings | Lines | Low risk | Medium risk | High risk |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Same logic written again | 1,193 | 19,027 | 15,875 | 2,992 | 160 |
-| Dead code | 346 | 8,057 | 5,149 | 2,908 | 0 |
-| Repeated tests | 473 | 6,568 | 6,071 | 497 | 0 |
+| Same logic written again | 1,205 | 19,240 | 15,974 | 3,106 | 160 |
+| Dead code | 356 | 8,596 | 5,286 | 3,310 | 0 |
+| Repeated tests | 476 | 6,590 | 6,093 | 497 | 0 |
 | Tests that cannot fail | 119 | 2,226 | 2,089 | 137 | 0 |
-| Old support that nothing needs | 93 | 1,568 | 895 | 558 | 115 |
-| Too much abstraction | 104 | 1,371 | 1,055 | 316 | 0 |
-| Wrappers that only forward | 78 | 805 | 747 | 58 | 0 |
-| Handling for impossible cases | 83 | 447 | 425 | 22 | 0 |
+| Old support that nothing needs | 94 | 1,570 | 897 | 558 | 115 |
+| Too much abstraction | 105 | 1,382 | 1,066 | 316 | 0 |
+| Wrappers that only forward | 79 | 809 | 751 | 58 | 0 |
+| Handling for impossible cases | 85 | 457 | 435 | 22 | 0 |
 | Comments that repeat the code | 11 | 200 | 200 | 0 | 0 |
-| Other | 31 | 94 | 94 | 0 | 0 |
-| **Total** | **2,531** | **40,363** | **32,600** | **7,488** | **275** |
+| Other | 34 | 105 | 105 | 0 | 0 |
+| **Total** | **2,564** | **41,175** | **32,896** | **8,004** | **275** |
 
 ### By place
 
@@ -107,9 +107,11 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `backend/tests/unit` | 23 | 597 | Repeated tests |
 | `backend/core/local/chat_providers` | 43 | 589 | Same logic written again |
 | `frontend/src/features/artifacts` | 48 | 570 | Same logic written again |
+| `infra/terraform/scripts` | 14 | 484 | Dead code |
 | `backend/core/service_gateway/agents` | 33 | 466 | Same logic written again |
 | `frontend/src/features/optimizations` | 35 | 417 | Same logic written again |
 | `frontend/src/features/trajectory` | 22 | 411 | Same logic written again |
+| `frontend/src/shared/lib` | 43 | 382 | Same logic written again |
 | `backend/core/connectors` | 17 | 361 | Same logic written again |
 | `backend/core/api` | 35 | 324 | Same logic written again |
 | `backend/core/storage` | 30 | 319 | Same logic written again |
@@ -119,7 +121,6 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `frontend/src/features/local-runtime` | 20 | 236 | Same logic written again |
 | `backend/core/local` | 24 | 226 | Dead code |
 | `frontend/src/features/experience` | 16 | 202 | Dead code |
-| `frontend/src/shared/lib` | 26 | 197 | Same logic written again |
 | `frontend/src/features/dashboard` | 18 | 182 | Same logic written again |
 | `backend/core` | 14 | 159 | Dead code |
 | `frontend/src/features/local-usage` | 12 | 143 | Same logic written again |
@@ -129,6 +130,7 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `frontend/src/shared/layout` | 6 | 130 | Same logic written again |
 | `backend/core/service_gateway` | 7 | 125 | Same logic written again |
 | `frontend/src/features/sidebar` | 15 | 122 | Same logic written again |
+| `infra/terraform/global` | 2 | 117 | Dead code |
 | `frontend/src/features/billing` | 14 | 116 | Same logic written again |
 | `backend/core/connectors/tests` | 9 | 115 | Repeated tests |
 | `frontend/src/shared/types` | 6 | 107 | Old support that nothing needs |
@@ -140,6 +142,7 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `backend/core/tests` | 6 | 64 | Repeated tests |
 | `desktop/src/renderer` | 8 | 60 | Same logic written again |
 | `backend/tests` | 2 | 60 | Dead code |
+| `infra/terraform/modules` | 3 | 54 | Same logic written again |
 | `frontend/src/features/downloads` | 4 | 47 | Same logic written again |
 | `backend/core/notifications` | 5 | 45 | Too much abstraction |
 | `frontend/src/features/datasets` | 6 | 42 | Same logic written again |
@@ -154,7 +157,6 @@ Repository rules changed the catalog. Backend docstrings are mandatory, so they 
 | `frontend/src/app/artifacts` | 1 | 30 | Same logic written again |
 | `frontend/src/app/datasets` | 1 | 30 | Same logic written again |
 | `frontend/src/features/auth` | 1 | 30 | Same logic written again |
-| `infra/terraform/scripts` | 3 | 28 | Same logic written again |
 | `frontend/src/features/explore` | 5 | 28 | Same logic written again |
 | `frontend/src` | 1 | 21 | Same logic written again |
 | `frontend` | 3 | 18 | Dead code |
@@ -211,6 +213,7 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 371 | low | `backend/core/storage/tests/conftest.py:1-371` | The storage FakeJobStore and its store fixture serve only test_jobstore_contract.py. Every other storage test module that uses a store fixture defines its own. | AST check shows only test_jobstore_contract.py uses this store fixture without its own; nothing else imports the fake. |
 | 250 | medium | `backend/core/sandbox/limits.py:1-250` | The whole Redis slot limiter module (SlotLimiter, RedisSlotLimiter) has no production caller. | No production code builds a limiter or passes shared_limits; pool.py has only a type import. Remove the option, _shared_slot, tests and ty-baseline entries. This drops the planned SKY-431 cross-pod limit, so confirm with the owner. |
 | 208 | medium | `backend/core/worker/scoped_relay.py:714-921` | model_forwarder, with _mcp_name, _service_path_safe, _forward_mcp and _close_gateway_stream, which only it uses. | No production caller: mailboxes use gateway.dispatch_guest/dispatch_route, and McpRelay checks service paths itself. Four test files use it, test_mcp_broker.py included; port scope and mailbox tests to dispatch_guest. |
+| 183 | medium | `infra/terraform/scripts/image-key.sh:53-237` | Attribute hashing, context mode checks and _hash_image_key, which compute the tree- key. | No script, Terraform rule or doc reads tree- tags. Pinning does not need these checks, but build-push.sh uses IMAGE_KEY_TREE as a verified flag. Replace the flag and drop the matching key and lane tests. |
 | 177 | medium | `backend/core/sandbox/metering.py:125-301` | LeaseExhaustedError and PoolLease (reserve, take, usage_factory, close, context manager) are used only by test_metering.py. | Only test_metering.py builds PoolLease. actors.py calls reserve_lease and release_slices directly and has its own LeaseExhaustedError. Keep usage_adapter. Check that budget lease edge cases keep tests elsewhere. |
 | 167 | low | `backend/core/service_gateway/optimization/blackbox/shinka_runner.py:780-948` | usage_kind, usage_header and UsageLedger (client tagging, sync/async/embedding wrappers, counters) exist only for the retired sandbox transport. | install() runs only off stdio, which no launcher uses; the worker loop makes and bills model calls. Only runner tests use these names. Header constants and shinka_query, shinka_embedding imports go too. Overlaps 349. |
 | 156 | medium | `backend/core/sandbox/pool.py:491-647` | The durable trial path (_trial_box, _return_interrupted, _finish_trial, _retry_wait) never runs in production. | The only production pool, workspace_scorer.py:170, passes no trials, and only tests build DurableTrials. Remove the trials branch in run() and the durable tests too. This drops the planned SKY-420 path. |
@@ -220,8 +223,7 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 114 | medium | `backend/core/sandbox/hooks.py:1-114` | The box lifecycle hook system has no subscriber: production never adds a hook or passes hooks= to a pool. | The one production pool passes no hooks, and nothing outside tests calls hooks.add. Keep the pool's stray-cancel conversion. Pool limit and cancel tests observe through hooks, so they need rework. |
 | 102 | low | `backend/core/worker/vercel_dspy.py:173-274` | Five per-feature image gates: _require_outcome_support, _require_file_proposer_support, _require_command_metric_support, _require_direction_support, _require_score_direction_support. | The probe returns only 44, and gates fire below 16 to 21. No other callers exist. The five calls, imports, message constants and protocol constants also go. Remove the item 492 tests together. |
 | 101 | medium | `backend/core/service_gateway/optimization/blackbox/shinka_bundle.py:595-731` | RepoBundle.apply, open_files and write_patch apply a model's text answer to a bundle (changes_text and materialize between them stay). | write_patch's only caller is apply_bundle_patch, bypassed by install_agent_editor. changes_text and materialize must stay. Hidden-path refusal tests cover only this dead path. |
-| 90 | low | `backend/core/service_gateway/optimization/blackbox/tests/mocks.py:105-205` | FakeSandboxSession (script, produces, commands) and most of FakeSandboxRuntime are never exercised. | Only test_protected_scorer.py:94 uses the runtime, with no arguments and only by identity; open() is never called. LocalSubprocessRuntime or a small stub suffices. No other importer found. |
-| 86 | low | `frontend/src/shared/ui/code-editor.tsx:592-677` | Validation console UI, fed only by the onRun and validationResult props. | result and running can change only through onRun or validationResult, and no caller passes them, so hasOutput is always false. No test or dynamic use found. hasOutput and hasConsoleBody go too. |
+| 94 | low | `infra/terraform/scripts/image-key.sh:569-662` | find_fresh_by_key and its _image_reuse_warning helper, with an inline Python counter and lifecycle checks. | Only test-image-key.sh and test-aws-emulator.sh:156-157 call it. build-push.sh and deploy.sh never do. date_epoch stays in use by latest_cache_ref. Update both tests. |
 
 ### Repeated tests
 
@@ -366,8 +368,10 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 18 | low | `frontend/src/features/dashboard/components/AnalyticsTabSkeleton.tsx:176-259` | Bare div wrappers with no class or props surround the whole body and every section. | Eight bare div pairs plus the outer pair have no class or props. AnalyticsSection renders a Card, so it can take space-y-6 directly. No layout effect found. |
 | 6 | low | `backend/core/api/routers/artifacts.py:140-146` | `_version` copies five fields by hand from a dataclass with the same five field names. | ArtifactVersionRecord is a dataclass with exactly the same five fields as the response. asdict is already imported and used the same way in list_artifacts at line 350. |
 | 6 | low | `frontend/src/features/agent-panel/hooks/use-generalist-agent.ts:2646-2654` | activateConversation searches sessions with a mutable `found`, a break and a second `key` alias. discardConversation repeats the same id search by loop. | A plain first-match search by conversationId. Line 2692 does the same lookup with find. Behavior is equal if the session's own key is used. |
+| 6 | low | `infra/terraform/scripts/image-key.sh:364-387` | Three calls pass "$(printf '%s' "${IMAGE_KNOWN_STAGES:-}")" to _is_stage. | The subshell only strips a trailing newline, and _is_stage wraps the list in newlines anyway. image_inputs always sets the variable. Only an invalid empty --from= could differ. Three calls each shrink from three lines to one. |
 | 5 | low | `backend/core/service_gateway/optimization/blackbox/tests/test_repo_workspace.py:2080-2086` | The test catches BaseException into a list and then asserts that the list is empty. | The source raises only RuntimeError, so a direct call would fail the test itself. The list, try/except and empty-list assert add nothing; the with block and call must stay. |
 | 4 | low | `frontend/src/features/connectors/components/local-mcp-servers.client.test.tsx:71-74` | customElements, HTMLStyleElement, ShadowRoot and SVGElement are assigned to globalThis a second time. | Lines 30-33 already assign the same four dom.window values to globalThis, and nothing changes them in between. Only matchMedia is new here. |
+| 4 | low | `frontend/src/shared/lib/api.ts:1799-1803` | getUsage has two stacked doc blocks; the first one is an orphan. | The first doc block is detached and overlaps the second. The ISO-8601 format and 30-day default need about one line in the second block, so the net saving is 4, not 5. |
 | 4 | low | `frontend/src/features/agent-panel/hooks/use-generalist-agent.ts:2295-2302` | retry finds the last user message with a manual reverse for-loop and a mutable index. | The loop equals findLastIndex with the same condition, and the file already uses findLastIndex at 560 and 578. The BACKGROUND_WAKE comment must stay. |
 | 4 | low | `frontend/src/features/trajectory/lib/extract-events.test.ts:31-40` | The expected array contains a candidate_rejected row that the test then filters out with `.filter(lane === 1)`, followed by a length assertion. | The filter always drops the candidate_rejected row, and deepEqual already fixes the length at three. The test itself is needed; only the noise goes. |
 | 3 | low | `backend/docker-compose.yml:48-50` | networks.default.driver: bridge | Compose creates a default network with the bridge driver on a single host anyway. No service names a network, and the load-test compose file declares its own. |
@@ -376,8 +380,6 @@ A test-only change can hide a lost check. Before you delete a repeated test, mov
 | 3 | low | `frontend/src/shared/lib/terms.ts:5-8` | Header says UI strings live in hand-edited `frontend/src/features/&lt;name>/messages.ts` slice files. | No features/*/messages.ts file exists; UI strings come from i18n/locales/ui/*.json through the generator. The comment is wrong. Keep the TERMS source sentence and correct the rest. |
 | 3 | low | `backend/core/api/tests/test_generalist_persistence.py:3531-3535` | test_sees_images_follows_the_catalog parametrizes (vision, expected) where expected always equals vision. | expected equals vision in both cases. Parametrizing vision alone keeps both checks. |
 | 3 | low | `backend/core/storage/tests/test_step_log_store.py:658-665` | try / except StepFenceError: pass / else: pytest.fail / finally is a hand-written pytest.raises. | pytest.raises inside try/finally has the same behavior and still joins the flusher; only the custom failure message goes. |
-| 3 | low | `frontend/src/features/trajectory/lib/transcript.test.ts:33-40` | The expected value writes exitCode null for the install step, then maps index 0 to exitCode 0. | The map only rewrites index 0 to exitCode 0; a direct literal gives the same assertion. |
-| 3 | low | `frontend/src/features/optimizations/components/OverviewTab.tsx:124-161` | displayImprovement recomputes the same rawGain fallback that improvement already applied at lines 124-126. | improvement is used only by displayImprovement, and it already applies rawGain when both scores exist. The second fallback cannot run; one expression is enough. |
 
 ## 6. Real bugs
 
@@ -493,7 +495,7 @@ These are functional bugs. Agents found them by reading, not by running the code
   Scenario: With the English UI the grid renders LTR (dir=getActiveDir()). Pressing ArrowRight on the 15th moves focus left to the 14th.
 - `frontend/src/shared/ui/excel-filter.tsx:434` (checks: 2). The Cancel button calls onApply(new Set()), which deletes the column's active filter.
   Scenario: A column is filtered to "failed". The user opens the dropdown and clicks Cancel to leave it unchanged; the filter is removed and all rows return.
-- `infra/terraform/scripts/deploy.sh:111` (checks: 1). A failure inside register is lost: Bash clears errexit in command substitutions, so register echoes an empty ARN and returns 0. run_task then falls back to the family's latest revision.
+- `infra/terraform/scripts/deploy.sh:111` (checks: 2). A failure inside register is lost: Bash clears errexit in command substitutions, so register echoes an empty ARN and returns 0. run_task then falls back to the family's latest revision.
   Scenario: register-task-definition is throttled, or trusted_revision dies. migrate_td is empty, run_task runs the latest (old image, unchecked roles) migrate revision, prints "migration ok", and new code later deploys without its migrations.
 
 ### Low
@@ -2292,8 +2294,14 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `update-button.client.test.tsx:11-40` DL 26 L. Same setup as shell-nav-controls. Differences: a 127.0.0.1 URL, MouseEvent and DOMRect. Copy: `shell-nav-controls.client.test.tsx:11`.
 - `update-button.tsx:97-130` DL 30 L. ProgressRing is a line-for-line copy of the ProgressRing in CliUpdate. Copy: `frontend/src/features/local-usage/components/CliUpdate.tsx:23`.
 
-### `frontend/src/shared/lib` (197 lines)
+### `frontend/src/shared/lib` (382 lines)
 
+- `__tests__/blackbox-harness.test.ts:144-153` RT 10 L. The test defines its own 'fit' function that composes effortHarness and keepHarnessEffort, then asserts on it.
+- `api-run-source.test.ts:6-31` DL 20 L. The module stub table and registerHooks resolver are copied almost word for word between the two api.ts test files. Copy: `api-account-sync.test.ts:6`.
+- `api.ts:3082-3096` DL 11 L. downloadRepositoryArchive and exportAccountData both hand-write the not-ok ApiError block and the blob-to-anchor download steps. Copy: `api.ts:1696`.
+- `api.ts:3359-3376` DL 12 L. DatasetSharingMember equals SharingMember, and DatasetSharingState equals SharingState without is_private. Copy: `api.ts:3157`.
+- `api.ts:3501-3626` DL 60 M. Dataset and chat sharing repeat the same six calls (get, put, add, update, remove, transfer) that optimizations also have. Only the base path differs. Copy: `api.ts:3199`.
+- `api.ts:4530-4542` DL 10 L. SearchResult repeats all ten fields of PublicDashboardPoint and adds only relevance. Copy: `api.ts:4408`.
 - `auth.ts:119-196` DL 14 M. verifyBackendPasskey, resolveLocalAccount and provisionBackendAccount each repeat the same internal POST: secret header, JSON body, null on !ok, null on throw. Copy: `auth.ts:143`.
 - `auth.ts:402-456` DL 11 L. The same BackendAccount to Auth.js user mapping (id, name, email, groups, role, firstLogin) is written three times, in the email-code, passkey and local providers. Copy: `auth.ts:425`.
 - `code-appearance.test.ts:211-261` DL 10 L. The page-code contrast test repeats the nested loops and the now-versus-before assertion of the syntax-color test, with different grounds and old tints. Copy: `code-appearance.test.ts:161`.
@@ -2303,7 +2311,7 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `i18n-vendor-names.test.ts:47-58` RT 12 L. Regex-parses the generated TypeScript catalogs to look for the vendor name again.
 - `mcp-clients.ts:656-674` DL 18 L. The 17-language 'Add the server' label for Gemini CLI is a verbatim copy of the Claude Code label. Copy: `mcp-clients.ts:130`.
 - `model-catalog.test.ts:142-151` RT 10 L. 'every tab ignores alphabetical and provider order' re-checks smartest, best_value and fastest sorting.
-- Small: `auth.ts` 252-255 NL 3; `chat-export.ts` 134-141 DL 6; `formatters.ts` 18-33 IC 4, 80-80 DL 1, 85-85 NW 1, 134-136 NW 3; `locale.ts` 163-171 NW 9; `messages.ts` 42-44 NW 3 M; `narration.test.ts` 83-90 RT 8; `oauth-finish.test.ts` 20-23 RT 4; `schedule-rule.ts` 383-385 DL 3; `setup-draft.test.ts` 1-8 TF 8; `site-config.test.ts` 41-45 RT 5; `sse.ts` 8-10 NL 3; `telemetry/events.ts` 17-28 DC 5; `terms.ts` 5-8 OT 3; `thinking-segments.test.ts` 138-144 RT 7
+- Small: `__tests__/blackbox-harness.test.ts` 62-70 RT 9, 73-75 OT 1; `account-link.ts` 14-15 NL 2; `api.ts` 527-545 DC 9, 1437-1443 DC 7, 1799-1803 OT 4, 2050-2064 DL 4, 2205-2217 DL 9, 2276-2279 DL 4, 2903-2917 DL 9, 4587-4598 IC 4; `auth.ts` 252-255 NL 3; `chat-export.ts` 134-141 DL 6; `formatters.ts` 18-33 IC 4, 80-80 DL 1, 85-85 NW 1, 134-136 NW 3; `locale.ts` 163-171 NW 9; `messages.ts` 42-44 NW 3 M; `narration.test.ts` 83-90 RT 8; `oauth-finish.test.ts` 20-23 RT 4; `schedule-rule.ts` 383-385 DL 3; `setup-draft.test.ts` 1-8 TF 8; `site-config.test.ts` 41-45 RT 5; `sse.ts` 8-10 NL 3; `telemetry/events.ts` 17-28 DC 5; `terms.ts` 5-8 OT 3; `thinking-segments.test.ts` 138-144 RT 7
 
 ### `frontend/src/shared/providers` (18 lines)
 
@@ -2387,10 +2395,28 @@ Codes: DC dead code, DL same logic again, RT repeated test, TF test that cannot 
 - `still-icons.render.test.ts:1-25` DL 18 L. Whole file is the jiti spawn boilerplate; only the test title and target file differ from its siblings. Copy: `wizard-stepper.render.test.ts:1`.
 - Small: `agent/agent-bubble.tsx` 266-269 DC 4; `agent/chat-error-banner.test.tsx` 52-58 RT 7; `agent/chat-transcript.client.test.tsx` 276-278 TF 3; `agent/collapse-rules.test.ts` 43-47 RT 5; `agent/composer-model-menu.client.test.tsx` 249-254 DL 5; `agent/composer-slash.client.test.tsx` 1657-1662 DL 3; `agent/composer.tsx` 167-169 DC 3, 898-898 OT 1; `agent/context-usage.ts` 182-186 OA 5, 200-203 DC 4; `agent/denied-count.ts` 39-47 DL 6; `agent/effort-slider.tsx` 161-161 OA 1, 392-396 DC 5; `agent/file-actions.tsx` 220-227 DL 6; `agent/file-mentions.test.ts` 35-41 TF 7; `agent/file-preview-body.tsx` 66-74 DC 4, 204-208 DL 5; `agent/index.ts` 2-5 DC 4; `agent/markdown-visualization.tsx` 58-67 DL 9, 297-303 DL 5; `agent/media-attachments.tsx` 1233-1237 DL 4, 1654-1682 DC 5; `agent/message-markdown.test.tsx` 379-379 TF 1; `agent/message-markdown.tsx` 157-163 NL 7, 197-200 DL 2; `agent/message-time.ts` 45-53 DC 5; `agent/owner-queue-wiring.test.ts` 342-363 OA 2; `agent/question-choices.tsx` 25-27 OA 3; `agent/rich-markdown/editor.tsx` 65-65 DC 1, 103-120 DL 4; `agent/rich-markdown/markdown.ts` 837-846 OA 6; `agent/slash-commands.ts` 201-203 DL 2; `agent/steer-queue-review2.test.ts` 118-126 RT 9; `agent/steer-queue.ts` 362-381 DC 4 M, 368-377 DL 5; `agent/tagged-content.test.ts` 5-16 DL 9 M; `agent/thinking-section.tsx` 39-134 OA 3; `agent/turn-activity.tsx` 676-677 NL 2; `agent/ui-block-view.client.test.tsx` 384-391 RT 8; `agent/ui-block-view.test.tsx` 505-513 RT 8; `agent/ui-block.ts` 429-437 DL 8, 1085-1088 NW 3; `agent/use-dictation.test.tsx` 831-853 RT 8; `agent/usercontent.test.ts` 48-52 TF 5; `animated-wordmark.tsx` 181-185 IC 5; `app-date-picker.tsx` 34-39 DL 5, 200-206 IC 4; `empty-state.tsx` 140-144 DC 5; `evolution-poses.test.ts` 9-14 TF 6; `excel-filter.tsx` 238-246 OA 3, 446-451 DL 4; `export-table-menu.tsx` 26-26 DC 1; `local-share-notice.test.tsx` 145-166 TF 3; `motion.tsx` 10-25 OA 8; `primitives/badge.tsx` 19-31 DC 6; `primitives/button.tsx` 38-40 DC 3; `primitives/dialog.tsx` 122-147 DC 9; `primitives/table.tsx` 141-151 DC 2; `retry-action-audit.test.ts` 11-14 DC 2; `retry-icon-button.tsx` 16-31 DC 2; `settings-rows-skeleton.tsx` 13-37 DL 4; `share-dialog.tsx` 78-89 DC 3, 241-242 NW 2, 275-285 DL 7; `sidebar-row-status.test.ts` 24-28 TF 5
 
-### `infra/terraform/scripts` (28 lines)
+### `infra/terraform/global` (117 lines)
 
+- `main.tf:195-239` DL 26 M. The production build cache repository and lifecycle policy copy the staging ones. Copy: `main.tf:149`.
+- `main.tf:534-639` DC 91 M. github_apply role: OIDC trust, PowerUserAccess, iam:* policy and output.
+
+### `infra/terraform/modules` (54 lines)
+
+- `environment/desktop_releases.tf:11-59` DL 28 M. Public access block, SSE-S3 configuration, deny-insecure-transport policy document and bucket policy. Copy: `environment/tree_store.tf:12`.
+- `environment/outputs.tf:22-50` DC 15 L. Module outputs certificate_arn, valkey_endpoint and alarm_topic_arn.
+- `environment/variables.tf:236-246` OA 11 L. migrate_task object variable for the migration task size.
+
+### `infra/terraform/scripts` (484 lines)
+
+- `build-push.sh:121-142` DC 22 M. Post-push block that verifies provenance, refreshes credentials and retags the backend image with its tree key.
+- `image-key.sh:53-237` DC 183 M. Attribute hashing, context mode checks and _hash_image_key, which compute the tree- key.
+- `image-key.sh:257-298` DL 20 L. Six copies of the same git config read, compare and exit-status-1 check. Copy: `image-key.sh:263`.
+- `image-key.sh:495-563` DC 64 M. image_key and verify_image_sources.
+- `image-key.sh:569-662` DC 94 L. find_fresh_by_key and its _image_reuse_warning helper, with an inline Python counter and lifecycle checks.
+- `image-key.sh:692-710` DC 12 L. Manual nextToken and --starting-token pagination loop in latest_cache_ref.
+- `tests/test-image-key.sh:417-460` DC 42 M. Lifecycle and freshness tests of find_fresh_by_key.
 - `tests/test-image-key.sh:694-804` DL 13 L. About 18 rejection cases repeat the same write-Dockerfile heredoc plus empty image_key assertion.
-- Small: `tests/test-image-key.sh` 774-779 RT 6; `tests/test-lane-failures.sh` 434-468 DL 9
+- Small: `build-push.sh` 160-163 NW 4, 244-249 IC 6; `image-key.sh` 364-387 OT 6; `tests/test-image-key.sh` 328-340 RT 3, 774-779 RT 6; `tests/test-lane-failures.sh` 434-468 DL 9
 
 ### `scripts` (34 lines)
 
