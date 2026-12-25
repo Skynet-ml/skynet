@@ -4597,8 +4597,10 @@ async def test_a_short_failure_of_the_count_is_tried_again(
     """One lost call or one failed command does not end a box."""
     env, session = await _counting_box(client, log)
     session.counters = [*failures, _counters(5)]
+    began = env._clock.monotonic()
     await env.read_network_use()
     assert (env.network_use().measured, session.counter_reads) == (5, 1 + 3)
+    assert env._clock.monotonic() - began >= 2 * vercel.COUNTER_RETRY_DELAY, "each try waits for a short failure"
     await env.stop()
 
 
