@@ -99,7 +99,7 @@ lint-backend:
     cd backend && {{_run}}ruff check .
     cd backend && {{_dev}}ty check
 
-# Needs no database. Exits non-zero when the schema differs.
+# Needs no database. Exits 1 when the schema differs, 2 when it cannot compare.
 # Print how this branch changes openapi.json compared to its merge base
 openapi-diff base="origin/staging":
     cd backend && {{_dev}}python scripts/openapi_diff.py {{base}}
