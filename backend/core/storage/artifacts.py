@@ -211,7 +211,11 @@ def make_storable(value: Any) -> Any:
         The value with clean strings, keys included.
     """
     if isinstance(value, str):
-        return value if is_storable(value) else value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+        if is_storable(value):
+            return value
+        # A character split into its two halves reads back whole from a JSON column, so join it before the replace.
+        joined = value.replace("\x00", "").encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+        return joined.encode("utf-8", "replace").decode("utf-8")
     if isinstance(value, dict):
         return {make_storable(key): make_storable(item) for key, item in value.items()}
     if isinstance(value, list):

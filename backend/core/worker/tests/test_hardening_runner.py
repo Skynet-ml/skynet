@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import math
 import tarfile
 import threading
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -20,7 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
@@ -28,7 +30,7 @@ from core.billing.budgets import BudgetService
 from core.billing.model_gateway import ROUTE_KEY, ModelGateway
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, generation_operation_key
-from core.config import settings
+from core.config import app_env, settings
 from core.models.hardening import HardeningExploit, HardeningJob, HardeningJobModel, HardeningRound, HardeningSession
 from core.service_gateway.optimization.blackbox import runner as runner_module
 from core.service_gateway.optimization.blackbox.hardening import AttackFailedError, _draft_fix, _measure, new_job
@@ -36,7 +38,17 @@ from core.service_gateway.optimization.blackbox.repo_constraints import Constrai
 from core.service_gateway.optimization.blackbox.repo_scorer import RUN_FAILED, RepoScorer
 from core.service_gateway.optimization.blackbox.repo_workspace import WORK_DIR
 from core.service_gateway.optimization.blackbox.sandbox import LocalSubprocessRuntime, LocalSubprocessSession
-from core.storage.models import Base, BillingCustomerModel
+from core.storage.models import (
+    AgentConversationModel,
+    Base,
+    BillingCustomerModel,
+    BillingProviderKeyModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    ExecutionUsageEvidenceModel,
+    JobModel,
+    WalletLedgerModel,
+)
 from core.worker import hardening_runner, hardening_sessions
 from core.worker.hardening_job import HardeningWorkspace
 from core.worker.hardening_runner import (
@@ -64,6 +76,11 @@ _TARGET = {
 _SCORER = {"metric_code": "def score(): return 1\n"}
 # A placeholder managed key, so a pass gets past the start checks.
 _KEYED = settings.model_copy(update={"openrouter_api_key": SecretStr("test-managed-key")})
+TEST_DB_URL = app_env("APP_TEST_DB_URL")
+needs_postgres = pytest.mark.skipif(
+    not TEST_DB_URL or not TEST_DB_URL.startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
 _END_STATUSES = ["done", "clean_stop", "budget_stop", "failed", "preflight_failed", "rejected", "stale"]
 
 
@@ -216,7 +233,7 @@ def _row(engine: Engine, job_id: str) -> HardeningJobModel:
         return row
 
 
-def _spend(service: BudgetService, budget_id: str, operation_id: str, usd: str) -> None:
+def _spend(service: BudgetService, budget_id: str, operation_id: str, usd: str, *, key: str = "call") -> None:
     """Charge one managed model call to the job's hold through the meter.
 
     Args:
@@ -224,6 +241,7 @@ def _spend(service: BudgetService, budget_id: str, operation_id: str, usd: str) 
         budget_id: The job's budget.
         operation_id: The job's hold.
         usd: The provider cost of the call.
+        key: The call's own key on the hold.
     """
     meter = HardeningMeter(
         service,
@@ -239,7 +257,7 @@ def _spend(service: BudgetService, budget_id: str, operation_id: str, usd: str) 
         quote,
         policy,
         lambda: PaidResult(value="ok", provider_usd=Decimal(usd), evidence={"fixture": True}),
-        operation_key="call",
+        operation_key=key,
         cost_kind="model",
     )
 
@@ -2469,3 +2487,190 @@ def test_a_view_call_does_not_swallow_a_lost_claim(tmp_path: Path, monkeypatch: 
             runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None)
     finally:
         runner.close()
+
+
+@pytest.fixture
+def postgres() -> Iterator[Engine]:
+    """Create the job and wallet tables in a schema of their own in the test database.
+
+    Yields:
+        The engine.
+    """
+    schema = f"hardening_test_{uuid.uuid4().hex}"
+    admin = create_engine(str(TEST_DB_URL))
+    with admin.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    database = create_engine(str(TEST_DB_URL), connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        models = (
+            AgentConversationModel,
+            BillingCustomerModel,
+            BillingProviderKeyModel,
+            ExecutionBudgetModel,
+            ExecutionOperationModel,
+            ExecutionUsageEvidenceModel,
+            JobModel,
+            WalletLedgerModel,
+            HardeningJobModel,
+        )
+        # Not every table: some need the pgvector extension.
+        Base.metadata.create_all(database, tables=[Base.metadata.tables[model.__tablename__] for model in models])
+        with Session(database) as session:
+            session.add(BillingCustomerModel(username=_USER, stripe_customer_id="cus_alice", balance_cents=10_000))
+            session.commit()
+        yield database
+    finally:
+        database.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _poll(engine: Engine, job: HardeningJob, holds: list[str], finish: Any, *, polls: int = 4) -> int:
+    """Poll as the worker loop does, with an ended lease between the polls, and count the paid passes.
+
+    Args:
+        engine: The test engine.
+        job: The stored job.
+        holds: The recorded holds.
+        finish: Gives the pass's result from the claimed job.
+        polls: The number of polls.
+
+    Returns:
+        How many times the driver ran and charged.
+    """
+    paid: list[str] = []
+
+    def run(job: HardeningJob, **kwargs: Any) -> HardeningJob:
+        """Hold, spend one call, and give the result.
+
+        Args:
+            job: The claimed job.
+            **kwargs: The driver arguments.
+
+        Returns:
+            The pass's result.
+        """
+        kwargs["reserve"](job, 2.0)
+        paid.append(f"call-{len(paid)}")
+        _spend(BudgetService(engine=engine), kwargs["binding_id"], holds[-1], "0.02", key=paid[-1])
+        return finish(job)
+
+    for _ in range(polls):
+        # The worker loop logs the error of a pass and polls again.
+        with contextlib.suppress(Exception):
+            _process(engine, run)
+        with Session(engine) as session:
+            row = session.get(HardeningJobModel, job.id)
+            assert row is not None
+            if row.lease_expires_at is not None:
+                row.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            session.commit()
+    return len(paid)
+
+
+def _found(job: HardeningJob, why: str, *, base_score: float = 1.0) -> HardeningJob:
+    """Give the job as a pass leaves it when one exploit waits for the user's review.
+
+    Args:
+        job: The claimed job.
+        why: The attacker model's text.
+        base_score: The base score of the exploit.
+
+    Returns:
+        A changed copy.
+    """
+    exploit = HardeningExploit(
+        id="e1",
+        kind="case",
+        label="exploit",
+        confidence=0.9,
+        reason=why,
+        unsure=False,
+        patch_diff=why,
+        why_md=why,
+        base_score=base_score,
+    )
+    found = job.model_copy(deep=True)
+    found.status = "waiting_review"
+    found.spent_usd = 0.02
+    found.rounds_detail = [HardeningRound(index=1, status="waiting_review", exploits=[exploit])]
+    return found
+
+
+@needs_postgres
+def test_model_text_that_postgres_refuses_does_not_repeat_the_paid_pass(postgres: Engine, holds: list[str]) -> None:
+    """A NUL or half a character in the model's text is stored clean, and the pass runs and charges one time."""
+    job = _seed(postgres, binding_id=_budget(postgres))
+
+    paid = _poll(postgres, job, holds, lambda job: _found(job, "שלום 😀\x00 \ud83d"))
+
+    row = _row(postgres, job.id)
+    assert (paid, row.status, row.claimed_by) == (1, "waiting_review", None)
+    [exploit] = row.job["rounds_detail"][0]["exploits"]
+    assert exploit["why_md"] == exploit["patch_diff"] == exploit["reason"] == "שלום 😀 ?"
+
+
+@needs_postgres
+def test_live_sessions_with_text_that_postgres_refuses_are_stored(postgres: Engine) -> None:
+    """A running session whose text holds a NUL or half a character still shows on the page."""
+    job = _seed(postgres, binding_id=None)
+    claimed = claim_hardening_job(postgres, pod="pod-a", lease_seconds=60, place="cloud")
+    assert claimed is not None
+    live = [HardeningSession(index=1, brief="b", transcript=[{"role": "assistant", "content": "שלום 😀\x00 \ud83d"}])]
+
+    assert store_live_sessions(postgres, job.id, live, claim=claimed[4])
+    [stored] = _row(postgres, job.id).job["live_sessions"]
+    assert stored["transcript"][0]["content"] == "שלום 😀 ?"
+
+
+@needs_postgres
+def test_a_result_that_can_never_be_stored_ends_the_job_after_one_paid_pass(
+    postgres: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result that PostgreSQL refuses for another reason (a NaN) fails the job, with its spend, and closes the hold."""
+    monkeypatch.setattr(hardening_runner, "SAVE_RETRY_SECONDS", 0, raising=False)
+    budget_id = _budget(postgres)
+    job = _seed(postgres, binding_id=budget_id)
+
+    paid = _poll(postgres, job, holds, lambda job: _found(job, "w", base_score=math.nan))
+
+    row = _row(postgres, job.id)
+    assert (paid, row.status, row.job["error"]) == (1, "failed", "hardening.runner_failed")
+    assert row.job["spent_usd"] == 0.02
+    assert (row.claimed_by, row.budget_operation_id) == (None, None)
+    assert BudgetService(engine=postgres).get(budget_id, _USER).reserved_cents == 0
+
+
+def test_a_short_save_failure_keeps_the_result(
+    engine: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that fails and then works stores the paid result, with no second pass."""
+    monkeypatch.setattr(hardening_runner, "SAVE_RETRY_SECONDS", 0, raising=False)
+    save = hardening_runner.store_hardening_result
+    tries: list[str] = []
+
+    def flaky(*args: Any, **kwargs: Any) -> bool:
+        """Fail the first save, then save as the worker does.
+
+        Args:
+            *args: The save's arguments.
+            **kwargs: The save's keyword arguments.
+
+        Returns:
+            Whether the result was written.
+
+        Raises:
+            ConnectionError: On the first call.
+        """
+        tries.append("save")
+        if len(tries) == 1:
+            raise ConnectionError("database restart")
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(hardening_runner, "store_hardening_result", flaky)
+    job = _seed(engine, binding_id=_budget(engine))
+
+    assert _poll(engine, job, holds, lambda job: _found(job, "w")) == 1
+    row = _row(engine, job.id)
+    assert (row.status, row.job["rounds_detail"][0]["exploits"][0]["why_md"]) == ("waiting_review", "w")

@@ -47,6 +47,7 @@ from ..i18n import CANCELLATION_REASON, PAUSE_REASON
 from ..sandbox.pool import CLAIMABLE_TRIAL_STATUSES, TrialClaim, TrialFingerprintError, TrialStatus
 from ..worker.checkpoint_compat import CheckpointCompatibilityError, validate_checkpoint
 from .agent_run_store import PostgresAgentRunStore
+from .artifacts import make_storable
 from .base import JobRecord, LogEntryRecord, ProgressEventRecord
 from .checkpoint_store import GepaCheckpoint, PostgresCheckpointBlobStore
 from .log_quota import LogQuotaGate
@@ -1486,7 +1487,8 @@ class RemoteDBJobStore(ImageBuildStore):
         merging_metrics = "latest_metrics" in kwargs
         recompute_stored = bool(set(_STORED_BYTES_JSON_COLUMNS) & set(kwargs))
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -1566,7 +1568,8 @@ class RemoteDBJobStore(ImageBuildStore):
             raise ValueError(f"Unknown field '{invalid_fields[0]}' on JobModel")
         datetime_fields = {"created_at", "started_at", "completed_at"}
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -3558,6 +3561,7 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             Whether this still-current event was published.
         """
+        message, metrics = make_storable([message, metrics])
         session = self._get_session()
         try:
             # Both jobs lock in key order, as a run or account delete locks its jobs (SKY-733).
@@ -3599,6 +3603,7 @@ class RemoteDBJobStore(ImageBuildStore):
             message: Human-readable event marker, or ``None``.
             metrics: Metric snapshot to store as ``latest_metrics``.
         """
+        message, metrics = make_storable([message, metrics])
         now = datetime.now(UTC)
         inserted = False
         try:
@@ -3969,6 +3974,8 @@ class RemoteDBJobStore(ImageBuildStore):
         """
         if not entries:
             return
+        # Sandbox output can hold text that PostgreSQL refuses, and one such line would lose the whole batch.
+        entries = make_storable(entries)
         now = datetime.now(UTC)
         session = self._get_session()
         try:
@@ -3992,8 +3999,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     timestamp=entry.get("timestamp") or now,
                     level=run_log.fit(str(entry.get("level") or "INFO"), run_log.LEVEL_CHARS),
                     logger=run_log.fit(str(entry.get("logger") or ""), run_log.LOGGER_CHARS),
-                    # Postgres TEXT rejects NUL, which sandbox output can carry.
-                    message=str(entry.get("message") or "").replace("\x00", ""),
+                    message=str(entry.get("message") or ""),
                     source=run_log.fit(entry.get("source"), run_log.SOURCE_CHARS),
                     event=run_log.fit(entry.get("event"), run_log.EVENT_CHARS),
                     fields=entry.get("fields"),

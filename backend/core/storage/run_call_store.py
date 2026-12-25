@@ -21,6 +21,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ..billing.usage_tags import LANE_KEY
+from .artifacts import make_storable
 from .models import JobModel, RunCallModel, RunCandidateModel
 
 BODY_CAP_BYTES = 64 * 1024
@@ -181,6 +182,8 @@ class PostgresRunCallStore:
         kind = str(call.get("kind") or "")
         if kind not in CALL_KINDS:
             raise ValueError(f"unknown run call kind: {kind!r}")
+        # Before the mask: a NUL dropped after it could join the two parts of a secret.
+        call = make_storable(call)
         request, request_bytes, request_truncated = cut_body(strip_secrets(str(call.get("request") or ""), secrets))
         response, response_bytes, response_truncated = cut_body(strip_secrets(str(call.get("response") or ""), secrets))
         failure_reason = call.get("failure_reason")
