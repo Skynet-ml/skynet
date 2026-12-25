@@ -9,6 +9,7 @@ background worker, the service registry) so the suite runs without any I/O.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import os
 import signal
 import sys
@@ -16,6 +17,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from ...config import settings as app_settings
@@ -594,3 +596,27 @@ def test_the_agent_tools_do_not_include_the_call_approval_route(app_client):
     [operation] = client.app.openapi()["paths"][path].values()
 
     assert AGENT_TAG not in operation["tags"]
+
+
+def test_large_answer_is_gzipped_at_level_6(app_client):
+    """A large answer decodes, and its size on the wire is the size that gzip level 6 gives."""
+    client, _, _ = app_client
+    plain = client.get("/openapi.public.json", headers={"Accept-Encoding": "identity"})
+    packed = client.get("/openapi.public.json", headers={"Accept-Encoding": "gzip"})
+
+    assert "content-encoding" not in plain.headers
+    assert packed.headers["content-encoding"] == "gzip"
+    assert packed.content == plain.content
+    assert int(packed.headers["content-length"]) == len(gzip.compress(plain.content, 6))
+
+
+def test_event_stream_is_not_gzipped(app_client):
+    """A large event stream keeps its raw bytes, so each event reaches the browser at once."""
+    client, _, _ = app_client
+    event = "data: " + "x" * 2000 + "\n\n"
+    client.app.add_api_route("/probe-stream", lambda: StreamingResponse(iter([event]), media_type="text/event-stream"))
+
+    response = client.get("/probe-stream", headers={"Accept-Encoding": "gzip"})
+
+    assert "content-encoding" not in response.headers
+    assert response.text == event
