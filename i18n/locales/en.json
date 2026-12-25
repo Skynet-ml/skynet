@@ -477,7 +477,6 @@
     "submit.preflight.contract_budget_missing": "Choose a spending budget before running the contract check.",
     "contract.metric_model_declaration": "llm() calls must name at most one model as a string literal, like model=\"openai/gpt-4.1-mini\". Without model=, the reflection model is used. Call llm() directly. Pass settings as named arguments, not **kwargs.",
     "contract.metric_model_empty": "The model= value in llm() must not be empty or contain only whitespace.",
-    "contract.metric_model_needs_api": "The metric calls llm(model=\"…\"), but this run has no API model. Remove model= so that your CLI answers, or choose an API model for the metric.",
     "contract.metric_model_conflict": "The stored metric model conflicts with model= in the metric code. Remove the stored model or change the code to match it.",
     "continuous.not_found": "That continuous plan was not found.",
     "continuous.unavailable": "Continuous optimization is not available on this server.",

@@ -41,7 +41,7 @@ def request_model_configs(
         Model configs in execution order.
     """
     # The user's CLI answers the metric's calls, so no API model is derived for them.
-    raw = payload.model_dump(include={"metric_model", "proposer", "scorer"})
+    raw = payload.model_dump(include={"metric_model", "proposer", "scorer", "reflection_model_settings"}, by_alias=True)
     by_cli = cli_metric_model(raw) is not None
     main_model = payload.reflection_model_settings
     if main_model is None:

@@ -66,7 +66,6 @@
   "messages": {
     "submit.preflight.scorer_model": "Define el modelo con llm(model=...) en el código de la métrica.",
     "contract.metric_model_empty": "El valor model= de llm() no puede estar vacío ni contener solo espacios.",
-    "contract.metric_model_needs_api": "La métrica llama a llm(model=\"…\"), pero esta ejecución no tiene un modelo de API. Quita model= para que responda tu CLI o elige un modelo de API para la métrica.",
     "contract.metric_model_conflict": "El modelo de métrica guardado no coincide con model= en el código. Elimina el modelo guardado o cambia el código para que coincida.",
     "contract.metric_model_declaration": "Las llamadas a llm() deben indicar como máximo un modelo como cadena literal, por ejemplo model=\"openai/gpt-4.1-mini\". Sin model= se usa el modelo de reflexión. Llama a llm() directamente. Pasa los ajustes como argumentos con nombre, no mediante **kwargs.",
     "optimization.dspy_run_retired": "Skynet ahora optimiza solo repositorios. Las ejecuciones de programas DSPy ya no se pueden iniciar, reanudar, clonar, servir ni programar. En su lugar, inicia una nueva optimización de repositorio.",

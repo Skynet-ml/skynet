@@ -66,7 +66,6 @@
   "messages": {
     "submit.preflight.scorer_model": "喺指標程式碼用 llm(model=...) 設定模型。",
     "contract.metric_model_empty": "llm() 入面嘅 model= 唔可以係空，亦唔可以只包含空格。",
-    "contract.metric_model_needs_api": "指標呼叫咗 llm(model=\"…\")，但係呢次執行冇 API 模型。移除 model= 等你嘅 CLI 回答，或者為指標揀一個 API 模型。",
     "contract.metric_model_conflict": "已儲存嘅指標模型同程式碼入面嘅 model= 唔一致。請移除已儲存嘅模型，或者修改程式碼。",
     "contract.metric_model_declaration": "llm() 呼叫最多只可以用字串常值指定一個模型，例如 model=\"openai/gpt-4.1-mini\"。唔指定 model= 就會用反思模型。 請直接呼叫 llm()。請用具名參數傳遞設定，唔好用 **kwargs。",
     "optimization.dspy_run_retired": "Skynet 而家只會優化程式碼庫。DSPy 程式運行已經唔可以再開始、繼續、複製、提供服務或者排程。請改為開始一個新嘅程式碼庫優化。",

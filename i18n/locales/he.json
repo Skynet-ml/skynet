@@ -477,7 +477,6 @@
     "submit.preflight.contract_budget_missing": "בחרו תקציב הוצאה לפני הרצת בדיקת הקוד.",
     "contract.metric_model_declaration": "קריאות llm() יכולות לציין לכל היותר מודל אחד כמחרוזת קבועה, למשל model=\"openai/gpt-4.1-mini\". ללא model= ישמש מודל הרפלקציה. יש לקרוא ל-llm() ישירות. יש להעביר הגדרות כארגומנטים בעלי שם, ולא באמצעות **kwargs.",
     "contract.metric_model_empty": "הערך model= בקריאת llm() אינו יכול להיות ריק או להכיל רווחים בלבד.",
-    "contract.metric_model_needs_api": "המדד קורא ל-llm(model=\"…\"), אבל לריצה הזו אין מודל API. הסירו את model= כדי שה-CLI שלכם יענה, או בחרו מודל API למדד.",
     "contract.metric_model_conflict": "מודל המדד השמור אינו תואם ל-model= בקוד המדד. יש להסיר את המודל השמור או לשנות את הקוד כך שיתאים לו.",
     "continuous.not_found": "התוכנית הרציפה לא נמצאה.",
     "continuous.unavailable": "אופטימיזציה רציפה לא זמינה בשרת הזה.",

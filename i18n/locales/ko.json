@@ -66,7 +66,6 @@
   "messages": {
     "submit.preflight.scorer_model": "메트릭 코드에서 llm(model=...)으로 모델을 설정하세요.",
     "contract.metric_model_empty": "llm()의 model= 값은 비어 있거나 공백만 포함할 수 없습니다.",
-    "contract.metric_model_needs_api": "메트릭이 llm(model=\"…\")을 호출하지만 이 실행에는 API 모델이 없습니다. model=을 제거하여 CLI가 응답하게 하거나 메트릭에 사용할 API 모델을 선택하세요.",
     "contract.metric_model_conflict": "저장된 지표 모델이 코드의 model=과 일치하지 않습니다. 저장된 모델을 삭제하거나 코드를 변경하세요.",
     "contract.metric_model_declaration": "llm() 호출에는 model=\"openai/gpt-4.1-mini\"처럼 문자열 리터럴로 모델을 최대 하나만 지정해야 합니다. model=이 없으면 리플렉션 모델을 사용합니다. llm()을 직접 호출하세요. 설정은 **kwargs가 아닌 이름이 있는 인수로 전달하세요.",
     "optimization.dspy_run_retired": "Skynet은 이제 저장소만 최적화합니다. DSPy 프로그램 실행은 더 이상 시작, 재개, 복제, 서빙 또는 예약할 수 없습니다. 대신 새 저장소 최적화를 시작하세요.",

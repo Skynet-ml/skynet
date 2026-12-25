@@ -66,7 +66,6 @@
   "messages": {
     "submit.preflight.scorer_model": "Legen Sie das Modell mit llm(model=...) im Metrikcode fest.",
     "contract.metric_model_empty": "Der Wert model= in llm() darf nicht leer sein oder nur Leerzeichen enthalten.",
-    "contract.metric_model_needs_api": "Die Metrik ruft llm(model=\"…\") auf, aber dieser Lauf hat kein API-Modell. Entferne model=, damit deine CLI antwortet, oder wähle ein API-Modell für die Metrik.",
     "contract.metric_model_conflict": "Das gespeicherte Metrikmodell widerspricht model= im Metrikcode. Entfernen Sie das gespeicherte Modell oder passen Sie den Code an.",
     "contract.metric_model_declaration": "llm()-Aufrufe dürfen höchstens ein Modell als Zeichenfolgenliteral angeben, z. B. model=\"openai/gpt-4.1-mini\". Ohne model= wird das Reflexionsmodell verwendet. Rufe llm() direkt auf. Übergib Einstellungen als benannte Argumente, nicht mit **kwargs.",
     "optimization.dspy_run_retired": "Skynet optimiert jetzt nur noch Repositorys. DSPy-Programmläufe können nicht mehr gestartet, fortgesetzt, geklont, bereitgestellt oder geplant werden. Starten Sie stattdessen eine neue Repository-Optimierung.",

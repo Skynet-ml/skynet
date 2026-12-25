@@ -66,7 +66,6 @@
   "messages": {
     "submit.preflight.scorer_model": "Modeli metrik kodunda llm(model=...) ile ayarlayın.",
     "contract.metric_model_empty": "llm() içindeki model= değeri boş veya yalnızca boşluklardan oluşamaz.",
-    "contract.metric_model_needs_api": "Metrik llm(model=\"…\") çağırıyor, ancak bu çalıştırmada API modeli yok. CLI'nizin yanıtlaması için model= ifadesini kaldırın veya metrik için bir API modeli seçin.",
     "contract.metric_model_conflict": "Kaydedilen metrik modeli, kodda belirtilen model= ile eşleşmiyor. Kaydedilen modeli kaldırın veya kodu değiştirin.",
     "contract.metric_model_declaration": "llm() çağrıları en fazla bir modeli model=\"openai/gpt-4.1-mini\" gibi bir dize sabiti olarak belirtmelidir. model= yoksa yansıtma modeli kullanılır. llm() işlevini doğrudan çağırın. Ayarları **kwargs ile değil, adlı argümanlarla iletin.",
     "optimization.dspy_run_retired": "Skynet artık yalnızca depoları optimize eder. DSPy program çalıştırmaları artık başlatılamaz, sürdürülemez, kopyalanamaz, sunulamaz veya zamanlanamaz. Bunun yerine yeni bir depo optimizasyonu başlatın.",
