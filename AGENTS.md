@@ -20,6 +20,14 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 
 ## Verification (MANDATORY before every push)
 
+The full gate below is for a **push**. If the task does not push, run only
+the tests of the areas you touched, and lint. Then say that the full gate is
+not run.
+
+- While you work, and before a local commit: test only the touched areas.
+- Before a push: run each full suite that the change touches one time, on the
+  final diff. After a fix, run only the tests that failed or that cover it.
+
 ```bash
 # Backend: tests for the touched areas, and lint.
 cd backend && .venv/bin/python -m pytest <touched areas> -q   # or: uv run --extra dev pytest <paths> -q
@@ -60,6 +68,28 @@ just ci                                     # all checks in one session, one lin
 - Local frontend work: do not drive a browser unless the task asks for it.
   Tell the user what to check at `localhost:3000`. PR acceptance checks
   still follow the `skynet-pr-workflow` skill.
+
+### Run commands safely (MANDATORY)
+
+- **Environment.** Before `uv sync`, `uv run`, `uv pip` or `npm ci`, run
+  `ls -ld backend/.venv frontend/node_modules`. A symbolic link is an
+  environment that other worktrees share, and these commands change it for
+  all of them. Remove the link (not its target), then install in your worktree.
+- **Test database.** Before tests that use a database, read the test URL
+  variable (for example `SKYNET_BUDGET_TEST_DB_URL`). Do not run tests on the
+  database it names: other runs use it, and old rows give false failures.
+  Create a new empty database and point the variable to it for your run.
+- **Processes.** After a test run that hangs, stops or hits a time limit,
+  look for the processes it left (`ps -eo pid,ppid,etime,args`). Stop only
+  those that your run started. Check again before you report.
+- **Output.** Limit the lines **and** the line width of every read of a log
+  or a search: `grep -n ... | cut -c1-200 | head -40`. The Grep tool does not
+  cut long lines, so use the shell for logs. Count or group first
+  (`sort | uniq -c`), then read the few lines that matter.
+- **Report.** Before you say "done", run `git status --short`. Commit your
+  files on a branch, or name the files that are not committed. Say which tests
+  skipped or did not run, and why. When the tests use only a fake or a mock,
+  say that the live provider is not checked.
 
 Local dev servers: backend `:8000` (`cd backend && .venv/bin/python main.py`
 or `just backend`), frontend `:3000` (`cd frontend && npm run dev` or `just
