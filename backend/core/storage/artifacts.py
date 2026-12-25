@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, exists, false, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
@@ -1684,7 +1684,25 @@ class ArtifactLibraryStore:
         return artifact, record
 
     @staticmethod
-    def _update_target(session: Session, share: ArtifactShareModel, username: str) -> ArtifactLibraryEntryModel | None:
+    def _updates(share: ArtifactShareModel | type[ArtifactShareModel], username: str) -> ColumnElement[bool]:
+        """Match the receiver's entries that an accept of a share updates.
+
+        Args:
+            share: One share, or the model to match each share of a query.
+            username: The receiver.
+
+        Returns:
+            The condition: the entry comes from the same owner and artifact.
+        """
+        return and_(
+            ArtifactLibraryEntryModel.username == username,
+            ArtifactLibraryEntryModel.shared_by == share.created_by,
+            ArtifactLibraryEntryModel.source_artifact_id == share.artifact_id,
+        )
+
+    def _update_target(
+        self, session: Session, share: ArtifactShareModel, username: str
+    ) -> ArtifactLibraryEntryModel | None:
         """Find the receiver's entry that an accept of this share updates.
 
         Args:
@@ -1697,29 +1715,25 @@ class ArtifactLibraryStore:
         """
         return session.scalar(
             select(ArtifactLibraryEntryModel)
-            .where(
-                ArtifactLibraryEntryModel.username == username,
-                ArtifactLibraryEntryModel.shared_by == share.created_by,
-                ArtifactLibraryEntryModel.source_artifact_id == share.artifact_id,
-            )
+            .where(self._updates(share, username))
             .order_by(ArtifactLibraryEntryModel.created_at)
             .limit(1)
         )
 
-    def _share_record(self, session: Session, row: ArtifactShareModel, receiver: str | None = None) -> ShareRecord:
+    @staticmethod
+    def _share_record(row: ArtifactShareModel, update: bool | None = None) -> ShareRecord:
         """Project a share row into a record.
 
         Args:
-            session: An open session.
             row: The share row.
-            receiver: The receiver's username, which sets ``update``; None for the owner's view.
+            update: For the receiver, whether an accept updates an entry; None for the owner's view.
 
         Returns:
             The record.
         """
         # The owner sees a decline as a share that waits, the same as a share to an
         # unknown email, so neither the status nor the answer time tells that an account exists.
-        masked = receiver is None and row.status == "declined"
+        masked = update is None and row.status == "declined"
         return ShareRecord(
             id=row.id,
             artifact_id=row.artifact_id,
@@ -1730,9 +1744,7 @@ class ArtifactLibraryStore:
             title=row.title,
             columns=_manifest_columns(row.manifest),
             status="pending" if masked else row.status,
-            update=receiver is not None
-            and row.status == "pending"
-            and self._update_target(session, row, receiver) is not None,
+            update=bool(update),
             created_at=row.created_at,
             responded_at=None if masked else row.responded_at,
         )
@@ -1795,8 +1807,10 @@ class ArtifactLibraryStore:
                 created_at=now,
             )
             session.add(row)
+            # The commit expires the row, so a record built after it reads the code back.
+            record = self._share_record(row)
             session.commit()
-            return self._share_record(session, row)
+            return record
 
     def sent(self, username: str, artifact_id: str) -> list[ShareRecord]:
         """List the owner's shares of one artifact, newest first.
@@ -1819,7 +1833,7 @@ class ArtifactLibraryStore:
                 .where(ArtifactShareModel.artifact_id == artifact_id, ArtifactShareModel.created_by == username)
                 .order_by(ArtifactShareModel.created_at.desc())
             )
-            return [self._share_record(session, row) for row in rows]
+            return [self._share_record(row) for row in rows]
 
     def received(self, username: str) -> list[ShareRecord]:
         """List the pending shares sent to the account, oldest first.
@@ -1831,8 +1845,8 @@ class ArtifactLibraryStore:
             The shares that wait for an answer.
         """
         with Session(self._engine) as session:
-            rows = session.scalars(
-                select(ArtifactShareModel)
+            rows = session.execute(
+                select(ArtifactShareModel, exists().where(self._updates(ArtifactShareModel, username)))
                 .options(defer(ArtifactShareModel.content))
                 .where(
                     ArtifactShareModel.recipient_username == normalize_username(username),
@@ -1840,11 +1854,11 @@ class ArtifactLibraryStore:
                 )
                 .order_by(ArtifactShareModel.created_at)
             )
-            return [self._share_record(session, row, username) for row in rows]
+            return [self._share_record(row, update) for row, update in rows]
 
     @staticmethod
     def _pending_share(
-        session: Session, share_id: str, *, states: tuple[str, ...] = ("pending",), **owner: str
+        session: Session, share_id: str, *, states: tuple[str, ...] = ("pending",), code: bool = False, **owner: str
     ) -> ArtifactShareModel:
         """Load one pending share of the receiver or the owner, locked.
 
@@ -1852,6 +1866,7 @@ class ArtifactLibraryStore:
             session: An open session.
             share_id: The share.
             states: The stored states that count as pending.
+            code: Load the code too, which can be 1 MiB; only an accept needs it.
             **owner: ``recipient_username`` or ``created_by``, with the account.
 
         Returns:
@@ -1865,6 +1880,8 @@ class ArtifactLibraryStore:
         query = select(ArtifactShareModel).where(
             ArtifactShareModel.id == share_id, ArtifactShareModel.status.in_(states)
         )
+        if not code:
+            query = query.options(defer(ArtifactShareModel.content))
         for column, account in owner.items():
             query = query.where(getattr(ArtifactShareModel, column) == account)
         row = session.scalar(query.with_for_update())
@@ -1890,7 +1907,7 @@ class ArtifactLibraryStore:
             ArtifactLibraryFullError: When a new entry goes above the limit.
         """
         with Session(self._engine) as session:
-            share = self._pending_share(session, share_id, recipient_username=normalize_username(username))
+            share = self._pending_share(session, share_id, code=True, recipient_username=normalize_username(username))
             # Two accepts of two shares of one artifact must not both miss the
             # target and both add an entry. The lock is re-entrant in one transaction.
             _lock_user_library(session, username)
@@ -1946,8 +1963,10 @@ class ArtifactLibraryStore:
             share = self._pending_share(session, share_id, states=("pending", "declined"), created_by=username)
             share.status = "stopped"
             share.responded_at = datetime.now(UTC)
+            # The commit expires the row, so a record built after it reads it back.
+            record = self._share_record(share)
             session.commit()
-            return self._share_record(session, share)
+            return record
 
     def setup(self, username: str, artifact_id: str) -> SetupRecord:
         """Read the setup stage of one artifact.

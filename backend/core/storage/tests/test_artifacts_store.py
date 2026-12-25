@@ -1618,6 +1618,97 @@ def test_share_lists_do_not_load_the_code_and_accept_still_copies_it(engine: Eng
     assert library.get(_OTHER, entry.id)[1] == "code"
 
 
+def test_the_received_list_marks_each_update_in_one_query(engine: Engine) -> None:
+    """Only the receiver's own entry from the same owner and artifact marks a share as an update."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    pages = [
+        artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title=name, content="v1")
+        for name in ("mine", "own save", "new")
+    ]
+    for page in pages:
+        library.share(_OWNER, page.id, email=_OTHER, columns=[])
+    entries = (
+        # Two entries match the first share, which must stay one row.
+        ("mine-1", _OTHER, _OWNER, pages[0].id),
+        ("mine-2", _OTHER, _OWNER, pages[0].id),
+        ("not-shared", _OTHER, None, pages[1].id),
+        ("other-sharer", _OTHER, "third@example.test", pages[1].id),
+        ("other-receiver", "third@example.test", _OWNER, pages[2].id),
+    )
+    with Session(engine) as session:
+        for entry_id, username, shared_by, source in entries:
+            session.add(
+                ArtifactLibraryEntryModel(
+                    id=entry_id,
+                    username=username,
+                    shared_by=shared_by,
+                    source_artifact_id=source,
+                    kind="html",
+                    title="t",
+                )
+            )
+        session.commit()
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        received = library.received(_OTHER)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    assert [(share.title, share.update) for share in received] == [("mine", True), ("own save", False), ("new", False)]
+    assert len(statements) == 1
+
+
+def test_a_share_a_stop_and_a_decline_do_not_read_the_shared_code(engine: Engine) -> None:
+    """The owner's answers hold the stored share, and only an accept reads its code."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(_OWNER, conversation_id="chat-owner", kind="html", title="t", content="code")
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        first = library.share(_OWNER, page.id, email=_OTHER, columns=["text"])
+        [listed] = library.sent(_OWNER, page.id)
+        stopped = library.stop(_OWNER, first.id)
+        second = library.share(_OWNER, page.id, email=_OTHER, columns=[])
+        library.decline(_OTHER, second.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    reads = [statement for statement in statements if statement.startswith("SELECT")]
+    assert not any("artifact_shares.content" in statement for statement in reads)
+    assert (first.id, first.columns, first.status, first.responded_at) == (listed.id, ["text"], "pending", None)
+    assert (stopped.id, stopped.columns, stopped.status) == (first.id, ["text"], "stopped")
+    assert stopped.responded_at is not None
+    with Session(engine) as session:
+        assert session.scalars(select(ArtifactShareModel.content)).all() == ["code", "code"]
+
+
 def test_the_owner_sees_a_decline_as_an_unknown_email(engine: Engine) -> None:
     """A declined share and a share to an unknown email both show as pending to the owner."""
     _receiver(engine)
