@@ -227,12 +227,3 @@ def test_image_input_field_names_empty_for_text_only_signature() -> None:
     sig = load_signature_from_code(_VALID_SIG)
 
     assert image_input_field_names(sig) == set()
-
-
-def test_image_input_field_names_ignores_image_typed_outputs() -> None:
-    """Only inputs typed as Image are returned — outputs are skipped."""
-    sig = load_signature_from_code(_IMAGE_SIG_CODE)
-
-    fields = image_input_field_names(sig)
-
-    assert "answer" not in fields

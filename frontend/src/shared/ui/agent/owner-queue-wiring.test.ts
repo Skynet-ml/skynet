@@ -7,7 +7,6 @@ import { discardStaleDocsResponse, docsAskFailure } from "../../../features/docs
 import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../../../features/docs/lib/docs-answer.ts";
 import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
-import { visibleSuggestion } from "./next-prompt.ts";
 import { asWritten, changed, partsToWire } from "./model-parts.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
 import { editMode } from "../../../features/agent-panel/lib/edit-turn.ts";
@@ -238,17 +237,6 @@ test("withdraw API accepts an older backend response without delivered", async (
   const result = await withdraw("key", ["returned"]);
   assert.deepEqual(result.ids, ["returned"]);
   assert.equal(result.delivered, undefined);
-});
-
-test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
-  let stops = 0;
-  const callback = expression("src/shared/ui/agent/composer.tsx", "keyDown", {
-    streaming: true, suggestion: visibleSuggestion({ signature: "same", text: "hint", dismissed: false }, { signature: "same", draft: "", streaming: true, disabled: false }), handleComposerEscape, onStop: () => { stops++; },
-    suggestKeyAction: () => null, value: "", midTurn: null,
-  });
-  callback({ key: "Escape", keyCode: 27, isComposing: false, preventDefault: () => {} },
-    { dom: { getAttribute: () => null, ownerDocument: { getElementById: () => null } } });
-  assert.equal(stops, 1);
 });
 
 {

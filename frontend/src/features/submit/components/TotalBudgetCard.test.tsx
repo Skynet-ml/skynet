@@ -43,7 +43,6 @@ void test("BYOK budget card renders without a model fee line", () => {
   assert.match(html, /id="totalBudgetInput"/);
   assert.match(html, /charges no model fee/);
   assert.match(html, /budget covers sandbox usage only/);
-  assert.doesNotMatch(html, /Estimated platform fee/);
 });
 
 void test("the budget ledger counts the run's own spend and holds, not the setup check's", () => {

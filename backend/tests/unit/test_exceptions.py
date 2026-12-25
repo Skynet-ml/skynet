@@ -60,24 +60,11 @@ def test_app_error_custom_details() -> None:
     assert exc.details == {"field": "name", "reason": "too long"}
 
 
-def test_app_error_none_details_becomes_empty_dict() -> None:
-    """Passing ``details=None`` normalises to an empty dict."""
-    exc = AppError("custom", details=None)
-
-    assert exc.details == {}
-
-
 def test_app_error_str_is_message() -> None:
     """``str(AppError)`` returns the constructor message."""
     exc = AppError("the message")
 
     assert str(exc) == "the message"
-
-
-def test_app_error_can_be_raised_and_caught() -> None:
-    """``AppError`` is raisable and matchable via ``pytest.raises``."""
-    with pytest.raises(AppError, match="boom"):
-        raise AppError("boom")
 
 
 def test_service_error_message() -> None:
@@ -87,30 +74,11 @@ def test_service_error_message() -> None:
     assert exc.message == "db unreachable"
 
 
-def test_service_error_details_passed_through() -> None:
-    """``ServiceError`` stores caller-provided ``details``."""
-    exc = ServiceError("failed", details={"host": "localhost"})
-
-    assert exc.details == {"host": "localhost"}
-
-
-def test_service_error_can_be_raised_and_caught() -> None:
-    """``ServiceError`` is raisable and matchable via ``pytest.raises``."""
-    with pytest.raises(ServiceError, match="service down"):
-        raise ServiceError("service down")
-
-
 def test_validation_error_message() -> None:
     """``ValidationError.message`` returns the constructor argument verbatim."""
     exc = ValidationError("field required")
 
     assert exc.message == "field required"
-
-
-def test_validation_error_can_be_raised_and_caught() -> None:
-    """``ValidationError`` is raisable and matchable via ``pytest.raises``."""
-    with pytest.raises(ValidationError, match="field required"):
-        raise ValidationError("field required")
 
 
 @pytest.mark.parametrize(

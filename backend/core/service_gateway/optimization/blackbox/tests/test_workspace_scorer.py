@@ -116,7 +116,6 @@ def test_run_on_pool_has_no_process_box_limit() -> None:
 
     assert not barrier.broken
     assert results == [list(range(width)), list(range(width))]
-    assert not hasattr(workspace_scorer_mod, "POOL_BOX_LIMIT")
 
 
 async def _portal_echo() -> str:

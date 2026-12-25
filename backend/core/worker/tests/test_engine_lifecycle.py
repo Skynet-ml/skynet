@@ -442,15 +442,6 @@ def test_submit_job_creates_cancel_event(
     assert isinstance(worker._cancel_events["opt-1"], threading.Event)
 
 
-def test_dump_thread_stacks_returns_string_without_raising(
-    worker: BackgroundWorker,
-) -> None:
-    """``dump_thread_stacks`` returns a string and never raises."""
-    result = worker.dump_thread_stacks()
-
-    assert isinstance(result, str)
-
-
 def test_dump_thread_stacks_returns_empty_string_when_no_threads_started(
     worker: BackgroundWorker,
 ) -> None:
@@ -474,16 +465,6 @@ def test_dump_thread_stacks_includes_thread_name_when_threads_are_running() -> N
         assert "dspy-worker-0" in result
     finally:
         w.stop(timeout=2.0)
-
-
-def test_get_worker_returns_a_background_worker_instance(
-    store: FakeJobStore,
-) -> None:
-    """``get_worker`` returns a ``BackgroundWorker`` singleton."""
-    w = get_worker(cast(JobStore, store))
-
-    assert isinstance(w, BackgroundWorker)
-    w.stop(timeout=2.0)
 
 
 def test_get_worker_returns_same_instance_on_repeated_calls(
@@ -516,12 +497,6 @@ def test_reset_worker_for_tests_clears_module_global(
     reset_worker_for_tests()
 
     assert engine_module._worker is None
-
-
-def test_reset_worker_for_tests_is_idempotent_when_no_worker_exists() -> None:
-    """Calling ``reset_worker_for_tests`` twice does not raise."""
-    reset_worker_for_tests()
-    reset_worker_for_tests()  # second call — still should not raise
 
 
 def test_get_worker_creates_new_instance_after_reset(

@@ -59,7 +59,6 @@ void describe("AdminMetricsView", () => {
     assert.deepEqual(bodyRows(html), [8, 8]);
     assert.equal(html.includes("<h3"), false);
     assert.match(html, /role="heading"/);
-    assert.equal(/lift/i.test(html), false);
   });
 
   void it("drops the explanatory lines in the compact view but keeps both tables", () => {

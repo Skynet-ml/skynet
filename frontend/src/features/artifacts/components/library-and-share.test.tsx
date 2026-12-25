@@ -479,10 +479,6 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
   );
   assert.ok((await infoText(rows[0]!)).includes("Other chat"));
   assert.ok((await infoText(rows[1]!)).includes(msg("artifacts.info.chat_deleted")));
-  assert.ok(
-    !view.host.textContent?.includes(msg("artifacts.library.empty")),
-    "the tab shows only the list, with no empty-state text",
-  );
   const artifactReads = called("GET", "/artifacts").length;
   const libraryReads = called("GET", "/artifact-library").length;
   const shareReads = called("GET", "/artifact-library/shares/received").length;

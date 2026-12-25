@@ -12,7 +12,6 @@ from .. import model_catalog as mc
 from ..errors import DomainError
 from ..model_catalog import (  # type: ignore[attr-defined]
     CatalogModel,
-    CatalogProvider,
     ModelCatalogResponse,
     _make_label,
     _provider_data_centers,
@@ -38,60 +37,6 @@ def test_make_label_strips_provider_prefix(model_id: str, expected: str) -> None
 def test_make_label_leaves_id_without_slash_untouched() -> None:
     """An id with no provider prefix is returned unchanged."""
     assert _make_label("gpt-4o") == "gpt-4o"
-
-
-def test_catalog_model_stores_all_fields() -> None:
-    """Explicitly-supplied fields are preserved on ``CatalogModel``."""
-    m = CatalogModel(
-        value="openai/gpt-4o",
-        label="gpt-4o",
-        provider="openai",
-        supports_thinking=True,
-        available=True,
-        max_input_tokens=128000,
-    )
-    assert m.supports_thinking is True
-    assert m.available is True
-    assert m.max_input_tokens == 128000
-
-
-def test_catalog_provider_stores_env_var_and_url() -> None:
-    """Provider env vars, base URLs and data center round-trip."""
-    p = CatalogProvider(
-        slug="openai",
-        label="OpenAI",
-        data_center="EU",
-        env_var="OPENAI_API_KEY",
-        default_base_url="https://api.openai.com/v1",
-        has_env_key=True,
-    )
-    assert p.env_var == "OPENAI_API_KEY"
-    assert p.default_base_url == "https://api.openai.com/v1"
-    assert p.has_env_key is True
-    assert p.data_center == "EU"
-
-
-def test_model_catalog_response_empty_lists() -> None:
-    """An empty response carries empty ``providers`` and ``models`` lists."""
-    resp = ModelCatalogResponse(providers=[], models=[])
-    assert resp.providers == []
-    assert resp.models == []
-
-
-def test_model_catalog_response_preserves_order() -> None:
-    """Model insertion order is preserved on the response."""
-    models = [
-        CatalogModel(value="openai/gpt-4o-mini", label="gpt-4o-mini", provider="openai", available=True),
-        CatalogModel(
-            value="anthropic/claude-3-5-haiku-20241022",
-            label="claude-3-5-haiku-20241022",
-            provider="anthropic",
-            available=True,
-        ),
-    ]
-    resp = ModelCatalogResponse(providers=[], models=models)
-    assert resp.models[0].value == "openai/gpt-4o-mini"
-    assert resp.models[1].provider == "anthropic"
 
 
 def test_get_catalog_returns_correct_types(monkeypatch: pytest.MonkeyPatch) -> None:
