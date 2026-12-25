@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "محدود",
   "agent.workspace.environment.network_full": "کامل",
   "agent.workspace.environment.network_none_hint": "سندباکس به هیچ میزبانی دسترسی ندارد.",
-  "agent.workspace.environment.network_limited_hint": "سندباکس فقط به میزبان‌هایی که مجاز کرده‌اید و فقط با HTTPS دسترسی دارد. در ساخت Docker، ‏apt به‌طور پیش‌فرض از HTTP استفاده می‌کند: منابع آن را به https تغییر دهید یا «کامل» را انتخاب کنید.",
+  "agent.workspace.environment.network_limited_hint": "سندباکس فقط به میزبان‌هایی که مجاز کرده‌اید و فقط با HTTPS دسترسی دارد. در ساخت Docker، ‏apt به منابع https و گواهی‌های CA در ایمیج پایه نیاز دارد. یا «کامل» را انتخاب کنید.",
   "agent.workspace.environment.network_full_hint": "سندباکس به همهٔ میزبان‌های عمومی دسترسی دارد. نشانی‌های خصوصی مسدود می‌مانند.",
   "agent.workspace.environment.packages": "اجازه به مدیرهای بسته",
   "agent.workspace.environment.packages_hint": "مخزن‌های بسته و کانتینر، GitHub و میزبان‌های SDK ابری را اضافه می‌کند.",

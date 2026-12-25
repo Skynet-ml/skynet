@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "सीमित",
   "agent.workspace.environment.network_full": "पूरा",
   "agent.workspace.environment.network_none_hint": "सैंडबॉक्स किसी भी होस्ट तक नहीं पहुँच सकता।",
-  "agent.workspace.environment.network_limited_hint": "सैंडबॉक्स केवल आपके अनुमत होस्ट तक और केवल HTTPS से पहुँचता है। Docker बिल्ड में apt डिफ़ॉल्ट रूप से HTTP इस्तेमाल करता है: उसके सोर्स को https में बदलें या पूरा चुनें।",
+  "agent.workspace.environment.network_limited_hint": "सैंडबॉक्स केवल आपके अनुमत होस्ट तक और केवल HTTPS से पहुँचता है। Docker बिल्ड में apt को https सोर्स और बेस इमेज में CA सर्टिफ़िकेट चाहिए। या पूरा चुनें।",
   "agent.workspace.environment.network_full_hint": "सैंडबॉक्स हर सार्वजनिक होस्ट तक पहुँचता है। निजी पते ब्लॉक रहते हैं।",
   "agent.workspace.environment.packages": "पैकेज मैनेजर की अनुमति दें",
   "agent.workspace.environment.packages_hint": "पैकेज और कंटेनर रजिस्ट्री, GitHub और क्लाउड SDK होस्ट जोड़ता है।",

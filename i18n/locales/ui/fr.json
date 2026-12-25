@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "Limité",
   "agent.workspace.environment.network_full": "Complet",
   "agent.workspace.environment.network_none_hint": "Le bac à sable ne peut joindre aucun hôte.",
-  "agent.workspace.environment.network_limited_hint": "Le bac à sable ne joint que les hôtes que vous autorisez, et uniquement en HTTPS. Dans un build Docker, apt utilise HTTP par défaut : passez ses sources en https ou choisissez Complet.",
+  "agent.workspace.environment.network_limited_hint": "Le bac à sable ne joint que les hôtes que vous autorisez, et uniquement en HTTPS. Dans un build Docker, apt a besoin de sources https et de certificats CA dans l’image de base. Sinon, choisissez Complet.",
   "agent.workspace.environment.network_full_hint": "Le bac à sable joint tous les hôtes publics. Les adresses privées restent bloquées.",
   "agent.workspace.environment.packages": "Autoriser les gestionnaires de paquets",
   "agent.workspace.environment.packages_hint": "Ajoute les registres de paquets et de conteneurs, GitHub et les hôtes des SDK cloud.",

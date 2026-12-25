@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "Ограниченный",
   "agent.workspace.environment.network_full": "Полный",
   "agent.workspace.environment.network_none_hint": "Песочница не может подключиться ни к одному хосту.",
-  "agent.workspace.environment.network_limited_hint": "Песочница подключается только к разрешённым вами хостам и только по HTTPS. При сборке Docker apt по умолчанию использует HTTP: измените его источники на https или выберите «Полный».",
+  "agent.workspace.environment.network_limited_hint": "Песочница подключается только к разрешённым вами хостам и только по HTTPS. При сборке Docker для apt нужны источники https и сертификаты CA в базовом образе. Или выберите «Полный».",
   "agent.workspace.environment.network_full_hint": "Песочница подключается к любому публичному хосту. Частные адреса остаются заблокированными.",
   "agent.workspace.environment.packages": "Разрешить менеджеры пакетов",
   "agent.workspace.environment.packages_hint": "Добавляет реестры пакетов и контейнеров, GitHub и хосты облачных SDK.",

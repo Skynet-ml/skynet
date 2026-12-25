@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "制限付き",
   "agent.workspace.environment.network_full": "フル",
   "agent.workspace.environment.network_none_hint": "サンドボックスはどのホストにも接続できません。",
-  "agent.workspace.environment.network_limited_hint": "サンドボックスは許可したホストにのみ、HTTPS でのみ接続できます。Docker ビルドの apt は既定で HTTP を使います。ソースを https に変更するか、「フル」を選択してください。",
+  "agent.workspace.environment.network_limited_hint": "サンドボックスは許可したホストにのみ、HTTPS でのみ接続できます。Docker ビルドの apt には、https のソースとベースイメージ内の CA 証明書が必要です。または「フル」を選択してください。",
   "agent.workspace.environment.network_full_hint": "サンドボックスはすべての公開ホストに接続できます。プライベートアドレスは引き続きブロックされます。",
   "agent.workspace.environment.packages": "パッケージマネージャーを許可",
   "agent.workspace.environment.packages_hint": "パッケージとコンテナのレジストリ、GitHub、クラウド SDK のホストを追加します。",

@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "受限",
   "agent.workspace.environment.network_full": "完全",
   "agent.workspace.environment.network_none_hint": "沙箱无法访问任何主机。",
-  "agent.workspace.environment.network_limited_hint": "沙箱只能通过 HTTPS 访问你允许的主机。在 Docker 构建中，apt 默认使用 HTTP：请将其软件源改为 https，或选择“完全”。",
+  "agent.workspace.environment.network_limited_hint": "沙箱只能通过 HTTPS 访问你允许的主机。在 Docker 构建中，apt 需要 https 软件源，基础镜像也要有 CA 证书。或选择“完全”。",
   "agent.workspace.environment.network_full_hint": "沙箱可以访问所有公共主机。私有地址仍被阻止。",
   "agent.workspace.environment.packages": "允许包管理器",
   "agent.workspace.environment.packages_hint": "添加软件包和容器注册表、GitHub 以及云 SDK 主机。",

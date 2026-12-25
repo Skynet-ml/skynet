@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "محدود",
   "agent.workspace.environment.network_full": "كامل",
   "agent.workspace.environment.network_none_hint": "لا يمكن للبيئة المعزولة الوصول إلى أي مضيف.",
-  "agent.workspace.environment.network_limited_hint": "تصل البيئة المعزولة فقط إلى المضيفين الذين تسمح بهم، وعبر HTTPS فقط. عند بناء Docker يستخدم apt بروتوكول HTTP افتراضيًا: غيّر مصادره إلى https أو اختر الوصول الكامل.",
+  "agent.workspace.environment.network_limited_hint": "تصل البيئة المعزولة فقط إلى المضيفين الذين تسمح بهم، وعبر HTTPS فقط. عند بناء Docker يحتاج apt إلى مصادر https وشهادات CA في الصورة الأساسية. أو اختر الوصول الكامل.",
   "agent.workspace.environment.network_full_hint": "تصل البيئة المعزولة إلى كل مضيف عام. تبقى العناوين الخاصة محظورة.",
   "agent.workspace.environment.packages": "السماح بمديري الحزم",
   "agent.workspace.environment.packages_hint": "يضيف سجلات الحزم والحاويات وGitHub ومضيفي حزم SDK السحابية.",

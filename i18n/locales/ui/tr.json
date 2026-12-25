@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "Sınırlı",
   "agent.workspace.environment.network_full": "Tam",
   "agent.workspace.environment.network_none_hint": "Sandbox hiçbir ana makineye erişemez.",
-  "agent.workspace.environment.network_limited_hint": "Sandbox yalnızca izin verdiğiniz ana makinelere ve yalnızca HTTPS ile erişir. Docker derlemesinde apt varsayılan olarak HTTP kullanır: kaynaklarını https yapın veya Tam'ı seçin.",
+  "agent.workspace.environment.network_limited_hint": "Sandbox yalnızca izin verdiğiniz ana makinelere ve yalnızca HTTPS ile erişir. Docker derlemesinde apt için https kaynakları ve temel imajda CA sertifikaları gerekir. Ya da Tam'ı seçin.",
   "agent.workspace.environment.network_full_hint": "Sandbox herkese açık tüm ana makinelere erişir. Özel adresler engelli kalır.",
   "agent.workspace.environment.packages": "Paket yöneticilerine izin ver",
   "agent.workspace.environment.packages_hint": "Paket ve kapsayıcı kayıt depolarını, GitHub'ı ve bulut SDK ana makinelerini ekler.",

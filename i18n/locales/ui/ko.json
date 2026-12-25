@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "제한됨",
   "agent.workspace.environment.network_full": "전체",
   "agent.workspace.environment.network_none_hint": "샌드박스는 어떤 호스트에도 연결할 수 없습니다.",
-  "agent.workspace.environment.network_limited_hint": "샌드박스는 허용한 호스트에만, HTTPS로만 연결합니다. Docker 빌드에서 apt는 기본적으로 HTTP를 사용합니다. 소스를 https로 바꾸거나 전체를 선택하세요.",
+  "agent.workspace.environment.network_limited_hint": "샌드박스는 허용한 호스트에만, HTTPS로만 연결합니다. Docker 빌드에서 apt를 쓰려면 https 소스와 기본 이미지의 CA 인증서가 필요합니다. 또는 전체를 선택하세요.",
   "agent.workspace.environment.network_full_hint": "샌드박스는 모든 공개 호스트에 연결합니다. 사설 주소는 계속 차단됩니다.",
   "agent.workspace.environment.packages": "패키지 관리자 허용",
   "agent.workspace.environment.packages_hint": "패키지 및 컨테이너 레지스트리, GitHub, 클라우드 SDK 호스트를 추가합니다.",

@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "有限",
   "agent.workspace.environment.network_full": "完整",
   "agent.workspace.environment.network_none_hint": "沙箱連接唔到任何主機。",
-  "agent.workspace.environment.network_limited_hint": "沙箱只可以用 HTTPS 連接你允許嘅主機。喺 Docker 建置入面，apt 預設用 HTTP：請將佢嘅來源改做 https，或者揀「完整」。",
+  "agent.workspace.environment.network_limited_hint": "沙箱只可以用 HTTPS 連接你允許嘅主機。喺 Docker 建置入面，apt 需要 https 來源，基礎映像亦要有 CA 憑證。或者揀「完整」。",
   "agent.workspace.environment.network_full_hint": "沙箱可以連接所有公開主機。私人地址會繼續封鎖。",
   "agent.workspace.environment.packages": "允許套件管理器",
   "agent.workspace.environment.packages_hint": "加入套件同容器登錄庫、GitHub 同雲端 SDK 主機。",

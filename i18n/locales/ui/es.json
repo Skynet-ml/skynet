@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "Limitado",
   "agent.workspace.environment.network_full": "Completo",
   "agent.workspace.environment.network_none_hint": "El sandbox no puede acceder a ningún host.",
-  "agent.workspace.environment.network_limited_hint": "El sandbox solo accede a los hosts que permitas, y solo con HTTPS. En una compilación de Docker, apt usa HTTP por defecto: cambia sus fuentes a https o elige Completo.",
+  "agent.workspace.environment.network_limited_hint": "El sandbox solo accede a los hosts que permitas, y solo con HTTPS. En una compilación de Docker, apt necesita fuentes https y certificados CA en la imagen base. O elige Completo.",
   "agent.workspace.environment.network_full_hint": "El sandbox accede a todos los hosts públicos. Las direcciones privadas siguen bloqueadas.",
   "agent.workspace.environment.packages": "Permitir gestores de paquetes",
   "agent.workspace.environment.packages_hint": "Añade registros de paquetes y contenedores, GitHub y hosts de SDK de la nube.",

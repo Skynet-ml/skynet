@@ -5333,7 +5333,7 @@
   "agent.workspace.environment.network_limited": "Обмежений",
   "agent.workspace.environment.network_full": "Повний",
   "agent.workspace.environment.network_none_hint": "Пісочниця не може підключитися до жодного хоста.",
-  "agent.workspace.environment.network_limited_hint": "Пісочниця підключається лише до дозволених вами хостів і лише через HTTPS. Під час збирання Docker apt типово використовує HTTP: змініть його джерела на https або виберіть «Повний».",
+  "agent.workspace.environment.network_limited_hint": "Пісочниця підключається лише до дозволених вами хостів і лише через HTTPS. Під час збирання Docker для apt потрібні джерела https і сертифікати CA в базовому образі. Або виберіть «Повний».",
   "agent.workspace.environment.network_full_hint": "Пісочниця підключається до будь-якого публічного хоста. Приватні адреси залишаються заблокованими.",
   "agent.workspace.environment.packages": "Дозволити менеджери пакетів",
   "agent.workspace.environment.packages_hint": "Додає реєстри пакетів і контейнерів, GitHub та хости хмарних SDK.",
