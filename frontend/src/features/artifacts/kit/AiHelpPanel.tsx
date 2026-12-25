@@ -163,7 +163,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
   return (
     <section aria-label={msg("artifacts.kit.ai.title")} className="flex flex-col gap-2 rounded-lg border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">{msg("artifacts.kit.ai.title")}</h3>
+        <h3 className="text-sm! font-medium!">{msg("artifacts.kit.ai.title")}</h3>
         {/* aria-disabled, not disabled: a disabled button drops the focus out of the view, and its keys stop. */}
         <Button
           type="button"

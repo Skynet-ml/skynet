@@ -215,7 +215,7 @@ class CommandRunner(Protocol):
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Start a command and wait a short time for its output.
 
@@ -743,8 +743,8 @@ class SandboxCommandRunner(SessionTable):
         self._box_started = 0.0
         self._make_hold = hold
         self._hold: BoxHold | None = None
-        # Set when the end of a box is done, for each box whose end runs now.
-        self._endings: set[threading.Event] = set()
+        # Set when the end of a box is done, for each box whose end runs now, by the identity of the box.
+        self._endings: dict[int, threading.Event] = {}
         # Each ended box without its last settle: its hold, its live time, and the box that counts its transfer.
         self._unsettled: list[tuple[BoxHold, float, SandboxEnvironment | None]] = []
         # The cents that left the wallet and that no turn showed yet.
@@ -818,7 +818,7 @@ class SandboxCommandRunner(SessionTable):
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Start a command in the chat's box and wait a short time for its output.
 
@@ -1251,7 +1251,7 @@ class SandboxCommandRunner(SessionTable):
             self._closed = True
             env = self._detach()
             sessions = [call.session for call in list(self._calls.values())]
-            endings = list(self._endings)
+            endings = list(self._endings.values())
             for session in sessions:
                 # The stop of the box ends these commands, so no kill of their own is due.
                 session.reason = session.reason or LOST_APP_CLOSED
@@ -1539,6 +1539,10 @@ class SandboxCommandRunner(SessionTable):
         if hold is not None and settle:
             self._unsettled.append((hold, live, env))
         self._settle_ended()
+        if env is not None:
+            # The last settle comes after the stop, which can run in a thread that dies with the process. This is the
+            # last step, because no stop runs and ends the record when a step before it raises.
+            self._endings[id(env)] = threading.Event()
         return env
 
     def _leave_box(self, choice: RepoChoice | None) -> None:
@@ -2159,8 +2163,6 @@ class SandboxCommandRunner(SessionTable):
             What stops the box, for the caller to call without the lock.
         """
         copied, hold, started = set(self._copied), self._hold, self._box_started
-        ending = threading.Event()
-        self._endings.add(ending)
         self._detach(settle=copy is None)
         # A stopped box costs no more time, but the count of its transfer, the wallet and the database still take some.
         final: list[float] = []
@@ -2170,14 +2172,6 @@ class SandboxCommandRunner(SessionTable):
             return final[0] if final else min(max(self._clock() - started, 0.0), self._lifetime)
 
         def stop() -> None:
-            """Stop and settle the box, and tell a process that ends meanwhile."""
-            try:
-                end()
-            finally:
-                ending.set()
-                self._endings.discard(ending)
-
-        def end() -> None:
             """Stop the box, with an image of it when its files are saved."""
             if copy is not None:
                 try:
@@ -2615,32 +2609,37 @@ class SandboxCommandRunner(SessionTable):
         Args:
             env: The box to stop.
         """
-        stopped = True
         try:
-            sync_bridge.run(env.stop)
-        except Exception:
-            logger.exception("Chat sandbox failed to stop for %s", self._conversation_id)
-            stopped = False
-        for call in list(self._calls.values()):
-            # The thread that saves a command's files also ends it.
-            if call.env is not env or call.saving:
-                continue
-            self._calls.pop(call.session.id, None)
-            session = call.session
-            if not session.done:
-                call.output.end()
-                closed = self._closed_text(env)
-                if session.reason is None and (closed or call.copy is not None):
-                    session.append(closed or _STOPPED_TEXT)
-                if not stopped or session.reason is None:
-                    _lose(session)
-            if call.copy is not None and not self._shutdown:
-                # Its result says what happened. After a shutdown only the next process can tell the agent.
-                # Before the end shows, because the next command's box reports each command that is still recorded.
-                call.copy.forget(call.command_id)
-            session.finish(1)
-        with self._box_lock:
-            self._settle_ended()
+            stopped = True
+            try:
+                sync_bridge.run(env.stop)
+            except Exception:
+                logger.exception("Chat sandbox failed to stop for %s", self._conversation_id)
+                stopped = False
+            for call in list(self._calls.values()):
+                # The thread that saves a command's files also ends it.
+                if call.env is not env or call.saving:
+                    continue
+                self._calls.pop(call.session.id, None)
+                session = call.session
+                if not session.done:
+                    call.output.end()
+                    closed = self._closed_text(env)
+                    if session.reason is None and (closed or call.copy is not None):
+                        session.append(closed or _STOPPED_TEXT)
+                    if not stopped or session.reason is None:
+                        _lose(session)
+                if call.copy is not None and not self._shutdown:
+                    # Its result says what happened. After a shutdown only the next process can tell the agent.
+                    # Before the end shows, because the next command's box reports each command that is still recorded.
+                    call.copy.forget(call.command_id)
+                session.finish(1)
+            with self._box_lock:
+                self._settle_ended()
+        finally:
+            ending = self._endings.pop(id(env), None)
+            if ending is not None:
+                ending.set()
 
 
 def _unsaved_note(copy: CopyGroup) -> str:
@@ -2881,7 +2880,8 @@ class _LocalFilesRunner(LocalCommandRunner):
             return
         self._repo.held = key
 
-    def exec_command(
+    # ``variables`` is required, as in the web runner, so a caller that forgets it fails on the Mac too.
+    def exec_command(  # ty: ignore[incompatible-method-override]
         self,
         cmd: str,
         workdir: str | None = None,
@@ -2889,7 +2889,7 @@ class _LocalFilesRunner(LocalCommandRunner):
         max_output_tokens: int | None = None,
         wrap: Callable[[list[str]], list[str]] | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Write the chat's new files, then start the command and wait a short time for its output.
 
@@ -3234,7 +3234,7 @@ def command_tools(
     runner: CommandRunner,
     around: Callable[[str, str | None, Callable[[], str]], str] | None = None,
     *,
-    variables: bool = True,
+    variables: bool,
 ) -> list[dspy.Tool]:
     """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools.
 
@@ -3349,7 +3349,7 @@ def chat_command_tools(
     if not has_files:
         return None, []
     runner = chat_runner(engine, username, conversation_id)
-    return runner, command_tools(runner)
+    return runner, command_tools(runner, variables=True)
 
 
 __all__: Iterable[str] = (

@@ -40,15 +40,19 @@ export function AccountInfo({ tab, account }: { tab: string; account: CliAccount
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="plain" size="icon-xs" aria-label={msg("localUsage.accountInfo")}>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="text-muted-foreground hover:text-foreground"
+          aria-label={msg("localUsage.accountInfo")}
+        >
           <Info className="size-4" aria-hidden="true" />
         </Button>
       </TooltipTrigger>
       <TooltipContent
         side="top"
         dir={getActiveDir()}
-        // A logo tile takes the muted color; the theme's own one hides a light mark on the ink fill.
-        className="max-w-(--radix-tooltip-content-available-width) text-start [--muted:color-mix(in_srgb,var(--on-ink-fill)_15%,transparent)]"
+        className="max-w-(--radix-tooltip-content-available-width) text-start"
       >
         <InfoRows
           rows={[

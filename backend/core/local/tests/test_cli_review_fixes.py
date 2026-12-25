@@ -1,0 +1,299 @@
+"""Tests for the refused CLI settings, the MCP form answers and the Antigravity sign-in gate."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.api.routers.local_runtime import create_local_runtime_router
+from core.api.tests.conftest import bypass_auth
+from core.config import settings
+from core.local import cli_session, cli_settings
+from core.local.chat_providers import antigravity_sign_in, opencode, registry
+from core.local.chat_providers.base import ChatMode, McpEndpoint, SessionConfig, TurnCompleted
+from core.local.chat_providers.elicitation import elicitation_input
+
+_ROUTE = "/local/host-cli/providers"
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """Serve the Mac app's provider routes on an empty state folder.
+
+    Args:
+        tmp_path: Holds the state folder.
+        monkeypatch: Sets local mode and leaves the registry agents out.
+
+    Returns:
+        A signed-in client.
+    """
+
+    async def no_agents() -> list[Any]:
+        """List no registry agent."""
+        return []
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(registry.acp_registry, "refresh_providers", no_agents)
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://[::1", "http://127.0.0.1:99999", "http://127.0.0.1:port", "http://1.2.3.999", "ftp://127.0.0.1"],
+)
+def test_a_bad_server_url_is_refused_and_an_old_one_is_left_out(client: TestClient, url: str) -> None:
+    """A URL that no client can open gives 422, and one that is already in the file reaches no CLI.
+
+    Args:
+        client: The routes.
+        url: The bad URL.
+    """
+    answer = client.put(f"{_ROUTE}/opencode/settings", json={"values": {"serverUrl": url}})
+    assert (answer.status_code, answer.json()["detail"]) == (422, {"code": "url", "name": "serverUrl"})
+    cli_settings._save({"opencode": {"values": {"serverUrl": url}}})
+    assert cli_settings.value_for("opencode", "serverUrl") is None
+
+
+@pytest.fixture
+def text_server() -> Iterator[str]:
+    """Run a server that answers each request with text that is not JSON.
+
+    Yields:
+        Its URL.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        """Answers ``pong``."""
+
+        def do_GET(self) -> None:
+            """Send the text."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"pong")
+
+        def do_POST(self) -> None:
+            """Send the text."""
+            self.do_GET()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            """Print nothing.
+
+            Args:
+                format: The log format.
+                *args: Its values.
+            """
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+async def test_a_server_that_sends_no_json_is_an_opencode_error(
+    client: TestClient, tmp_path: Path, text_server: str
+) -> None:
+    """The model list is empty, and the turn ends with an error that names the request.
+
+    Args:
+        client: Sets the state folder.
+        tmp_path: The chat's folder.
+        text_server: The server's URL.
+    """
+    cli_settings.save_settings("opencode", {"values": {"serverUrl": text_server}})
+    assert await opencode.OpenCodeSession().list_models() == []
+    session = opencode.OpenCodeSession()
+    mcp = McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t")
+    config = SessionConfig(model="opencode/big-pickle", cwd=tmp_path, mode=ChatMode.SUPERVISED, mcp=mcp)
+    try:
+        events = [event async for event in session.run_turn(config, "hi")]
+    finally:
+        await session.close()
+    end = events[-1]
+    assert isinstance(end, TurnCompleted)
+    assert end.stop_reason == "error"
+    assert "is not JSON" in str(end.error)
+
+
+class _Secrets:
+    """A Keychain that only counts its changes."""
+
+    changes: list[str]
+
+    def __init__(self, _state_dir: str) -> None:
+        """Bind to no folder.
+
+        Args:
+            _state_dir: Not used.
+        """
+
+    def save(self, account: str, _value: str) -> None:
+        """Count a write.
+
+        Args:
+            account: The secret's name.
+            _value: Not used.
+        """
+        self.changes.append(account)
+
+    def delete(self, account: str) -> None:
+        """Count a removal.
+
+        Args:
+            account: The secret's name.
+        """
+        self.changes.append(account)
+
+
+@pytest.fixture
+def secrets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Put a fake Keychain behind the settings.
+
+    Args:
+        monkeypatch: Replaces the store.
+
+    Returns:
+        The names of the secrets that changed.
+    """
+    monkeypatch.setattr(_Secrets, "changes", [], raising=False)
+    monkeypatch.setattr(cli_settings, "SecretStore", _Secrets)
+    return _Secrets.changes
+
+
+@pytest.mark.parametrize("damage", ["cut", "not_utf8", "other_shape", "bad_entry", "no_access"])
+def test_a_settings_file_that_does_not_read_is_never_written_over(
+    client: TestClient, secrets: list[str], damage: str
+) -> None:
+    """A save and a removal give 409 and change no file, no secret and no provider.
+
+    Args:
+        client: The routes.
+        secrets: The secrets that changed.
+        damage: What is wrong with the file.
+    """
+    cli_settings.save_settings("claude-code", {"env": {"FOO": "1"}})
+    cli_settings.save_settings("opencode", {"values": {"serverPassword": "p"}})
+    secrets.clear()
+    path = cli_settings._path()
+    assert path is not None
+    whole = path.read_bytes()
+    path.write_bytes(
+        {
+            "cut": whole[:-3],
+            "not_utf8": whole + b"\xff",
+            "other_shape": b"[]",
+            "bad_entry": json.dumps({"providers": {"claude-code": "x", "opencode": {}}}).encode(),
+            "no_access": whole,
+        }[damage]
+    )
+    before = path.read_bytes()
+    if damage == "no_access":
+        path.chmod(0)
+    saved = client.put(f"{_ROUTE}/opencode/settings", json={"values": {"serverPassword": None}})
+    removed = client.delete(f"{_ROUTE}/opencode")
+    path.chmod(0o600)
+    for answer in (saved, removed):
+        assert (answer.status_code, answer.json()["detail"]) == (409, {"code": "file", "name": str(path)})
+    assert (path.read_bytes(), secrets) == (before, [])
+
+
+def test_a_removal_with_no_settings_file_works(client: TestClient) -> None:
+    """A missing file means that nothing was saved, so the provider goes back to its default.
+
+    Args:
+        client: The routes.
+    """
+    assert client.delete(f"{_ROUTE}/opencode").status_code == 200
+
+
+def test_a_refused_removal_keeps_the_provider(client: TestClient) -> None:
+    """The user's choice for the provider stays when its settings cannot be removed.
+
+    Args:
+        client: The routes.
+    """
+    client.put(f"{_ROUTE}/opencode", json={"enabled": True, "label": "Work"})
+    path = cli_settings._path()
+    assert path is not None
+    path.write_text("{")
+    assert client.delete(f"{_ROUTE}/opencode").status_code == 409
+    rows = client.get(_ROUTE).json()["providers"]
+    assert next(row["label"] for row in rows if row["id"] == "opencode") == "Work"
+
+
+@pytest.mark.parametrize(
+    ("required", "answers", "result"),
+    [
+        ([], {"note": [], "count": []}, {"action": "accept", "content": {}}),
+        ([], {"note": [" "], "count": [""]}, {"action": "accept", "content": {}}),
+        ([], {}, {"action": "cancel"}),
+        ([], {"$action": ["decline"]}, {"action": "decline"}),
+        (["note"], {"note": [], "count": []}, {"action": "cancel"}),
+        ([], {"note": ["a"], "count": ["3"]}, {"action": "accept", "content": {"note": "a", "count": 3}}),
+        ([], {"note": ["a"], "count": []}, {"action": "accept", "content": {"note": "a"}}),
+        ([], {"note": ["a"], "count": ["three"]}, {"action": "cancel"}),
+    ],
+)
+def test_an_mcp_form_answer_is_what_the_user_sent(
+    required: list[str], answers: dict[str, list[str]], result: dict[str, Any]
+) -> None:
+    """A submit of blank optional fields accepts; a number that does not read is not dropped.
+
+    Args:
+        required: The form's required fields.
+        answers: What the card sent.
+        result: What the MCP server gets.
+    """
+    fields = {"note": {"type": "string"}, "count": {"type": "integer"}}
+    form = elicitation_input({"message": "Why", "requestedSchema": {"properties": fields, "required": required}})
+    assert form is not None
+    assert form.respond(answers) == result
+
+
+@pytest.mark.parametrize(
+    ("values", "opened", "signed_in"),
+    [
+        ({}, False, True),
+        ({"signInType": "oauth-business"}, False, False),
+        ({"signInType": "oauth-business"}, True, True),
+        ({"signInType": "gemini-api-key"}, False, False),
+        ({"signInType": "agent-platform"}, False, False),
+        ({"signInType": "agent-platform", "gcpProject": "p", "gcpLocation": "global"}, False, True),
+    ],
+)
+def test_an_old_google_token_signs_in_only_the_personal_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, values: dict[str, str], opened: bool, signed_in: bool
+) -> None:
+    """A run must not start agy for a method that nobody signed in with, because agy then opens a browser.
+
+    Args:
+        tmp_path: Holds the state folder with a token file of the personal account.
+        monkeypatch: Sets the state folder and a sign-in state with nothing known.
+        values: The saved Antigravity settings.
+        opened: Whether a session of this method opened in this app run.
+        signed_in: What the run's sign-in check says.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
+    token = tmp_path / "chat-providers/antigravity/antigravity-acp/antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("fake")
+    assert cli_session._agy_token() == token
+    cli_settings._save({"antigravity": {"values": values}})
+    if opened:
+        antigravity_sign_in.SIGN_IN.opened()
+    assert cli_session.chat_sign_in("antigravity") is signed_in

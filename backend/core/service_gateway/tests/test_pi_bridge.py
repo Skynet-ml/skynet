@@ -1221,3 +1221,13 @@ async def test_a_turn_waits_for_its_last_read_of_pi_to_stop(caplog: pytest.LogCa
         await pi_bridge._drive(pi, app, _translator([]), "go")
         assert stopped == [True]
         expected.append("A task that nobody waits for any more failed")
+
+
+async def test_a_tool_gets_no_half_character_from_the_model() -> None:
+    """Pi sends half a character of the model's arguments as an ASCII escape, which reads back as a half (SM-i-2)."""
+    handlers = _Handlers()
+    args = {"q": "a \ud83d", "k\ud83d": ["\ud83d\ude00"]}
+    async with _client(_BridgeApp(handlers, _TOKEN)) as client:
+        body = json.dumps({"tool": "get_x", "args": args})
+        assert (await client.post("/call", content=body)).status_code == 200
+    assert handlers.calls == [("get_x", {"q": "a ?", "k?": ["😀"]})]

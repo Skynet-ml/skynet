@@ -103,6 +103,7 @@ def test_normalize_keeps_routing_on_the_config_and_out_of_extra() -> None:
     request = _request({"name": "fixture/text", "token_source": "managed", "provider_routing": {"only": ["together"]}})
     normalize_model_token_sources(request)
     settings = request.reflection_model_settings
+    assert settings is not None
     assert "extra_body" not in settings.extra
     assert provider_body(settings.provider_routing) == {"only": ["together"]}
 
@@ -233,6 +234,7 @@ def test_no_routing_sends_the_same_request_and_drops_a_raw_provider() -> None:
     """A model with no routing sends no provider field, even when ``extra_body`` carried one."""
     plain = _request({"name": "fixture/text", "token_source": "managed", "extra": {"reasoning_effort": "high"}})
     normalize_model_token_sources(plain)
+    assert plain.reflection_model_settings is not None
     assert plain.reflection_model_settings.extra == {"reasoning_effort": "high"}
     raw = _request(
         {
@@ -242,6 +244,7 @@ def test_no_routing_sends_the_same_request_and_drops_a_raw_provider() -> None:
         }
     )
     normalize_model_token_sources(raw)
+    assert raw.reflection_model_settings is not None
     assert raw.reflection_model_settings.extra == {"extra_body": {"keep": 1}}
 
 
@@ -271,6 +274,7 @@ def test_byok_openrouter_key_keeps_routing() -> None:
     )
     normalize_model_token_sources(request)
     settings = request.reflection_model_settings
+    assert settings is not None
     assert "extra_body" not in settings.extra
     assert provider_body(settings.provider_routing) == {"ignore": ["together"], "allow_fallbacks": False}
 

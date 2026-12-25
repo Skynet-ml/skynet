@@ -815,9 +815,10 @@ def test_a_slow_cache_ends_at_the_time_limit(
     _npx(tmp_path / "home", "files-mcp")
     listed: list[Any] = []
     monkeypatch.setattr(server_icons, "_SEARCH_SECONDS", 0.0)
-    monkeypatch.setattr(os, "scandir", listed.append)
-
-    assert find(command="npx", args=("files-mcp",)) is None
+    # pytest can remove tmp_path before it undoes a patch, and the removal needs the real scandir.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", listed.append)
+        assert find(command="npx", args=("files-mcp",)) is None
     assert listed == []
 
 
