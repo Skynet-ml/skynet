@@ -205,6 +205,55 @@ def test_writes_of_one_message_make_one_version(engine: Engine) -> None:
     assert [(v.number, v.content, v.message_id) for v in versions] == [(1, "a = 3", "turn-1"), (2, "a = 4", "turn-2")]
 
 
+def test_a_write_reads_no_code_to_compare_the_message(engine: Engine) -> None:
+    """A write reads the message id of the newest version, and its code only when an update must edit it."""
+    store = ArtifactStore(engine)
+    page = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="a", message_id="m1")
+    reads: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one read of the versions.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        if statement.startswith("SELECT") and "FROM artifact_versions" in statement:
+            reads.append("code" if "artifact_versions.content" in statement else "id")
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        store.rewrite(_OWNER, page.id, content="b", message_id="m1")
+        same = store.rewrite(_OWNER, page.id, content="b", message_id="m1")
+        store.rewrite(_OWNER, page.id, content="c", message_id="m2")
+        assert reads == ["id"] * 3
+        reads.clear()
+        store.update(_OWNER, page.id, old_string="c", new_string="d", message_id="m2")
+        assert reads == ["code", "id"]
+        reads.clear()
+        store.rewrite(_OWNER, page.id, content="e")
+        assert reads == []
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    assert (same.latest_version, same.content) == (1, "b")
+    versions = store.list_versions(_OWNER, page.id)
+    assert [(v.number, v.content, v.message_id) for v in versions] == [(1, "b", "m1"), (2, "d", "m2"), (3, "e", None)]
+
+
+def test_bound_dataset_is_for_the_owner_only(engine: Engine) -> None:
+    """The owner reads the binding, or None without one; another account gets the same error as for a missing id."""
+    store = ArtifactStore(engine)
+    page = store.create(_OWNER, conversation_id="chat-owner", kind="code", title="t", content="a")
+    assert store.bound_dataset(_OWNER, page.id) is None
+    store.bind_dataset(_OWNER, page.id, "ds")
+    assert store.bound_dataset(_OWNER, page.id) == "ds"
+    for username, artifact_id in ((_OTHER, page.id), (_OWNER, "missing")):
+        with pytest.raises(ArtifactNotFoundError):
+            store.bound_dataset(username, artifact_id)
+
+
 @pytest.mark.parametrize(
     ("content", "old_string", "count"), [("x", "a", 0), ("aa", "a", 2), ("aaaa", "a", 2), ("aaa", "aa", 2)]
 )

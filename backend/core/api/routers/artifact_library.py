@@ -358,8 +358,12 @@ def autosave_to_library(engine: Engine, username: str, artifact_id: str) -> None
         artifact_id: The artifact.
     """
     try:
-        record = ArtifactStore(engine).get(username, artifact_id)
-        columns = named_dataset_columns(engine, username, record)
+        artifacts = ArtifactStore(engine)
+        columns: list[str] = []
+        # Only a bound dataset needs the code, which can be 1 MiB. Read it now, not from the write's own
+        # result: a later write can commit before this save, and the save takes the newest code.
+        if artifacts.bound_dataset(username, artifact_id) is not None:
+            columns = named_dataset_columns(engine, username, artifacts.get(username, artifact_id))
         ArtifactLibraryStore(engine).save(username, artifact_id, columns=columns)
     except (ArtifactNotFoundError, ArtifactLibraryFullError, ArtifactTextUnstorableError):
         return
