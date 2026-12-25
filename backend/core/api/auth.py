@@ -56,6 +56,8 @@ class AuthenticatedUser:
     groups: tuple[str, ...]
     # True for a Mac link token (SKY-223); such a caller is never an admin.
     desktop: bool = False
+    # The Mac link of that token.
+    link_id: str | None = None
 
 
 def _decode_base64url(value: str) -> bytes:
@@ -307,11 +309,13 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
             or the desktop token errors of :func:`resolve_desktop_principal`.
     """
     route_path = getattr(request.scope.get("route"), "path", None)
-    if route_path is None or not desktop_sync_route_allowed(route_path):
+    if route_path is None or not desktop_sync_route_allowed(route_path, request.method):
         raise DomainError("auth.desktop_token_not_allowed", status=401)
     principal = resolve_desktop_principal(request, token, "sync")
     request.state.auth_channel = "desktop"
-    return AuthenticatedUser(username=principal.username, role="user", groups=(), desktop=True)
+    return AuthenticatedUser(
+        username=principal.username, role="user", groups=(), desktop=True, link_id=principal.link_id
+    )
 
 
 def get_authenticated_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser:
@@ -359,10 +363,15 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
             raise DomainError("auth.invalid_token", status=401)
         require_account(request, username)
         role = str(payload.get("role") or "user").strip().lower()
+        # Only this server signs a link into a session token: for the background work of a chat on a linked Mac.
+        link_id = payload.get("link")
+        linked = isinstance(link_id, str) and link_id != ""
         user = AuthenticatedUser(
             username=username,
-            role=role,
+            role="user" if linked else role,
             groups=_normalise_groups(payload.get("groups")),
+            desktop=linked,
+            link_id=link_id if linked else None,
         )
     app_state = getattr(getattr(request, "app", None), "state", None)
     enforce_monthly_active_user_limit(

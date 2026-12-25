@@ -340,7 +340,7 @@ def _store_skill(engine: Engine, username: str, *, script: bool) -> None:
     """
     files = [("greet/SKILL.md", b"---\ndescription: Greets people\n---\nSay hello to the crew.")]
     files += [("greet/hi.sh", b"echo hi\n")] if script else []
-    web_skills.store_skill(engine, username, web_skills.read_upload(files))
+    web_skills.store_skill(engine, username, web_skills.read_upload(files), written_by="web")
 
 
 @pytest.mark.parametrize(

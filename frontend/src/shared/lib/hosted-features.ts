@@ -9,13 +9,15 @@
 
 /**
  * Settings tabs the Mac app never shows. Security acts on the local user's
- * sign-in, which is a placeholder, even after a link. Skills are the hosted
- * account's; the Mac app reads its own from disk.
+ * sign-in, which is a placeholder, even after a link.
  */
-export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security", "skills"]);
+export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security"]);
 
-/** Settings tabs that need a hosted account: the Mac app shows them once linked. */
-export const LINKED_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["billing"]);
+/**
+ * Settings tabs that need a hosted account: the Mac app shows them once linked.
+ * There, Skills holds the switch that syncs the Mac's own skills with the account.
+ */
+export const LINKED_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["billing", "skills"]);
 
 /**
  * Whether hosted-only UI shows: always outside local mode, and in local mode

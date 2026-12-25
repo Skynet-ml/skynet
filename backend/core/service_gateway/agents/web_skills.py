@@ -26,19 +26,19 @@ from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import CursorResult, delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...connectors import github
 from ...connectors.github_repo import load_token
-from ...storage.models import AccountSkillModel
+from ...storage.models import AccountSkillDeletionModel, AccountSkillModel
 from .chat_workspace import REPO_FOLDER, RepoChoice
 from .skills import MAX_DESCRIPTION_CHARS, MAX_SKILL_BYTES, SKILL_FILE, Skill, frontmatter_name, parse_skill
 
@@ -48,10 +48,14 @@ SKILLS_MAX = 50
 SKILL_FILES_MAX = 200
 SKILL_BYTES_MAX = 5 * 1024 * 1024
 ACCOUNT_BYTES_MAX = 20 * 1024 * 1024
+# A Mac that was away for longer keeps its own change of a deleted skill.
+DELETIONS_KEPT = timedelta(days=90)
 NAME_MAX_CHARS = 64
 PATH_MAX_BYTES = 512
 PATH_MAX_PARTS = 16
 _PART_MAX_BYTES = 255
+# Files that tools leave behind. They are no part of a skill, and the Mac app does not look at them.
+_LEFTOVERS = frozenset({".ds_store", "__macosx", ".git", "__pycache__"})
 # An error repeats at most this much of a refused path.
 _PATH_SHOWN_CHARS = 100
 
@@ -110,6 +114,18 @@ def _name_key(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
+def is_leftover(name: str) -> bool:
+    """Tell whether a tool left this file or folder behind.
+
+    Args:
+        name: One part of a path.
+
+    Returns:
+        True in any spelling that a Mac disk can read as the same name. Some disks ignore invisible characters.
+    """
+    return _name_key("".join(char for char in name if unicodedata.category(char) != "Cf")) in _LEFTOVERS
+
+
 def is_skill_name(name: str) -> bool:
     """Tell whether a name is safe as a skill name, in any language.
 
@@ -150,7 +166,8 @@ def checked_paths(paths: Sequence[str]) -> list[str]:
         The paths in NFC form, in the same order.
 
     Raises:
-        DomainError: For a path that leaves the folder, that no system can store, or that meets another one.
+        DomainError: For a path that leaves the folder, that no system can store, that meets another one, or that
+            the Mac app would not see.
     """
     # Each folder and file by its key: a Mac cannot hold ``A/x`` and ``a/y``, or a file and a folder of one name.
     seen: dict[str, tuple[str, bool]] = {}
@@ -163,6 +180,7 @@ def checked_paths(paths: Sequence[str]) -> list[str]:
             or any(unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in path)
             or len(path.encode("utf-8", "replace")) > PATH_MAX_BYTES
             or len(parts) > PATH_MAX_PARTS
+            or any(is_leftover(part) for part in parts)
             or any(part in ("", ".", "..") or len(part.encode("utf-8", "replace")) > _PART_MAX_BYTES for part in parts)
         ):
             raise _refused_path(raw)
@@ -300,13 +318,44 @@ def _one_line(description: str) -> str:
     return " ".join(description.split())[:MAX_DESCRIPTION_CHARS]
 
 
-def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
+def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_id: str | None = None) -> None:
+    """Check the limits of an account, and keep them until the transaction ends.
+
+    Args:
+        session: The open transaction.
+        username: The account.
+        skill: The skill to store.
+        replaced_id: The skill whose place it takes, or ``None`` for a new skill.
+
+    Raises:
+        DomainError: When the account is full.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        # Two uploads at the same time must not both take the last place.
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"account-skills:{username}"},
+        )
+    others = select(func.count(), func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
+        AccountSkillModel.username == username
+    )
+    if replaced_id is not None:
+        others = others.where(AccountSkillModel.id != replaced_id)
+    count, used = session.execute(others).one()
+    if count >= SKILLS_MAX:
+        raise DomainError("agent.skill.limit", status=409, limit=SKILLS_MAX)
+    if used + skill.byte_size > ACCOUNT_BYTES_MAX:
+        raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
+
+
+def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str) -> str:
     """Add a skill to an account.
 
     Args:
         engine: The SQLAlchemy engine.
         username: The account.
         skill: The checked skill.
+        written_by: ``web`` for the web session, or the token that sent it.
 
     Returns:
         The new skill's id.
@@ -318,21 +367,7 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
     now = datetime.now(UTC)
     try:
         with Session(engine) as session, session.begin():
-            if session.get_bind().dialect.name == "postgresql":
-                # Two uploads at the same time must not both take the last place.
-                session.execute(
-                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                    {"key": f"account-skills:{username}"},
-                )
-            count, used = session.execute(
-                select(func.count(), func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
-                    AccountSkillModel.username == username
-                )
-            ).one()
-            if count >= SKILLS_MAX:
-                raise DomainError("agent.skill.limit", status=409, limit=SKILLS_MAX)
-            if used + skill.byte_size > ACCOUNT_BYTES_MAX:
-                raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
+            _check_room(session, username, skill)
             session.add(
                 AccountSkillModel(
                     id=row_id,
@@ -344,6 +379,7 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
                     instructions=skill.instructions,
                     archive=skill.archive,
                     digest=skill.digest,
+                    written_by=written_by,
                     byte_size=skill.byte_size,
                     file_count=skill.file_count,
                     created_at=now,
@@ -353,6 +389,95 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill) -> str:
     except IntegrityError as error:
         raise DomainError("agent.skill.name_taken", status=409, name=skill.name) from error
     return row_id
+
+
+def _check_version(session: Session, username: str, skill_id: str, digest: str) -> None:
+    """Check that a skill still has the files that a Mac last saw.
+
+    Args:
+        session: The open transaction.
+        username: The account.
+        skill_id: The skill's id.
+        digest: The digest that the Mac expects.
+
+    Raises:
+        DomainError: 404 without the skill, 409 when its files changed.
+    """
+    stored = session.scalar(
+        select(AccountSkillModel.digest)
+        .where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
+        .with_for_update()
+    )
+    if stored is None:
+        raise DomainError("agent.skill.not_found", status=404)
+    if stored != digest:
+        raise DomainError("agent.skill.changed", status=409)
+
+
+def replace_skill(
+    engine: Any, username: str, skill_id: str, digest: str, skill: UploadedSkill, *, written_by: str
+) -> None:
+    """Give a skill new files. It keeps its id, its name and its on or off state.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The account.
+        skill_id: The skill's id.
+        digest: The digest of the files that this version replaces.
+        skill: The checked new version.
+        written_by: ``web`` for the web session, or the token that sent it.
+
+    Raises:
+        DomainError: When the account is full, or the skill is gone or changed.
+    """
+    with Session(engine) as session, session.begin():
+        _check_room(session, username, skill, skill_id)
+        _check_version(session, username, skill_id, digest)
+        session.execute(
+            update(AccountSkillModel)
+            .where(AccountSkillModel.id == skill_id)
+            .values(
+                description=skill.description,
+                listed=skill.listed,
+                instructions=skill.instructions,
+                archive=skill.archive,
+                digest=skill.digest,
+                written_by=written_by,
+                byte_size=skill.byte_size,
+                file_count=skill.file_count,
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+
+def delete_skill(engine: Any, username: str, skill_id: str, digest: str | None = None) -> None:
+    """Delete a skill with its files, and record the time for the Macs of the account.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The account.
+        skill_id: The skill's id.
+        digest: The digest that the skill must still have, or ``None`` for any.
+
+    Raises:
+        DomainError: When the skill is gone, or its files changed.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        if digest is not None:
+            _check_version(session, username, skill_id, digest)
+        gone = session.execute(
+            delete(AccountSkillModel).where(AccountSkillModel.id == skill_id, AccountSkillModel.username == username)
+        )
+        if cast(CursorResult[Any], gone).rowcount == 0:
+            raise DomainError("agent.skill.not_found", status=404)
+        session.add(AccountSkillDeletionModel(skill_id=skill_id, username=username, deleted_at=now))
+        session.execute(
+            delete(AccountSkillDeletionModel).where(
+                AccountSkillDeletionModel.username == username,
+                AccountSkillDeletionModel.deleted_at < now - DELETIONS_KEPT,
+            )
+        )
 
 
 def _box_key(row_id: str, digest: str) -> str:

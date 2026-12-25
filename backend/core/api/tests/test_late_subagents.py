@@ -16,6 +16,7 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -29,7 +30,7 @@ from ...service_gateway.agents.start_line import START_BYTES, StartLine
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog
 from ...service_gateway.tests.test_late_helpers import PATHS, _Turn
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatShareGrantModel, UserModel
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, _verify_hs256, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history, chat_turns, late_subagents
 from ..routers import generalist_agent as agent_mod
@@ -321,6 +322,29 @@ async def test_a_result_wakes_the_main_agent_with_the_accounts_that_the_user_pic
     chat.gates["one"].set()
     await _until(lambda: "answer 3" in chat.rows())
     assert routed == [picks, picks]
+
+
+async def test_a_wake_turn_stays_a_caller_of_the_mac_that_sent_the_message(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token of a turn that a result starts names the Mac link, so its writes never count as the web app's."""
+    headers: list[str] = []
+    real = agent_mod.run_generalist_agent
+
+    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note the bearer header of a turn, and run it."""
+        headers.append(kwargs["auth_header"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod.settings, "backend_auth_secret", SecretStr("s" * 32))
+    chat.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=chat.user, role="user", groups=(), desktop=True, link_id="dl_mac"
+    )
+    await chat.send("And now?")
+    chat.gates["one"].set()
+    await _until(lambda: "answer 3" in chat.rows())
+    assert _verify_hs256(headers[-1].removeprefix("Bearer "), "s" * 32)["link"] == "dl_mac"
 
 
 async def test_each_late_subagent_is_billed_once_on_its_own_source(chat: _Chat) -> None:

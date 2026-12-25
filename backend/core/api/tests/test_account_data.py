@@ -48,10 +48,11 @@ from ...config import app_env, settings
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_stop, chat_workspace
-from ...service_gateway.agents.web_skills import read_upload, store_skill
+from ...service_gateway.agents.web_skills import delete_skill, read_upload, store_skill
 from ...service_gateway.tests.chat_shell_box import no_thread
 from ...storage import tree_purge
 from ...storage.models import (
+    AccountSkillDeletionModel,
     AccountSkillModel,
     AgentCodeStateModel,
     AgentConversationModel,
@@ -834,8 +835,8 @@ def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) 
         harness: The test client and its engine.
     """
     upload = read_upload([("ברכה/SKILL.md", "Say שלום.".encode()), ("ברכה/logo.bin", b"\xff\x00")])
-    store_skill(harness.engine, _EMAIL, upload)
-    store_skill(harness.engine, _OTHER, upload)
+    store_skill(harness.engine, _EMAIL, upload, written_by="web")
+    store_skill(harness.engine, _OTHER, upload, written_by="web")
 
     (skill,) = harness.client.get("/account/export").json()["skills"]
     assert harness.client.post("/account/delete").status_code == 200
@@ -844,6 +845,24 @@ def test_export_and_delete_include_the_account_skills(harness: SimpleNamespace) 
     assert skill["files"] == [{"path": "SKILL.md", "text": "Say שלום."}, {"path": "logo.bin", "base64": "/wA="}]
     with Session(harness.engine) as session:
         assert session.scalars(select(AccountSkillModel.username)).all() == [_OTHER]
+
+
+def test_export_and_delete_include_the_deleted_skills(harness: SimpleNamespace) -> None:
+    """The records of deleted skills, which the Mac sync reads, belong to the account (SKY-1407).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    upload = read_upload([("greet/SKILL.md", b"Hi.")])
+    for owner in (_EMAIL, _OTHER):
+        delete_skill(harness.engine, owner, store_skill(harness.engine, owner, upload, written_by="web"))
+
+    (deletion,) = harness.client.get("/account/export").json()["skill_deletions"]
+    assert harness.client.post("/account/delete").status_code == 200
+
+    assert set(deletion) == {"skill_id", "deleted_at"}
+    with Session(harness.engine) as session:
+        assert session.scalars(select(AccountSkillDeletionModel.username)).all() == [_OTHER]
 
 
 def test_delete_drops_the_sandbox_images_when_no_thread_starts(

@@ -4808,7 +4808,7 @@ def _merge_wizard_patch(state: dict[str, Any], result: Any) -> None:
             state[str(key)] = value
 
 
-def _wake_authorization(username: str, authorization: str | None) -> str | None:
+def _wake_authorization(username: str, authorization: str | None, link_id: str | None = None) -> str | None:
     """Return a header the platform tools of a wake turn can use.
 
     Background work can run for hours, and the web app's session token of the message
@@ -4817,6 +4817,7 @@ def _wake_authorization(username: str, authorization: str | None) -> str | None:
     Args:
         username: The account the chat's turn ran for.
         authorization: The bearer header of the message that started the work.
+        link_id: The Mac link that sent the message, or ``None`` for the web app.
 
     Returns:
         A new session header, or ``authorization`` when it is a personal access token.
@@ -4825,7 +4826,7 @@ def _wake_authorization(username: str, authorization: str | None) -> str | None:
     if is_api_token(token) or settings.backend_auth_secret is None:
         return authorization
     secret = settings.backend_auth_secret.get_secret_value()
-    return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS)}"
+    return f"Bearer {session_token(username, secret, seconds=_WAKE_TOKEN_SECONDS, link_id=link_id)}"
 
 
 async def _followed_by_schedule(
@@ -5157,7 +5158,10 @@ def create_generalist_agent_router(
                             return
                         try:
                             response = await _start_turn(
-                                wake_req, current_user, _wake_authorization(current_user.username, authorization), []
+                                wake_req,
+                                current_user,
+                                _wake_authorization(current_user.username, authorization, current_user.link_id),
+                                [],
                             )
                         except BaseException:
                             # The start can fail after it stores the hidden row, and no stream then removes it.
@@ -5231,7 +5235,7 @@ def create_generalist_agent_router(
                     response = await _start_turn(
                         wake_req,
                         current_user,
-                        _wake_authorization(current_user.username, authorization),
+                        _wake_authorization(current_user.username, authorization, current_user.link_id),
                         [],
                         away=True,
                         chained=permit == "chained",

@@ -2161,7 +2161,9 @@ class AccountSkillModel(Base):
     folder on a Mac. ``archive`` is a gzip tar that the backend built from the
     checked files, ``SKILL.md`` included. ``digest`` names the paths and the
     contents of those files. ``listed`` is false for a skill that only the
-    user may start.
+    user may start. ``written_by`` names who wrote these files: ``web``
+    for the web session, the link of a Mac, or ``api_token``. Null is not
+    known, and the Mac sync asks its user about such files (SKY-1407).
     """
 
     __tablename__ = "account_skills"
@@ -2176,6 +2178,7 @@ class AccountSkillModel(Base):
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    written_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     file_count: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -2186,6 +2189,22 @@ class AccountSkillModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("username", "name_key", name="uq_account_skills_name"),)
+
+
+class AccountSkillDeletionModel(Base):
+    """The time at which a skill left an account, for the sync with the Mac app (SKY-1407).
+
+    A Mac that changed the skill compares the two times, so the later action
+    wins. The row holds no name and no text of the skill.
+    """
+
+    __tablename__ = "account_skill_deletions"
+
+    skill_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
 
 
 # The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.

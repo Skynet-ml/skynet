@@ -1488,13 +1488,20 @@ async def test_a_background_agents_report_is_its_last_stored_text(
     assert texts[-1]["tools"] == 1
 
 
-async def test_a_wake_turn_signs_a_new_session_token(waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("link_id", [None, "dl_mac"])
+async def test_a_wake_turn_signs_a_new_session_token(
+    waking_chat: _WakingChat, monkeypatch: pytest.MonkeyPatch, link_id: str | None
+) -> None:
     """The first message's token can expire while the agents run, so the wake turn does not reuse it.
 
     Args:
         waking_chat: The chat.
         monkeypatch: Sets the auth secret.
+        link_id: The Mac that sent the message. Its wake turn stays a caller of that Mac.
     """
+    waking_chat.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_USER, role="user", groups=(), desktop=link_id is not None, link_id=link_id
+    )
     chat = waking_chat
     monkeypatch.setattr(agent_mod.settings, "backend_auth_secret", SecretStr("s" * 32))
     await chat.send("one")
@@ -1506,6 +1513,7 @@ async def test_a_wake_turn_signs_a_new_session_token(waking_chat: _WakingChat, m
     payload = _verify_hs256(header.removeprefix("Bearer "), "s" * 32)
     assert payload["exp"] - payload["iat"] == agent_mod._WAKE_TOKEN_SECONDS
     assert payload["role"] == "user"
+    assert payload.get("link") == link_id
     assert agent_mod._wake_authorization("a@b.c", "Bearer skyd_x") == "Bearer skyd_x"
 
 

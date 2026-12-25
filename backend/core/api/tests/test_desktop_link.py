@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from inspect import signature
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 
@@ -24,7 +26,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -33,7 +35,9 @@ from ...billing.mcp_oauth_client import configure_mcp_connections
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents import web_skills
 from ...storage.models import (
+    AccountSkillModel,
     Base,
     BillingCustomerModel,
     DesktopLinkCodeModel,
@@ -42,18 +46,21 @@ from ...storage.models import (
     UserModel,
 )
 from .. import auth as auth_mod
-from .. import desktop_auth
+from .. import desktop_auth, rate_limit
 from ..account_data_service import delete_account, export_account
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user, hash_api_token, is_admin
 from ..desktop_auth import DesktopPrincipal, get_desktop_principal
 from ..errors import DomainError
+from ..mcp_mount import AGENT_TAG
+from ..remote_mcp_routes import session_token
 from ..routers import desktop_link
 from ..routers.api_tokens import create_api_tokens_router
 from ..routers.billing import create_billing_router
 from ..routers.desktop_link import create_desktop_link_router
 from ..routers.mcp_connections import create_mcp_connections_router
 from ..routers.model_privacy import create_model_privacy_router
+from ..routers.skills import _writer, create_skills_router
 
 _SessionUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 _SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
@@ -679,8 +686,11 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/agent/environments/{environment_id}", False),
     ("/agent/environments/{environment_id}/archive", False),
     ("/agent/environments/{environment_id}/setup", False),
+    # Without a method the skill routes are closed; see the skill test below.
     ("/agent/skills", False),
+    ("/agent/skills/sync", False),
     ("/agent/skills/{skill_id}", False),
+    ("/agent/skills/{skill_id}/files", False),
     ("/billing/checkout", False),
     ("/billing/portal", False),
     ("/billing/payment-methods/{payment_method_id}", False),
@@ -784,9 +794,176 @@ def test_sync_route_policy(path: str, allowed: bool) -> None:
     assert desktop_auth.desktop_sync_route_allowed(path) is allowed
 
 
+def test_only_the_skill_calls_of_the_sync_are_open() -> None:
+    """A Mac token reaches the five calls of the skills sync, and no other method or path of the skills."""
+    application = FastAPI()
+    application.include_router(create_skills_router(job_store=MagicMock()))
+    calls = {
+        (method, route.path) for route in application.routes if isinstance(route, APIRoute) for method in route.methods
+    }
+    assert {call for call in calls if desktop_auth.desktop_sync_route_allowed(call[1], call[0])} == {
+        ("GET", "/agent/skills/sync"),
+        ("GET", "/agent/skills/{skill_id}/files"),
+        ("POST", "/agent/skills"),
+        ("PUT", "/agent/skills/{skill_id}"),
+        ("DELETE", "/agent/skills/{skill_id}"),
+    }
+    assert not desktop_auth.desktop_sync_route_allowed("/agent/skills/new-route", "GET")
+
+
+def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the caller's own token decides who wrote a version, and a web switch does not change it (SKY-1407)."""
+    client, engine, _ = harness
+    store: Any = _Store(engine)
+    store.get_effective_user_storage_quota = lambda _username: 10**9
+    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    client.app.include_router(create_skills_router(job_store=store))
+    pat = _bearer(client.post("/settings/api-token").json()["token"])
+    one, two = (_bearer(_link(client)["access_token"]) for _ in range(2))
+    web: dict[str, str] = {}
+
+    def upload(method: str, path: str, caller: dict[str, str], name: str) -> Any:
+        """Send the files of a skill, with a claim about the writer.
+
+        Args:
+            method: The HTTP verb, which the instructions name, so a change is a new version.
+            path: The path.
+            caller: The caller's headers.
+            name: The skill's name.
+
+        Returns:
+            The answer.
+        """
+        return client.request(
+            method,
+            path + ("&" if "?" in path else "?") + "written_by=web",
+            data={"paths": json.dumps([f"{name}/SKILL.md"])},
+            files=[("files", ("file", method.encode()))],
+            headers=caller,
+        )
+
+    def writers(caller: dict[str, str]) -> dict[str, str]:
+        """Read who wrote each skill.
+
+        Args:
+            caller: The caller's headers.
+
+        Returns:
+            The writer by the skill's name.
+        """
+        state = client.get("/agent/skills/sync", headers=caller).json()
+        return {row["name"]: row["written_by"] for row in state["skills"]}
+
+    ids: dict[str, str] = {}
+    session_override = client.app.dependency_overrides.pop(get_authenticated_user)
+    for name, caller in {"by-one": one, "by-pat": pat}.items():
+        answer = upload("POST", "/agent/skills", caller, name)
+        assert answer.status_code == 201, answer.text
+        ids[name] = answer.json()["id"]
+    client.app.dependency_overrides[get_authenticated_user] = session_override
+    ids["by-web"] = upload("POST", "/agent/skills", web, "by-web").json()["id"]
+    for enabled in (False, True):
+        assert client.patch(f"/agent/skills/{ids['by-one']}", json={"enabled": enabled}).status_code == 200
+    client.app.dependency_overrides.pop(get_authenticated_user)
+
+    assert writers(one) == {"by-one": "this_mac", "by-pat": "api_token", "by-web": "web"}
+    assert writers(two) == {"by-one": "mac", "by-pat": "api_token", "by-web": "web"}
+    digest = next(
+        row["digest"]
+        for row in client.get("/agent/skills/sync", headers=two).json()["skills"]
+        if row["name"] == "by-web"
+    )
+    changed = upload("PUT", f"/agent/skills/{ids['by-web']}?digest={digest}", two, "by-web")
+    assert changed.status_code == 200, changed.text
+    assert writers(one)["by-web"] == "mac"
+    assert writers(two)["by-web"] == "this_mac"
+    # A row from before the column, or from an older server during a deploy, is not the web's.
+    for stored in (None, "", "artifact_job", "a later kind"):
+        with Session(engine) as session, session.begin():
+            session.execute(update(AccountSkillModel).values(written_by=stored))
+        assert set(writers(one).values()) == {"unknown"}
+    for method, path in (("GET", "/agent/skills"), ("PATCH", f"/agent/skills/{ids['by-web']}")):
+        answer = client.request(method, path, json={"enabled": False}, headers=one)
+        assert (answer.status_code, _code(answer)) == (401, "auth.desktop_token_not_allowed")
+
+
+@pytest.mark.parametrize(
+    ("credential", "writer"),
+    [
+        ("web session", "web"),
+        ("mac link", "this_mac"),
+        ("mac link without the sync scope", 403),
+        ("mac refresh token", 401),
+        ("personal access token", "api_token"),
+        ("mcp token", 401),
+        ("artifact job token", 401),
+    ],
+)
+def test_only_a_web_session_writes_as_the_web(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, credential: str, writer: str | int
+) -> None:
+    """Each other kind of token is refused, or the server names it, so no Mac trusts its version (SKY-1407)."""
+    client, engine, _ = harness
+    store: Any = _Store(engine)
+    store.get_effective_user_storage_quota = lambda _username: 10**9
+    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    key = secrets.token_hex(16)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
+    client.app.include_router(create_skills_router(job_store=store))
+    link = _link(client)
+    tokens = {
+        "web session": session_token("alice@example.test", key),
+        "mac link": link["access_token"],
+        "mac link without the sync scope": _link(client, scope="connectors")["access_token"],
+        "mac refresh token": link["refresh_token"],
+        "personal access token": client.post("/settings/api-token").json()["token"],
+        "mcp token": f"skym_at_{secrets.token_hex(16)}",
+        "artifact job token": f"skyj_{secrets.token_hex(16)}",
+    }
+    client.app.dependency_overrides.pop(get_authenticated_user)
+    answer = client.post(
+        "/agent/skills",
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", b"Hi."))],
+        headers=_bearer(tokens[credential]),
+    )
+    state = client.get("/agent/skills/sync", headers=_bearer(link["access_token"])).json()
+    if isinstance(writer, int):
+        assert answer.status_code == writer, answer.text
+        assert state["skills"] == []
+        return
+    assert answer.status_code == 201, answer.text
+    assert [row["written_by"] for row in state["skills"]] == [writer]
+
+
+@pytest.mark.parametrize("channel", ["desktop", "api_token", "artifact_job", "a later kind"])
+def test_a_marked_channel_is_never_the_web(channel: str) -> None:
+    """A token without a link, or of a kind that comes later, does not count as the web session (SKY-1407)."""
+    request: Any = MagicMock()
+    request.state.auth_channel = channel
+    assert _writer(request, AuthenticatedUser(username="alice@example.test", role="user", groups=())) == channel
+
+
 def test_policy_cases_are_live_routes(live_route_paths: set[str]) -> None:
     """Every policy case names a route the app really serves."""
     assert {path for path, _ in _POLICY_CASES} - live_route_paths == set()
+
+
+@pytest.mark.parametrize("write", [web_skills.store_skill, web_skills.replace_skill])
+def test_each_caller_must_name_the_writer(write: Any) -> None:
+    """A new caller that forgets the writer fails. Its version must not count as the web session's (SKY-1407)."""
+    written_by = signature(write).parameters["written_by"]
+    assert written_by.kind is written_by.KEYWORD_ONLY
+    assert written_by.default is written_by.empty
+
+
+def test_no_agent_tool_reaches_the_skill_routes() -> None:
+    """The agent and the remote MCP server act with a session token, so a skill route would name them the web."""
+    routes = [route for route in create_skills_router(job_store=MagicMock()).routes if isinstance(route, APIRoute)]
+    assert routes
+    assert [route.path for route in routes if AGENT_TAG in route.tags] == []
 
 
 def test_removed_account_index_routes_are_not_served() -> None:

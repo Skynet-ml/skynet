@@ -1213,6 +1213,97 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** One side of the skills sync. */
+type SkillsSyncSide = "mac" | "web";
+
+/** A version from the account that needs an approval before it comes to this Mac. */
+export type LocalSkillVersion = {
+  id: string;
+  name: string;
+  digest: string;
+  /** Who wrote it: "mac", "this_mac", "api_token" or "unknown". */
+  source: string;
+  /** The digest of the files it replaces on this Mac: "" without them, null when an item such as a link is in the way. */
+  replaces: string | null;
+};
+
+/** The skills sync of this Mac (SKY-1407), as the local API reports it. */
+export type LocalSkillsSync = {
+  /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
+  copies: Array<
+    { side: SkillsSyncSide; kept_at: string } & (
+      | { id: string; name: string; trusted: true }
+      | (LocalSkillVersion & { trusted: false })
+    )
+  >;
+} & (
+  | {
+      on: false;
+      /** This Mac holds kept copies, but the linked account is not proven to be the one that made them. */
+      copies_hidden: boolean;
+    }
+  | {
+      on: true;
+      syncing: boolean;
+      synced_at: string | null;
+      error: "offline" | "failed" | "folder" | null;
+      /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
+      waiting: Array<
+        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+      >;
+      skipped: Array<{ name: string; reason: string }>;
+    }
+);
+
+/** Read the state of the skills sync. */
+export function getLocalSkillsSync() {
+  return request<LocalSkillsSync>("/local/skills-sync");
+}
+
+/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
+export function previewLocalSkillsSync() {
+  return request<{
+    send: Array<{ name: string; digest: string; secret: boolean }>;
+    skipped: Array<{ name: string; reason: string }>;
+  }>("/local/skills-sync/preview");
+}
+
+/**
+ * Read how one exact version differs from this Mac. `text` is null for a removed file and for a
+ * file that is not text, `cut` marks a text that is longer, and `runs` a file that can run.
+ */
+export function getLocalSkillVersionFiles(id: string, digest: string) {
+  return request<{
+    replaces: string | null;
+    files: Array<{
+      path: string;
+      change: "added" | "changed" | "removed";
+      text: string | null;
+      cut: boolean;
+      runs: boolean;
+    }>;
+  }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
+}
+
+/** Turn the skills sync on or off, or approve the exact versions that wait. */
+export function updateLocalSkillsSync(
+  on: boolean,
+  approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+) {
+  return request<LocalSkillsSync>("/local/skills-sync", {
+    method: "PUT",
+    body: JSON.stringify({ on, approved }),
+  });
+}
+
+/** Put a kept copy of a skill back; `approved` is the digest that the user agreed to add to this Mac. */
+export function restoreLocalSkillCopy(id: string, approved?: string) {
+  return request<LocalSkillsSync>(
+    `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
+    { method: "POST", body: JSON.stringify({ approved }) },
+  );
+}
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.

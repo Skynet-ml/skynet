@@ -1,7 +1,8 @@
 """Run the SKY-1404 migration in a real PostgreSQL database.
 
-The migrated schema must equal the ORM's: the test drops what the revision adds,
-runs it, and compares the table. It needs a disposable database in
+The test drops what the revision adds, runs it, and compares the table with the
+shape of this revision. The models can hold more, because later revisions change
+the table. It needs a disposable database in
 ``APP_BUDGET_TEST_DB_URL`` and skips without one. It works in its own schema and
 drops it afterwards. Never point the URL at staging or production.
 """
@@ -30,6 +31,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 _FILE = Path(__file__).resolve().parents[3] / "alembic" / "versions" / "c5b8e2d7a4f3_add_account_skills.py"
+
+# The table as this revision makes it. Never add what a later revision changes.
+_SHAPE = {
+    "columns": [
+        ("archive", "BYTEA", False),
+        ("byte_size", "INTEGER", False),
+        ("created_at", "TIMESTAMP", False),
+        ("description", "TEXT", False),
+        ("digest", "VARCHAR(64)", False),
+        ("enabled", "BOOLEAN", False),
+        ("file_count", "INTEGER", False),
+        ("id", "VARCHAR(36)", False),
+        ("instructions", "TEXT", False),
+        ("listed", "BOOLEAN", False),
+        ("name", "VARCHAR(64)", False),
+        ("name_key", "VARCHAR(255)", False),
+        ("updated_at", "TIMESTAMP", False),
+        ("username", "VARCHAR(255)", False),
+    ],
+    "indexes": [("uq_account_skills_name", ("username", "name_key"))],
+    "unique": [("uq_account_skills_name", ("username", "name_key"))],
+}
 
 
 def _load() -> ModuleType:
@@ -92,15 +115,14 @@ def _shape(connection: Connection) -> dict[str, Any] | None:
     }
 
 
-def test_the_migration_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
-    """Downgrade removes the table; upgrade gives back the ORM's shape."""
-    wanted = _shape(conn)
+def test_the_migration_makes_its_table_and_goes_back(conn: Connection) -> None:
+    """Downgrade removes the table; upgrade makes it in the shape of this revision."""
     migration = _load()
 
     with Operations.context(MigrationContext.configure(conn)):
         migration.downgrade()
         assert _shape(conn) is None
         migration.upgrade()
-
-    assert wanted is not None
-    assert _shape(conn) == wanted
+        assert _shape(conn) == _SHAPE
+        migration.downgrade()
+        assert _shape(conn) is None

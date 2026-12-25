@@ -69,6 +69,7 @@ from ..exceptions import AppError
 from ..i18n_en import t_en
 from ..local import app_terminal, cli_update
 from ..local.chat_providers import kept_clis
+from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -871,6 +872,7 @@ def create_app(
     issuing_funding_sweeper = None
     embedding_sweeper = None
     notification_hold_sweeper = None
+    skills_sync_timer = None
     continuous_sweeper = None
     schedule_runner = ChatScheduleRunner(job_store)
     # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
@@ -898,6 +900,7 @@ def create_app(
             issuing_funding_sweeper, \
             embedding_sweeper, \
             notification_hold_sweeper, \
+            skills_sync_timer, \
             continuous_sweeper, \
             tree_compactor, \
             worker
@@ -951,6 +954,10 @@ def create_app(
         # Releases notifications held for the user's hold window (non-urgent
         # email/push/Slack wait so reading the inbox first can cancel them).
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
+        local_engine = getattr(job_store, "engine", None)
+        if settings.local_mode and local_engine is not None:
+            skills_sync_timer = SkillsSyncTimer(local_engine)
+            skills_sync_timer.start()
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
@@ -1071,6 +1078,7 @@ def create_app(
                 issuing_funding_sweeper,
                 embedding_sweeper,
                 notification_hold_sweeper,
+                skills_sync_timer,
                 continuous_sweeper,
                 tree_compactor,
                 loop_lag_monitor,
