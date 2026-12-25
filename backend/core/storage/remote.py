@@ -15,7 +15,20 @@ from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Engine, TextClause, and_, case, create_engine, exists, func, or_, text, true
+from sqlalchemy import (
+    ColumnElement,
+    Engine,
+    TextClause,
+    and_,
+    case,
+    create_engine,
+    exists,
+    func,
+    or_,
+    select,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
@@ -1654,7 +1667,7 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
-    def get_job_status_fields(self, optimization_id: str) -> JobRecord:
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> JobRecord:
         """Retrieve only the live-polling fields for a job.
 
         Selects the status columns plus the budget id and owner directly so the
@@ -1663,14 +1676,29 @@ class RemoteDBJobStore(ImageBuildStore):
 
         Args:
             optimization_id: ID of the job to read.
+            with_counts: Also count the job's log entries and progress events
+                in the same statement.
 
         Returns:
             A partial ``JobRecord`` with ``status``, ``message`` and
-            ``latest_metrics``.
+            ``latest_metrics``, plus ``log_count`` and ``progress_count``
+            when ``with_counts``.
 
         Raises:
             KeyError: When the job does not exist.
         """
+        counts = (
+            [
+                select(func.count())
+                .select_from(model)
+                .where(model.optimization_id == optimization_id)
+                .scalar_subquery()
+                .label(label)
+                for model, label in ((LogEntryModel, "log_count"), (ProgressEventModel, "progress_count"))
+            ]
+            if with_counts
+            else []
+        )
         session = self._get_session()
         try:
             row = (
@@ -1684,6 +1712,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     JobModel.result_availability,
                     JobModel.execution_budget_id,
                     JobModel.username,
+                    *counts,
                 )
                 .filter(JobModel.optimization_id == optimization_id)
                 .first()
@@ -1702,6 +1731,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     "result_availability": row[6],
                     "execution_budget_id": row[7],
                     "username": row[8],
+                    **({"log_count": row[9], "progress_count": row[10]} if with_counts else {}),
                 },
             )
         finally:
@@ -4092,6 +4122,7 @@ class RemoteDBJobStore(ImageBuildStore):
         offset: int = 0,
         level: str | None = None,
         after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
     ) -> list[LogEntryRecord]:
         """Retrieve log entries for a job, ordered ascending.
 
@@ -4102,6 +4133,7 @@ class RemoteDBJobStore(ImageBuildStore):
             level: When set, restricts results to the given level.
             after_id: When set, returns only entries written after the entry with this id,
                 in write order, which is what a live reader resumes from.
+            exclude_ids: Ids of entries to leave out; keep it short, each one is a bound parameter.
 
         Returns:
             Matching log entries in chronological order.
@@ -4111,6 +4143,8 @@ class RemoteDBJobStore(ImageBuildStore):
             q = session.query(LogEntryModel).filter(LogEntryModel.optimization_id == optimization_id)
             if level:
                 q = q.filter(LogEntryModel.level == level)
+            if exclude_ids:
+                q = q.filter(LogEntryModel.id.not_in(exclude_ids))
             if after_id is not None:
                 q = q.filter(LogEntryModel.id > after_id).order_by(LogEntryModel.id.asc())
             else:

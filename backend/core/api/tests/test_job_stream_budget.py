@@ -16,17 +16,9 @@ class _StubJobStore:
         """
         self._fields = fields
 
-    def get_job_status_fields(self, optimization_id: str) -> dict:
-        """Return the stored projection."""
-        return dict(self._fields)
-
-    def get_log_count(self, optimization_id: str) -> int:
-        """Return a fixed log count."""
-        return 3
-
-    def get_progress_count(self, optimization_id: str) -> int:
-        """Return a fixed progress count."""
-        return 1
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> dict:
+        """Return the stored projection with fixed counts."""
+        return {**self._fields, "log_count": 3, "progress_count": 1}
 
 
 async def _first_event(store: _StubJobStore) -> dict:
