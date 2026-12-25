@@ -1851,6 +1851,20 @@ def test_a_stored_entry_with_half_a_character_can_be_turned_off(home: Path, secu
             manager.update_server("notes", change)
 
 
+def test_half_a_character_in_a_client_secret_is_refused(home: Path, security: FakeSecurity) -> None:
+    """The Keychain cannot take it, so it is a refused request and not a server error."""
+    manager = _manager(home, security)
+    server = {"name": "notes", "type": "http", "url": URL}
+    change = {"oauth": {"client_id": "app", "client_secret": "\ud800"}}
+    with pytest.raises(McpOAuthError) as refused:
+        manager.add_server({**server, **change})
+    assert refused.value.code == "mcp_connection.invalid_request"
+    manager.add_server(server)
+    with pytest.raises(McpOAuthError) as refused:
+        manager.update_server("notes", change)
+    assert refused.value.code == "mcp_connection.invalid_request"
+
+
 @pytest.mark.parametrize("change", [{"headers": {"\ud800": "x"}}, {"tool_approvals": {"\ud800": "auto"}}])
 def test_half_a_character_in_a_name_is_refused(home: Path, security: FakeSecurity, change: dict[str, Any]) -> None:
     """The list could not be sent with it, so neither a new server nor a change brings it in."""
@@ -1879,6 +1893,20 @@ def test_a_new_name_with_part_of_the_keys_is_another_account(home: Path, securit
 
     _servers(home, CLAUDE, {"uno": {**REMOTE, "headers": {"A": "fake-a"}}})
     assert _listed(manager)["uno"]["enabled"] is False
+
+
+def test_the_order_of_the_keys_makes_no_other_account(home: Path, security: FakeSecurity) -> None:
+    """A new name with the same keys in another order is the same server."""
+    _servers(home, CLAUDE, {"one": {**REMOTE, "headers": {"B": "fake-b", "A": "fake-a"}}})
+    manager = _manager(home, security)
+    _listed(manager)
+    data = json.loads(manager.store.path.read_text(encoding="utf-8"))
+    data["servers"][0]["secret_names"] = ["B", "A"]
+    manager.store.path.write_text(json.dumps(data), encoding="utf-8")
+
+    _servers(home, CLAUDE, {"uno": {**REMOTE, "headers": {"A": "fake-a", "B": "fake-b"}}})
+    assert {name: view["enabled"] for name, view in _listed(manager).items()} == {"one": True}
+    assert manager._get("one").cli_name == "uno"
 
 
 @pytest.mark.parametrize("bad", [*BAD_URLS, "https://", 5])

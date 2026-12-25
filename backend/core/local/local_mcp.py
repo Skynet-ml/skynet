@@ -962,9 +962,9 @@ class LocalMcpManager:
                 raise McpOAuthError("mcp_connection.invalid_url", 422)
         try:
             config = ServerConfig.model_validate(data)
-            # Half a character passes the model, but then no answer can hold the list.
+            # Half a character passes the model, but then no answer can hold the list, and no Keychain the secret.
             kept = {name for name in data if stored and getattr(config, name, None) == getattr(stored, name, None)}
-            json.dumps(config.model_dump(exclude=kept), ensure_ascii=False).encode()
+            json.dumps([config.model_dump(exclude=kept), client_secret], ensure_ascii=False).encode()
         except ValueError as error:
             raise McpOAuthError("mcp_connection.invalid_request", 422) from error
         if client_secret is not None and not (
