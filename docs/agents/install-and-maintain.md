@@ -14,6 +14,9 @@ prompt that reads the log.
 | `just maintain` | Report only: npm audit, pip-audit, Dependabot alerts, outdated deps, Alembic heads, merged worktrees, Docker, untracked files. |
 | `just maintain-agent` | Runs `just maintain`, then `/maintain`: the agent explains the findings and proposes fixes as a PR. |
 
+- `just setup` copies `frontend/node_modules` from another worktree when that
+  install matches this `package-lock.json`. If no worktree matches, it runs
+  `npm ci`. The copy is not a link, so an edit stays in one worktree.
 - Scripts: `scripts/agent/init.sh`, `scripts/agent/maintain.sh`.
 - Logs: `.claude/logs/init-latest.log`, `.claude/logs/maintain-latest.log`
   (gitignored). Logs never hold secret values.
