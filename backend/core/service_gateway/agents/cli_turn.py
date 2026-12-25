@@ -688,10 +688,11 @@ def typed_text(message: str) -> str:
         message: The user's message, with the app's marks.
 
     Returns:
-        The message with no marks, where only the user's own ``$`` signs stay.
+        The message with no marks, where only the user's own ``$`` and ``&`` signs stay.
     """
     clean, written = read_marks(message)
-    return "".join(" " if model and char == "$" else char for char, model in zip(clean, written, strict=True))
+    # An HTML entity such as `&#36;` also writes a `$`.
+    return "".join(" " if model and char in "$&" else char for char, model in zip(clean, written, strict=True))
 
 
 def _user_text(text: str, anywhere: bool = False) -> str:

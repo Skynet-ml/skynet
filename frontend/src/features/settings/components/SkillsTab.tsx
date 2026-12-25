@@ -144,7 +144,7 @@ export function SkillsTab() {
                 )}
                 {!skill.listed && (
                   <span className="text-xs text-muted-foreground">
-                    {formatMsg("settings.skills.only_named", { name: `\u2066$${skill.name}\u2069` })}
+                    {formatMsg("settings.skills.only_named", { name: `\u2068$${skill.name}\u2069` })}
                   </span>
                 )}
               </div>

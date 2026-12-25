@@ -23,11 +23,13 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path, PurePath
 from typing import Any
 
 import dspy
 import yaml
+from markdown_it import MarkdownIt
 
 SKILL_TOOL = "Skill"
 SKILL_FILE = "SKILL.md"
@@ -49,7 +51,24 @@ _PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
 # The first line takes no newline in its spaces: with one, a file of blank lines takes quadratic time.
 _FRONTMATTER_RE = re.compile(r"\A---[^\S\n]*\n(?:(.*?)\n)?---\s*(?:\n|\Z)", re.DOTALL)
 _FRONTMATTER_START_RE = re.compile(r"[\s\ufeff]*---")
+# The fields that keep a skill from the model, each with the values that clearly do not.
+_HIDING_FIELDS = {
+    "disable-model-invocation": r"no|off|false|'false'|\"false\"",
+    "paths": r"\[\s*\]|null|~",
+}
 _UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
+# The chat shows these parts of a message as cards, not as text.
+_CARDS = ("pasted_text", "attached_file", "line_comment")
+_CARD_TAG_RE = re.compile(rf"<({'|'.join(_CARDS)})\b[^<>]*>|</({'|'.join(_CARDS)})>")
+# The two join rules join text pieces two at a time, which takes quadratic memory or time. `_prose` joins them once.
+# The image rule parses a label again at each level of nested images. Without it an image reads as a link, and a
+# mention counts in neither.
+_MARKDOWN = (
+    MarkdownIt("commonmark").enable(["table", "strikethrough"]).disable(["fragments_join", "text_join", "image"])
+)
+# The API sets no length limit on a message, and the parse of hostile text takes quadratic time: 100,000
+# characters of `<!--` take 25 seconds.
+_PROSE_LIMIT = 10_000
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -173,24 +192,46 @@ def _merged_settings(config_dir: Path, project_dirs: Iterable[Path]) -> dict[str
     return merged
 
 
-def _split_frontmatter(text: str) -> tuple[dict[str, Any] | None, str]:
+def _hiding_fields(block: str) -> dict[str, Any]:
+    """Find the fields that hide a skill in frontmatter that is not valid YAML.
+
+    Many real files have such frontmatter, for example ``argument-hint: [a] [b]``, so that alone
+    hides nothing. A hiding field counts unless its value is a clear "no".
+
+    Args:
+        block: The text of the frontmatter.
+
+    Returns:
+        ``True`` for each field that hides the skill.
+    """
+    return {
+        name: True
+        for name, clear in _HIDING_FIELDS.items()
+        for value in re.findall(
+            rf"""(?:\A|[\r\n\x85\u2028\u2029{{,])[ \t]*["']?{name}["']?[ \t]*:([^\r\n\x85\u2028\u2029]*)""", block
+        )
+        if not re.fullmatch(rf"\s+(?:{clear})\s*(?:\s#.*)?", value, re.IGNORECASE)
+    }
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Split a skill file into its frontmatter and body.
 
     Args:
         text: The whole file.
 
     Returns:
-        The frontmatter fields and the body. The fields are ``{}`` when the file has none, and
-        ``None`` when it has some that cannot be read.
+        The frontmatter fields and the body. Frontmatter that cannot be read gives only the
+        fields that hide the skill.
     """
     text = text.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
-        return (None if _FRONTMATTER_START_RE.match(text) else {}), text
+        return (_hiding_fields(text) if _FRONTMATTER_START_RE.match(text) else {}), text
     body = text[match.end() :]
     block = match.group(1) or ""
     if len(block) > MAX_FRONTMATTER_CHARS:
-        return None, body
+        return _hiding_fields(block), body
     try:
         fields = yaml.load(block, Loader=_FrontmatterLoader)
         # A very long number loads but has no text, at any depth.
@@ -198,10 +239,10 @@ def _split_frontmatter(text: str) -> tuple[dict[str, Any] | None, str]:
     except Exception:
         # The YAML constructors raise almost any error for a wrong value: IndexError, KeyError,
         # AttributeError and TypeError too. One bad file must not break the list or the turn.
-        return None, body
+        return _hiding_fields(block), body
     if fields is None:
         return {}, body
-    return (fields if isinstance(fields, dict) else None), body
+    return (fields if isinstance(fields, dict) else _hiding_fields(block)), body
 
 
 def _fallback_description(body: str) -> str:
@@ -229,7 +270,7 @@ def frontmatter_name(text: str) -> str:
     Returns:
         The name, or an empty string without one.
     """
-    fields = _split_frontmatter(text)[0] or {}
+    fields = _split_frontmatter(text)[0]
     return str(fields.get("name") or "").strip()
 
 
@@ -285,8 +326,7 @@ def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> S
     Returns:
         The skill.
     """
-    read, body = _split_frontmatter(text)
-    fields = read or {}
+    fields, body = _split_frontmatter(text)
     description = str(fields.get("description") or "").strip() or _fallback_description(body)
     if when := str(fields.get("when_to_use") or "").strip():
         description = f"{description} - {when}" if description else when
@@ -298,10 +338,8 @@ def parse_skill(name: str, path: PurePath, text: str, override: Any = None) -> S
         path=path,
         body=body,
         arguments=_argument_names(fields.get("arguments")),
-        # Unread frontmatter can hold the flag, and a quoted "true" is text. So only a clear "no" lets
-        # the model start the skill.
-        model_invocable=read is not None
-        and str(fields.get("disable-model-invocation") or False).strip().lower() == "false"
+        # A quoted "true" is text, so only a clear "no" lets the model start the skill.
+        model_invocable=str(fields.get("disable-model-invocation") or False).strip().lower() == "false"
         and override != _OVERRIDE_USER_ONLY,
         name_only=override == _OVERRIDE_NAME_ONLY,
         conditional=bool(fields.get("paths")),
@@ -764,8 +802,59 @@ def skill_text(skill: Skill, args: str, session_id: str) -> str:
     return f"Base directory for this skill: {skill.base_dir}\n\n{_fill_arguments(body, args.strip(), skill.arguments)}"
 
 
+def _without_cards(message: str) -> str:
+    """Remove the pastes, files and line comments from a message, in linear time.
+
+    Args:
+        message: The message.
+
+    Returns:
+        The rest of the message. A tag that nothing closes stays as text.
+    """
+    last_close = {name: message.rfind(f"</{name}>") for name in _CARDS}
+    kept, start, card = [], 0, ""
+    for tag in _CARD_TAG_RE.finditer(message):
+        opens, closes = tag.groups()
+        if opens and not card and tag.end() <= last_close[opens]:
+            kept.append(message[start : tag.start()])
+            card = opens
+        elif card and closes == card:
+            start, card = tag.end(), ""
+    return "\n\n".join([*kept, message[start:]])
+
+
+def _prose(message: str) -> list[str]:
+    """Take the pieces of a message that the chat shows as text, without code, links and cards.
+
+    Args:
+        message: The Markdown message.
+
+    Returns:
+        The pieces in order, from the first ``_PROSE_LIMIT`` characters outside cards. The chat shows HTML as
+        text, so it counts.
+    """
+    text = _without_cards(message)
+    if len(text) > _PROSE_LIMIT:
+        # The letter keeps a name that the cut shortens from matching a shorter name.
+        text = f"{text[:_PROSE_LIMIT]}a"
+    pieces = []
+    for block in _MARKDOWN.parse(text):
+        if block.type == "html_block":
+            pieces.append(block.content)
+        in_link = False
+        for kind, tokens in groupby(block.children or [], lambda token: token.type.removesuffix("_special")):
+            if kind in ("link_open", "link_close"):
+                in_link = kind == "link_open"
+            elif kind in ("text", "html_inline") and not in_link:
+                pieces.append("".join(token.content for token in tokens))
+    return pieces
+
+
 def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
     """Find the skills the user named as ``$name`` in a message.
+
+    The chat shows the same names as tokens: ``skill-mentions.ts`` has the same rule, and
+    ``skill_mention_cases.json`` holds the cases that both sides test.
 
     Args:
         message: The user's message.
@@ -775,16 +864,19 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         Each named skill once, in message order.
     """
     by_name = {skill.name: skill for skill in skills}
-    if not by_name:
+    # An HTML entity can write the `$`.
+    if not by_name or not ("$" in message or "&" in message):
         return []
     # A skill picked from the composer's @ menu arrives as `$name`, as in Codex. A name can hold any letter and
     # a space, and it can end a sentence. Japanese and similar text puts no space after a name, so there an
-    # ASCII name ends at the first other letter.
+    # ASCII name ends at the first other letter, and no space is needed before the `$`. A web address comes
+    # first in the pattern, so a `$name` in it is skipped.
     names = "|".join(
         re.escape(name) + (r"(?![.:]*[A-Za-z0-9_-])" if name[-1:].isascii() else r"(?![\w-]|[.:]+\w)")
         for name in sorted(by_name, key=len, reverse=True)
     )
-    found = re.findall(rf"(?<![\w$])\$({names})", message)
+    mention = re.compile(rf"(?:[Hh][Tt]{{2}}[Pp][Ss]?://|[Ww]{{3}}\.)[^\s<]*|(?<![A-Za-z0-9_$])\$({names})")
+    found = [name for piece in _prose(message) for name in mention.findall(piece) if name]
     return [by_name[name] for name in dict.fromkeys(found)]
 
 

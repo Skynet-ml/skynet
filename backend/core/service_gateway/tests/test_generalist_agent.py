@@ -3183,6 +3183,7 @@ async def test_a_cli_that_loads_the_users_skills_gets_no_second_listing(
         ("> \u2063Which?\u2064\n\u2063Lint\u2064, $deploy", True),
         ("> \u2063Run $deploy?\u2064\nNo", False),
         ("> \u2063Which?\u2064\n\u2063$deploy\u2064", False),
+        ("> \u2063Which?\u2064\n\u2063&#36;deploy &dollar;deploy\u2064", False),
         ("> \u2063Which?\u2064\n\u2063$deploy\u2064, and hurry", False),
         ('User has answered your questions: "\u2063$deploy?\u2064"="\u2063No\u2064".', False),
         ("PLEASE IMPLEMENT THIS PLAN:\n\u2063Run $deploy\u2064", False),

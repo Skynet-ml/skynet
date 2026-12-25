@@ -57,14 +57,13 @@ import {
 } from "./markdown";
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
+import { findSkillMentions } from "../skill-mentions";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
 const M = schema.marks;
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
-// The backend's skill mention pattern (skills.py `_MENTION_RE`).
-const SKILL = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
 // A picked command or skill, as a tinted token like Claude Code's composer. The text is not
 // text-primary: on a tint of its own color it is below 4.5:1.
 const TOKEN = "rounded-[4px] bg-primary/15 text-foreground";
@@ -204,7 +203,7 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
               class: TOKEN,
             }),
           );
-        const skills = new Set(paint?.skills);
+        const skills = paint?.skills ?? [];
         const tags = docModelTokens(state.doc);
         tags.forEach(({ from, nameEnd, to, tag }, index) => {
           // The number of the tag, not its position: a position would redraw the logo on every
@@ -227,9 +226,9 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
           if (to > nameEnd)
             decos.push(Decoration.inline(nameEnd, to, { class: MODEL_EFFORT, ...data }));
         });
-        if (paint?.mentions || skills.size)
+        if (paint?.mentions || skills.length)
           // The record of a model's text must not split a word, or its second half looks like a name.
-          withoutRecords(state.doc, "model_part").descendants((node, pos) => {
+          withoutRecords(state.doc, "model_part").descendants((node, pos, parent) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
             // A name that the user did not write does nothing, so it gets no token.
             const own = (from: number, to: number) => !state.doc.rangeHasMark(from, to, M.model_part);
@@ -244,30 +243,57 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
                       class: "text-primary",
                     }),
                   );
-            for (const m of node.text!.matchAll(SKILL))
-              if (skills.has(m[1]!) && own(pos + m.index, pos + m.index + m[0].length)) {
-                const at = pos + m.index;
-                // The book icon stands in for the "$"; the text keeps `$name` for the backend.
-                // `data-skill-*` lets the composer find the token for its hover card.
-                decos.push(
-                  Decoration.widget(at, () => skillIcon(m[1]!, at), {
-                    key: `skill-icon:${m[1]}:${at}`,
-                    side: -1,
-                    ignoreSelection: true,
-                  }),
-                  Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
-                  Decoration.inline(at + 1, at + m[0].length, {
-                    class: SKILL_NAME,
-                    "data-skill-name": m[1]!,
-                    "data-skill-at": String(at),
-                  }),
-                );
-              }
+            // The backend loads no skill for a `$name` in code or in a link.
+            if (parent?.type.spec.code || node.marks.some((m) => m.type === M.link)) return;
+            const start = state.doc.resolve(pos).start();
+            const code = parent?.type === N.paragraph ? indentedCode(parent, start === 1) : [];
+            for (const { name, index } of findSkillMentions(node.text!, skills)) {
+              const at = pos + index;
+              if (!own(at, at + 1 + name.length)) continue;
+              if (code.some(([from, to]) => at >= start + from && at < start + to)) continue;
+              // The book icon stands in for the "$"; the text keeps `$name` for the backend.
+              // `data-skill-*` lets the composer find the token for its hover card.
+              decos.push(
+                Decoration.widget(at, () => skillIcon(name, at), {
+                  key: `skill-icon:${name}:${at}`,
+                  side: -1,
+                  ignoreSelection: true,
+                }),
+                Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
+                Decoration.inline(at + 1, at + 1 + name.length, {
+                  class: SKILL_NAME,
+                  "data-skill-name": name,
+                  "data-skill-at": String(at),
+                }),
+              );
+            }
           });
         return DecorationSet.create(state.doc, decos);
       },
     },
   });
+}
+
+/**
+ * The places in a paragraph that the sent message shows as indented code. The draft keeps an indent as
+ * typed spaces, but Markdown reads four of them after an empty line as code. The send trims the message,
+ * so its first line (`first`) has no indent.
+ */
+function indentedCode(paragraph: PMNode, first: boolean): Array<[number, number]> {
+  const found: Array<[number, number]> = [];
+  let at = 0;
+  let canStart = true;
+  let trimmed = first;
+  for (const line of paragraph.textBetween(0, paragraph.content.size, "", "\n").split("\n")) {
+    if (!line.trim()) canStart = true;
+    else {
+      canStart = canStart && !trimmed && /^(?: {4}| {0,3}\t)/.test(line);
+      trimmed = false;
+      if (canStart) found.push([at, at + line.length]);
+    }
+    at += line.length + 1;
+  }
+  return found;
 }
 
 /** Read pasted plain text as Markdown, except inside code or on a plain paste. */

@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { File as NodeFile } from "node:buffer";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { JSDOM } from "jsdom";
 import { msg } from "@/shared/lib/messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -527,6 +529,45 @@ void test("a known $skill shows the book icon in place of the $, and the text ke
   assert.deepEqual(name, ["", "review"]);
   assert.equal(composer.value(), "run $review and $other");
   await composer.unmount();
+});
+
+// The backend test reads the same cases: a name shows as a token exactly when its skill loads.
+void test("the draft shows a token for each skill that the backend loads, and no other", async () => {
+  const { names, cases } = JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dirname,
+        "../../../../../backend/core/service_gateway/tests/skill_mention_cases.json",
+      ),
+      "utf8",
+    ),
+  ) as { names: string[]; cases: Array<{ message: string; found: string[] }> };
+  const skills = names.map((name) => ({ name, description: "" }));
+  for (const { message, found } of cases) {
+    const composer = await mount(message, false, undefined, undefined, { skills });
+    const shown = [...document.querySelectorAll<HTMLElement>("[data-skill-icon]")].map(
+      (el) => el.dataset.skillName,
+    );
+    await composer.unmount();
+    assert.deepEqual([...new Set(shown)], found, message);
+  }
+});
+
+void test("an indented draft line shows a token only when the sent message has no code there", async () => {
+  const skills = [{ name: "deploy", description: "" }];
+  for (const [message, tokens] of [
+    // The send trims the message, so its first line is no code.
+    ["    $deploy", 1],
+    // A line right after text goes on with that text.
+    ["text\n    $deploy", 1],
+    ["text\n\n\t$deploy", 0],
+    ["text\n\n    $deploy\n    $deploy\n$deploy", 1],
+  ] as const) {
+    const composer = await mount(message, false, undefined, undefined, { skills });
+    const shown = document.querySelectorAll("[data-skill-icon]").length;
+    await composer.unmount();
+    assert.equal(shown, tokens, message);
+  }
 });
 
 void test("an @word shows as a token only in a chat with file mentions", async () => {
