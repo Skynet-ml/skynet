@@ -645,6 +645,41 @@ def test_transfer_drops_the_old_owner_account() -> None:
     assert reply["stats"] == {key: value for key, value in _OWN_STATS.items() if key != "account"}
 
 
+@pytest.mark.parametrize("transferred", [True, False])
+async def test_late_stats_never_bring_back_an_account_that_a_transfer_removed(
+    monkeypatch: pytest.MonkeyPatch, transferred: bool
+) -> None:
+    """The chat is idle after ``done``, so a transfer can come before the turn's late stats are saved (SKY-1443).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        transferred: Whether the chat moves to bob between ``done`` and the late stats.
+    """
+    overlap = _Overlap(monkeypatch)
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """End the turn, then report the usage of a late label.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Done."}}
+        yield {"event": "done", "data": {"assistant_message": "Done.", "stats": _OWN_STATS}}
+        if transferred:
+            assert await overlap.transfer() == 200
+        yield {"event": "turn_stats", "data": {"stats": {**_OWN_STATS, "input_tokens": 20}}}
+
+    async for _ in overlap.turn(turn(), await overlap.claim()):
+        pass
+
+    reader = _client(overlap.store, _BOB if transferred else _ALICE)
+    stats = reader.get(f"/agent/conversations/{overlap.chat_id}").json()["messages"][-1]["stats"]
+    expected = {**_OWN_STATS, "input_tokens": 20}
+    if transferred:
+        del expected["account"]
+    assert stats == expected
+
+
 def test_transfer_locks_the_messages_that_it_rewrites() -> None:
     """The transfer rewrites whole metadata values, so a save of a late label must wait for it."""
     store = _MemStore()

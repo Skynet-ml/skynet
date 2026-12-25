@@ -2607,14 +2607,20 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         message_id: The message the metadata belongs to.
-        updates: The keys to replace, e.g. ``thinking``, ``stats`` or ``cli_session``.
+        updates: The keys to replace, e.g. ``thinking`` or ``cli_session``. ``stats`` updates the stored
+            stats and never writes their ``account``.
     """
     with Session(job_store.engine) as session:
         # Another save can replace the same value, so this one reads it again under a lock.
         message = session.get(AgentMessageModel, message_id, with_for_update=True, populate_existing=True)
         if message is None:
             return
-        message.router_metadata = {**(message.router_metadata or {}), **make_storable(updates)}
+        stored = message.router_metadata or {}
+        if "stats" in updates:
+            # The chat is idle since ``done``, so a transfer can have removed the old owner's account.
+            late = {key: value for key, value in updates["stats"].items() if key != "account"}
+            updates = {**updates, "stats": {**(stored.get("stats") or {}), **late}}
+        message.router_metadata = {**stored, **make_storable(updates)}
         session.commit()
 
 
