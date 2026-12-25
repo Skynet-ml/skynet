@@ -267,7 +267,7 @@ export function AddProviderWizard({
           )}
         >
           <Mark provider={provider} />
-          <span className="min-w-0 flex-1 truncate font-medium" dir="ltr">
+          <span className="min-w-0 flex-1 truncate font-medium rtl:text-right" dir="ltr">
             {provider.name}
           </span>
         </button>
@@ -634,11 +634,11 @@ function RegistrySearch({
               <li key={row.id} className="flex items-center gap-2.5 py-2">
                 <Mark provider={row} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium" dir="ltr">
+                  <p className="truncate text-sm font-medium rtl:text-right" dir="ltr">
                     {row.name}
                   </p>
                   {row.description && (
-                    <p className="truncate text-xs text-muted-foreground" dir="auto">
+                    <p className="truncate text-xs text-muted-foreground rtl:text-right" dir="auto">
                       {row.description}
                     </p>
                   )}
@@ -868,7 +868,7 @@ export function ProviderSetupList() {
                   <li key={provider.id} className="flex items-center gap-2.5 py-2">
                     <Mark provider={provider} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium" dir="auto">
+                      <p className="truncate text-sm font-medium rtl:text-right" dir="auto">
                         {providerName(provider)}
                       </p>
                       <p className="text-xs text-muted-foreground">
