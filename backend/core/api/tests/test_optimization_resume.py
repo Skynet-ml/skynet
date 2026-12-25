@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from ...config import settings
 from ...constants import OPTIMIZATION_TYPE_BLACKBOX, WORKER_RESTART_CAUSE
@@ -22,6 +23,7 @@ from ...storage.tests.test_remote_jobstore import SQLiteJobStore, _fund_checkpoi
 from ..auth import AuthenticatedUser
 from ..routers._helpers import is_pausable, is_resumable, pausable_id_flags, resumable_id_flags
 from ..routers.optimizations import create_optimizations_router
+from ..routers.optimizations_meta import create_optimizations_meta_router
 from .conftest import bypass_auth
 from .mocks import _BaseFakeJobStore
 
@@ -593,3 +595,76 @@ def test_the_detail_page_never_offers_resume_for_a_stored_text_run(monkeypatch: 
     assert response.status_code == 200, response.text
     assert response.json()["resumable"] is False
     assert client.post("/optimizations/old_text/resume").status_code == 409
+
+
+def _reader(store: SQLiteJobStore, username: str) -> TestClient:
+    """Build a client over the summary and logs routes for a caller who is not an admin.
+
+    Args:
+        store: Private fixture database.
+        username: The caller.
+
+    Returns:
+        A ``TestClient`` over a minimal FastAPI app.
+    """
+    app = FastAPI()
+    app.include_router(create_optimizations_router(job_store=store, get_worker_ref=lambda: None))
+    app.include_router(create_optimizations_meta_router(job_store=store))
+    bypass_auth(app, user=AuthenticatedUser(username=username, role="user", groups=()))
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize(("kind", "resumable"), [("repo", True), ("text", False)])
+def test_the_summary_keeps_resumable_without_the_payload(
+    monkeypatch: pytest.MonkeyPatch, kind: str, resumable: bool
+) -> None:
+    """A failed run with a checkpoint keeps its Resume flag when the summary loads no payload.
+
+    Args:
+        monkeypatch: Fixture binding the checkpoint's immutable runtime profile.
+        kind: Target kind of the stored run.
+        resumable: The expected flag.
+    """
+    store = SQLiteJobStore()
+    store.create_job("run")
+    store.set_payload_overview("run", {"optimization_type": OPTIMIZATION_TYPE_BLACKBOX, "username": "resume-owner"})
+    store.update_job("run", status="running")
+    if kind == "text":
+        monkeypatch.setattr(test_remote_jobstore, "_REPO_TARGET", {"kind": "text"})
+    _fund_checkpoint(store, "run", monkeypatch)
+    store.update_job("run", status="failed")
+    assert is_resumable(store, dict(store.get_job("run"))) is resumable
+    include_payload: list[bool] = []
+    get_job = store.get_job
+    monkeypatch.setattr(
+        store,
+        "get_job",
+        lambda oid, **kwargs: include_payload.append(kwargs.get("include_payload", True)) or get_job(oid, **kwargs),
+    )
+
+    response = _reader(store, "resume-owner").get("/optimizations/run/summary")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["resumable"] is resumable
+    # The first read is the route's own; the checkpoint check may read the full row later.
+    assert include_payload[0] is False
+
+
+@pytest.mark.parametrize("route", ["summary", "logs"])
+def test_the_summary_and_logs_never_select_the_payload(route: str) -> None:
+    """Both routes leave the payload in the database, and a stranger still gets 404.
+
+    Args:
+        route: The route under test.
+    """
+    store = SQLiteJobStore()
+    store.create_job("run", username="alice")
+    store.set_payload_overview("run", {"optimization_type": OPTIMIZATION_TYPE_BLACKBOX, "username": "alice"})
+    store.update_job("run", status="success", payload={**_REPO_PAYLOAD, "username": "alice"})
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+
+    assert _reader(store, "alice").get(f"/optimizations/run/{route}").status_code == 200
+    assert _reader(store, "mallory").get(f"/optimizations/run/{route}").status_code == 404
+    assert any("FROM jobs" in sql for sql in statements)
+    assert not any("jobs.payload AS" in sql for sql in statements)
