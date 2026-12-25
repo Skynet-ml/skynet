@@ -215,14 +215,9 @@ async function requestStatus(path: string, init: RequestInit = { method: "POST" 
   return typeof body.status === "string" ? body.status : "error";
 }
 
-async function readLoginFolder(cli: CliProvider, query = ""): Promise<LoginFolderStatus> {
-  const status = await requestStatus(`${cli}/login-folder${query}`, { method: "GET" });
+async function readLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
+  const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
   return FOLDER_STATUSES.find((item) => item === status) ?? "error";
-}
-
-/** Whether a local run can sign in to the CLI. It asks about the default account, so it notes no sign-in. */
-export async function canRunSignIn(cli: CliProvider): Promise<boolean> {
-  return (await readLoginFolder(cli, "?runs=true")) === "signed_in";
 }
 
 /**
@@ -309,22 +304,8 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   setupListeners.forEach((listener) => listener());
 }
 
-/** CLIs that already had their one automatic sign-in, or that the user signed out of. */
-const autoConnectHolds = new Set<CliProvider>();
-
-/** Keep a CLI from signing in on its own, so a sign-out by the user stays a sign-out. */
-export function holdAutoConnect(cli: CliProvider) {
-  autoConnectHolds.add(cli);
-}
-
-export function autoConnectHeld(cli: CliProvider): boolean {
-  return autoConnectHolds.has(cli);
-}
-
-
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
-  autoConnectHolds.clear();
   cancelled.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
@@ -407,8 +388,6 @@ const cancelled = new Set<CliProvider>();
 export async function cancelSetup(cli: CliProvider): Promise<void> {
   if (setups[cli].step !== "signing_in") return;
   cancelled.add(cli);
-  // The user chose to pick by hand, so no other CLI may start on its own now.
-  SETUP_CLIS.forEach(holdAutoConnect);
   setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
   const status = await postCliLogout(cli).catch(() => null);
   // A folder read during the cancel can have seen the sign-in that this logout ended.

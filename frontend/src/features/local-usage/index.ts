@@ -4,7 +4,6 @@ export {
   RUNNING_STEPS,
   SETUP_CLIS,
   cancelSetup,
-  canRunSignIn,
   getLoginFolder,
   loadLoginFolders,
   readSetups,
