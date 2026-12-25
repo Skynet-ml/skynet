@@ -203,7 +203,8 @@ async def _rows(
             models = await _list_antigravity(provider, user_asked)
         else:
             listing = by_account(asked) if asked and by_account else provider.list_models()
-            models = await asyncio.wait_for(listing, _LIST_TIMEOUT_SECONDS)
+            limit = getattr(provider, "list_models_seconds", _LIST_TIMEOUT_SECONDS)
+            models = await asyncio.wait_for(listing, limit)
     except Exception:
         logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
         return [], False

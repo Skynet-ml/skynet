@@ -1224,6 +1224,25 @@ void test("a model whose default level is unknown first offers a tag without a l
   await composer.unmount();
 });
 
+void test("Escape from the effort step shows the menu on the same model", async () => {
+  const models = ["Ada", "Bea", "Cleo"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+    efforts: ["low", "high"],
+  }));
+  const composer = await mount("", false, undefined, undefined, { models });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@");
+  await composer.press("ArrowDown");
+  await composer.press("Enter");
+  assert.equal(document.querySelector('[role="option"]'), null);
+  await composer.press("Escape");
+  assert.match(lit()!, /Bea/);
+  await composer.unmount();
+});
+
 void test("Escape, Backspace and Back return from the effort step to the models", async () => {
   const composer = await mount("", false, undefined, undefined, { models: EFFORT_MODELS });
   await React.act(async () => composer.editor.focus());
@@ -1415,6 +1434,53 @@ void test("a pick in the @ menu gives the name its host", async () => {
   assert.deepEqual(composer.tags(), [
     { value: "copilot/opus", label: "Opus 5.5 · Copilot", at: [[0, 9]] },
   ]);
+  await composer.unmount();
+});
+
+/** The text of the row that shows the highlight. */
+const lit = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
+
+void test("new rows of the @ menu keep the highlight, and it goes to the top when its row is gone", async () => {
+  const [first, ...others] = ["Ada", "Bea", "Cleo"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+  }));
+  const composer = await mount("", false, undefined, ["a.py", "b.py"], { models: others });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@");
+  await composer.press("ArrowDown");
+  assert.match(lit()!, /Cleo/);
+  await composer.models([first!, ...others]);
+  assert.match(lit()!, /Cleo/);
+  for (const key of ["ArrowDown", "ArrowDown"]) await composer.press(key);
+  assert.equal(lit(), "b.py");
+  await composer.models(others);
+  assert.equal(lit(), "b.py");
+  await composer.press("ArrowUp");
+  await composer.press("ArrowUp");
+  await composer.models([first!]);
+  assert.match(lit()!, /Ada/);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Ada ");
+  await composer.unmount();
+});
+
+void test("new options of an open picker keep the highlight", async () => {
+  const model = commands.find((c) => c.name === "model")!;
+  const composer = await mount("", false);
+  await React.act(async () => composer.editor.focus());
+  await composer.type("/mo");
+  await composer.press("Enter");
+  await composer.press("ArrowDown");
+  assert.equal(lit(), "Two");
+  liveCommands = [{ ...model, options: [{ value: "a/new", label: "New" }, ...model.options!] }];
+  await composer.models([]);
+  assert.equal(lit(), "Two");
+  await composer.press("Enter");
+  liveCommands = commands;
+  assert.deepEqual(composer.ran, ["model:a/two"]);
   await composer.unmount();
 });
 

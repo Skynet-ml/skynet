@@ -16,6 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+# The longest time that a CLI may take until its list of commands or models counts as full. Each caller that waits
+# for such a list builds its own limit on this value, or it would end the read before the list is there.
+LIST_READY_SECONDS = 30.0
+# The limit of a caller that waits for such a list. The start of the CLI and its last requests also need time.
+LIST_READ_SECONDS = 2 * LIST_READY_SECONDS
+
 
 class ChatMode(enum.StrEnum):
     """T3 Code's four runtime modes. One mode drives native CLI approvals and Skynet tool approvals."""

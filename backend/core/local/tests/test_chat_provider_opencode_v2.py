@@ -23,6 +23,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.local.chat_providers import opencode, opencode_v2, registry
 from core.local.chat_providers.base import (
+    LIST_READY_SECONDS,
     ApprovalDecision,
     ApprovalRequested,
     BackgroundEnded,
@@ -315,8 +316,9 @@ def fast_start(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Replaces the waits.
     """
-    for name, seconds in {"POLL": 0.02, "QUIET": 0.1, "LOADED": 0.0, "LAST_READ": 3.0}.items():
+    for name, seconds in {"POLL": 0.02, "QUIET": 0.1, "LOADED": 0.0}.items():
         monkeypatch.setattr(opencode_v2, f"_{name}_SECONDS", seconds)
+    monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 3.0)
 
 
 def _servers(tmp_path: Path) -> tuple[list[int], list[int]]:
@@ -969,7 +971,7 @@ def _replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: dict[str, An
         start: The answers of each route, each with the age from which it counts.
     """
     (tmp_path / "start.json").write_text(json.dumps(start))
-    monkeypatch.setattr(opencode_v2, "_LAST_READ_SECONDS", 8.0)
+    monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 8.0)
 
 
 async def _lists(session: opencode.OpenCodeSession, tmp_path: Path) -> list[tuple[list[str], bool]]:
@@ -1058,7 +1060,7 @@ async def test_a_server_without_mcp_servers_does_not_wait_for_the_limit(
     start = {**_START, "commands": [[0, _FIRST], [0.6, _OWN]], "mcp": [[0, {}]]}
     _replay(tmp_path, monkeypatch, {**start, **({route: [[0, "no route"]]} if route else {})})
     monkeypatch.setattr(opencode_v2, "_LOADED_SECONDS", 4.0 if route == "plugin" else 600.0)
-    monkeypatch.setattr(opencode_v2, "_LAST_READ_SECONDS", 600.0)
+    monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 600.0)
     lists = await _lists(session, tmp_path)
     assert [names for names, full in lists if full] == [_OWN]
 
@@ -1073,7 +1075,7 @@ async def test_an_empty_list_is_no_list(
         tmp_path: The test's folder.
         monkeypatch: Makes the limit short.
     """
-    monkeypatch.setattr(opencode_v2, "_LAST_READ_SECONDS", 1.0)
+    monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 1.0)
     (tmp_path / "stages.json").write_text("[[]]")
     assert await _lists(session, tmp_path) == []
 
@@ -1127,7 +1129,7 @@ async def test_an_unknown_command_is_refused_after_a_bounded_wait(
         tmp_path: The test's folder.
         monkeypatch: Makes the limit short.
     """
-    monkeypatch.setattr(opencode_v2, "_LAST_READ_SECONDS", 1.5)
+    monkeypatch.setattr(opencode_v2, "LIST_READY_SECONDS", 1.5)
     (tmp_path / "stages.json").write_text(json.dumps([names]))
     events = await _collect(session, _config(tmp_path, "text"), "/nothing")
     assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="nothing")
@@ -1146,7 +1148,7 @@ async def test_a_stop_ends_the_wait_for_a_late_command_at_once(
         tmp_path: The test's folder.
         monkeypatch: Makes the wait much longer than the test.
     """
-    for name in ("_POLL_SECONDS", "_LAST_READ_SECONDS"):
+    for name in ("_POLL_SECONDS", "LIST_READY_SECONDS"):
         monkeypatch.setattr(opencode_v2, name, 600.0)
     commands = opencode_v2.OpenCodeV2.commands
     waits = asyncio.Event()
@@ -1175,8 +1177,89 @@ async def test_a_stop_ends_the_wait_for_a_late_command_at_once(
     assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
 
 
+@pytest.mark.parametrize("name", ["git/commit", "tmp/commit", "git:commit", "git.commit"])
+async def test_a_command_in_a_subfolder_waits_for_the_config_of_the_user(
+    name: str, session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server repeats a short list before it reads the user's own folder, and that list decides nothing.
+
+    Args:
+        name: The command, also below a folder that this computer has.
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Sets the waits.
+    """
+    _replay(tmp_path, monkeypatch, {**_START, "commands": [[0, []], [0.1, _FIRST], [0.65, [*_FIRST, name]]]})
+    events = await _collect(session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS), f"/{name} now")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    sent = _sent(tmp_path, "POST", "/api/session/ses_new/command")
+    assert sent == [{"name": name, "text": "now", "files": []}]
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+
+
+async def test_an_unknown_command_in_a_subfolder_is_refused(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
+    """A nested name that OpenCode does not have gives the same notice as another unknown name.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    events = await _collect(session, _config(tmp_path, "text"), "/no-such-root/commit now")
+    assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="no-such-root/commit")
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+
+
+async def test_the_model_menu_waits_as_long_as_the_read_of_the_models(
+    session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config that loads after the limit of the other CLIs still gives the models.
+
+    Args:
+        session: Not used; it checks that no server stays.
+        tmp_path: The test's folder.
+        monkeypatch: Puts the fake on the PATH and makes the limit of the other CLIs short.
+    """
+    _replay(tmp_path, monkeypatch, _START)
+    monkeypatch.setattr(opencode, "find_cli", lambda _binary: _fake(tmp_path))
+    monkeypatch.setattr(registry, "_LIST_TIMEOUT_SECONDS", 0.3)
+    rows, _ = await registry._rows(opencode.PROVIDER)
+    assert [row["value"] for row in rows] == ["opencode/opencode/big-pickle"]
+    assert opencode.PROVIDER.list_models_seconds > LIST_READY_SECONDS
+
+
+async def test_an_effort_of_the_users_config_is_kept() -> None:
+    """A model shows before the config that adds its efforts, so a missing effort counts only after that."""
+    reads = {"/api/plugin": 0, "/api/model": 0}
+
+    async def call(_method: str, path: str) -> dict[str, Any]:
+        """Answer as a server that loads its config before the third read.
+
+        Args:
+            _method: Not used.
+            path: The route.
+
+        Returns:
+            The plugins or the models.
+        """
+        reads[path] += 1
+        loaded = reads["/api/plugin"] > 2
+        if path == "/api/plugin":
+            return {"data": ["core"] if loaded else []}
+        variants = [{"id": "low"}, *([{"id": "mine"}] if loaded else [])]
+        return {"data": [{"providerID": "opencode", "id": "ant", "enabled": True, "variants": variants}]}
+
+    model = {"providerID": "opencode", "modelID": "ant"}
+    found = await opencode_v2.OpenCodeV2(call).catalog_model(model, "mine")
+    assert found is not None
+    assert "mine" in found["variants"]
+    assert reads["/api/model"] == 3
+    found = await opencode_v2.OpenCodeV2(call).catalog_model(model, "gone")
+    assert found is not None
+    assert "gone" not in found["variants"]
+
+
 async def test_a_file_path_does_not_wait_for_a_command(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
-    """A message that starts with a path is text, so it does not wait for a late command.
+    """A message that starts with a path is text, so it waits for the config only, not for the full list.
 
     Args:
         session: The session on the fake OpenCode 2.

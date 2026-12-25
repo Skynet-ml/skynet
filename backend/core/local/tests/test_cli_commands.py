@@ -596,6 +596,13 @@ def test_the_texts_of_a_repository_are_made_safe() -> None:
         ("/$ship now", "$ship now", "command"),
         ("/team/lint a", "/team/lint a", "command"),
         ("/usr/bin is a path", "/usr/bin is a path", "text"),
+        ("/tmp/no-such-file.txt what is it?", "/tmp/no-such-file.txt what is it?", "text"),
+        ("//server/share is a path", "//server/share is a path", "text"),
+        ("/no-such-root/commit now", "/no-such-root/commit now", "unknown"),
+        ("/no-such-root:commit", "/no-such-root:commit", "unknown"),
+        ("/tmp:commit", "/tmp:commit", "unknown"),
+        ("/tmp.commit", "/tmp.commit", "unknown"),
+        ("/a.b/c:d x", "/a.b/c:d x", "command"),
         ("/gone x", "/gone x", "unknown"),
         ("/ review", "/ review", "text"),
         ("/", "/", "text"),
@@ -604,8 +611,13 @@ def test_the_texts_of_a_repository_are_made_safe() -> None:
     ],
 )
 def test_a_message_is_checked_against_the_list(prompt: str, sent: str, known: str) -> None:
-    """A listed command goes out as the CLI writes it, a path is text, and another name is unknown."""
-    commands = [CliCommand("review", aliases=("r",)), CliCommand("$ship"), CliCommand("team/lint")]
+    """A listed command goes out as the CLI writes it, a path in a root folder is text, another name is unknown."""
+    commands = [
+        CliCommand("review", aliases=("r",)),
+        CliCommand("$ship"),
+        CliCommand("team/lint"),
+        CliCommand("a.b/c:d"),
+    ]
     if prompt.startswith("/ship"):
         commands = [CliCommand("ship"), *commands]
         sent = prompt
@@ -624,6 +636,16 @@ async def test_a_running_agent_can_send_its_list_late() -> None:
     assert await waiting == ("/deploy now", "command")
     live.take([{"name": "other"}])
     assert await live.resolve("/deploy", 0) == ("/deploy", "unknown")
+
+
+@pytest.mark.parametrize("name", ["no-such-root/commit", "tmp/commit"])
+async def test_a_late_command_in_a_subfolder_still_runs(name: str) -> None:
+    """A nested name waits for the agent's list like another command, also below a folder that this computer has."""
+    live = LiveCommands()
+    waiting = asyncio.create_task(live.resolve(f"/{name} now", 5))
+    await asyncio.sleep(0.05)
+    live.take([{"name": name}])
+    assert await waiting == (f"/{name} now", "command")
 
 
 @pytest.mark.parametrize(

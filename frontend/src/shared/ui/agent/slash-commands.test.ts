@@ -23,6 +23,7 @@ const {
   againCommands,
   completeSlash,
   labelsOnlyValue,
+  nextHighlight,
   optionsMenu,
   parseSlashCommand,
   resolveSlashOption,
@@ -32,6 +33,7 @@ const {
   slashMenu,
   slashModels,
   slashPickAction,
+  slashRows,
   slashTokenLength,
   stepSlashMenu,
 } = await import("./slash-commands.ts");
@@ -204,6 +206,40 @@ test("stepSlashMenu wraps at both ends", () => {
   assert.equal(stepSlashMenu(0, 3, "ArrowUp"), 2);
   assert.equal(stepSlashMenu(2, 3, "ArrowDown"), 0);
   assert.equal(stepSlashMenu(1, 3, "Enter"), undefined);
+});
+
+test("nextHighlight follows the item, not its place", () => {
+  const rows = (...names: string[]) => names.map((key) => ({ key, exact: false }));
+  const moved = { menu: "m", query: "", key: "b", moved: true };
+  assert.equal(nextHighlight(moved, "m", "", rows("x", "y", "a", "b")), moved);
+  assert.equal(nextHighlight(moved, "m", "", rows("x", "a"))?.key, "x");
+  assert.equal(nextHighlight(moved, "other", "", rows("a", "b"))?.key, "a");
+  assert.equal(nextHighlight(moved, "m", "", []), null);
+  // Typed text: only a moved highlight stays, and a whole name wins over it.
+  assert.equal(nextHighlight(moved, "m", "q", rows("a", "b"))?.key, "b");
+  assert.equal(nextHighlight({ ...moved, moved: false }, "m", "q", rows("a", "b"))?.key, "a");
+  const named = [...rows("a", "b"), { key: "c", exact: true }, { key: "d", exact: true }];
+  assert.equal(nextHighlight(moved, "m", "q", named)?.key, "c");
+  assert.equal(nextHighlight({ ...moved, key: "d" }, "m", "q", named)?.key, "d");
+});
+
+test("slashRows names a row by its CLI and value, and marks the one typed in full", () => {
+  const two = [
+    { name: "compact:all", description: "", cli: "Claude Code", send: true },
+    { name: "compact", description: "", cli: "Claude Code", send: true },
+    { name: "compact", description: "" },
+  ];
+  assert.deepEqual(slashRows(slashMenu("/compact", two)!, "/compact"), [
+    { key: "Claude Code/compact:all", exact: false },
+    { key: "Claude Code/compact", exact: true },
+    { key: "compact", exact: true },
+  ]);
+  const exact = (menu: ReturnType<typeof optionsMenu>, typed: string) =>
+    slashRows(menu, typed).map((row) => row.exact);
+  assert.deepEqual(exact(optionsMenu(commands[1]!, "HIGH "), "HIGH "), [true]);
+  // The values of a labels-only menu are hidden, so a typed one names no row.
+  const fork = { name: "fork", description: "", labelsOnly: true, options: [{ value: "1", label: "1 a" }] };
+  assert.deepEqual(exact(optionsMenu(fork, "1"), "1"), [false]);
 });
 
 test("completeSlash fills a command or its picked option", () => {

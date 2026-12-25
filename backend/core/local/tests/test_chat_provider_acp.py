@@ -2074,6 +2074,24 @@ async def test_a_listed_command_goes_out_alone(
         assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == sent
 
 
+async def test_the_list_of_an_agent_that_ended_is_not_full(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quiet time after the agent's process ended says nothing about the list, so a later read tries again."""
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 1.0)
+    env = {**os.environ, **_fake_env(commands=[{"name": "deploy"}])}
+    monkeypatch.setattr(_PlainChatProvider, "launch_env", lambda _self: env)
+    for ends in (False, True):
+        session = _PlainChatProvider(str(agent))
+        seen = []
+        async for rows, full in session.list_commands(tmp_path):
+            seen.append(([row.name for row in rows], full))
+            if ends and not full and session._proc is not None:
+                session._proc.kill()
+        assert seen[0] == (["deploy"], False)
+        assert any(full for _, full in seen) is not ends
+
+
 async def test_an_agent_never_gets_an_unknown_command(
     agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

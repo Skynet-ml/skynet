@@ -195,6 +195,14 @@ async function compose(commands: readonly SlashCommand[], streaming = false) {
     value: () => serializeMarkdown(box().pmView.state.doc),
     rows: () =>
       [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent),
+    /** The name of the row that shows the highlight. */
+    lit: () =>
+      document.querySelector('[role="option"][aria-selected="true"] bdi')?.textContent ?? null,
+    hover: (index: number) =>
+      React.act(async () => {
+        const move = new dom.window.MouseEvent("mousemove", { bubbles: true });
+        document.querySelectorAll('[role="option"]')[index]!.dispatchEvent(move);
+      }),
     replace: (next: readonly SlashCommand[]) =>
       React.act(async () => {
         shown = next;
@@ -301,6 +309,92 @@ void test("an open menu takes the list of the new version", async () => {
   assert.deepEqual(names(), ["/alpha", "/beta"]);
   await chat.replace(claude([row("beta"), row("gamma")]));
   assert.deepEqual(names(), ["/beta", "/gamma"]);
+});
+
+const openCode = (...names: string[]) =>
+  cliCommands(
+    own,
+    "opencode",
+    "OpenCode",
+    names.map((name) => row(name)),
+    texts,
+  );
+type Chat = Awaited<ReturnType<typeof compose>>;
+/** Moves the highlight down to a row. */
+async function moveTo(chat: Chat, name: string) {
+  for (let left = chat.rows().length; left && chat.lit() !== name; left -= 1)
+    await chat.press("ArrowDown");
+  assert.equal(chat.lit(), name);
+}
+
+for (const by of ["arrow keys", "mouse"])
+  void test(`new rows keep the highlight that the ${by} put on a command`, async () => {
+    const chat = await compose(openCode("init", "review", "goal"));
+    await chat.type("/");
+    if (by === "mouse") await chat.hover(chat.rows().findIndex((r) => r!.startsWith("/update")));
+    else await moveTo(chat, "/update");
+    await chat.replace(openCode("init", "review", "goal", "deploy", "canvas:draw", "rea:trace"));
+    assert.equal(chat.lit(), "/update");
+    await chat.press("Enter");
+    assert.deepEqual([chat.ran, chat.sent], [["providers:"], []]);
+  });
+
+void test("new rows above the first row keep the highlight that the user sees", async () => {
+  const chat = await compose(claude([row("deploy")]));
+  await chat.type("/de");
+  assert.equal(chat.lit(), "/deploy");
+  await chat.replace(claude([row("debug:all"), row("deploy")]));
+  assert.equal(chat.lit(), "/deploy");
+  await chat.press("Enter");
+  assert.equal(chat.value().trimEnd(), "/deploy");
+});
+
+void test("the highlight goes to the first row when its command is gone", async () => {
+  const chat = await compose(claude([row("alpha"), row("beta"), row("gamma")]));
+  await chat.type("/");
+  await moveTo(chat, "/beta");
+  await chat.replace(claude([row("alpha"), row("gamma")]));
+  assert.equal(chat.lit(), "/new");
+  // The same name of another CLI is another command.
+  await chat.replace(claude([row("alpha"), row("gamma")]));
+  await moveTo(chat, "/gamma");
+  await chat.replace(openCode("alpha", "gamma"));
+  assert.equal(chat.lit(), "/new");
+});
+
+void test("new rows keep the highlight on the CLI's command of two with one name", async () => {
+  const chat = await compose(claude([row("compact")]));
+  await chat.type("/compact");
+  await chat.press("ArrowDown");
+  await chat.replace(claude([row("compact:all"), row("compact")]));
+  await chat.press("Enter");
+  await chat.press("Enter");
+  assert.deepEqual([chat.sent.map((s) => s.trim()), chat.ran], [["/compact"], []]);
+});
+
+void test("typed text keeps a moved highlight, but a whole name and a new menu start at the top", async () => {
+  const chat = await compose(claude([row("build"), row("build-all"), row("bump")]));
+  await chat.type("/");
+  await moveTo(chat, "/build-all");
+  await chat.type("/b");
+  assert.equal(chat.lit(), "/build-all");
+  await chat.type("/build");
+  assert.equal(chat.lit(), "/build");
+  await chat.type("/b");
+  await moveTo(chat, "/bump");
+  await chat.type("");
+  await chat.type("/b");
+  assert.equal(chat.lit(), "/build");
+});
+
+void test("a highlight that the user did not move follows the best match of the typed text", async () => {
+  const chat = await compose(claude([row("bump"), row("build"), row("build-all")]));
+  await chat.type("/bu");
+  assert.equal(chat.lit(), "/bump");
+  await chat.type("/bui");
+  assert.equal(chat.lit(), "/build");
+  await chat.type("/bu");
+  assert.equal(chat.lit(), "/bump");
 });
 
 void test("a pick of one chat does not change a typed command of the next chat", async () => {
@@ -472,6 +566,28 @@ void test("a list that is not full loads again until it is, and not after the ch
   for (const unmount of mounted.splice(0)) await unmount();
   await wait();
   assert.equal(asked.length, 4);
+});
+
+void test("a failed poll does not end the polling of a list that is not full", async () => {
+  const wait = (ms: number) => React.act(async () => new Promise((done) => setTimeout(done, ms)));
+  const asked = backend(["one+", null, "two+", null, "three", "four"]);
+  const { rerender } = await render(<Commands />);
+  await settle();
+  await wait(1100);
+  assert.deepEqual([seen, asked.length], ["one", 2]);
+  // Each failure doubles the delay, so a backend that is gone gets few requests.
+  await wait(1100);
+  assert.equal(asked.length, 2);
+  await wait(1100);
+  assert.equal(seen, "two");
+  // The load of a new turn failed, and the list that shows is still not full.
+  await rerender(<Commands turn={1} />);
+  await settle();
+  assert.deepEqual([seen, asked.length], ["two", 4]);
+  await wait(2200);
+  assert.equal(seen, "three");
+  await wait(2200);
+  assert.equal(asked.length, 5);
 });
 
 void test("a late answer from before the update does not replace the new list", async () => {
