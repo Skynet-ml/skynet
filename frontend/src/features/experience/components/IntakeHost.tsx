@@ -37,6 +37,7 @@ import { EvolutionMorph } from "@/shared/ui/evolution-morph";
 import { ArrowRight, X } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { SplashFrame } from "@/shared/ui/splash-frame";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
@@ -628,13 +629,10 @@ function IntakeSurface() {
                         exit={step.exit}
                         transition={stepTransition}
                       >
-                        <div className="relative flex">
-                          <div className="absolute bottom-full left-1/2 mb-3 flex w-max -translate-x-1/2 flex-col items-center">
-                            <EvolutionMorph scene still width={300} />
-                          </div>
-                          <div className="w-[min(86vw,372px)]">
-                            <AnimatedWordmark fluid morphSpeed={120} />
-                          </div>
+                        <SplashFrame
+                          figure={<EvolutionMorph scene still width={300} />}
+                          wordmark={<AnimatedWordmark fluid morphSpeed={120} />}
+                        >
                           <div className="absolute top-full left-1/2 mt-[clamp(1rem,2.5dvh,1.5rem)] -translate-x-1/2">
                             {revealed && (
                               <motion.p
@@ -648,7 +646,7 @@ function IntakeSurface() {
                               </motion.p>
                             )}
                           </div>
-                        </div>
+                        </SplashFrame>
                       </motion.div>
                     ) : stage === "title" ? (
                       <motion.div
@@ -665,11 +663,12 @@ function IntakeSurface() {
                           animate={{ opacity: 1, scale: 1 }}
                           transition={splash(WORDMARK_DELAY_S)}
                         >
-                          {/* A rerun has no app-load splash, so the figure evolves here. */}
+                          {/* A rerun has no app-load splash, so the figure evolves here.
+                              On a phone it takes its own space, so the group centres with it. */}
                           <EvolutionMorph
                             durationMs={TITLE_IN_MS}
                             width={240}
-                            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2"
+                            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 splash-phone:relative splash-phone:bottom-auto"
                           />
                           <AnimatedWordmark fluid autoMorph={!reduceMotion} morphSpeed={120} />
                         </motion.div>
