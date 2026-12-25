@@ -6845,7 +6845,7 @@ async def _drive_generalist_agent(
             if not own_skills:
                 signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
             subagent_notes.append(listing_text)
-        picked = mentioned_skills(user_message, found_skills)
+        picked = await asyncio.to_thread(mentioned_skills, user_message, found_skills)
         if load_skill is not None:
             picked = [read for skill in picked if (read := await asyncio.to_thread(load_skill, skill)) is not None]
         if picked_text := mentions_prompt(picked, session_key or ""):
