@@ -121,7 +121,7 @@ def _upgrade_to_head(db_url: str) -> None:
     """
     alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("REMOTE_DB_URL", db_url)
         mp.setattr(settings, "step_log_shards", {})
