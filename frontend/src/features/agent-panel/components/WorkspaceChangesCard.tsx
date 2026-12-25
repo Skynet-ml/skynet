@@ -436,10 +436,20 @@ function WorkspaceChangesCard({
               ({ no, text }) => no === comment.line && quoteLine(text) === comment.quote,
             );
           // Only an answer that shows the draft's line can tell where the line went.
-          const place = (comment: LineComment) =>
-            isShown(comment)
-              ? placeDraft(comment, prefix, known ?? last, changes)
-              : checkDraft(comment, prefix, { known: known ?? null, last, now: changes, turned });
+          const place = (comment: LineComment) => {
+            if (isShown(comment)) return placeDraft(comment, prefix, known ?? last, changes);
+            if (!last) {
+              // Back in the chat, there is no earlier answer: one near line with the same text is the draft's line.
+              const found = placeLineComment(settled(comment), linesOf(comment, prefix, changes));
+              if (!found.changed) return found;
+            }
+            return checkDraft(comment, prefix, {
+              known: known ?? null,
+              last,
+              now: changes,
+              turned,
+            });
+          };
           // Only a comment of these cards has a quote; the Changes pane places its own ones.
           placeComments.current?.((comment) =>
             comment.quote === undefined ? comment : place(comment),

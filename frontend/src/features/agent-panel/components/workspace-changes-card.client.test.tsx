@@ -373,6 +373,14 @@ void test("a comment on a line reaches the next message with its file and line",
     wizard?.lineComments.map((c) => [c.line, c.text, !!c.changed]),
     [[18, "Use a constant", false]],
   );
+  // A turn replaced the line while the chat was off screen.
+  await goTo("chat-2");
+  file = movedFile(17, "other line");
+  await goTo("chat-1");
+  assert.deepEqual(
+    wizard?.lineComments.map((c) => [c.line, !!c.changed]),
+    [[18, true]],
+  );
   view.unmount();
 });
 
