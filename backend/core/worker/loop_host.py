@@ -27,12 +27,14 @@ import math
 import re
 import shutil
 import signal
+import sys
 import tarfile
 import tempfile
 import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping
+from concurrent import futures
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -115,6 +117,10 @@ MODEL_MAX_CENTS = 100
 STEP_BOX_SECONDS = 900
 # The time in a command's box for the tree's unpack before the command and its pack after it.
 _PACK_SECONDS = 300
+# The memory that one run's kept patches may use. The scorer refuses a patch over 8 MiB.
+PATCH_CACHE_BYTES = 32 * 1024 * 1024
+# How often a lane that waits for another lane's patch looks for a stop.
+_PATCH_WAIT_SECONDS = 0.2
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL_TIMEOUT_SECONDS = 600.0
 # A rate limit (429) or a busy service (503) refuses the call before the model runs, and often clears in seconds, so
@@ -616,6 +622,89 @@ def _retryable(error: ServiceError) -> bool:
     return status >= 500 or status in _RETRYABLE_STATUSES
 
 
+class _PatchCache:
+    """Keep one run's patches by tree id, so the cases of one version share one patch.
+
+    A tree id is the hash of its content and the run's base tree never changes, so a patch never goes stale.
+    """
+
+    def __init__(
+        self, build: Callable[[str], str], check_stop: Callable[[], None], max_bytes: int = PATCH_CACHE_BYTES
+    ) -> None:
+        """Start with no patch.
+
+        Args:
+            build: Makes the patch of a tree id.
+            check_stop: Raises when the run stopped; a waiting lane calls it again and again.
+            max_bytes: The memory that the kept patches may use.
+        """
+        self._build = build
+        self._check_stop = check_stop
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        # Each patch with its size, the least recently used first. The size is kept since Python can cache the UTF-8
+        # form in a string later, which changes ``sys.getsizeof``.
+        self._kept: dict[str, tuple[str, int]] = {}
+        self._bytes = 0
+        # A build gives ``None`` when it failed, so a lane that waited for it tries for itself.
+        self._building: dict[str, futures.Future[str | None]] = {}
+
+    def get(self, tree_id: str) -> str:
+        """Return the patch of a tree, and make it only when no lane made it or makes it now.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+
+        Raises:
+            Exception: The error of this lane's own build, or of ``check_stop`` while the lane waits.
+        """
+        while True:
+            with self._lock:
+                if tree_id in self._kept:
+                    self._kept[tree_id] = self._kept.pop(tree_id)
+                    return self._kept[tree_id][0]
+                other = self._building.get(tree_id)
+                if other is None:
+                    mine = self._building[tree_id] = futures.Future()
+                    break
+            while not futures.wait([other], timeout=_PATCH_WAIT_SECONDS).done:
+                self._check_stop()
+            shared = other.result()
+            if shared is not None:
+                return shared
+            self._check_stop()
+        patch: str | None = None
+        try:
+            patch = self._build(tree_id)
+            return patch
+        finally:
+            with self._lock:
+                del self._building[tree_id]
+                if patch is not None:
+                    self._keep(tree_id, patch)
+            mine.set_result(patch)
+
+    def _keep(self, tree_id: str, patch: str) -> None:
+        """Keep a new patch and drop the least recently used ones over the limit; the caller holds the lock.
+
+        A patch that alone is over the limit is not kept, so it pushes no other patch out.
+
+        Args:
+            tree_id: The version's tree.
+            patch: Its patch.
+        """
+        size = sys.getsizeof(patch)
+        if size > self._max_bytes:
+            return
+        self._kept[tree_id] = patch, size
+        self._bytes += size
+        while self._bytes > self._max_bytes:
+            self._bytes -= self._kept.pop(next(iter(self._kept)))[1]
+
+
 class _LoopBinding:
     """Give a job the engine loop's context and run its scorer calls as loop steps."""
 
@@ -626,6 +715,7 @@ class _LoopBinding:
         run_id: str,
         seed: RepoSeed,
         lifetime_seconds: float | None = None,
+        cancel: threading.Event | None = None,
     ) -> None:
         """Bind the job to the loop and the run's seed.
 
@@ -635,6 +725,7 @@ class _LoopBinding:
             run_id: The run.
             seed: The run's seed tree and path rules.
             lifetime_seconds: The longest box that the parent's broker opens for the run; ``None`` for no bound.
+            cancel: The run's Stop; it ends a lane's wait for another lane's patch.
         """
         self._loop = loop
         self._lifetime = lifetime_seconds
@@ -643,6 +734,10 @@ class _LoopBinding:
         self._seed = seed
         # The engine's trees grow from the visible seed, so a patch against it holds only the engine's changes.
         self._base_tree = loop.context(repo_seed=seed).repo_seed.tree_id
+        self._cancel = cancel or threading.Event()
+        self._patches = _PatchCache(
+            lambda tree_id: tree_patch(self._trees, self._run_id, self._base_tree, tree_id), self._check_stop
+        )
 
     def context(self, **fields: Any) -> EngineContext:
         """Return the loop's engine context with the run's seed.
@@ -767,6 +862,17 @@ class _LoopBinding:
         side_info = json.loads(json.dumps(side_info, default=side_info_json_default))
         return {"score": score, "side_info": side_info}
 
+    def _check_stop(self) -> None:
+        """Raise when the run or its loop stopped.
+
+        Raises:
+            LoopStoppedError: When Stop came, or the loop keeps a stop of another lane.
+        """
+        if self._cancel.is_set():
+            raise LoopStoppedError("The run stopped while a lane waited for a patch.")
+        # A context with no seed reads nothing, and raises the stop that the loop keeps.
+        self._loop.context()
+
     def _patch(self, candidate: Candidate) -> str:
         """Turn the engine's version into the patch that the repository scorer takes.
 
@@ -780,7 +886,7 @@ class _LoopBinding:
             candidate = next(iter(candidate.values()))
         text = str(candidate)
         if _TREE_ID.fullmatch(text):
-            return tree_patch(self._trees, self._run_id, self._base_tree, text)
+            return self._patches.get(text)
         return text
 
 
@@ -932,7 +1038,7 @@ def host_loop_job(
                 agent=agent,
                 model_unpaid=model_unpaid,
             )
-            binding = _LoopBinding(loop, trees, run_id, seed, lifetime)
+            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cancel)
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return
