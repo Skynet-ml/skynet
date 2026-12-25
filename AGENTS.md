@@ -136,6 +136,9 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   sibling file (another CLI, provider or route) or on the other side of the
   API. Search `backend/` and `frontend/` for the same code, name and value.
   Fix each copy that the task needs. Name every other copy in the report.
+- **Migrations.** Before you write a migration, run `git fetch origin staging`
+  and merge `origin/staging` into your branch. Set `down_revision` to the head
+  that is there now. With two heads, `alembic upgrade head` stops.
 - **Start fast.** Do not ask questions when the intent is clear. Do not read
   unrelated files first.
 - **Generated code.** When code generates other code, edit the source, never
