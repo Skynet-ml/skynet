@@ -3601,6 +3601,31 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
+    def get_job_claim(self, optimization_id: str) -> tuple[str, str | None]:
+        """Read a job's status and the worker that holds its claim.
+
+        Args:
+            optimization_id: ID of the job to read.
+
+        Returns:
+            The status, and the claiming worker's identity or ``None``.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(JobModel.status, JobModel.claimed_by)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return row.status, row.claimed_by
+        finally:
+            session.close()
+
     def extend_lease(
         self,
         optimization_id: str,
