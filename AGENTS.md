@@ -220,7 +220,7 @@ Applies to every `backend/` file you touch (not `.venv/`, `__pycache__/` or
   emits a `BaseModel` class docstring into `openapi.json` as
   `components.schemas.<Name>.description`. Never add or remove one,
   including when you move a class into another router. No test guards
-  this, so compare the schema before and after by hand. To document a
+  this, so run `just openapi-diff` to see each schema change. To document a
   class for readers, put a comment above it. Details:
   `docs/agents/refactoring.md`.
 
