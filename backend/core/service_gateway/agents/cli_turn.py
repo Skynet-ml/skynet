@@ -1897,6 +1897,8 @@ async def _stream_turn(
     session_allowed = set() if allowed is None else allowed
     # Text with no phase is the reply only when no tool call follows it.
     loose = bool(shown)
+    # How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
+    closed = 0
     plan = ""
     names: dict[str, str] = {}
     # The commands and subagents that got no end yet, each with the last output it sent.
@@ -1947,7 +1949,20 @@ async def _stream_turn(
         task.add_done_callback(lambda _: asking.pop(request_id, None))
 
     if steer_inbox is not None:
-        start(_deliver_steers(provider, steer_inbox, anywhere))
+        send_applied = steer_inbox.emit
+
+        def applied(event: dict) -> None:
+            """Send ``steer_applied`` after the text that the CLI wrote before it.
+
+            Args:
+                event: The event.
+            """
+            nonlocal closed
+            text.flush()
+            closed = len("".join(reply))
+            send_applied(event)
+
+        start(_deliver_steers(provider, dataclasses.replace(steer_inbox, emit=applied), anywhere))
     try:
         while (event := await queue.get()) is not None:
             if on_event is not None:
@@ -1961,6 +1976,7 @@ async def _stream_turn(
                 if event.phase != "commentary" and event.parent_call_id is None:
                     if event.replaces:
                         reply[:] = ["".join(reply).removesuffix(event.replaces)]
+                        closed = min(closed, len(reply[0]))
                     reply.append(event.text)
                     loose = loose or event.phase is None
                 text.add(event)
@@ -1969,9 +1985,11 @@ async def _stream_turn(
             if isinstance(event, ToolStarted) and event.parent_call_id is None:
                 # Text with no phase before a tool call is the plan, not the reply.
                 if loose and reply:
-                    said = "".join(reply)
+                    said = "".join(reply)[closed:]
                     reply.clear()
-                    emit({"event": "message_reset", "data": {}})
+                    closed = 0
+                    if said:
+                        emit({"event": "message_reset", "data": {}})
                     # Claude sends no phase, so its text before a call comes back as commentary,
                     # as Codex marks it: the panel heads the call's step group with it.
                     if said.strip():

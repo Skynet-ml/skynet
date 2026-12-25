@@ -2067,18 +2067,22 @@ def _chat_helpers(
         logger.exception("Failed to read the chat's finished subagents")
         return (), ()
     if away:
-        # An empty row keeps the place of what is left out.
-        rows = [own or OwnRow(row.role, "", None, {}) for row, own in zip(rows, own_rows(rows, username), strict=True)]
+        # An empty row keeps the place of what is left out, and whose message a reply answers.
+        rows = [
+            own or OwnRow(row.role, "", None, {k: v for k, v in (row.router_metadata or {}).items() if k == AUTHOR_KEY})
+            for row, own in zip(rows, own_rows(rows, username), strict=True)
+        ]
     lost = unanswered_helpers(rows)
     calls: list[Any] = []
     told: set[str] = set()
     author: str | None = None
 
-    def add(found: list[Any]) -> None:
+    def add(found: list[Any], author: str | None) -> None:
         """Take the calls of a turn.
 
         Args:
             found: The calls.
+            author: The mark of the user whose message the turn answers.
         """
         calls.extend(found)
         if author in others:
@@ -2086,15 +2090,17 @@ def _chat_helpers(
 
     for index, row in enumerate(rows):
         if index in lost:
-            add(lost[index])
+            add(lost[index], author)
         if row.role == "assistant" and isinstance(row.tool_calls, list):
-            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [])
+            # A reply that stands after a newer message names whom it answers.
+            by = (row.router_metadata or {}).get(AUTHOR_KEY, author)
+            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [], by)
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
         if row.role == "user" and not (row.router_metadata or {}).get("steer"):
             author = (row.router_metadata or {}).get(AUTHOR_KEY)
     if len(rows) in lost:
-        add(lost[len(rows)])
+        add(lost[len(rows)], author)
     return stored_helpers(calls), tuple(notice for notice in stored_notices(calls) if notice.call_id not in told)
 
 
@@ -2454,8 +2460,8 @@ def _persist_assistant_turn(
             return None
         before = row.updated_at
         # Read under the lock, so a later write always has a later time.
-        now = created_at = datetime.now(UTC)
-        steers: dict[int | None, datetime] = {}
+        now = datetime.now(UTC)
+        asked: Sequence[AgentMessageModel] = []
         if user_message_id is not None:
             # A new message takes the same lock, so its row is here or comes later than this reply.
             asked = session.scalars(
@@ -2469,11 +2475,30 @@ def _persist_assistant_turn(
             ).all()
             if not asked or asked[0].id != user_message_id:
                 return None
-            newer = next((row for row in asked[1:] if not is_steer(row)), None)
-            if newer is not None:
-                created_at = newer.created_at - timedelta(microseconds=1)
-            steers = {row.id: row.created_at - timedelta(microseconds=1) for row in asked if is_steer(row)}
+        steers: dict[int | None, AgentMessageModel] = {row.id: row for row in asked if is_steer(row)}
+        newer = [row for row in asked[1:] if not is_steer(row)]
+
+        def _place(opened: int, closed: int | None, metadata: dict[str, Any] | None) -> dict[str, Any]:
+            """Place a part of the reply before the message that closed it, or else before the next turn.
+
+            Args:
+                opened: The message that the part comes after.
+                closed: The message that closed the part, if any.
+                metadata: The part's metadata.
+
+            Returns:
+                The time and the metadata of the part's row.
+            """
+            before = steers.get(closed) or next((row for row in newer if row.id > opened), None)
+            if newer and (before is None or before.id > newer[0].id):
+                # Another user can have sent the message that now stands before this row. Also an unknown
+                # author is stored, so that the row never counts as the other user's.
+                metadata = {**(metadata or {}), AUTHOR_KEY: (asked[0].router_metadata or {}).get(AUTHOR_KEY)}
+            at = before.created_at - timedelta(microseconds=1) if before is not None else now
+            return {"created_at": at, "router_metadata": metadata or None}
+
         added: list[AgentMessageModel] = []
+        opened = user_message_id or 0
         for part in earlier:
             added.append(
                 AgentMessageModel(
@@ -2481,12 +2506,12 @@ def _persist_assistant_turn(
                     role="assistant",
                     content=part.content,
                     tool_calls=fold_calls(session, conversation_id, part.tool_calls) or None,
-                    router_metadata=part.metadata or None,
-                    created_at=steers.get(part.steer_id, created_at),
+                    **_place(opened, part.steer_id, part.metadata),
                 )
             )
             if part.steer_id not in steers:
                 break
+            opened = cast(int, part.steer_id)
         cut = any(part.steer_id not in steers for part in earlier)
         message = AgentMessageModel(
             conversation_id=conversation_id,
@@ -2498,8 +2523,7 @@ def _persist_assistant_turn(
             wizard_state_after=wizard_state_after,
             allowed_tools=allowed_tools,
             tool_schema_hashes=tool_schema_hashes,
-            router_metadata=router_metadata,
-            created_at=steers.get(steer_id, created_at),
+            **_place(opened, steer_id, router_metadata),
         )
         session.add_all(added if cut else [*added, message])
         row.updated_at = cast(Any, now)
@@ -3315,6 +3339,9 @@ async def _wrap_with_persistence(
                     # The row does not hold the calls of an earlier part's subagent.
                     said["toolsBefore"] = sum(homes[tid] == index for tid in started[: said["toolsBefore"]])
                 shown = {**part.metadata, "thinking": _thinking_of(index)}
+                if part is not reply:
+                    # A new run of a later message deletes the last part, and the next turn needs the measure.
+                    shown["context"] = context_state
                 part.metadata = {key: value for key, value in shown.items() if value} | beat_now(
                     call_id for call_id in open_ids if homes.get(call_id) == index
                 )
@@ -3625,7 +3652,8 @@ async def _wrap_with_persistence(
                     if context_state is None and stopped_context is not None and saved_message_id is not None:
                         # The reply is saved first: the user can send again at once after a stop, and a reply
                         # saved after the stop's wait would sort after the new message (SKY-1334).
-                        task = asyncio.create_task(_store_stopped_context(job_store, saved_message_id, stopped_context))
+                        saved = [part.message_id for part in parts if part.message_id is not None]
+                        task = asyncio.create_task(_store_stopped_context(job_store, saved, stopped_context))
                         _stopped_context_tasks.add(task)
                         task.add_done_callback(_stopped_context_tasks.discard)
             if wake and not persisted and user_message_id is not None and job_store is not None:
@@ -4807,7 +4835,7 @@ def _add_side_cents(
 
 
 async def _store_stopped_context(
-    job_store, message_id: int, stopped_context: Callable[[], Awaitable[dict[str, Any] | None]]
+    job_store, message_ids: Sequence[int], stopped_context: Callable[[], Awaitable[dict[str, Any] | None]]
 ) -> None:
     """Add a stopped turn's late context report to its saved reply (SKY-1334).
 
@@ -4815,12 +4843,12 @@ async def _store_stopped_context(
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
-        message_id: The salvaged reply's row.
+        message_ids: The rows of the salvaged reply's parts.
         stopped_context: Stops the turn and returns its last context state.
     """
     try:
         state = await stopped_context()
-        if state:
+        for message_id in message_ids if state else ():
             await asyncio.to_thread(_save_late_metadata, job_store, message_id, {"context": state})
     except Exception:
         logger.exception("Could not store the stopped turn's context state")

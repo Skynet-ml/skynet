@@ -1465,6 +1465,9 @@ def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
         meta = row.router_metadata if isinstance(row.router_metadata, dict) else {}
         if row.role == "user" and meta.get("steer"):
             continue
+        if row.role != "user" and AUTHOR_KEY in meta:
+            # It answers an earlier message, not the one before it.
+            continue
         if calls and row.role == "user":
             found[index] = calls
         helpers = meta.get("helpers")
