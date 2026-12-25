@@ -107,6 +107,8 @@ def _copy_opencode_sign_ins(source: Path, target: Path) -> None:
             # The servers that give a company's provider config. The copied migrations do not fill this in again.
             rows["kv"] = user.execute("SELECT * FROM kv WHERE key = 'wellknown:sources'").fetchall()
     with closing(sqlite3.connect(target)) as turn, turn:
+        # Without this, SQLite can leave the bytes of the old tokens in the file.
+        turn.execute("PRAGMA secure_delete = ON")
         for name, sql in schema:
             # OpenCode makes its search index again. SQLite cannot copy the inner tables of one.
             if not name.startswith(("sqlite_", "session_search")):

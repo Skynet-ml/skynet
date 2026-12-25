@@ -345,6 +345,40 @@ def test_a_server_that_dies_during_an_agent_step_leaves_nothing(work: Path, monk
     assert list((state / "session-env").iterdir()) == []
 
 
+def test_a_server_that_dies_while_it_prepares_a_turn_leaves_no_folder(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn's folder can hold sign-ins before the CLI starts (CB2-3).
+
+    Args:
+        work: The working folder.
+        monkeypatch: Gives the turn its own temporary folder and stops it while it prepares.
+    """
+    turns = work.parent / "turns"
+    turns.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(turns))
+
+    def prepare(*_args: Any, **_options: Any) -> None:
+        """Say that the preparation runs, and do not end."""
+        (work / "preparing").touch()
+        time.sleep(60)
+
+    monkeypatch.setattr(cli_turn_runner.cli_run_options, "run_options", prepare)
+    server = os.fork()
+    if server == 0:
+        try:
+            _turn(work, "hi")
+        finally:
+            os._exit(0)
+    try:
+        _wait_for((work / "preparing").exists)
+        assert list(turns.glob("skynet-run-turn-*"))
+    finally:
+        os.kill(server, signal.SIGKILL)
+        os.waitpid(server, 0)
+    _wait_for(lambda: not list(turns.glob("skynet-run-turn-*")))
+
+
 def test_processes_that_stay_do_not_cost_the_caller_its_folder(work: Path, tmp_path: Path) -> None:
     """While the server lives, the guard deletes the turn's own folders and not the caller's.
 

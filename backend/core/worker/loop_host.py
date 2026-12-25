@@ -19,6 +19,7 @@ log, and the engine replays each committed step in its order until it reaches th
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -796,7 +797,7 @@ def _cli_model(agent: CliAgent) -> ModelCall:
         cli=agent.cli,
         model=agent.model,
         effort=agent.effort,
-        turn=run_turn,
+        turn=functools.partial(run_turn, closed=agent.closed),
         timeout_seconds=MODEL_TIMEOUT_SECONDS,
         cancel=agent.cancel,
         record=agent.record,

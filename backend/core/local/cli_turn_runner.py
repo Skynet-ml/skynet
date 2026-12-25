@@ -704,13 +704,34 @@ class _Request:
     discard: tuple[Path, ...]
 
 
-async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
+def _guard(marker: str, folders: Sequence[Path], discard: Sequence[Path]) -> cli_reaper.Guard:
+    """Start a process that cleans up when this one dies.
+
+    Args:
+        marker: The turn's marker.
+        folders: The turn's private folders.
+        discard: Folders of the turn's caller.
+
+    Returns:
+        The guard.
+
+    Raises:
+        CliSandboxError: When the guard cannot start.
+    """
+    try:
+        return cli_reaper.Guard(marker, folders, discard)
+    except OSError as exc:
+        raise cli_sandbox.CliSandboxError("Skynet cannot guard the processes of the CLI.") from exc
+
+
+async def _run(request: _Request, root: Path, outcome: _Outcome, marker: str) -> str:
     """Start the CLI in its profile, run the turn and clean up.
 
     Args:
         request: The turn.
         root: The turn's private folder.
         outcome: Takes what the events say.
+        marker: The turn's marker.
 
     Returns:
         The CLI's name for the user.
@@ -748,7 +769,6 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
     except ValueError as exc:
         # The CLI cannot leave out a part of the setup that the user turned off.
         raise _TurnError(f"{exc}.") from exc
-    marker = f"skynet.turn.{secrets.token_hex(16)}"
     processes = _Processes(launcher_folder, marker)
     # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
     session = str(uuid.uuid4()) if cli == "claude-code" else None
@@ -799,10 +819,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     launcher=launcher,
                     tools=request.tools,
                 )
-                try:
-                    guard = cli_reaper.Guard(marker, [root, *caches, *leftovers], request.discard)
-                except OSError as exc:
-                    raise cli_sandbox.CliSandboxError("Skynet cannot guard the processes of the CLI.") from exc
+                guard = _guard(marker, [root, *caches, *leftovers], request.discard)
                 clean = False
                 try:
                     turn = asyncio.create_task(
@@ -859,12 +876,15 @@ def _reply(request: _Request, outcome: _Outcome, label: str) -> CliTurnReply:
     )
 
 
-async def _supervise(request: _Request, root: Path, seconds: float, stops: Sequence[threading.Event]) -> CliTurnReply:
+async def _supervise(
+    request: _Request, root: Path, marker: str, seconds: float, stops: Sequence[threading.Event]
+) -> CliTurnReply:
     """Run the turn, and end it at its time limit or when the run stops.
 
     Args:
         request: The turn.
         root: The turn's private folder.
+        marker: The turn's marker.
         seconds: The longest time.
         stops: Each of these ends the turn when it is set.
 
@@ -873,7 +893,7 @@ async def _supervise(request: _Request, root: Path, seconds: float, stops: Seque
     """
     outcome = _Outcome()
     deadline = time.monotonic() + seconds
-    task = asyncio.create_task(_run(request, root, outcome))
+    task = asyncio.create_task(_run(request, root, outcome, marker))
     timed_out = cancelled = False
     while not task.done():
         cancelled = any(stop.is_set() for stop in stops)
@@ -967,7 +987,14 @@ def run_turn(
                 with cli_reaper.hold(request.discard):
                     for parent in {folder.parent for folder in request.discard}:
                         cli_reaper.clear_old(parent)
-                    replies.append(asyncio.run(_supervise(request, root, timeout, stops)))
+                    marker = f"skynet.turn.{secrets.token_hex(16)}"
+                    # From the start: the folder gets a copy of sign-ins before the CLI's own guard can start.
+                    guard = _guard(marker, [root], request.discard)
+                    try:
+                        replies.append(asyncio.run(_supervise(request, root, marker, timeout, stops)))
+                    finally:
+                        # When a process of the CLI stays, the CLI's own guard goes on.
+                        guard.release(clean=True)
             finally:
                 shutil.rmtree(root, ignore_errors=True)
         except Exception as exc:

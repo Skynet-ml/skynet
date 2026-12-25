@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -117,6 +118,43 @@ def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
         assert turn.execute("SELECT id FROM migration").fetchall() == [("m1",)]
         assert turn.execute("SELECT id FROM message").fetchall() == []
     assert real.read_bytes() == before
+
+
+def test_the_file_of_an_opencode_turn_keeps_no_removed_token(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SQLite can leave the old bytes of a changed row in the file, and the turn can read that file (CB2-2).
+
+    Args:
+        home: The home folder.
+        monkeypatch: Turns off the overwriting that some SQLite builds do by default.
+    """
+    real = home / ".local/share/opencode/opencode.db"
+    real.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(real)) as user, user:
+        user.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+        user.execute("CREATE TABLE credential (id TEXT PRIMARY KEY, value TEXT NOT NULL, active INTEGER)")
+        for name in ("1", "2"):
+            value = {"type": "oauth", "access": "a" * 900, "refresh": f"renewal-{name}-" + "r" * 900, "expires": 5}
+            user.execute("INSERT INTO credential VALUES (?, ?, 1)", (name, json.dumps(value)))
+    connect = sqlite3.connect
+
+    def plain(*args: Any, **options: Any) -> sqlite3.Connection:
+        """Open a database that does not overwrite removed bytes.
+
+        Args:
+            *args: The arguments of ``connect``.
+            **options: The options of ``connect``.
+
+        Returns:
+            The connection.
+        """
+        connection = connect(*args, **options)
+        connection.execute("PRAGMA secure_delete = OFF")
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", plain)
+    turn = Path(_options("opencode", home).env["OPENCODE_DB"])
+    assert b"a" * 900 in turn.read_bytes()
+    assert b"renewal-" not in b"".join(path.read_bytes() for path in turn.parent.iterdir() if path.is_file())
 
 
 def test_the_whole_setup_is_the_default(home: Path) -> None:

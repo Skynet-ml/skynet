@@ -37,6 +37,7 @@ from core.service_gateway.agents.host_shell import (
     _SHELL_STARTUP,
     _UNIX_SOCKETS,
     _WRITABLE_DEVICES,
+    OWN_TERMINALS,
 )
 from core.service_gateway.agents.local_command_runner import SANDBOX_EXEC
 
@@ -757,10 +758,8 @@ def turn_profile(
         "(allow system-sched)",
         "(allow system-socket)",
         "(allow network-bind network-inbound (local ip))",
-        # The order matters: see the same rules in ``host_shell.scratch_profile``.
         "(allow network-outbound)",
         '(deny network-outbound (remote ip "localhost:*"))',
-        f'(allow network-outbound (remote ip "localhost:{port}"))',
         "(deny process-info*)",
         "(allow process-info* (target same-sandbox))",
         _rule("deny", _READ, _filters("subpath", [*_SHARED_ROOTS, home])),
@@ -796,7 +795,9 @@ def turn_profile(
         _rule("allow", _ALL, _filters("subpath", own)),
         _rule("deny", _ALL, _filters("subpath", _inside(skynet, own))),
         f'(allow {_READ} (subpath (param "PRIVATE")))',
-        _rule("deny", "process-exec", _filters("literal", _NEVER_EXEC)),
+        # A copy of one of these programs would not have its closed name.
+        _rule("deny", f"process-exec {_READ}", _filters("literal", _NEVER_EXEC)),
+        OWN_TERMINALS,
         f"(allow mach-lookup {services})",
         f'(allow mach-lookup (global-name "{marker}"))' if marker else "",
         "(deny appleevent-send)",
@@ -807,6 +808,8 @@ def turn_profile(
         + ")",
         "(deny signal)",
         "(allow signal (target same-sandbox))",
+        # The last rule on purpose: the kernel opens other ports when a rule comes between this one and the end.
+        f'(allow network-outbound (remote ip "localhost:{port}"))',
     ]
     return "\n".join(filter(None, lines)) + "\n"
 

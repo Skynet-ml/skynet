@@ -138,6 +138,17 @@ def test_wrong_json_gets_one_more_turn(second: str, status: int) -> None:
     assert len(turn.prompts) == 2
 
 
+def test_a_schema_that_takes_too_long_to_check_does_not_hold_the_server() -> None:
+    """A few lines of schema can ask for 2**40 checks, and the box writes the schema (CB2-1)."""
+    parts: dict[str, Any] = {f"d{n}": {"allOf": [{"$ref": f"#/$defs/d{n + 1}"}] * 2} for n in range(40)}
+    schema = {"$defs": {**parts, "d40": {}}, "$ref": "#/$defs/d0"}
+    shape = {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}}
+    turn = _Turn(CliTurnReply(text="{}"), CliTurnReply(text="{}"))
+    status, document = _ask(_route(turn), {**_ASK, "response_format": shape})
+    assert status == 422
+    assert "too long to check" in document["error"]["message"]
+
+
 def test_a_turn_with_no_answer_is_an_error_and_not_an_empty_answer() -> None:
     """A usage limit must not become a score."""
     with pytest.raises(ServiceError, match="usage limit"):

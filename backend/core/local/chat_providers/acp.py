@@ -2062,10 +2062,13 @@ class AcpChatProvider:
         return True
 
     async def _apply_model(self, model: str) -> None:
-        """Select the model (T3 ``AcpSessionRuntime.setModel``). A model the CLI does not offer is skipped.
+        """Select the model (T3 ``AcpSessionRuntime.setModel``). A chat skips a model the CLI does not offer.
 
         Args:
             model: The provider-local model id; empty keeps the CLI default.
+
+        Raises:
+            AcpError: This is a turn of an optimization run, and the CLI does not offer the model.
         """
         if not model:
             return
@@ -2081,6 +2084,10 @@ class AcpChatProvider:
         if model in available and (self.always_set_model or self._models.get("currentModelId") != model):
             await self._request("session/set_model", {"sessionId": self._session_id, "modelId": model})
             self._models["currentModelId"] = model
+        current = (self._models.get("currentModelId"), (option or {}).get("currentValue"))
+        if self._launcher and model not in available and model not in current:
+            # An optimization run must not work with another model than the user chose. A chat shows its model.
+            raise AcpError(f"this agent does not offer the model {model}. Choose another model for this run.")
 
     async def _set_mode(self, mode_id: str) -> None:
         """Switch the CLI's session mode.

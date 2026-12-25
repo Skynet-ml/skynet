@@ -61,6 +61,8 @@ from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
 from core.local import folder_tree, git_access
+from core.local.cli_model_route import CHAT_PATH
+from core.local.cli_turn_runner import CliTurnReply
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
@@ -11689,6 +11691,34 @@ def test_apple_container_checks_the_user_of_platform_variants_only(
         repo_staging._check_image_user(None, user_image, "run", "alice")
 
 
+def test_the_cli_of_the_metric_cannot_read_the_original_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original holds the hidden files, so the turn gets it as a closed path (CB1-3).
+
+    Args:
+        tmp_path: The user's folder.
+        monkeypatch: Records the turn's options.
+    """
+    turns: list[dict[str, Any]] = []
+
+    def turn(*_args: Any, **options: Any) -> CliTurnReply:
+        """Record the options and answer."""
+        turns.append(options)
+        return CliTurnReply(text="4")
+
+    monkeypatch.setattr(repo_staging, "run_turn", turn)
+    routes: list[Any] = []
+    gateway = SimpleNamespace(
+        register_cli_route=lambda route: (
+            routes.append(route) or {"url": "http://parent.test", "token": "t", "model": "m"}
+        )
+    )
+    repo_staging._cli_model_gateway(
+        {"timeout_seconds": 60}, gateway, "claude-code", None, repo={"provider": "local", "path": str(tmp_path)}
+    )
+    routes[0].dispatch(CHAT_PATH, {"model": routes[0].model, "messages": [{"role": "user", "content": "2+2"}]})
+    assert turns[0]["closed"] == (tmp_path.resolve(),)
+
+
 @pytest.mark.parametrize("call", ["llm('x', model='openai/judge')", "llm('x')"])
 def test_a_metric_that_names_a_model_gets_its_answer_from_the_cli(call: str) -> None:
     """The box accepts the model that the metric names, and the request asks the CLI's own route.
@@ -11700,7 +11730,7 @@ def test_a_metric_that_names_a_model_gets_its_answer_from_the_cli(call: str) -> 
         register_cli_route=lambda route: {"url": "http://parent.test", "token": "t", "model": route.model}
     )
     scorer = {"metric_code": f"from openascent import llm\n{call}", "timeout_seconds": 60}
-    gateway = repo_staging._cli_model_gateway(scorer, routes, "claude", None)
+    gateway = repo_staging._cli_model_gateway(scorer, routes, "claude", None, repo={})
     client = runner._gateway_client(gateway.runner_payload())
     assert client is not None
     sent: list[dict[str, Any]] = []

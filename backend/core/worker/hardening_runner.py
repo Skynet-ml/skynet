@@ -1091,7 +1091,9 @@ def open_hardening_runner(
             model_gateway = _repo_model_gateway(protected["scorer"])
             metric_uses_model = model_gateway is not None
         else:
-            model_gateway = _cli_model_gateway({**scorer_spec, "timeout_seconds": score_timeout}, gateway, *metric_cli)
+            model_gateway = _cli_model_gateway(
+                {**scorer_spec, "timeout_seconds": score_timeout}, gateway, *metric_cli, repo=target.get("repo") or {}
+            )
             metric_uses_model = scan_metric_llm(str(scorer_spec["metric_code"])).uses_llm
         editable = tuple(target.get("repo", {}).get("editable_paths") or ())
         # Staging reads the constraints from the base commit. A drafted fix may

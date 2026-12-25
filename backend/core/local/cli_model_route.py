@@ -33,9 +33,6 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from jsonschema.exceptions import ValidationError as SchemaMismatchError
-from referencing import Registry
-from referencing.exceptions import Unresolvable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -48,6 +45,7 @@ from ..exceptions import ServiceError
 from ..models.blackbox import SUBSCRIPTION_MAX_PARALLEL_SESSIONS, CliSetup
 from ..models.common import cli_model_name
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
+from . import cli_schema_check
 from .run_clis import setup_switches
 
 logger = logging.getLogger(__name__)
@@ -506,14 +504,9 @@ def read_json(text: str, shape: dict[str, Any] | bool) -> tuple[str, str | None]
     try:
         value = json.loads(text, parse_constant=_not_a_number)
         if isinstance(shape, dict):
-            # An explicit empty registry: without it the library downloads a remote ``$ref`` from this computer.
-            Draft202012Validator(shape, registry=Registry()).validate(value)
-        elif not isinstance(value, dict):
+            return text, cli_schema_check.problem(value, shape)
+        if not isinstance(value, dict):
             return text, "The answer is not a JSON object."
-    except SchemaMismatchError as error:
-        return text, f"The answer does not match the JSON schema: {error.message[:500]}"
-    except Unresolvable:
-        return text, "The JSON schema has a reference that does not resolve."
     except RecursionError:
         return text, "The JSON is too deep."
     except ValueError as error:

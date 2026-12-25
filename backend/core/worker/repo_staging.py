@@ -3599,7 +3599,7 @@ def bind_repo_scorer(
     if metric_cli is None:
         model_gateway = _repo_model_gateway(payload["scorer"])
     else:
-        model_gateway = _cli_model_gateway(payload["scorer"], gateway, *metric_cli)
+        model_gateway = _cli_model_gateway(payload["scorer"], gateway, *metric_cli, repo=payload["target"]["repo"])
         if payload.get("metric_model") or scan_metric_llm(str(payload["scorer"].get("metric_code") or "")).uses_llm:
             # A case that waits for a CLI slot uses up its own time limit, so no more cases run than the CLI has slots.
             max_concurrency = min(max_concurrency, SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(metric_cli[0], 1))
@@ -3781,7 +3781,9 @@ def _repo_model_gateway(scorer_spec: dict[str, Any]) -> ScorerGateway | None:
     return scorer_gateway(ModelConfig.model_validate(model), settings)
 
 
-def _cli_model_gateway(scorer_spec: dict[str, Any], gateway: Any, cli: str, model: str | None) -> ScorerGateway:
+def _cli_model_gateway(
+    scorer_spec: dict[str, Any], gateway: Any, cli: str, model: str | None, *, repo: Mapping[str, Any]
+) -> ScorerGateway:
     """Open the model route that the user's own CLI answers, for a local run's boxes.
 
     Args:
@@ -3789,16 +3791,18 @@ def _cli_model_gateway(scorer_spec: dict[str, Any], gateway: Any, cli: str, mode
         gateway: The run's model gateway, which holds the route in this process.
         cli: The CLI's chat provider id.
         model: The CLI's model id, or ``None`` for its default model.
+        repo: The target's ``repo`` block. The CLI must not read the original of a local folder.
 
     Returns:
         The route, with an opaque token and no sign-in or key.
     """
     turn_seconds = float(settings.lm_request_timeout_seconds)
+    closed = (Path(repo["path"]).resolve(),) if is_local(repo) else ()
     route = gateway.register_cli_route(
         CliModelRoute(
             cli=cli,
             model=model,
-            turn=run_turn,
+            turn=functools.partial(run_turn, closed=closed),
             timeout_seconds=turn_seconds,
             runtime=getattr(gateway, "runtime", None),
         )

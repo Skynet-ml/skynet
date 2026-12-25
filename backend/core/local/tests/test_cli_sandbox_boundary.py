@@ -9,6 +9,7 @@ import json
 import multiprocessing
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -175,13 +176,14 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
-def _profile(home: Path, cli: str, env: dict[str, str] | None = None, **more: Any) -> str:
+def _profile(home: Path, cli: str, env: dict[str, str] | None = None, port: int = 1, **more: Any) -> str:
     """Write the profile of one turn in the test's home.
 
     Args:
         home: The home folder.
         cli: The provider.
         env: The CLI's environment.
+        port: The port of the turn's MCP server.
         **more: More arguments of ``turn_profile``.
 
     Returns:
@@ -194,7 +196,7 @@ def _profile(home: Path, cli: str, env: dict[str, str] | None = None, **more: An
         workspace=base / "ws",
         temp=base / "temp",
         env=env or {},
-        port=1,
+        port=port,
         closed=[base / "run"],
         **more,
     )
@@ -568,6 +570,108 @@ for number in (49, 38):
     if libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0) == 0:
         print(data.raw[: size.value])
 """
+
+
+def test_a_turn_cannot_use_another_terminal(mac: Path) -> None:
+    """A turn neither reads what the user types in another terminal, nor writes to it or changes it (CB1-1).
+
+    Args:
+        mac: The home folder.
+    """
+    keys, terminal = os.openpty()
+    try:
+        script = (
+            "import os, sys, termios\n"
+            "def read():\n"
+            "    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)\n"
+            "    termios.tcgetattr(fd)\n"
+            "    os.read(fd, 100)\n"
+            "def write():\n"
+            "    os.write(os.open(sys.argv[1], os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK), b'x')\n"
+            "for step in (read, write):\n"
+            "    try:\n"
+            "        step()\n"
+            "        print('open')\n"
+            "    except PermissionError:\n"
+            "        print('closed')\n"
+        )
+        command = (_PYTHON, "-c", script, os.ttyname(terminal))
+        os.write(keys, b"typed\n")
+        outside = subprocess.run(command, check=False, capture_output=True, text=True)
+        assert outside.stdout.split() == ["open", "open"], outside.stderr
+        os.write(keys, b"typed\n")
+        done = _inside(mac, _profile(mac, "claude-code"), *command)
+        assert done.stdout.split() == ["closed", "closed"], done.stderr
+    finally:
+        os.close(keys)
+        os.close(terminal)
+
+
+def test_a_turn_can_use_a_terminal_that_it_opens(mac: Path) -> None:
+    """A CLI starts some commands in a terminal of its own.
+
+    Args:
+        mac: The home folder.
+    """
+    script = (
+        "import os, pty\n"
+        "pid, keys = pty.fork()\n"
+        "if not pid:\n"
+        "    with open(os.ttyname(0), 'r+b', buffering=0) as terminal:\n"
+        "        terminal.write(b'got ' + terminal.readline())\n"
+        "    os._exit(0)\n"
+        "os.write(keys, b'typed\\n')\n"
+        "text = b''\n"
+        "while b'got typed' not in text:\n"
+        "    text += os.read(keys, 100)\n"
+        "print('open')\n"
+    )
+    done = _inside(mac, _profile(mac, "claude-code"), _PYTHON, "-c", script)
+    assert done.stdout.split() == ["open"], done.stderr
+
+
+def test_a_turn_reaches_its_own_port_and_no_other(mac: Path) -> None:
+    """The kernel's rules for a port depend on the number and the order, so many ports are tried (CB1-5).
+
+    Args:
+        mac: The home folder.
+    """
+    script = (
+        "import socket, sys\n"
+        "for port in sys.argv[1:]:\n"
+        "    try:\n"
+        "        socket.create_connection(('127.0.0.1', int(port)), 5).close()\n"
+        "        print('open')\n"
+        "    except PermissionError:\n"
+        "        print('closed')\n"
+    )
+    with contextlib.ExitStack() as stack:
+        ports = [stack.enter_context(socket.create_server(("127.0.0.1", 0))).getsockname()[1] for _ in range(24)]
+        for own, other in zip(ports, ports[1:] + ports[:1], strict=True):
+            done = _inside(mac, _profile(mac, "claude-code", port=own), _PYTHON, "-c", script, str(own), str(other))
+            assert done.stdout.split() == ["open", "closed"], (own, done.stderr)
+
+
+def test_a_turn_cannot_copy_launchctl(mac: Path) -> None:
+    """A signed copy would run, and could turn off a background job of the user (CB1-2).
+
+    Args:
+        mac: The home folder.
+    """
+    copy = mac.parent / "ws" / "copy"
+    assert _inside(mac, _profile(mac, "claude-code"), "/bin/cp", "/bin/launchctl", str(copy)).returncode != 0
+
+
+def test_the_lasting_temporary_folder_of_the_mac_is_closed(mac: Path) -> None:
+    """Other programs of the user keep files in ``/var/tmp`` (CB1-4).
+
+    Args:
+        mac: The home folder.
+    """
+    with tempfile.NamedTemporaryFile("w", dir="/private/var/tmp") as file:
+        file.write("secret-marker")
+        file.flush()
+        assert _inside(mac, _profile(mac, "claude-code"), "/bin/cat", file.name).returncode != 0
 
 
 def test_the_environment_of_another_process_is_closed(mac: Path) -> None:

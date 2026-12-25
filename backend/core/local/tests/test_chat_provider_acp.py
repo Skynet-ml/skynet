@@ -662,6 +662,26 @@ async def test_copilot_always_sets_model_and_skips_unknown_model(agent: Path, tm
     assert _requests(tmp_path, "session/new")[0]["mcpServers"][0]["type"] == "http"
 
 
+async def test_a_run_stops_when_the_agent_does_not_offer_the_chosen_model(agent: Path, tmp_path: Path) -> None:
+    """A turn of an optimization run never works with another model than the user chose.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
+    models = {"currentModelId": "gpt", "availableModels": [{"modelId": "gpt", "name": "GPT"}]}
+    for model, answered in (("gpt", True), ("missing", False)):
+        provider = copilot.PROVIDER.create()
+        config = _config(tmp_path, model=model, env=_fake_env(models=models), launcher=agent)
+        try:
+            events = await _turn(provider, config, "hello")
+        finally:
+            await provider.close()
+        assert (events[-1] == TurnCompleted("s1")) is answered
+    assert "does not offer the model missing" in str(events[-1])
+    assert len(_requests(tmp_path, "session/prompt")) == 1
+
+
 @pytest.mark.parametrize(
     ("decision", "text"),
     [
