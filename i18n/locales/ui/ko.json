@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "실행 횟수 제한과 지출 한도가 없습니다. 실행은 완료되거나 중지할 때까지 계속됩니다.",
   "submit.v2.optimizer.budget.no_limit": "제한 없음",
   "submit.v2.optimizer.budget.min_runs.guided": "최소 {p1}회 시도를 허용하세요.",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N은 최소 {p1}회의 스코어러 실행이 필요합니다. 학습 케이스마다 1회입니다.",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "최소 {p1}회 시도를 허용하세요. 학습 예시마다 1회입니다.",
   "submit.v2.optimizer.budget.title": "예산",
   "submit.v2.optimizer.budget.question": "얼마까지 쓸 수 있나요?",
   "submit.v2.optimizer.issue.choice": "선택한 옵티마이저가 현재 작업과 입력에 맞지 않습니다. 다른 것을 선택하세요.",

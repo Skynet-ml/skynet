@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "冇運行次數上限，亦冇開支上限。運行會持續到完成或者你停止為止。",
   "submit.v2.optimizer.budget.no_limit": "冇上限",
   "submit.v2.optimizer.budget.min_runs.guided": "請最少容許 {p1} 次嘗試。",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N 最少需要 {p1} 次評分器運行：每個訓練例子一次。",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "請最少容許 {p1} 次嘗試：每個訓練例子一次。",
   "submit.v2.optimizer.budget.title": "預算",
   "submit.v2.optimizer.budget.question": "最多可以使幾多？",
   "submit.v2.optimizer.issue.choice": "揀咗嘅優化器唔啱而家嘅任務同輸入。請揀第二個。",

@@ -69,6 +69,8 @@
   "submit.v2.optimizer.budget.no_run_limit_uncapped": "没有运行次数上限，也没有支出上限。运行会持续到完成或你手动停止。",
   "submit.v2.optimizer.budget.no_limit": "无上限",
   "submit.v2.optimizer.budget.min_runs.guided": "请至少允许 {p1} 次尝试。",
+  "submit.v2.optimizer.budget.min_runs_cases": "Best-of-N 至少需要 {p1} 次评分器运行：每个训练用例一次。",
+  "submit.v2.optimizer.budget.min_runs_cases.guided": "请至少允许 {p1} 次尝试：每个训练示例一次。",
   "submit.v2.optimizer.budget.title": "预算",
   "submit.v2.optimizer.budget.question": "最多可以花多少？",
   "submit.v2.optimizer.issue.choice": "所选优化器不适合当前的任务和输入。请另选一个。",
