@@ -30,7 +30,9 @@ const {
   taskIssue,
   undecidedEnvClashes,
   withLocalFolder,
+  withOptimizerPatch,
 } = await import("./wizard-v2.ts");
+const { cloneToSlices } = await import("./clone-payload.ts");
 const { stepPages } = await import("./wizard-pages.ts");
 const { computeStepIssue } = await import("./step-issue.ts");
 const {
@@ -38,6 +40,8 @@ const {
   contractMissing,
   contractText,
   finishedHardeningJobId,
+  hardeningCli,
+  hardeningScorer,
   metricCommandText,
   repoBaseText,
   RUN_SECRETS_MAX,
@@ -51,6 +55,7 @@ const {
   withEnvSecrets,
   withLocalEnvImport,
 } = await import("./repo-run.ts");
+const { metricOnCli } = await import("./run-cli.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
 const { DEFAULT_SHINKA_SETTINGS } = await import("./shinka-settings.ts");
@@ -327,6 +332,71 @@ test("a subscription proposer sends at most its cap of parallel proposals (SKY-1
   assert.equal(sent("claude", 4), 2);
   assert.equal(sent("antigravity", 1), 1);
   assert.equal(sent(null, 4), 4);
+});
+
+/** Run `steps` as the Mac app does: only its local mode offers the user's CLIs. */
+function inLocalMode(steps: () => void) {
+  const globals = globalThis as { window?: unknown };
+  const before = globals.window;
+  globals.window = { __APP_ENV__: { localMode: true } };
+  try {
+    steps();
+  } finally {
+    globals.window = before;
+  }
+}
+
+test("a run on the user's CLI sends the CLI and its setup, and no default API model", () => {
+  inLocalMode(() => {
+    const state = repoState();
+    state.workspace.metricCode = "def score(repo_path, case=None):\n    return llm('Grade it.')";
+    state.optimizer.followsDefaults = { taskModel: true, reflectionModel: true };
+    state.optimizer.proposer = {
+      subscription_cli: "acp:kiro-cli",
+      subscription_model: "fast",
+      cli_setup: { hooks: false, mcp_servers_off: ["files"] },
+    };
+    const run = repoRunRequest(state, options);
+    assert.ok(run);
+    assert.deepEqual(run.proposer, state.optimizer.proposer);
+    assert.equal("reflection_model_config" in run, false);
+    assert.equal("metric_model" in run, false, "the same CLI answers the metric");
+    assert.equal(run.scorer.model, undefined);
+
+    state.workspace.metricCli = { cli: "claude", model: null };
+    assert.deepEqual(repoRunRequest(state, options)?.metric_model, { source: "cli", cli: "claude", model: null });
+
+    // ShinkaEvolve needs API models, which no CLI gives.
+    state.optimizer.choice = "shinka_evolve";
+    assert.equal(repoRunRequest(state, options)?.reflection_model_config?.name, model.name);
+  });
+});
+
+test("a clone of a CLI run from before the CLI setup sends the same API models again", () => {
+  inLocalMode(() => {
+    const metric_code = "def score(repo_path, case=None):\n    return llm('Grade it.')";
+    const slices = cloneToSlices({
+      target: { kind: "repo", repo: { repository: "example/site" } },
+      strategy: { mode: "single", engine: "gepa" },
+      proposer: { subscription_cli: "claude", host_cli: "claude" },
+      reflection_model_config: { name: "openai/reflect" },
+      scorer: { kind: "python", metric_code, model: { name: "openai/judge" } },
+    });
+    const state = repoState();
+    const run = repoRunRequest(
+      {
+        ...state,
+        task: { ...state.task, ...slices.task },
+        workspace: { ...state.workspace, ...slices.workspace },
+        optimizer: withOptimizerPatch(state.optimizer, slices.optimizer),
+      },
+      options,
+    );
+    assert.deepEqual(run?.proposer, { subscription_cli: "claude" });
+    assert.equal(run?.reflection_model_config?.name, "openai/reflect");
+    assert.equal(run?.scorer.model?.name, "openai/judge");
+    assert.equal(run && "metric_model" in run, false);
+  });
 });
 
 test("a repository run sends its cases only when it needs data", () => {
@@ -1040,4 +1110,36 @@ test("single mode sends no split, as it neither shows nor checks one (SKY-1196)"
   state.inputs.split = { train: 0, val: 0, test: 0 };
   assert.equal(state.inputs.mode, "single");
   assert.equal(repoRunRequest(state, options)?.split, undefined);
+});
+
+test("the user's CLI answers a metric that names a model, unless the user picked an API model", () => {
+  const before = process.env.APP_LOCAL_MODE;
+  process.env.APP_LOCAL_MODE = "1";
+  try {
+    const code = (call: string) => `from openascent import llm\n\ndef score(repo_path, case=None):\n    return float(${call})`;
+    const named = code("llm('x', model='openai/gpt-named')");
+    const same = { cli: "codex", model: null };
+    const stored = { name: "openai/gpt-named", token_source: "managed" as const };
+    const cases = [
+      { metricCode: named, reflection: null, metricModel: null, cli: same, scorer: undefined },
+      { metricCode: named, reflection: "default", metricModel: null, cli: same, scorer: undefined },
+      { metricCode: named, reflection: "picked", metricModel: null, cli: null, scorer: "openai/gpt-named" },
+      { metricCode: named, reflection: null, metricModel: stored, cli: null, scorer: "openai/gpt-named" },
+      { metricCode: code("llm('x')"), reflection: "picked", metricModel: null, cli: same, scorer: undefined },
+    ];
+    for (const each of cases) {
+      const state = repoState();
+      state.optimizer.proposer = { ...state.optimizer.proposer, subscription_cli: "codex" };
+      state.optimizer.reflectionModel = each.reflection ? model : null;
+      state.optimizer.followsDefaults = { taskModel: true, reflectionModel: each.reflection !== "picked" };
+      state.workspace.metricCode = each.metricCode;
+      state.workspace.metricModel = each.metricModel;
+      assert.deepEqual(hardeningCli(state), each.cli);
+      assert.equal(hardeningScorer(state)?.model?.name, each.scorer);
+      assert.equal(metricOnCli(state.workspace, state.optimizer), each.cli !== null);
+    }
+  } finally {
+    if (before === undefined) delete process.env.APP_LOCAL_MODE;
+    else process.env.APP_LOCAL_MODE = before;
+  }
 });

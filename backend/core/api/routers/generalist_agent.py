@@ -63,7 +63,7 @@ from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
-from ...local import cli_accounts, cli_busy
+from ...local import cli_accounts, cli_busy, command_sandbox
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
 from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
@@ -244,6 +244,8 @@ from .chat_media import (
     load_media_data,
     load_owned_media,
     media_copy_bytes,
+    store_tool_image,
+    tool_media_ids,
 )
 from .chat_turns import chat_turns
 from .connectors import connector_secret
@@ -2236,7 +2238,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
 
 
 def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) -> None:
-    """Delete the chat's files that no stored user turn names any more.
+    """Delete the chat's files that no stored turn names any more.
 
     An edit or a regenerate deletes the turns that named the old files, so
     without this the files stay, and count against storage, until the chat goes.
@@ -2249,13 +2251,14 @@ def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) 
     held = set(session.scalars(select(ChatMediaModel.id).where(ChatMediaModel.conversation_id == conversation_id)))
     if not held - keep:
         return
-    metas = session.scalars(
-        select(AgentMessageModel.router_metadata).where(
-            AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "user"
+    turns = session.execute(
+        select(AgentMessageModel.router_metadata, AgentMessageModel.tool_calls).where(
+            AgentMessageModel.conversation_id == conversation_id
         )
     )
     named = set(keep)
-    for meta in metas:
+    for meta, calls in turns:
+        named.update(tool_media_ids(calls))
         media = meta.get("media") if isinstance(meta, dict) else None
         if isinstance(media, list):
             named.update(item.get("id") for item in media if isinstance(item, dict))
@@ -3696,7 +3699,7 @@ def _end_cut_call(
     locked the reloaded wizard's fields for good. A subagent and a command
     also say whether the user stopped them or Skynet stopped watching them.
     A script and its other calls did not fail: they end as stopped, as in the
-    live panel.
+    live panel. So does an image that the user stopped.
 
     Args:
         call: The stored call; changed in place. One that has its own end keeps it.
@@ -3724,7 +3727,8 @@ def _end_cut_call(
         call.update(lost_calls([call], reason)[0])
         return
     call["endedAt"] = ended_at
-    if in_script and not (subagent or command):
+    made_image = payload.get("kind") == "image_generation" and state == "stopped"
+    if made_image or (in_script and not (subagent or command)):
         call["status"] = "done"
         call["payload"] = {**payload, "stopped": True}
         return
@@ -3979,7 +3983,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes``, ``exitCode``, ``background``, ``stoppable``, ``startFailure`` and a script's ``outcome``
+        ``changes``, ``media``, ``exitCode``, ``background``, ``stoppable``, ``startFailure`` and a script's ``outcome``
         when the event has them.
     """
     fields: dict[str, Any] = {}
@@ -3995,6 +3999,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     ]
     if changes:
         fields["changes"] = changes
+    if data.get("media"):
+        fields["media"] = data["media"]
     exit_code = data.get("exit_code")
     if isinstance(exit_code, int) and not isinstance(exit_code, bool):
         fields["exitCode"] = exit_code
@@ -5307,6 +5313,9 @@ def create_generalist_agent_router(
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
+        # A message without the setting, as of an old window, must not store the default as the user's "off".
+        if settings.local_mode and "command_sandbox" in req.model_fields_set:
+            await asyncio.to_thread(command_sandbox.remember, req.command_sandbox)
         # A turn of a new chat takes its lock in _start_turn, as soon as the chat has an id.
         held: list[asyncio.Lock] = []
         try:
@@ -5527,6 +5536,11 @@ def create_generalist_agent_router(
             finally:
                 for lock in held:
                     lock.release()
+
+        sandbox: bool | None = req.command_sandbox
+        if settings.local_mode and (schedule is not None or req.user_message == _WAKE_MARK):
+            # No window sent this turn's request, so it holds no setting, or the one of hours ago.
+            sandbox = await asyncio.to_thread(command_sandbox.remembered)
 
         saved_times: dict[str, str | None] = {}
 
@@ -5878,8 +5892,15 @@ def create_generalist_agent_router(
             late_turn: LateTurn | None = None
             if subagents is not None and conversation_id and engine is not None and _rewinds(req):
                 await asyncio.to_thread(forget_deleted_turns, engine, conversation_id)
-            # A scheduled run ends with its turn, so it waits for its subagents.
-            if subagents is not None and conversation_id and engine is not None and schedule is None:
+            # A scheduled run ends with its turn, so it waits for its subagents. A follow-up turn starts none, and
+            # its model and rights must not replace those of the owner's latest message.
+            if (
+                subagents is not None
+                and conversation_id
+                and engine is not None
+                and schedule is None
+                and follow_up is None
+            ):
                 late_turn = LateTurn(conversation_id, current_user.username, owner)
                 late_turn.token_source = metering_token_source(model_config)
                 late_turn.wake = ResultWake(
@@ -5896,7 +5917,8 @@ def create_generalist_agent_router(
                 earlier, ended = await asyncio.to_thread(
                     _chat_helpers, engine, conversation_id, current_user.username, away=away
                 )
-                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
+                # A turn marks the results that it reads, and those of the owner wait for the owner's next turn.
+                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended if follow_up is None else ())
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
                 order = _turn_order_lock(conversation_id)
@@ -5919,6 +5941,9 @@ def create_generalist_agent_router(
                     wake=req.user_message == _WAKE_MARK and not away,
                     on_wake=_wake_starter(conversation_id) if wakes and conversation_id else None,
                     on_background_end=turn_ends.record if turn_ends is not None else None,
+                    store_image=partial(store_tool_image, job_store, current_user.username, conversation_id)
+                    if engine is not None
+                    else None,
                 )
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.
@@ -6071,6 +6096,9 @@ def create_generalist_agent_router(
             if follow_up is not None:
                 # Its quotes are this turn's own, and the follow-up decided what they show.
                 own_text = agent_message
+            elif schedule is not None or req.user_message == _WAKE_MARK:
+                # No user started this turn and it has the owner's tools, so no text of another person may steer it.
+                texts = [hide_quotes(text) for text in texts]
             # Other people wrote a quoted text, so a turn that reads one runs no command with a saved variable, also
             # when the user saves the first one while the turn runs. The next turn reads no quote then.
             command_variables = follow_up is None and not any(hide_quotes(text) != text for text in [*texts, own_text])
@@ -6222,7 +6250,7 @@ def create_generalist_agent_router(
                 turn_context=turn_context,
                 subagents=subagents,
                 code_mode=req.code_mode,
-                command_sandbox=req.command_sandbox,
+                command_sandbox=sandbox,
                 # An editor's turn is stored in the owner's chat too, so its changes have the same record.
                 code_journal=CodeState(engine, conversation_id, owner)
                 if engine is not None and conversation_id and user_message_id is not None

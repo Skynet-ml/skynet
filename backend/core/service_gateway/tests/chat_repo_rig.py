@@ -181,6 +181,7 @@ class RepoChat:
         self.pulls: list[dict[str, Any]] = []
         # GitHub's answer while its pull request endpoint fails.
         self.pulls_down = False
+        self.pushes = 0
         self.tokens: list[str] = []
         self.boxes: list[ShellBox] = []
         # What each box was opened with, besides its snapshot.
@@ -360,7 +361,14 @@ class RepoChat:
                 The new commit.
             """
             remote = self.remotes[repository].as_uri()
-            return github_publish.push_edits(repository, *arguments, **options, remote=remote)
+            self.pushes += 1
+            # The user approves each push, so two pushes never share a second. In one second, git gives two equal
+            # changes the same commit id, and a fast test would push a commit that is already merged.
+            date = f"{1_800_000_000 + 60 * self.pushes} +0000"
+            with pytest.MonkeyPatch.context() as clock:
+                clock.setenv("GIT_AUTHOR_DATE", date)
+                clock.setenv("GIT_COMMITTER_DATE", date)
+                return github_publish.push_edits(repository, *arguments, **options, remote=remote)
 
         def files_of(repository: str, commit: str, token: str | None) -> dict[str, tuple[str, str]]:
             """List a commit of the local stand-in of a repository.
@@ -606,7 +614,7 @@ class RepoChat:
         Returns:
             What the agent reads.
         """
-        result = str(self.runner.exec_command(command))
+        result = str(self.runner.exec_command(command, variables=True))
         wait_for_deletes()
         return result
 

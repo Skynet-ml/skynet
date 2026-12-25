@@ -69,7 +69,9 @@ the cost; the tools are part of the prompt hash that a replay matches.
 :meth:`EngineLoop.model` is the same call with no tools, and gives only the
 text. :meth:`EngineLoop.put_files`, :meth:`EngineLoop.read_file` and
 :meth:`EngineLoop.list_files` write, read and list trees with no box, and
-:meth:`EngineLoop.file_ids` gives the content id of each file. A read
+:meth:`EngineLoop.file_ids` gives the content id of each file.
+:meth:`EngineLoop.run_agent` runs one agent step with the user's own CLI on
+this Mac, and commits and replays it as :meth:`EngineLoop.run` does. A read
 with ``max_bytes`` refuses a larger file before it loads (SKY-818). A tree
 write is no step: a tree id is the hash of its content, so a resume that
 writes the same files gets the same tree. The loop gets the run's hidden-path
@@ -180,6 +182,7 @@ from ..storage.models import AgentStepModel
 from ..storage.step_log_store import ObjectTooLargeError, StepFenceError, step_id_for
 from ..storage.tree_store import TreeEntry, TreeStore, is_git_part
 from .actors import Agent, LeaseExhaustedError, Run, StepResult, cost_text, ledger_cents
+from .agent_step import AgentStoppedError, CliAgent, agent_command, run_agent_step
 from .step_recovery import last_committed_step, still_owns_run
 
 ROOT_AGENT_ID = "loop"
@@ -390,7 +393,7 @@ def _call(record: dict[str, Any]) -> str:
         record: The committed step.
 
     Returns:
-        ``model``, ``run``, ``score``, ``room`` or ``evaluate``.
+        ``model``, ``run``, ``agent``, ``score``, ``room`` or ``evaluate``.
     """
     if record["kind"] == "model":
         return "model"
@@ -423,6 +426,8 @@ class EngineLoop:
         run_dir: Path,
         registry: HeaderRules | None = None,
         hidden_hashes: Mapping[str, str] | None = None,
+        agent: CliAgent | None = None,
+        model_unpaid: bool = False,
     ) -> None:
         """Bind the loop to its run and its step layers.
 
@@ -454,6 +459,9 @@ class EngineLoop:
                 hashes are not empty, a tree that no run step gave must also have no other symlink loop and no
                 other symlink that names an absolute path or leaves the tree. The loop stops at the first read,
                 listing or run of such a tree, or in :meth:`context` for a seed tree.
+            agent: The user's own CLI that does a local run's agent steps on this Mac; ``None`` for every other run.
+            model_unpaid: Whether ``model`` is that CLI too. The user's subscription pays such a call, so it takes
+                no lease and the context gives no budget room.
 
         Raises:
             TypeError: When ``metrics`` is not a :class:`RuntimeBoxSource`.
@@ -491,6 +499,8 @@ class EngineLoop:
         self._sandbox = TreeSandbox(trees, run.step_log, candidates, metrics, registry=self._registry)
         self._model = model
         self._model_max_cents = bound
+        self._agent = agent
+        self._model_unpaid = model_unpaid
         self.run_dir = run_dir
         self._lock = threading.Lock()
         self._logs: dict[str, _AgentLog] = {}
@@ -531,9 +541,10 @@ class EngineLoop:
             return EngineContext(
                 reflection_lm=self.model,
                 run_dir=str(self.run_dir),
-                remaining_cost_usd=self.remaining_cost_usd,
+                remaining_cost_usd=None if self._model_unpaid else self.remaining_cost_usd,
                 call_model=self.call_model,
                 run_command=self.run,
+                run_agent=None if self._agent is None else self.run_agent,
                 put_files=self.put_files,
                 read_file=self.read_file,
                 list_files=self.list_files,
@@ -679,7 +690,8 @@ class EngineLoop:
                     # ProviderFailedError (core/billing/runtime.py). That breaks the one-ledger contract of
                     # ``model``, so the loop stops: the runtime's held coverage stays the only bill of the call, and
                     # the lease bills it nothing.
-                    except _STOP_ERRORS:
+                    # A CLI on this Mac that gives no answer stops the loop itself.
+                    except (LoopStoppedError, *_STOP_ERRORS):
                         raise
                     except Exception as error:
                         failures.append(error)
@@ -701,13 +713,26 @@ class EngineLoop:
                         return StepResult({"prompt_sha256": digest, "error": type(error).__name__}, reply.cost_cents)
                     return StepResult(body, reply.cost_cents)
 
+                def unpaid() -> tuple[dict[str, Any], None]:
+                    """Call the model with no lease.
+
+                    Returns:
+                        The step's body with a cost of zero, and no tree.
+                    """
+                    return {**work().body, "cost_cents": cost_text(Decimal(0))}, None
+
                 try:
-                    step_id = log.agent.step("model", self._model_max_cents, work)
+                    if self._model_unpaid:
+                        step_id = log.agent.commit_unpaid("model", self._run.grant_list_id, unpaid)
+                    else:
+                        step_id = log.agent.step("model", self._model_max_cents, work)
                     # The engine acts on the reply only once its step can never be lost, so a resume never
                     # repeats it.
                     self._durable(step_id)
                     # The ledger rounds the cost up, so the live call reads the committed cost that a replay gives.
                     committed = self._run.step_log.get_step(step_id)
+                except LoopStoppedError:
+                    raise
                 except Exception as error:
                     # The work catches the model's own failures, so any error here is the step's frame: a
                     # closed run or step log, a cost above the bound, a budget stop, or a settle or durable
@@ -999,7 +1024,6 @@ class EngineLoop:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
-        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one command in a box over a tree, as one ``command`` step.
 
@@ -1015,8 +1039,6 @@ class EngineLoop:
             timeout_seconds: The limit of the command; ``None`` keeps the sandbox's limit.
             env: Extra environment for this command only. It can hold a scoped model key, so the step's identity
                 and record leave it out.
-            login: Mount the run's CLI subscription login in the box. The step's identity leaves it out: only the
-                subscription proposer's agent step asks for it, and its script already tells that step apart.
 
         Returns:
             The command's result and the tree id after it; on a replay, the committed ones, with no box.
@@ -1055,7 +1077,59 @@ class EngineLoop:
                         refuse=self._holds_hidden,
                         timeout_seconds=timeout_seconds,
                         env=env,
-                        login=login,
+                    ),
+                )
+                self._run_outputs.add(after)
+                return result, after
+
+    def run_agent(self, tree_id: str, prompt: str, *, timeout_seconds: float) -> tuple[CommandResult, str]:
+        """Run one turn of the user's own CLI on this Mac over a tree, as one ``command`` step.
+
+        The CLI gets the same tree as a box in :meth:`run`, so it cannot read a hidden path, and it may not write one.
+
+        Args:
+            tree_id: The tree the turn starts from.
+            prompt: The turn's prompt.
+            timeout_seconds: The longest time of the turn.
+
+        Returns:
+            The turn's result and the tree id after it; on a replay, the committed ones, with no turn.
+
+        Raises:
+            StepDivergedError: When the committed step at this place is not this call.
+            LoopStoppedError: As in :meth:`run`, and when the run has no CLI or stops during the turn.
+            BoxFailureError, TreeRejectedError: The step errors of :func:`run_agent_step`; each commits a record,
+                and a replay raises it again.
+        """
+        with self._stops():
+            agent = self._agent
+            if agent is None:
+                raise LoopStoppedError("This run has no CLI on this Mac.")
+            grant_list_id = self._grant_list_id(())
+            command = agent_command(agent, prompt)
+            log = self._log()
+            with log.lock:
+                record = self._replayed(log, "agent", {"command": command}, grant_list_id=grant_list_id)
+                if record is not None:
+                    body = record["body"]
+                    after = str(record["tree_id"])
+                    self._run_outputs.add(after)
+                    return CommandResult(body["exit_code"], body["stdout"], body["stderr"], body["timed_out"]), after
+                result, after = self._box_step(
+                    log,
+                    "agent",
+                    command,
+                    tree_id,
+                    grant_list_id,
+                    lambda step: run_agent_step(
+                        agent,
+                        self._trees,
+                        step,
+                        self._visible_tree(self._check_links(tree_id)),
+                        prompt,
+                        timeout_seconds=timeout_seconds,
+                        refuse=self._holds_hidden,
+                        commit=lambda body, after: self._sandbox.commit(step, grant_list_id, body, after),
                     ),
                 )
                 self._run_outputs.add(after)
@@ -1756,7 +1830,7 @@ class EngineLoop:
 
         Args:
             log: The agent's log.
-            call: ``model``, ``run``, ``score``, ``room`` or ``evaluate``.
+            call: ``model``, ``run``, ``agent``, ``score``, ``room`` or ``evaluate``.
             fingerprint: The body fields that the committed step must hold.
             tree_id: The tree that a committed score step must name.
             grant_list_id: The grant-list id that a committed box step must name.
@@ -1804,7 +1878,7 @@ class EngineLoop:
 
         Args:
             log: The agent's log; its lock is held.
-            call: ``run`` or ``score``.
+            call: ``run``, ``agent`` or ``score``.
             command: The step's command.
             tree_id: The step's input tree, which a failure record names.
             grant_list_id: The step's resolved grant-list id, which a failure record names.
@@ -1842,6 +1916,8 @@ class EngineLoop:
             # The step holds its seq even though it may never be durable; a replay gives its result.
             agent.next_seq += 1
             raise LoopStoppedError(f"{type(error).__name__}: {error}") from error
+        except AgentStoppedError as error:
+            raise LoopStoppedError(str(error)) from error
         except Exception as error:
             # Not a box error: a fence or budget stop, a tree the run cannot see, or a commit failure after the
             # box ran. The engine gets no result, so a resume that replays a committed step cannot contradict it.

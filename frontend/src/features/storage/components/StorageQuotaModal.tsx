@@ -68,7 +68,7 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
 
         {(loading || rows.length > 0) && (
           <div>
-            <h3 className="mb-2 text-sm font-medium text-foreground">
+            <h3 className="mb-2 text-sm! font-medium! text-foreground">
               {msg("storage.quota.breakdown_title")}
             </h3>
             {loading ? (

@@ -734,7 +734,9 @@ def test_a_balance_that_ends_saves_the_files_and_closes_the_sandbox(chat: RepoCh
 def test_a_balance_that_ends_stops_a_running_command_with_the_reason(chat: RepoChat) -> None:
     """Check that the agent does not read the stop as a lost sandbox."""
     fund(chat.engine, 7)
-    started = chat.runner.exec_command("echo x > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250)
+    started = chat.runner.exec_command(
+        "echo x > repo/new.txt; while [ ! -e go ]; do sleep 0.02; done", None, 250, variables=True
+    )
     session_id = next(session.id for session in chat.runner._sessions.values())
     assert "x" not in started.splitlines()
 
