@@ -8,17 +8,19 @@ from __future__ import annotations
 
 import contextlib
 import json
+import multiprocessing
 import os
 import signal
 import socket
 import sqlite3
-import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Generator, Iterator
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any
 
@@ -184,10 +186,33 @@ with (
 """
 
 
+# Each case needs its own process, and the import of the app takes most of a start. A fork server imports it once.
+# A fork is not safe on a Mac, so each process there imports the app itself.
+_PROCESSES = multiprocessing.get_context("forkserver" if sys.platform == "linux" else "spawn")
+if sys.platform == "linux":
+    _PROCESSES.set_forkserver_preload(["core.api.app", "core.api.tests.test_generalist_persistence", __name__])
+
+
+def _run_script(script: str, args: list[str], home: str) -> None:
+    """Run a backend's code in this new process, as ``python -c`` does.
+
+    Args:
+        script: The backend's code.
+        args: The code's arguments.
+        home: The empty home and temporary folder.
+    """
+    os.environ.update(HOME=home, TMPDIR=home, SHELL="/bin/bash", PYTHONPATH=str(_BACKEND))
+    # The import of the app may read the temporary folder of the fork server.
+    tempfile.tempdir = None
+    os.chdir(_BACKEND)
+    sys.argv = ["-c", *args]
+    exec(compile(script, "<backend>", "exec"), {"__name__": "__main__"})
+
+
 class _Server:
     """One backend process and the calls the tests make to it."""
 
-    def __init__(self, process: subprocess.Popen[bytes], port: int) -> None:
+    def __init__(self, process: BaseProcess, port: int) -> None:
         """Keep the process and its address.
 
         Args:
@@ -215,6 +240,20 @@ class _Server:
         with urllib.request.urlopen(request, timeout=90) as reply:
             return json.loads(reply.read())
 
+    def signal(self, sig: signal.Signals) -> None:
+        """Send a stop signal.
+
+        Args:
+            sig: The signal.
+        """
+        assert self.process.pid is not None
+        os.kill(self.process.pid, sig)
+
+    def wait(self) -> None:
+        """Wait for the exit."""
+        self.process.join(timeout=30)
+        assert self.process.exitcode is not None, "the backend did not stop"
+
     def stop(self, sig: signal.Signals) -> float:
         """Send a stop signal and wait for the exit.
 
@@ -225,8 +264,8 @@ class _Server:
             The seconds until the exit.
         """
         start = time.monotonic()
-        self.process.send_signal(sig)
-        self.process.wait(timeout=30)
+        self.signal(sig)
+        self.wait()
         return time.monotonic() - start
 
 
@@ -246,19 +285,13 @@ def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     (tmp_path / ".bash_profile").write_text(f"PS1='{_PROMPT}'\n")
-    env = {
-        **os.environ,
-        "HOME": str(tmp_path),
-        "TMPDIR": str(tmp_path),
-        "SHELL": "/bin/bash",
-        "PYTHONPATH": str(_BACKEND),
-    }
-    process = subprocess.Popen([sys.executable, "-c", script, str(port), *args], cwd=_BACKEND, env=env)
+    process = _PROCESSES.Process(target=_run_script, args=(script, [str(port), *args], str(tmp_path)))
+    process.start()
     found = _Server(process, port)
     try:
         deadline = time.monotonic() + 90
         while True:
-            assert process.poll() is None
+            assert process.exitcode is None
             assert time.monotonic() < deadline
             try:
                 found.call("/health")
@@ -269,9 +302,9 @@ def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
                 time.sleep(0.1)
         yield found
     finally:
-        if process.poll() is None:
+        if process.exitcode is None:
             process.kill()
-            process.wait()
+            process.join()
 
 
 @pytest.fixture
@@ -523,9 +556,9 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
                 while not ended.exists() or ended.read_text() != "xx":
                     assert time.monotonic() < deadline
                     time.sleep(0.05)
-        server.process.send_signal(signal.SIGTERM)
+        server.signal(signal.SIGTERM)
         hold.unlink(missing_ok=True)
-        server.process.wait(timeout=30)
+        server.wait()
         for client in clients:
             client.close()
     # A reply that was not saved leaves only the helpers, on the user's row.
@@ -570,7 +603,7 @@ def test_a_message_after_a_turns_end_keeps_the_order_and_the_rows(
             with urllib.request.urlopen(request, timeout=90) as reply:
                 assert reply.status == 204
         elif cause == "app_closed":
-            first.process.send_signal(signal.SIGTERM)
+            first.signal(signal.SIGTERM)
         if cause != "app_closed":
             client.close()
         server.call(f"/test-send?edit={edit}")
