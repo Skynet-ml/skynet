@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "Indica un nome di strumento da 1 a 128 caratteri e una modalità di approvazione valida.",
     "mcp_connection.disabled": "La connessione {name} è disattivata. Attivala in Connettori.",
     "mcp_connection.not_found": "Questa connessione a un server MCP non esiste.",
-    "mcp_connection.needs_auth": "Accedi di nuovo al server MCP {name} per vedere i suoi strumenti.",
+    "mcp_connection.needs_auth": "Accedi al server MCP {name} per vedere i suoi strumenti.",
     "mcp_connection.issuer_missing": "Il server OAuth non ha indicato il suo emittente nella risposta di accesso.",
     "mcp_connection.tools_unavailable": "Il server MCP {name} non ha inviato l'elenco dei suoi strumenti. Riprova.",
     "mcp_connection.mac_uses_hosted": "L'app per Mac aggiunge i server MCP remoti al tuo account {term.appName} collegato. Accedi per sincronizzare, poi ricollega il server.",

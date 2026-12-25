@@ -33,3 +33,7 @@ void it("McpConnectionsList client tests pass", () => {
 void it("LocalMcpServers client tests pass", () => {
   runClientTest("src/features/connectors/components/local-mcp-servers.client.test.tsx");
 });
+
+void it("ServerLogo client tests pass", () => {
+  runClientTest("src/features/connectors/components/server-logo.client.test.tsx");
+});

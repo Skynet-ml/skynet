@@ -80,6 +80,7 @@ import {
 import { McpToolApprovals, ToolsReveal } from "./McpToolApprovals";
 import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
+import { ServerLogo } from "./ServerLogo";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -393,6 +394,11 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
   );
 }
 
+/** The host of a server's address, or undefined for a row without one. */
+function hostOf(url: string | null | undefined): string | undefined {
+  return url && URL.canParse(url) ? new URL(url).hostname : undefined;
+}
+
 /** One MCP server: title, host, status, last error and its actions. */
 function McpConnectionRow({
   connection,
@@ -511,7 +517,7 @@ function McpConnectionRow({
               <Mark size={18} />
             </span>
           ) : (
-            <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <ServerLogo host={hostOf(connection.server_url)} />
           )}
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">

@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "Вкажіть назву інструмента довжиною від 1 до 128 символів і допустимий режим підтвердження.",
     "mcp_connection.disabled": "Підключення {name} вимкнене. Увімкніть його в розділі «Конектори».",
     "mcp_connection.not_found": "Такого підключення до MCP-сервера немає.",
-    "mcp_connection.needs_auth": "Увійдіть у MCP-сервер {name} ще раз, щоб побачити його інструменти.",
+    "mcp_connection.needs_auth": "Увійдіть у MCP-сервер {name}, щоб побачити його інструменти.",
     "mcp_connection.issuer_missing": "OAuth-сервер не вказав свого видавця у відповіді на вхід.",
     "mcp_connection.tools_unavailable": "MCP-сервер {name} не надіслав список інструментів. Спробуйте ще раз.",
     "mcp_connection.mac_uses_hosted": "Застосунок для Mac додає віддалені MCP-сервери до прив'язаного акаунта {term.appName}. Увійдіть для синхронізації, потім підключіть сервер знову.",

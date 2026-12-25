@@ -60,7 +60,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from mcp.shared.exceptions import McpError
-from mcp.types import LATEST_PROTOCOL_VERSION
+from mcp.types import LATEST_PROTOCOL_VERSION, Implementation
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..billing.credential_safety import credential_fragments
@@ -81,6 +81,7 @@ from ..billing.mcp_oauth_client import (
 from ..config import settings
 from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
 from .keychain import SecretStore, secret_name, store_key
+from .server_icons import IconSubject, find_icon
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,8 @@ class _State:
     error: str | None = None
     tools: list[str] | None = None
     authorization_url: str | None = None
+    # What the server says about itself, with the addresses of its icons.
+    info: Implementation | None = None
 
 
 @dataclass
@@ -533,6 +536,7 @@ class _StdioSession:
         self._session: ClientSession | None = None
         self._serving: concurrent.futures.Future[None] | None = None
         self.dropped = False
+        self.info: Implementation | None = None
         # The server's stderr can echo secrets from its environment, so it goes nowhere.
         self._errlog = Path(os.devnull).open("w")  # noqa: SIM115 - closed in close()
 
@@ -564,7 +568,7 @@ class _StdioSession:
                 ClientSession(read, write) as session,
             ):
                 async with asyncio.timeout(self.startup_timeout):
-                    await session.initialize()
+                    self.info = (await session.initialize()).serverInfo
                 self._session = session
                 ready.set_result(None)
                 await self._stop.wait()
@@ -1403,6 +1407,38 @@ class LocalMcpManager:
         """
         return self._view(self._get(name))
 
+    def server_icon(self, name: str) -> str | None:
+        """Return one server's logo; this never starts the server.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The logo as a data URL, or ``None``.
+        """
+        config = self._get(name)
+        with self._lock:
+            info = self._states.get(name, _State()).info
+        subject = IconSubject(
+            declared=tuple(icon.src for icon in (info.icons or [])) if info else (),
+            website=info.websiteUrl if info else None,
+            url=config.url,
+            command=config.command,
+            args=tuple(config.args),
+        )
+        return find_icon(self.store.path.parent, subject, self.environ)
+
+    def host_icon(self, host: str) -> str | None:
+        """Return the logo of an account server, from its host alone.
+
+        Args:
+            host: The server's host.
+
+        Returns:
+            The logo as a data URL, or ``None``.
+        """
+        return find_icon(self.store.path.parent, IconSubject(url=f"https://{host}"), self.environ)
+
     def list_servers(self, *, probe: bool = True) -> list[dict[str, Any]]:
         """List the servers, with new ones from the user's CLIs; probe each enabled one that has no known state.
 
@@ -1488,7 +1524,7 @@ class LocalMcpManager:
         if headers is None:
             return _State(STATUS_FAILED, "mcp_connection.invalid_request")
         try:
-            names = asyncio.run(asyncio.wait_for(self._http_tools(config, headers), config.startup_timeout_sec))
+            names, info = asyncio.run(asyncio.wait_for(self._http_tools(config, headers), config.startup_timeout_sec))
         except Exception as error:
             refused = any(
                 isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (401, 403)
@@ -1498,9 +1534,9 @@ class LocalMcpManager:
                 return _State(STATUS_NEEDS_AUTH, "mcp_connection.needs_auth")
             logger.info("The local MCP server %s did not answer: %s", config.name, type(error).__name__)
             return _State(STATUS_FAILED, "mcp_connection.tools_unavailable")
-        return _State(STATUS_CONNECTED, None, sorted(name for name in names if _keep_tool(config, name)))
+        return _State(STATUS_CONNECTED, None, sorted(name for name in names if _keep_tool(config, name)), info=info)
 
-    async def _http_tools(self, config: ServerConfig, headers: dict[str, str]) -> list[str]:
+    async def _http_tools(self, config: ServerConfig, headers: dict[str, str]) -> tuple[list[str], Implementation]:
         """List an HTTP server's tools.
 
         Args:
@@ -1508,7 +1544,7 @@ class LocalMcpManager:
             headers: The request headers.
 
         Returns:
-            The tool names.
+            The tool names, and what the server says about itself.
         """
         client = httpx.AsyncClient(
             headers=headers,
@@ -1522,9 +1558,9 @@ class LocalMcpManager:
             streamable_http_client(config.url or "", http_client=client) as (read, write, _),
             ClientSession(read, write) as session,
         ):
-            await session.initialize()
+            info = (await session.initialize()).serverInfo
             result = await session.list_tools()
-        return [tool.name for tool in result.tools]
+        return [tool.name for tool in result.tools], info
 
     def _probe_stdio(self, config: ServerConfig) -> _State:
         """Start a stdio server, read its tools and stop it.
@@ -1546,7 +1582,8 @@ class LocalMcpManager:
             return _State(STATUS_FAILED, "mcp_connection.tools_unavailable")
         finally:
             session.close()
-        return _State(STATUS_CONNECTED, None, sorted(tool["name"] for tool in _filter_roster(result, config)["tools"]))
+        names = sorted(tool["name"] for tool in _filter_roster(result, config)["tools"])
+        return _State(STATUS_CONNECTED, None, names, info=session.info)
 
     def _helper_headers(self, config: ServerConfig) -> dict[str, str]:
         """Run the header helper, as Claude Code's ``headersHelper`` does, with its cache.

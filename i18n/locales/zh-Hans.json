@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "请提供 1 到 128 个字符的工具名称和有效的审批模式。",
     "mcp_connection.disabled": "连接 {name} 已关闭。请在连接器中开启。",
     "mcp_connection.not_found": "此 MCP 服务器连接不存在。",
-    "mcp_connection.needs_auth": "请重新登录 MCP 服务器 {name} 以查看其工具。",
+    "mcp_connection.needs_auth": "请登录 MCP 服务器 {name} 以查看其工具。",
     "mcp_connection.issuer_missing": "OAuth 服务器未在登录响应中说明其签发者。",
     "mcp_connection.tools_unavailable": "MCP 服务器 {name} 未发送其工具列表。请重试。",
     "mcp_connection.mac_uses_hosted": "Mac 应用会把远程 MCP 服务器添加到你关联的 {term.appName} 账号。请先登录以同步，再重新连接服务器。",

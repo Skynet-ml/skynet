@@ -208,7 +208,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "mcp_connection.invalid_tool_approval": "Give a tool name of 1 to 128 characters and a valid approval mode.",
     "mcp_connection.disabled": "The connection {name} is turned off. Turn it on in Connectors.",
     "mcp_connection.not_found": "This MCP server connection does not exist.",
-    "mcp_connection.needs_auth": "Sign in to the MCP server {name} again to see its tools.",
+    "mcp_connection.needs_auth": "Sign in to the MCP server {name} to see its tools.",
     "mcp_connection.issuer_missing": "The OAuth server did not name its issuer in the sign-in answer.",
     "mcp_connection.tools_unavailable": "The MCP server {name} did not send its list of tools. Try again.",
     "connectors.hf_oauth_state_invalid": "The Hugging Face sign-in link is invalid or expired. Start again.",

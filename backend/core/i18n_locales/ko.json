@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "1~128자의 도구 이름과 유효한 승인 모드를 지정하세요.",
     "mcp_connection.disabled": "연결 {name}이(가) 꺼져 있습니다. 커넥터에서 켜세요.",
     "mcp_connection.not_found": "이 MCP 서버 연결이 없습니다.",
-    "mcp_connection.needs_auth": "도구를 보려면 MCP 서버 {name}에 다시 로그인하세요.",
+    "mcp_connection.needs_auth": "도구를 보려면 MCP 서버 {name}에 로그인하세요.",
     "mcp_connection.issuer_missing": "OAuth 서버가 로그인 응답에 발급자를 밝히지 않았습니다.",
     "mcp_connection.tools_unavailable": "MCP 서버 {name}이(가) 도구 목록을 보내지 않았습니다. 다시 시도하세요.",
     "mcp_connection.mac_uses_hosted": "Mac 앱은 원격 MCP 서버를 연결된 {term.appName} 계정에 추가합니다. 로그인하여 동기화한 다음 서버를 다시 연결하세요.",

@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "1 ile 128 karakter arasında bir araç adı ve geçerli bir onay modu verin.",
     "mcp_connection.disabled": "{name} bağlantısı kapalı. Bağlayıcılar bölümünden açın.",
     "mcp_connection.not_found": "Bu MCP sunucusu bağlantısı yok.",
-    "mcp_connection.needs_auth": "Araçlarını görmek için {name} MCP sunucusunda yeniden oturum açın.",
+    "mcp_connection.needs_auth": "Araçlarını görmek için {name} MCP sunucusunda oturum açın.",
     "mcp_connection.issuer_missing": "OAuth sunucusu oturum açma yanıtında yayıncısını belirtmedi.",
     "mcp_connection.tools_unavailable": "{name} MCP sunucusu araç listesini göndermedi. Yeniden deneyin.",
     "mcp_connection.mac_uses_hosted": "Mac uygulaması uzak MCP sunucularını bağlı {term.appName} hesabınıza ekler. Eşitlemek için giriş yapın, sonra sunucuyu yeniden bağlayın.",

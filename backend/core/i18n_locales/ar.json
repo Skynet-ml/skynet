@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "قدّم اسم أداة من 1 إلى 128 حرفًا ووضع موافقة صالحًا.",
     "mcp_connection.disabled": "الاتصال {name} متوقف. شغّله في الموصّلات.",
     "mcp_connection.not_found": "اتصال خادم MCP هذا غير موجود.",
-    "mcp_connection.needs_auth": "سجّل الدخول إلى خادم MCP {name} مرة أخرى لترى أدواته.",
+    "mcp_connection.needs_auth": "سجّل الدخول إلى خادم MCP {name} لترى أدواته.",
     "mcp_connection.issuer_missing": "لم يذكر خادم OAuth جهة الإصدار في رد تسجيل الدخول.",
     "mcp_connection.tools_unavailable": "لم يرسل خادم MCP {name} قائمة أدواته. حاول مرة أخرى.",
     "mcp_connection.mac_uses_hosted": "يضيف تطبيق Mac خوادم MCP البعيدة إلى حساب {term.appName} المرتبط. سجّل الدخول للمزامنة، ثم اربط الخادم مجددًا.",

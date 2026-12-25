@@ -525,7 +525,7 @@
     "mcp_connection.invalid_tool_approval": "1〜128 文字のツール名と有効な承認モードを指定してください。",
     "mcp_connection.disabled": "接続 {name} はオフです。コネクタでオンにしてください。",
     "mcp_connection.not_found": "この MCP サーバー接続はありません。",
-    "mcp_connection.needs_auth": "ツールを表示するには、MCP サーバー {name} にもう一度サインインしてください。",
+    "mcp_connection.needs_auth": "ツールを表示するには、MCP サーバー {name} にサインインしてください。",
     "mcp_connection.issuer_missing": "OAuth サーバーがサインインの応答で発行者を示しませんでした。",
     "mcp_connection.tools_unavailable": "MCP サーバー {name} がツールの一覧を送信しませんでした。もう一度お試しください。",
     "mcp_connection.mac_uses_hosted": "Mac アプリはリモート MCP サーバーをリンク済みの {term.appName} アカウントに追加します。サインインして同期してから、サーバーを再接続してください。",

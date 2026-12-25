@@ -17,7 +17,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { CloudArrowUp, Plug, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
+import { CloudArrowUp, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -30,6 +30,7 @@ import { ENV_NAME_RE, NAME_RE } from "../lib/mcp-servers";
 import { shownCommand, shownUrl } from "../lib/shown-command";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
+import { ServerLogo } from "./ServerLogo";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -188,7 +189,10 @@ export function LocalServerRow({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <ServerLogo
+            name={server.name}
+            version={`${server.command ?? ""} ${server.args.join(" ")} ${server.url ?? ""} ${connected}`}
+          />
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span dir="ltr" className="text-sm font-medium text-foreground">

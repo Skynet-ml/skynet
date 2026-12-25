@@ -27,6 +27,10 @@ Object.assign(globalThis, {
   Text: dom.window.Text,
   NodeFilter: dom.window.NodeFilter,
   DocumentFragment: dom.window.DocumentFragment,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  SVGElement: dom.window.SVGElement,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
@@ -123,6 +127,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
+  // No server has a logo, unless a test says so.
+  if (call.path.startsWith("/local/mcp/") && call.path.endsWith("/icon"))
+    return reply({ icon: null });
   // This Mac has no linked account, so the account part of the list is empty.
   if (call.path.endsWith("/mcp/connections/directory")) return reply({ presets: [] });
   if (call.path.endsWith("/mcp/connections")) return reply({ connections: [] });
@@ -222,15 +229,15 @@ function field(id: string): HTMLElement {
   return el;
 }
 
-// antd, which the connector icons load, starts this timer on each click.
-const ANTD_CLICK_MS = 100;
+// antd's Modal module starts a timer of this length at each click.
+const MODAL_CLICK_MS = 100;
 
 /** Run `body` with each retry timer firing at once; return the delays it asked for. */
 async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
+    if (ms && ms !== MODAL_CLICK_MS) delays.push(ms);
     return realSetTimeout(fn, 0);
   }) as typeof setTimeout;
   try {
@@ -306,6 +313,18 @@ void test("the list shows each server with its status, command or URL, and error
   assert.ok(!row("off").querySelector('[aria-label="Reconnect off"]'));
   assert.ok(row("notes").querySelector('[aria-label="Sign out of notes"]'));
   assert.ok(!row("files").querySelector('[aria-label="Sign out of files"]'));
+});
+
+void test("each row shows the logo of its server, or a plug", async () => {
+  const icon = "data:image/png;base64,iVBORw0KGgo=";
+  servers = [server({ name: "with-logo" }), server({ name: "without-logo" })];
+  extra = (call) =>
+    call.path === "/local/mcp/servers/with-logo/icon" ? { body: { icon } } : undefined;
+  await mount();
+  await settle();
+  assert.equal(row("with-logo").querySelector("img")?.getAttribute("src"), icon);
+  assert.equal(row("without-logo").querySelector("img"), null);
+  assert.ok(row("without-logo").querySelector('svg[aria-hidden="true"]'));
 });
 
 void test("add a stdio server sends the command, arguments and variable names, then connects", async () => {
@@ -472,22 +491,13 @@ void test("connect starts the sign-in, then reads the list until the sign-in end
     call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
       ? { body: { ...signIn, authorization_url: "https://auth.example.com/authorize" } }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  // Run each retry timer at once, and keep its delay.
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     servers = [{ ...signIn, status: "connected", tools: ["search"] }];
     await click(byLabel("Reconnect notes"));
     await React.act(flush);
     await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+  });
   assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
   assert.equal(delays[0], RETRY_DELAYS_MS[0]);
   assert.match(row("notes").textContent ?? "", /Connected/);
@@ -499,19 +509,11 @@ void test("a server that does not answer retries with backoff, then stops", asyn
     call.method === "POST" && call.path === "/local/mcp/servers/files/connect"
       ? { body: server({ status: "failed", error: "mcp_connection.tools_unavailable" }) }
       : undefined;
-  const delays: number[] = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-    if (ms && ms !== ANTD_CLICK_MS) delays.push(ms);
-    return realSetTimeout(fn, 0);
-  }) as typeof setTimeout;
-  try {
+  const delays = await withFastTimers(async () => {
     await mount();
     await click(byLabel("Reconnect files"));
-    for (let i = 0; i < 20; i++) await React.act(flush);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
+    await settle();
+  });
   assert.deepEqual(delays, [...RETRY_DELAYS_MS]);
   assert.equal(
     calls.filter((c) => c.path === "/local/mcp/servers/files/connect").length,

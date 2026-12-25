@@ -334,7 +334,7 @@
     "mcp_connection.invalid_tool_approval": "תנו שם כלי באורך 1 עד 128 תווים ומצב אישור תקין.",
     "mcp_connection.disabled": "החיבור {name} כבוי. הפעילו אותו בעמוד החיבורים.",
     "mcp_connection.not_found": "החיבור לשרת ה-MCP הזה לא קיים.",
-    "mcp_connection.needs_auth": "התחברו שוב לשרת ה-MCP {name} כדי לראות את הכלים שלו.",
+    "mcp_connection.needs_auth": "התחברו לשרת ה-MCP {name} כדי לראות את הכלים שלו.",
     "mcp_connection.issuer_missing": "שרת ה-OAuth לא ציין את המנפיק שלו בתשובת ההתחברות.",
     "mcp_connection.tools_unavailable": "שרת ה-MCP {name} לא שלח את רשימת הכלים שלו. נסו שוב.",
     "mcp_connection.mac_uses_hosted": "אפליקציית ה-Mac מוסיפה שרתי MCP מרוחקים בחשבון {term.appName} המקושר שלכם. התחברו לסנכרון, ואז חברו שוב את השרת.",

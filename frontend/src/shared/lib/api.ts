@@ -4075,6 +4075,15 @@ export function listLocalMcpServers() {
   return request<{ servers: LocalMcpServer[] }>("/local/mcp/servers");
 }
 
+/** The logo of an MCP server as a data URL, or null: by name on this Mac, by host for an account server. */
+export function getMcpServerIcon(server: { name: string } | { host: string }) {
+  return request<{ icon: string | null }>(
+    "name" in server
+      ? `${localMcpPath(server.name)}/icon`
+      : `/local/mcp/icon?host=${encodeURIComponent(server.host)}`,
+  );
+}
+
 /** Add one local MCP server. */
 export function addLocalMcpServer(body: LocalMcpServerInput) {
   return request<LocalMcpServer>("/local/mcp/servers", {
