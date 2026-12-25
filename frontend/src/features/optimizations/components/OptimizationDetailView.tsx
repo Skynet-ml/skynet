@@ -96,6 +96,7 @@ import { useStreamWithPollFallback } from "@/shared/hooks/use-stream-with-poll-f
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 
 const BLACKBOX_LOG_FETCH_DELAY_MS = 3000;
+const LIVE_LOG_FETCH_DELAY_MS = 15_000;
 // One underline for the whole tab row: motion moves it from the old tab to
 // the new one, so it slides the full distance instead of popping. The theme
 // provider's MotionConfig already honours reduced motion.
@@ -663,22 +664,37 @@ export function OptimizationDetailView({
   const lastCountsRef = useRef({ logs: 0, progress: 0 });
   // Black-box runs log sparingly (sandbox open, install, agent run, scorer
   // phases) yet can go many minutes between progress events, so a coalesced
-  // fetch on log growth keeps the Logs tab streaming while a sandbox is being
-  // provisioned instead of freezing until the next progress tick.
-  const logFetchTimerRef = useRef<number | null>(null);
-  const scheduleLogFetch = useCallback(() => {
-    if (logFetchTimerRef.current !== null) return;
-    logFetchTimerRef.current = window.setTimeout(() => {
-      logFetchTimerRef.current = null;
-      void fetchJob();
-    }, BLACKBOX_LOG_FETCH_DELAY_MS);
-  }, [fetchJob]);
-  useEffect(
-    () => () => {
-      if (logFetchTimerRef.current !== null) window.clearTimeout(logFetchTimerRef.current);
+  // fetch on log growth keeps the Logs tab moving while a sandbox is being
+  // provisioned instead of freezing until the next progress tick. While the
+  // log stream is live it already delivers those rows, so the fetch only has
+  // to refresh what no stream carries (pausable) and can wait much longer.
+  const logFetchRef = useRef<{ timer: number; delay: number } | null>(null);
+  const cancelLogFetch = useCallback(() => {
+    if (logFetchRef.current) window.clearTimeout(logFetchRef.current.timer);
+    logFetchRef.current = null;
+  }, []);
+  const scheduleLogFetch = useCallback(
+    (delay: number) => {
+      // A shorter wait replaces a longer one, never the reverse.
+      if (logFetchRef.current && logFetchRef.current.delay <= delay) return;
+      cancelLogFetch();
+      const timer = window.setTimeout(() => {
+        logFetchRef.current = null;
+        void fetchJob();
+      }, delay);
+      logFetchRef.current = { timer, delay };
     },
-    [],
+    [cancelLogFetch, fetchJob],
   );
+  // The long wait holds only while the log stream is live. "idle" means the
+  // page turned the stream off because the run is over.
+  useEffect(() => {
+    if (logStreamStatus === "idle") cancelLogFetch();
+    else if (logStreamStatus !== "live" && logFetchRef.current) {
+      scheduleLogFetch(BLACKBOX_LOG_FETCH_DELAY_MS);
+    }
+  }, [logStreamStatus, cancelLogFetch, scheduleLogFetch]);
+  useEffect(() => cancelLogFetch, [cancelLogFetch]);
 
   useEffect(() => {
     if (skipNetwork) return;
@@ -707,12 +723,15 @@ export function OptimizationDetailView({
         // logs-only bumps, patch the lightweight live fields in place. The Logs
         // tab catches up on the next progress tick and a terminal status always
         // triggers a final full fetch. Black-box jobs also coalesce a fetch on
-        // log growth: see scheduleLogFetch.
+        // log growth, a slow one while the log stream is live: see
+        // scheduleLogFetch.
         if (progressed || statusChanged) {
           void fetchJob();
         } else {
           if (logCount > prev.logs && jobRef.current?.optimization_type === "blackbox") {
-            scheduleLogFetch();
+            scheduleLogFetch(
+              logStreamStatus === "live" ? LIVE_LOG_FETCH_DELAY_MS : BLACKBOX_LOG_FETCH_DELAY_MS,
+            );
           }
           setJob((p) =>
             p
