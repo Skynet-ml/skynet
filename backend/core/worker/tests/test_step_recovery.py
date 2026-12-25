@@ -945,7 +945,7 @@ def test_a_resume_reopens_only_the_candidates_that_the_run_end_closed(store: Ste
     store.update_job(RUN, status="failed", completed_at=datetime.now(UTC).isoformat())
     assert _candidate_states(store) == ["failed", "failed"]
     service = BudgetService(engine=store.engine)
-    budget_id = store.get_job(RUN)["execution_budget_id"]
+    budget_id = _budget(store).id
     service.stop_admission(budget_id, "owner", reason="budget_reached")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(BudgetService, "resume_admission", lambda self, *_args, **_kwargs: self.get(budget_id, "owner"))

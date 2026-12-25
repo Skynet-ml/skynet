@@ -492,14 +492,14 @@ def test_the_end_of_a_run_gives_each_open_candidate_a_final_state(
         jobs.update_job("job-1", status=status)
     else:
         assert not jobs.update_job_if_status("job-1", ("pending",), status=status)
-        assert store.get_candidate("job-1", "open")["state"] == "running"
+        assert {row["candidate_id"]: row["state"] for row in store.list_candidates("job-1")}["open"] == "running"
         assert jobs.update_job_if_status("job-1", ("running",), status=status)
     # A box can report its last calls after the run ended.
     store.record_call("job-1", _call(candidate_id="late"), [])
 
     states = {row["candidate_id"]: row["state"] for row in store.list_candidates("job-1")}
     assert states == {"done": "done", "failed": "failed", "open": state, "late": state}
-    assert store.get_candidate("job-2", "other")["state"] == "running"
+    assert [row["state"] for row in store.list_candidates("job-2")] == ["running"]
 
 
 @pytest.fixture
