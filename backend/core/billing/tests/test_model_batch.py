@@ -121,6 +121,21 @@ def test_concurrent_requests_share_one_batch_and_its_bill() -> None:
     assert len(beats) == 2
 
 
+def test_half_a_character_in_one_request_does_not_break_the_batch() -> None:
+    """One request with half a character is sent as ``?``, so the other requests still run."""
+    sent = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Keep the submitted texts and refuse the batch, which ends the round."""
+        sent.extend(item["body"]["messages"][0]["content"] for item in json.loads(request.content)["requests"])
+        return httpx.Response(400, json={"error": "bad"})
+
+    collector, client = _collector(provider)
+    with client:
+        _run_all(collector, ["cut \ud83d", "שלום 😀"])
+    assert sorted(sent) == ["cut ?", "שלום 😀"]
+
+
 def test_rejected_batch_is_refused_without_a_charge() -> None:
     """A batch the provider refuses never ran, so each request fails with no usage."""
     collector, client = _collector(lambda request: httpx.Response(400, json={"error": "bad"}))

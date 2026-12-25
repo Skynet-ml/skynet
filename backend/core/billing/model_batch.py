@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 
+from .openrouter_quotes import request_content
 from .operation_pricing import exact_nonnegative
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,7 @@ class BatchCollector:
             }
             for entry in entries
         ]
-        response = self._client.post(BATCHES_URL, headers=self._headers(), json=payload)
+        response = self._client.post(BATCHES_URL, headers=self._headers(), content=request_content(payload))
         response.raise_for_status()
         batch_id = response.json().get("id")
         if not isinstance(batch_id, str) or not batch_id:

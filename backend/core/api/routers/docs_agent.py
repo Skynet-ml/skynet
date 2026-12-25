@@ -68,6 +68,7 @@ from ...service_gateway.language_models import (
     build_language_model,
     model_usages_from_history,
 )
+from ...storage.artifacts import make_storable
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..interview_model import interview_model_id
@@ -300,8 +301,10 @@ def _run_suggestion(lm: Any, req: DocsAgentSuggestRequest) -> str:
         The suggestion, or ``""`` when the model fails or gives nothing usable.
     """
     try:
-        return suggest_next_prompt(
-            lm, [(turn.role, turn.content) for turn in req.turns], req.actions, _reply_language(req.locale)
+        return make_storable(
+            suggest_next_prompt(
+                lm, [(turn.role, turn.content) for turn in req.turns], req.actions, _reply_language(req.locale)
+            )
         )
     except Exception:
         logger.warning("docs agent suggestion failed", exc_info=True)
@@ -656,7 +659,7 @@ def _sse(name: str, data: dict[str, Any]) -> str:
     Returns:
         The ``event:`` and ``data:`` lines with the blank-line terminator.
     """
-    return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    return f"event: {name}\ndata: {json.dumps(make_storable(data), ensure_ascii=False)}\n\n"
 
 
 def _free_slot(_future: Future[Any]) -> None:

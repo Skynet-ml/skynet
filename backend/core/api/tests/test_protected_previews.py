@@ -236,6 +236,37 @@ def test_stream_retains_tokens_final_traces_and_budget(previews) -> None:
     assert len(state["calls"]) == len(state["bound"]) == 1
 
 
+def test_half_a_character_in_a_paid_stream_is_replaced(previews, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A streamed token with half a character reaches the reader, and the stream goes on to its result."""
+    harness, _state = previews
+    execute = protected_preview.run_vercel_dspy
+
+    def half_token(payload: dict[str, Any], identity: str, events: Any, *args: Any) -> None:
+        """Send one broken token before the usual preview."""
+        events.put({"type": "preview_token", "field": "answer", "chunk": "cut \ud83d"})
+        execute(payload, identity, events, *args)
+
+    monkeypatch.setattr(protected_preview, "run_vercel_dspy", half_token)
+    response = harness.client.post("/workflows/dry-run/stream", json=_workflow_payload("vercel"))
+    assert response.status_code == 200
+    assert '"chunk": "cut ?"' in response.text
+    assert "event: final" in response.text
+
+
+def test_half_a_character_in_a_preview_error_is_replaced(previews, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error text of the user's code with half a character still ends the stream with its error."""
+    harness, _state = previews
+
+    def fail(_payload: dict[str, Any], _identity: str, events: Any, *_args: Any) -> None:
+        """Report a broken error text instead of a result."""
+        events.put({"type": "error", "error": "bad \ud83d"})
+
+    monkeypatch.setattr(protected_preview, "run_vercel_dspy", fail)
+    response = harness.client.post("/workflows/dry-run/stream", json=_workflow_payload("vercel"))
+    assert response.status_code == 200
+    assert "bad ?" in response.text
+
+
 def test_unfunded_or_foreign_preview_never_dispatches(previews) -> None:
     """Apply real account funding and shared-budget ownership before the physical adapter."""
     harness, state = previews
