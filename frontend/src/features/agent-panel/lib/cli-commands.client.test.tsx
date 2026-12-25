@@ -387,6 +387,35 @@ void test("typed text keeps a moved highlight, but a whole name and a new menu s
   assert.equal(chat.lit(), "/build");
 });
 
+void test("a whole name takes the highlight when its row comes late, unless the user moved it", async () => {
+  const before = claude([row("init"), row("deploy-all"), row("deploy-one")]);
+  const late = claude([row("init"), row("deploy-all"), row("deploy-one"), row("deploy")]);
+  const chat = await compose(before);
+  await chat.type("/deploy");
+  assert.equal(chat.lit(), "/deploy-all");
+  await chat.replace(late);
+  assert.equal(chat.lit(), "/deploy");
+  await chat.press("Enter");
+  assert.equal(chat.value().trimEnd(), "/deploy");
+  await chat.replace(before);
+  await chat.type("");
+  await chat.type("/deploy");
+  await moveTo(chat, "/deploy-one");
+  await chat.replace(late);
+  assert.equal(chat.lit(), "/deploy-one");
+});
+
+void test("a command typed by its alias takes the highlight", async () => {
+  const chat = await compose(
+    claude([row("cost-report"), row("reviewer"), row("restart", { aliases: ["re"] })]),
+  );
+  await chat.type("/re");
+  assert.equal(chat.lit(), "/restart");
+  await chat.type("/cost");
+  await chat.press("Enter");
+  assert.deepEqual([chat.ran, chat.sent], [["usage:"], []]);
+});
+
 void test("a highlight that the user did not move follows the best match of the typed text", async () => {
   const chat = await compose(claude([row("bump"), row("build"), row("build-all")]));
   await chat.type("/bu");

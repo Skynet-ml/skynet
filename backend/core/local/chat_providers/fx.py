@@ -1515,6 +1515,7 @@ class FxChatSession:
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
         self._interrupting = True
+        self._commands.stop()
         if not self._in_turn or self._session_id is None:
             return
         pending, self._pending = self._pending, {}

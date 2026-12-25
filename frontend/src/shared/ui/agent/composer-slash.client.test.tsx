@@ -1467,6 +1467,38 @@ void test("new rows of the @ menu keep the highlight, and it goes to the top whe
   await composer.unmount();
 });
 
+void test("a whole name in the @ menu takes the highlight when its row comes late", async () => {
+  const [max, mini, opus] = ["Opus Max", "Opus Mini", "Opus"].map((name) => ({
+    value: `skynet/${name}`,
+    name,
+    source: name,
+    label: name,
+  }));
+  const composer = await mount("", false, undefined, undefined, { models: [max!, mini!] });
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@opus");
+  await composer.press("ArrowDown");
+  await composer.models([max!, mini!, opus!]);
+  assert.match(lit()!, /Opus Mini/);
+  await composer.type("");
+  await composer.models([max!, mini!]);
+  await composer.type("@opus");
+  assert.match(lit()!, /Opus Max/);
+  await composer.models([max!, mini!, opus!]);
+  await composer.press("Enter");
+  assert.equal(composer.value(), "@Opus ");
+  await composer.unmount();
+});
+
+void test("a file name typed in full takes the highlight from an earlier row", async () => {
+  const composer = await mount("", false, undefined, ["a.py.md", "src/a.py"]);
+  await React.act(async () => composer.editor.focus());
+  await composer.type("@a.py");
+  assert.equal(document.querySelector('[role="option"]')?.textContent, "a.py.md");
+  assert.equal(lit(), "a.pysrc");
+  await composer.unmount();
+});
+
 void test("new options of an open picker keep the highlight", async () => {
   const model = commands.find((c) => c.name === "model")!;
   const composer = await mount("", false);
