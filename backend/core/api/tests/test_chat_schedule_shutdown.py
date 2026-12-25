@@ -7,12 +7,9 @@ real server shows how long a running turn really gets, and whether it still reac
 from __future__ import annotations
 
 import http.client
-import os
 import signal
 import socket
 import sqlite3
-import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -35,8 +32,8 @@ from ...storage.models import (
     WalletLedgerModel,
 )
 from ...worker.chat_schedules import NewSchedule, create_schedule
+from .server_process import ServerProcess, start_server
 
-_BACKEND = Path(__file__).parents[3]
 _USER = "alice@example.com"
 _MARKS = frozenset({"turn", "stuck", "claim", "cut", "replying", "told", "sweeper", "ended"})
 
@@ -241,7 +238,7 @@ class _Deploy:
         self.marks: dict[str, list[float]] = {}
         self._reader: threading.Thread | None = None
         self.engine: Engine = create_engine(self.url, connect_args={"timeout": 30})
-        self.process: subprocess.Popen[str] | None = None
+        self.process: ServerProcess | None = None
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
@@ -286,10 +283,7 @@ class _Deploy:
             until: The mark to wait for.
         """
         arguments = [str(self.port), self.url, mode, str(grace), str(need), case, str(limit), self.chat_url]
-        env = {**os.environ, "HOME": str(folder), "TMPDIR": str(folder), "PYTHONPATH": str(_BACKEND)}
-        self.process = subprocess.Popen(
-            [sys.executable, "-c", _SERVER, *arguments], cwd=_BACKEND, env=env, stdout=subprocess.PIPE, text=True
-        )
+        self.process = start_server(_SERVER, *arguments, home=folder, capture=True)
         self._reader = threading.Thread(target=self._read_marks, daemon=True)
         self._reader.start()
         self.wait_for(until)

@@ -12,8 +12,6 @@ import os
 import signal
 import socket
 import sqlite3
-import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -29,9 +27,9 @@ from sqlalchemy.orm import Session
 from ...service_gateway.agents.subagents import SUBAGENT_TOOL
 from ...storage.models import AgentConversationModel
 from ..routers.agent_history import conversation_detail
+from .server_process import ServerProcess, start_server
 from .turn_ends import fork_chat
 
-_BACKEND = Path(__file__).parents[3]
 # The Mac app waits 15 s. A shell needs at most 2 s of grace, so a much lower limit must hold.
 _LIMIT_SECONDS = 8.0
 _PROMPT = "ready> "
@@ -187,7 +185,7 @@ with (
 class _Server:
     """One backend process and the calls the tests make to it."""
 
-    def __init__(self, process: subprocess.Popen[bytes], port: int) -> None:
+    def __init__(self, process: ServerProcess, port: int) -> None:
         """Keep the process and its address.
 
         Args:
@@ -246,14 +244,7 @@ def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     (tmp_path / ".bash_profile").write_text(f"PS1='{_PROMPT}'\n")
-    env = {
-        **os.environ,
-        "HOME": str(tmp_path),
-        "TMPDIR": str(tmp_path),
-        "SHELL": "/bin/bash",
-        "PYTHONPATH": str(_BACKEND),
-    }
-    process = subprocess.Popen([sys.executable, "-c", script, str(port), *args], cwd=_BACKEND, env=env)
+    process = start_server(script, str(port), *args, home=tmp_path, SHELL="/bin/bash")
     found = _Server(process, port)
     try:
         deadline = time.monotonic() + 90
