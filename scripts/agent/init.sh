@@ -130,7 +130,7 @@ if [ "$db_state" != set ]; then
 elif [ "$pg_up" -eq 0 ]; then
   record SKIP migrations "Postgres not reachable"
 else
-  timed migrations bash -c "cd backend && uv run --frozen --env-file .env alembic upgrade head"
+  timed migrations bash -c "cd backend && uv run --no-sync --env-file .env alembic upgrade head"
 fi
 
 # --- i18n --------------------------------------------------------------------
