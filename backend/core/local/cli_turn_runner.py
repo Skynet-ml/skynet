@@ -962,7 +962,10 @@ def run_turn(
         try:
             root = Path(tempfile.mkdtemp(prefix="skynet-run-turn-")).resolve()
             try:
-                replies.append(asyncio.run(_supervise(request, root, timeout, stops)))
+                with cli_reaper.hold(request.discard):
+                    for parent in {folder.parent for folder in request.discard}:
+                        cli_reaper.clear_old(parent)
+                    replies.append(asyncio.run(_supervise(request, root, timeout, stops)))
             finally:
                 shutil.rmtree(root, ignore_errors=True)
         except Exception as exc:

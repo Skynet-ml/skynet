@@ -359,3 +359,49 @@ def test_processes_that_stay_do_not_cost_the_caller_its_folder(work: Path, tmp_p
     guard._process.wait(20)
     assert not private.exists()
     assert work.exists()
+
+
+def test_a_step_clears_only_old_folders_that_no_step_uses(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn with a step folder deletes the leftovers beside it, and never a live, linked or other folder.
+
+    Args:
+        work: The working folder.
+        monkeypatch: Makes every folder old.
+    """
+    turns = work.parent / "turns"
+    names = ("skynet-agent-left", "skynet-agent-live", "skynet-agent-mine", "other")
+    left, live, mine, other = (turns / name for name in names)
+    for folder in (left, live, mine, other):
+        folder.mkdir(parents=True)
+        (folder / "app.py").write_text("x = 1")
+    target = work.parent / "target"
+    target.mkdir()
+    (target / "keep").write_text("mine")
+    (left / "link").symlink_to(target)
+    linked = turns / "skynet-agent-link"
+    linked.symlink_to(target)
+
+    def turn() -> CliTurnReply:
+        """Run a turn that owns the folder ``mine``.
+
+        Returns:
+            The reply.
+        """
+        return run_turn("claude-code", "fake-model", "hi", workdir=mine, tools=True, timeout=60, discard=[mine])
+
+    with cli_reaper.hold([live]):
+        assert turn().error is None
+        assert left.exists(), "a new folder stays"
+        monkeypatch.setattr(cli_reaper, "_OLD_SECONDS", -1)
+        with monkeypatch.context() as patch:
+            patch.setattr(cli_reaper.os, "getuid", lambda: -1)
+            cli_reaper.clear_old(turns)
+        assert left.exists(), "a folder of another user stays"
+        assert turn().error is None
+    assert not left.exists()
+    assert all((folder / "app.py").exists() for folder in (live, mine, other))
+    assert linked.is_symlink()
+    assert (target / "keep").read_text() == "mine"
+    # Nobody holds it now, as after a SIGKILL.
+    cli_reaper.clear_old(turns)
+    assert not live.exists()

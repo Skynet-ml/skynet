@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import fcntl
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 _LIBPROC = "/usr/lib/libproc.dylib"
@@ -31,6 +32,9 @@ _DONE = b"d"
 _LEFT = b"l"
 # How long the guard goes on: a launcher that had no profile yet at the first look has one after this time.
 _GUARD_SECONDS = 2.0
+# The folders that :mod:`core.worker.agent_step` makes, and the age after which one that nobody holds is a leftover.
+_STEP_FOLDERS = "skynet-agent-*"
+_OLD_SECONDS = 24 * 60 * 60
 
 
 def marked(marker: str) -> list[int]:
@@ -138,6 +142,66 @@ class Guard:
             self._process.stdin.close()
         with contextlib.suppress(subprocess.TimeoutExpired):
             self._process.wait(1.0 if clean else 0.0)
+
+
+def _open_folder(folder: Path) -> int:
+    """Open a real folder, never the target of a link.
+
+    Args:
+        folder: The folder.
+
+    Returns:
+        The descriptor. A program that this process starts does not get it.
+
+    Raises:
+        OSError: When the path is no folder, or this user cannot read it.
+    """
+    return os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+@contextlib.contextmanager
+def hold(folders: Sequence[Path]) -> Iterator[None]:
+    """Mark folders as in use during a turn. The kernel ends the mark when this process dies in any way.
+
+    Args:
+        folders: The folders of the turn's caller.
+
+    Yields:
+        Nothing.
+    """
+    held: list[int] = []
+    try:
+        for folder in folders:
+            with contextlib.suppress(OSError):
+                held.append(_open_folder(folder))
+                fcntl.flock(held[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    finally:
+        for descriptor in held:
+            # The caller still reads the folder after a turn that was longer than the age of a leftover.
+            with contextlib.suppress(OSError):
+                os.utime(descriptor)
+            os.close(descriptor)
+
+
+def clear_old(parent: Path) -> None:
+    """Delete the step folders that stayed when both the server and its guard were killed.
+
+    Args:
+        parent: The folder that holds the step folders.
+    """
+    for folder in parent.glob(_STEP_FOLDERS):
+        with contextlib.suppress(OSError):
+            descriptor = _open_folder(folder)
+            try:
+                about = os.fstat(descriptor)
+                # The change time: a file archive can set the modification time to any date.
+                if about.st_uid != os.getuid() or time.time() - about.st_ctime < _OLD_SECONDS:
+                    continue
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(folder, ignore_errors=True)
+            finally:
+                os.close(descriptor)
 
 
 def main(marker: str, folders: Sequence[str], discard: Sequence[str]) -> None:
