@@ -76,8 +76,11 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local import git_access
+from ..local.cli_model_route import CliModelRoute
+from ..local.cli_turn_runner import run_turn
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
+    SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     BlackboxProposer,
 )
 from ..models.common import ModelConfig
@@ -160,6 +163,7 @@ from ..service_gateway.optimization.blackbox.rule_judge import (
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from ..service_gateway.optimization.blackbox.sandbox_scorer import RUNNER_SOURCE, ScorerGateway, scorer_gateway
 from ..service_gateway.optimization.blackbox.service import CASE_SPLIT_KEY
+from ..service_gateway.optimization.unified.metric_model import cli_metric_model, scan_metric_llm
 from .local_folder import ensure_runs_here, is_local, snapshot_folder
 from .repo_gate import RepoGateError, check_draft_base, check_hidden, metric_import_warnings, sandbox_place
 from .scoped_relay import McpRelay
@@ -3590,7 +3594,15 @@ def bind_repo_scorer(
         ServiceError: When the scorer has a model but no scoped route from the trusted
             parent, or the proposer has MCP servers or services but no model route.
     """
-    model_gateway = _repo_model_gateway(payload["scorer"])
+    max_concurrency = int(payload.get("max_concurrency") or 1)
+    metric_cli = cli_metric_model(payload) if settings.local_mode else None
+    if metric_cli is None:
+        model_gateway = _repo_model_gateway(payload["scorer"])
+    else:
+        model_gateway = _cli_model_gateway(payload["scorer"], gateway, *metric_cli)
+        if payload.get("metric_model") or scan_metric_llm(str(payload["scorer"].get("metric_code") or "")).uses_llm:
+            # A case that waits for a CLI slot uses up its own time limit, so no more cases run than the CLI has slots.
+            max_concurrency = min(max_concurrency, SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(metric_cli[0], 1))
     rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key)
     descriptor = payload["_budget_gateway_descriptor"]
     target = payload["target"]
@@ -3634,7 +3646,7 @@ def bind_repo_scorer(
         stage_runtime=gateway.parent_sandbox_runtime() if staged.targets else None,
         stage_archive=staged.agent_archive,
         hidden_paths=staged.hidden_paths,
-        max_concurrency=int(payload.get("max_concurrency") or 1),
+        max_concurrency=max_concurrency,
         services=staged.services,
         service_roles=staged.service_roles,
         mcp_roles=staged.mcp_roles,
@@ -3767,6 +3779,39 @@ def _repo_model_gateway(scorer_spec: dict[str, Any]) -> ScorerGateway | None:
     if not isinstance((model.get("extra") or {}).get(ROUTE_KEY), dict):
         raise ServiceError("Repository scorers reach a model only through the trusted parent's scoped route.")
     return scorer_gateway(ModelConfig.model_validate(model), settings)
+
+
+def _cli_model_gateway(scorer_spec: dict[str, Any], gateway: Any, cli: str, model: str | None) -> ScorerGateway:
+    """Open the model route that the user's own CLI answers, for a local run's boxes.
+
+    Args:
+        scorer_spec: The payload's scorer, read for its time limit.
+        gateway: The run's model gateway, which holds the route in this process.
+        cli: The CLI's chat provider id.
+        model: The CLI's model id, or ``None`` for its default model.
+
+    Returns:
+        The route, with an opaque token and no sign-in or key.
+    """
+    turn_seconds = float(settings.lm_request_timeout_seconds)
+    route = gateway.register_cli_route(
+        CliModelRoute(
+            cli=cli,
+            model=model,
+            turn=run_turn,
+            timeout_seconds=turn_seconds,
+            runtime=getattr(gateway, "runtime", None),
+        )
+    )
+    return ScorerGateway(
+        url=route["url"],
+        model=route["model"],
+        api_key=route["token"],
+        billing_model=route["model"],
+        # The box's own limit ends a slow case first, with an error that names the metric.
+        timeout_seconds=max(turn_seconds, float(scorer_spec["timeout_seconds"])),
+        protected=True,
+    )
 
 
 def _has_no_score(side_info: dict[str, Any]) -> bool:

@@ -9,10 +9,11 @@
 import type { LocalEnvStatus } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
-import { SUBSCRIPTION_MAX_PARALLEL_SESSIONS, type SubscriptionCli } from "@/shared/lib/cli-providers";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import type {
   BlackboxEngineId,
+  BlackboxProposer,
   BlackboxRunRequest,
   BlackboxScorer,
   BlackboxShinkaSettings,
@@ -21,10 +22,12 @@ import type {
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { normalizedSplit } from "./inputs-mode";
 import { prepareModelConfig } from "./model-config";
-import { runModels, scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
+import { metricOnCli, runMetricModel, runOptimizer, sessionCap, type MetricCli } from "./run-cli";
+import { runModels, scanMetricDeclarations, scanMetricModel } from "./run-floor";
 import {
   envReplaceNames,
   isLocalRepo,
+  optimizerModelsReady,
   parseAllowedHosts,
   undecidedEnvClashes,
   type RepoDraft,
@@ -386,6 +389,7 @@ const hasModel = (config: ModelConfig | null): config is ModelConfig =>
  *
  * Args:
  *   workspace: The wizard's workspace, with `metric.py` and its model.
+ *   proposer: The run's proposer; with a CLI, the user can pick the metric's model.
  *   metricCommand: The `[metric] entry` command, or null for none.
  *
  * Returns:
@@ -393,12 +397,13 @@ const hasModel = (config: ModelConfig | null): config is ModelConfig =>
  */
 function repoRunScorer(
   workspace: WizardV2State["workspace"],
+  proposer: BlackboxProposer,
   metricCommand: readonly string[] | null = null,
 ): BlackboxScorer | null {
   if (metricCommand)
     return { kind: "python", command_metric: true, timeout_seconds: workspace.metricTimeoutSeconds };
   if (!workspace.metricCode.trim()) return null;
-  const metricModel = storedMetricModel(workspace.metricModel, workspace.metricCode);
+  const metricModel = runMetricModel(workspace, proposer);
   return {
     kind: "python",
     metric_code: workspace.metricCode,
@@ -419,8 +424,10 @@ function repoRunScorer(
  *   The scorer, or null while `metric.py` is empty.
  */
 export function hardeningScorer(state: Pick<WizardV2State, "workspace" | "optimizer">): BlackboxScorer | null {
-  const scorer = repoRunScorer(state.workspace);
-  const reflection = state.optimizer.reflectionModel;
+  const scorer = repoRunScorer(state.workspace, state.optimizer.proposer);
+  // A CLI run sends only a reflection model that the user picked.
+  const reflection = runOptimizer(state.optimizer).reflectionModel;
+  if (metricOnCli(state.workspace, state.optimizer.proposer)) return scorer;
   if (!scorer || scorer.model || !hasModel(reflection)) return scorer;
   const code = state.workspace.metricCode;
   const scan = scanMetricModel(code);
@@ -440,6 +447,24 @@ export function hardeningScorer(state: Pick<WizardV2State, "workspace" | "optimi
   // runModels returns a role's own object; only a new config needs a connection.
   const isRole = [reflection, ...optimizer.extraReflectionModels].includes(metric);
   return { ...scorer, model: prepareModelConfig(isRole ? metric : withByokProvider(metric, reflection)) };
+}
+
+/**
+ * The user's CLI that answers a hardening job: its metric, attackers and judge.
+ *
+ * Args:
+ *   state: The wizard state, with `metric.py` and the run's proposer.
+ *
+ * Returns:
+ *   The CLI, or null on a run without one or when the metric names an API model.
+ */
+export function hardeningCli(state: Pick<WizardV2State, "workspace" | "optimizer">): MetricCli | null {
+  const { workspace, optimizer } = state;
+  const cli = optimizer.proposer.subscription_cli;
+  if (!isLocalMode() || !cli) return null;
+  if (workspace.metricCli) return workspace.metricCli;
+  const named = scanMetricDeclarations(workspace.metricCode).names.length > 0;
+  return named || hardeningScorer(state)?.model ? null : { cli, model: null };
 }
 
 /** The leading `provider/` segment of a model name, or null for a bare name. */
@@ -508,9 +533,9 @@ function withByokProvider(metric: ModelConfig, reflection: ModelConfig): ModelCo
  */
 function cappedShinka(
   settings: BlackboxShinkaSettings | null,
-  cli: SubscriptionCli | null | undefined,
+  cli: string | null | undefined,
 ): BlackboxShinkaSettings | null {
-  const cap = cli ? SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli] : null;
+  const cap = cli ? sessionCap(cli) : null;
   if (!settings || cap === null || settings.max_parallel_proposals <= cap) return settings;
   return { ...settings, max_parallel_proposals: cap };
 }
@@ -526,10 +551,12 @@ export function repoRunRequest(
     metricCommand = null,
   }: RepoRunOptions,
 ): BlackboxRunRequest | null {
-  const { task, inputs, optimizer, workspace, meta } = state;
+  if (!optimizerModelsReady(state)) return null;
+  const { task, inputs, workspace, meta } = state;
+  const optimizer = runOptimizer(state.optimizer);
   const repo = task.repo;
-  if (!repo || !hasModel(optimizer.reflectionModel)) return null;
-  const scorer = repoRunScorer(workspace, metricCommand);
+  if (!repo) return null;
+  const scorer = repoRunScorer(workspace, optimizer.proposer, metricCommand);
   if (!scorer) return null;
   const auto = optimizer.choice === "auto";
   const engine = optimizer.choice as BlackboxEngineId;
@@ -607,6 +634,13 @@ export function repoRunRequest(
     // Auto composes the repository engines on the server; a named engine runs alone.
     strategy: auto ? { mode: "auto" } : { mode: "single", engine },
     proposer: optimizer.proposer,
+    // Without it, the proposer's own CLI answers a metric that names no model.
+    ...(optimizer.proposer.subscription_cli &&
+      workspace.metricCli &&
+      !metricCommand &&
+      scanMetricModel(workspace.metricCode).uses && {
+        metric_model: { source: "cli", ...workspace.metricCli },
+      }),
     target: {
       kind: "repo",
       repo: local
@@ -634,7 +668,9 @@ export function repoRunRequest(
     // The server takes a task model only for agent targets, and the wizard
     // keeps one by default, so a repository run sends none (SKY-1247).
     task_model_config: null,
-    reflection_model_config: prepareModelConfig(optimizer.reflectionModel),
+    ...(hasModel(optimizer.reflectionModel) && {
+      reflection_model_config: prepareModelConfig(optimizer.reflectionModel),
+    }),
     extra_reflection_model_configs: shinka
       ? optimizer.extraReflectionModels.filter(hasModel).map(prepareModelConfig)
       : [],

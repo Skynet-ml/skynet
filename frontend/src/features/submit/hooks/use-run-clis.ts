@@ -1,0 +1,74 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
+import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+
+import type { RunCliRow } from "../lib/run-cli";
+
+const RUN_CLIS_PATH = "/local/run-clis";
+
+export interface RunClis {
+  status: "off" | "loading" | "ready" | "error";
+  rows: RunCliRow[];
+  reload: () => void;
+}
+
+/** One listed CLI, or null when the entry names none. */
+function toRow(value: Partial<RunCliRow> | null): RunCliRow | null {
+  if (!value?.id) return null;
+  return {
+    id: value.id,
+    label: value.label || value.id,
+    available: value.available === true,
+    signed_in: value.signed_in === true,
+    models: value.models ?? [],
+    efforts: value.efforts ?? [],
+    setup: value.setup ?? {},
+  };
+}
+
+/**
+ * The CLIs on this Mac that can run an optimization, with their models,
+ * efforts and the setup parts that each one can turn off.
+ *
+ * Args:
+ *   active: Whether the screen shows them. Only the Mac app reads the list.
+ */
+export function useRunClis(active: boolean): RunClis {
+  const enabled = active && isLocalMode();
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<Pick<RunClis, "status" | "rows">>({
+    status: "loading",
+    rows: [],
+  });
+  const reload = useCallback(() => setAttempt((count) => count + 1), []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    const finish = (next: Pick<RunClis, "status" | "rows">) => {
+      if (!cancelled) setLoaded(next);
+    };
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${RUN_CLIS_PATH}`, { method: "GET" })
+      .then(async (res) => {
+        if (!res.ok) return finish({ status: "error", rows: [] });
+        const body = (await res.json()) as { clis?: Array<Partial<RunCliRow>> };
+        const rows = (body.clis ?? []).map(toRow).filter((row) => row !== null);
+        finish({ status: "ready", rows });
+      })
+      .catch(() => finish({ status: "error", rows: [] }));
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, attempt]);
+
+  // A sign-in or an install anywhere in the app changes what the list says.
+  useEffect(() => {
+    if (!enabled) return;
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+  }, [enabled, reload]);
+
+  return enabled ? { ...loaded, reload } : { status: "off", rows: [], reload };
+}

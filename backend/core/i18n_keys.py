@@ -246,6 +246,7 @@ class I18nKey(StrEnum):
     CONTRACT_METRIC_MODEL_CONFLICT = 'contract.metric_model_conflict'
     CONTRACT_METRIC_MODEL_DECLARATION = 'contract.metric_model_declaration'
     CONTRACT_METRIC_MODEL_EMPTY = 'contract.metric_model_empty'
+    CONTRACT_METRIC_MODEL_NEEDS_API = 'contract.metric_model_needs_api'
     DATASET_COLUMN_ROLES_INVALID = 'dataset.column_roles_invalid'
     DATASET_COLUMN_ROLES_NEED_INPUT = 'dataset.column_roles_need_input'
     DATASET_COLUMN_ROLES_NEED_OUTPUT = 'dataset.column_roles_need_output'

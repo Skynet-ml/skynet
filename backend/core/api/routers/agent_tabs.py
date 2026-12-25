@@ -30,12 +30,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...constants import PAYLOAD_OVERVIEW_NAME
-from ...models.blackbox import BlackboxProposer
+from ...models.blackbox import BLACKBOX_ENGINE_SHINKA_EVOLVE, BlackboxProposer
 from ...service_gateway.optimization.blackbox.repo_constraints import (
     CONSTRAINTS_FILE,
     ConstraintsError,
     parse_constraints,
 )
+from ...service_gateway.optimization.unified.metric_model import scan_metric_llm
 from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storable, owns_chat
 from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -211,17 +212,22 @@ def _declared_metric_models(code: str) -> set[str] | None:
     return names
 
 
-def _retained_metric_model(metric: dict[str, Any] | None, code: str, run_models: list[dict[str, Any] | None]) -> Any:
+def _retained_metric_model(
+    metric: dict[str, Any] | None, code: str, run_models: list[dict[str, Any] | None], *, on_cli: bool
+) -> Any:
     """Keep a stored metric model by the outcome of the wizard's ``retainedMetricModel``, in a simpler form.
 
     The model stays when the code cannot be read, or when its only ``model=``
     name is that model and no run model is the same. Otherwise the metric
     uses the reflection model or a run model, so the stored copy is dropped.
+    On a CLI run the user can pick the model of a metric that names none, so
+    that model stays too.
 
     Args:
         metric: The scorer's stored model.
         code: The metric code.
         run_models: The run's task, reflection and extra reflection models.
+        on_cli: Whether the user's own CLI writes the run's versions.
 
     Returns:
         The metric model, or ``None``.
@@ -230,6 +236,8 @@ def _retained_metric_model(metric: dict[str, Any] | None, code: str, run_models:
         return None
     names = _declared_metric_models(code)
     if names is None:
+        return metric
+    if on_cli and (scan := scan_metric_llm(code)).uses_llm and not scan.names:
         return metric
     if names != {metric["name"]} or metric in run_models:
         return None
@@ -311,9 +319,15 @@ def clone_slices(payload: dict[str, Any], job_name: str | None = None) -> dict[s
     code = scorer.get("metric_code")
     workspace: dict[str, Any] = {
         "metricModel": _retained_metric_model(
-            _model_config(scorer.get("model")), code if isinstance(code, str) else "", [task_model, reflection, *extras]
+            _model_config(scorer.get("model")),
+            code if isinstance(code, str) else "",
+            [task_model, reflection, *extras],
+            on_cli=bool((_record(payload.get("proposer")) or {}).get("subscription_cli")),
         )
     }
+    picked = _record(payload.get("metric_model"))
+    if picked is not None and (cli := _text(picked.get("cli"))):
+        workspace["metricCli"] = {"cli": cli, "model": _text(picked.get("model"))}
     if isinstance(code, str):
         workspace["metricCode"] = code
     timeout = scorer.get("timeout_seconds")
@@ -528,7 +542,8 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
     Mirrors the start slider's checks: an objective, a repository (or a local
-    folder), a reflection model and a metric, plus a dataset when the task
+    folder), a reflection model (not when the user's own CLI stands in for
+    it, which ShinkaEvolve does not allow) and a metric, plus a dataset when the task
     needs data and runs on input and output pairs. A task that needs no data
     ignores its inputs. The name is optional there, so it is not listed. The
     draft holds only the ``ascent.toml`` it changes: a metric command in the
@@ -560,7 +575,9 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
         and not (inputs.get("stagedDatasetId") or inputs.get("sourceDatasetId") or inputs.get("cases"))
     ):
         missing.append("dataset")
-    if not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
+    cli = _text((_record(optimizer.get("proposer")) or {}).get("subscription_cli"))
+    cli_reflects = cli and optimizer.get("choice") != BLACKBOX_ENGINE_SHINKA_EVOLVE
+    if not cli_reflects and not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
         missing.append("reflection_model_config")
     if not _text(workspace.get("metricCode")) and not _names_metric_command(_text(files.get(CONSTRAINTS_FILE))):
         missing.append("metric_code")

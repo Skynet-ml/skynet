@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "Imposta il modello con llm(model=...) nel codice della metrica.",
     "contract.metric_model_empty": "Il valore model= in llm() non può essere vuoto o contenere solo spazi.",
+    "contract.metric_model_needs_api": "La metrica chiama llm(model=\"…\"), ma questa esecuzione non ha un modello API. Rimuovi model= per far rispondere la tua CLI, oppure scegli un modello API per la metrica.",
     "contract.metric_model_conflict": "Il modello della metrica salvato non corrisponde a model= nel codice. Rimuovi il modello salvato o modifica il codice.",
     "contract.metric_model_declaration": "Le chiamate llm() devono indicare al massimo un modello come stringa letterale, ad esempio model=\"openai/gpt-4.1-mini\". Senza model= viene usato il modello di riflessione. Chiama llm() direttamente. Passa le impostazioni come argomenti con nome, non con **kwargs.",
     "optimization.dspy_run_retired": "Skynet ora ottimizza solo repository. Le esecuzioni di programmi DSPy non possono più essere avviate, riprese, clonate, servite o pianificate. Avvia invece una nuova ottimizzazione di un repository.",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} non ha un comando {command} che Skynet può eseguire qui, quindi non è stato inviato nulla. Se è un comando del terminale di {cli}, apri {cli} in un terminale ed eseguilo lì.",
     "agent.cli.account_paused": "L'account {cli} “{name}” è in pausa. Scegli un altro account nel menu dei modelli o riprendi questo nelle impostazioni.",
     "agent.cli.account_removed": "L'account {cli} di questa chat è stato rimosso. Scegli un altro account nel menu dei modelli.",
-    "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider.",
+    "agent.cli.account_signed_out": "L'account {cli} “{name}” è disconnesso. Accedi in Impostazioni > Provider CLI.",
     "agent.cli.account_choice_unreadable": "Skynet non può leggere quale account {cli} usa questa chat. Il file degli account della chat è danneggiato o bloccato. Scegli un account nel menu dei modelli.",
     "agent.cli.accounts_unreadable": "Skynet non può leggere l'elenco salvato degli account CLI, quindi {cli} non è stato avviato. Il file accounts.json nella cartella dati di Skynet è danneggiato o bloccato. Skynet non lo ha modificato.",
     "agent.conversation.fork_accounts": "Skynet non ha creato la copia perché non può copiare gli account CLI di questa chat. Scegli un account nel menu dei modelli di questa chat, invia un messaggio e riprova.",

@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 from core.async_tasks import log_failure
 from core.config import settings
+from core.local import cli_settings, tool_images
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
@@ -59,6 +60,7 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
     SignedOutModels,
@@ -75,6 +77,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
+from core.local.chat_providers.elicitation import CANCEL, elicitation_input
 from core.local.chat_providers.kept_clis import (
     LOST_CHAT_REWOUND,
     LOST_CLI_CLOSED,
@@ -86,6 +89,7 @@ from core.local.chat_providers.kept_clis import (
     KeptCli,
     open_calls,
 )
+from core.local.claude_chrome import mac_signed_in
 from core.local.claude_code import claude_env, find_claude
 from core.local.cli_catalog import (
     CLAUDE_EFFORTS,
@@ -489,8 +493,8 @@ def _automatic_answer(request_id: str, request: dict[str, Any]) -> dict[str, Any
     if subtype == "can_use_tool":
         return None
     if subtype == "elicitation":
-        # The SDK declines MCP elicitations when the host has no handler.
-        response = {"subtype": "success", "request_id": request_id, "response": {"action": "decline"}}
+        # Not ``decline``, which tells the MCP server that the user said no.
+        response = {"subtype": "success", "request_id": request_id, "response": CANCEL}
     else:
         error = f"Unsupported control request subtype: {subtype}"
         response = {"subtype": "error", "request_id": request_id, "error": error}
@@ -551,6 +555,26 @@ def _tool_result_text(content: Any) -> str:
             if isinstance(block, dict) and block.get("type") in keys
         )
     return "" if content is None else json.dumps(content, default=str)
+
+
+def _server_result_text(content: Any) -> str:
+    """Read the result of a tool that Claude's own servers ran.
+
+    Args:
+        content: The ``content`` of a ``*_tool_result`` block in an assistant message.
+
+    Returns:
+        The text, or a web search's links in the form of the ``WebSearch`` tool.
+    """
+    if isinstance(content, dict):
+        text = content.get("text") or content.get("stdout") or content.get("error_code")
+        return text if isinstance(text, str) else json.dumps(content, default=str)
+    links = [
+        {"title": block.get("title"), "url": block.get("url")}
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, dict) and block.get("type") == "web_search_result"
+    ]
+    return f"Links: {json.dumps(links)}" if links else _tool_result_text(content)
 
 
 def user_input_questions(tool_input: Any) -> tuple[InputQuestion, ...]:
@@ -1122,17 +1146,24 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode, thinking-summary, plan mode and code mode settings.
+        The fast mode, thinking-summary, plan mode, code mode and auto-compact settings.
     """
     code_mode = _code_mode(config)
+    compact = cli_settings.value_for("claude-code", "autoCompactTokens")
+    env = {
+        **({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if code_mode else {}),
+        # The variable outranks the setting, so one from the user's own settings file would win without it.
+        **({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(int(compact))} if compact else {}),
+    }
     return {
         # Off is explicit, because the user's own settings can turn fast mode on.
         "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
-        **({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if code_mode else {}),
         # Plan mode lets the classifier of Auto mode approve a command by default, and the user must approve each
         # one. In code mode, the model can also enter plan mode by itself.
         **({"useAutoModeDuringPlan": False} if code_mode or config.interaction_mode == "plan" else {}),
+        **({"autoCompactWindow": int(compact)} if compact else {}),
+        **({"env": env} if env else {}),
     }
 
 
@@ -1183,6 +1214,9 @@ def claude_argv(
     plan = config.interaction_mode == "plan"
     permission_mode = "plan" if plan else PERMISSION_MODES[config.mode]
     settings = claude_settings(config)
+    folders = [
+        folder for folder in cli_settings.value_for("claude-code", "extraFolders") or [] if Path(folder).is_dir()
+    ]
     return [
         binary,
         "-p",
@@ -1206,6 +1240,9 @@ def claude_argv(
         "--allowedTools",
         f"mcp__{config.mcp.name}__*",
         *(["--mcp-config", str(mcp_config_path)] if mcp_config_path else ["--await-claim"]),
+        *(argument for folder in folders for argument in ("--add-dir", folder)),
+        # A flag must come after these: the last one can take any number of values.
+        *cli_settings.launch_flags("claude-code"),
         "--permission-mode",
         permission_mode,
         *(["--allow-dangerously-skip-permissions"] if permission_mode == "bypassPermissions" else []),
@@ -2093,7 +2130,7 @@ class ClaudeCodeSession:
         self._planning = config.interaction_mode == "plan"
         self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
         self._away = config.wake
-        binary = await asyncio.to_thread(find_claude)
+        binary = str(config.launcher) if config.launcher else await asyncio.to_thread(find_claude)
         if binary is None:
             yield TurnCompleted(resume_id=self._session_id, stop_reason="error", error="Claude Code is not installed.")
             return
@@ -2102,7 +2139,7 @@ class ClaudeCodeSession:
         self._tail_root = _task_output_root(env)
         resume_id, resume_at = config.resume_id, None
         key = _live_key(binary, config, env)
-        self._keep_key = key if config.keep_alive else None
+        self._keep_key = key if config.keep_alive and config.launcher is None else None
         reused = False
         if config.wake:
             # The kept CLI began this turn by itself; it streams here with no user message.
@@ -2193,7 +2230,8 @@ class ClaudeCodeSession:
                 return
         if not reused:
             self._code_mode = _code_mode(config)
-        spare = None if resume_id else await _take_spare(_spare_key(binary, config, env))
+        # The spare is a CLI outside the launcher, and it belongs to the user's next chat.
+        spare = None if resume_id or config.launcher else await _take_spare(_spare_key(binary, config, env))
         claimed = spare is not None and await self._claim(spare, config)
         if not claimed and not reused:
             try:
@@ -2337,7 +2375,7 @@ class ClaudeCodeSession:
             await self.interrupt()
 
     async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
-        """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``).
+        """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``) or an MCP server's form.
 
         Args:
             request_id: The ``UserInputRequested.request_id``.
@@ -2349,6 +2387,8 @@ class ClaudeCodeSession:
         pending = self._inputs.pop(request_id, None)
         if pending is None:
             return False
+        if "form" in pending:
+            return await self._reply(request_id, pending["form"].respond(answers))
         tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
         if self._away and not answers:
             # An empty answer reads as if the user saw the questions.
@@ -2393,6 +2433,9 @@ class ClaudeCodeSession:
             return
         for request_id, pending in list(self._inputs.items()):
             self._inputs.pop(request_id, None)
+            if "form" in pending:
+                await self._reply(request_id, CANCEL)
+                continue
             tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
             await self._reply(request_id, {"behavior": "deny", "message": _CANCELLED, **tool_use})
         await self._send(
@@ -3115,9 +3158,10 @@ class ClaudeCodeSession:
                 _note_context_answer(None, body.get("request_id"))
             return self._title_response(record)
         if kind == "control_cancel_request":
-            self._pending.pop(str(record.get("request_id")), None)
-            self._inputs.pop(str(record.get("request_id")), None)
-            return []
+            request_id = str(record.get("request_id"))
+            approval = self._pending.pop(request_id, None)
+            question = self._inputs.pop(request_id, None)
+            return [] if approval is None and question is None else [RequestWithdrawn(request_id)]
         if kind == "result":
             return self._result(record)
         return []
@@ -3148,6 +3192,18 @@ class ClaudeCodeSession:
                 plan = todo_plan(block.get("input")) if name == "TodoWrite" and parent is None else None
                 if plan is not None:
                     events.append(plan)
+            elif str(block.get("type")).endswith("_tool_result") and block.get("tool_use_id") in self._started_tools:
+                # Claude's servers ran this tool, so no user message brings its result.
+                result = block.get("content")
+                failed = isinstance(result, dict) and str(result.get("type")).endswith("_error")
+                self._finished_tools.add(block["tool_use_id"])
+                events.append(
+                    ToolFinished(
+                        call_id=block["tool_use_id"],
+                        output=_server_result_text(result),
+                        is_error=failed or block.get("is_error") is True,
+                    )
+                )
             elif parent is not None and block.get("type") == "text" and block.get("text"):
                 events.append(TextDelta(text=str(block["text"]), parent_call_id=parent))
         return events
@@ -3197,13 +3253,15 @@ class ClaudeCodeSession:
                 self._end_asked(nested, _NO_RESULT, is_error=bool(block.get("is_error")))
                 events += self._ends
                 self._ends.clear()
+            output = command if command is not None else _tool_result_text(block.get("content"))
             events.append(
                 ToolFinished(
                     call_id=call_id,
-                    output=command if command is not None else _tool_result_text(block.get("content")),
+                    output=output,
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
                     background=background,
+                    images=tool_images.part_images(block.get("content")),
                 )
             )
         return events
@@ -3262,6 +3320,9 @@ class ClaudeCodeSession:
             if not content or (content.startswith("Stop says: ") and record.get("prevent_continuation") is not True):
                 return []
             return [Notice(level="warning", message=content)]
+        if subtype == "notification" and record.get("key") == "fast-mode-overage-rejected":
+            content = _strip_vt(record.get("text"))
+            return [Notice(level="warning", message=content)] if content else []
         if subtype == "model_refusal_fallback":
             content = _strip_vt(record.get("content"))
             return [Notice(level="warning", message=content)] if content else []
@@ -3505,6 +3566,10 @@ class ClaudeCodeSession:
         """
         request_id = str(record.get("request_id") or "")
         request = record.get("request") or {}
+        form = elicitation_input(request) if request.get("subtype") == "elicitation" else None
+        if form is not None:
+            self._inputs[request_id] = {"form": form}
+            return [UserInputRequested(request_id=request_id, questions=form.questions)]
         answer = _automatic_answer(request_id, request)
         if answer is not None:
             await self._send(answer)
@@ -3760,8 +3825,10 @@ async def _cli_models(folder: Mapping[str, str]) -> list[ClaudeModel]:
         return []
     async with _list_lock:
         generation = login_generation()
-        # Only the first account runs on the account signed in to Skynet.
+        # Only the first account runs on the account signed in to Skynet, and only with no sign-in of the Mac's own.
         token = None if folder else await asyncio.to_thread(claude_login_token, settings)
+        if token and await asyncio.to_thread(mac_signed_in):
+            token = None
         try:
             real = await asyncio.to_thread(Path(binary).resolve, True)
             changed = (await asyncio.to_thread(real.stat)).st_mtime_ns

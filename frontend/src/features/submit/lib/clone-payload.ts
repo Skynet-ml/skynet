@@ -9,6 +9,7 @@ import type {
   WorkspaceSlice,
 } from "./wizard-v2";
 import { normalizedSplit } from "./inputs-mode";
+import { metricModelIsOpen, type MetricCli } from "./run-cli";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -171,6 +172,12 @@ function repoDraftFiles(target: unknown): Record<string, string> | null {
   return files.length > 0 ? Object.fromEntries(files) : null;
 }
 
+/** The CLI that a run's `metric_model` names, or null when the user picked none. */
+function storedMetricCli(stored: unknown): MetricCli | null {
+  const cli = isRecord(stored) ? text(stored.cli) : undefined;
+  return cli ? { cli, model: text((stored as Record<string, unknown>).model) ?? null } : null;
+}
+
 /** A `/blackbox/run` payload is a repository run, scored one case at a time. */
 function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
   const task: Partial<TaskSlice> = {
@@ -183,11 +190,16 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
   const reflection = modelConfig(payload.reflection_model_config ?? payload.reflection_model_settings);
   const metricModel = modelConfig(scorer.model);
   const metricCode = typeof scorer.metric_code === "string" ? scorer.metric_code : "";
+  const metricCli = storedMetricCli(payload.metric_model);
+  // On a CLI run the user can pick the model of a metric that names none.
+  const pickedModel =
+    isRecord(payload.proposer) && payload.proposer.subscription_cli && metricModelIsOpen(metricCode);
   const workspace: Partial<WorkspaceSlice> = {
-    metricModel: retainedMetricModel(
+    metricModel: pickedModel ? metricModel : retainedMetricModel(
       metricModel, metricCode, modelConfig(payload.task_model_config ?? payload.task_model_settings),
       reflection, modelConfigs(payload.extra_reflection_model_configs ?? payload.extra_reflection_model_settings),
     ),
+    ...(metricCli && { metricCli }),
   };
   if (typeof scorer.metric_code === "string") workspace.metricCode = scorer.metric_code;
   if (typeof scorer.timeout_seconds === "number")

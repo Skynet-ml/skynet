@@ -35,6 +35,7 @@ import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { economyEligible } from "../../lib/model-config";
+import { cliReflects, runOptimizer } from "../../lib/run-cli";
 import { isLocalRepo, type WizardV2State } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { optimizerLabel } from "./OptimizerPicker";
@@ -72,9 +73,15 @@ export function RunOverview({
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const locale = getActiveIntlLocale();
   const fmt = (n: number) => new Intl.NumberFormat(locale).format(n);
-  const { task, optimizer, workspace, meta } = state;
-  const shellLocalRun = useWizardV2ShellOptional()?.localRun ?? false;
-  const usageLimit = localRun ?? shellLocalRun;
+  const { task, workspace, meta } = state;
+  const shell = useWizardV2ShellOptional();
+  const usageLimit = localRun ?? shell?.localRun ?? false;
+  const noApiModels = shell?.noApiModels ?? false;
+  // The user's CLIs are on this Mac, so a hosted run uses none.
+  const onCli =
+    shell?.runSource !== "hosted" &&
+    cliReflects(state.optimizer.proposer, state.optimizer.choice);
+  const optimizer = onCli ? runOptimizer(state.optimizer) : state.optimizer;
   // A repository run reads its own files, so it has no data tab.
   const tabs: readonly OverviewTab[] = ["general", "models", "budget"];
   const reflectionModels = [optimizer.reflectionModel, ...optimizer.extraReflectionModels].filter(
@@ -214,27 +221,31 @@ export function RunOverview({
                       : "submit.basics.privacy.public",
                   )}
                 </Row>
-                <Row
-                  icon={
-                    byok ? (
-                      <Key className={ICON} aria-hidden />
-                    ) : (
-                      <Coins className={ICON} aria-hidden />
-                    )
-                  }
-                  label={msg("submit.budget.billing_source")}
-                  help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
-                >
-                  {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
-                </Row>
+                {!noApiModels && (
+                  <Row
+                    icon={
+                      byok ? (
+                        <Key className={ICON} aria-hidden />
+                      ) : (
+                        <Coins className={ICON} aria-hidden />
+                      )
+                    }
+                    label={msg("submit.budget.billing_source")}
+                    help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
+                  >
+                    {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
+                  </Row>
+                )}
               </>
             )}
             {current === "models" && (
               <div className="space-y-3">
-                <ReadOnlyModel
-                  role={t("submit.v2.optimizer.models.task.label")}
-                  config={optimizer.taskModel}
-                />
+                {!onCli && (
+                  <ReadOnlyModel
+                    role={t("submit.v2.optimizer.models.task.label")}
+                    config={optimizer.taskModel}
+                  />
+                )}
                 {reflectionModels.length ? (
                   reflectionModels.map((m, i) => (
                     <ReadOnlyModel
@@ -243,6 +254,13 @@ export function RunOverview({
                       config={m}
                     />
                   ))
+                ) : onCli ? (
+                  <Row
+                    icon={<Cpu className={ICON} aria-hidden />}
+                    label={t("submit.v2.optimizer.models.reflection.label")}
+                  >
+                    {msg("submit.v2.run_cli.metric.same")}
+                  </Row>
                 ) : (
                   <ReadOnlyModel
                     role={t("submit.v2.optimizer.models.reflection.label")}
@@ -253,13 +271,15 @@ export function RunOverview({
             )}
             {current === "budget" && (
               <>
-                <Row
-                  icon={<Wallet className={ICON} aria-hidden />}
-                  label={msg(usageLimit ? "submit.budget.local_label" : "submit.budget.label")}
-                  help={usageLimit ? undefined : tip("submit.cost_ceiling")}
-                >
-                  <bdi className="tabular-nums">{limit}</bdi>
-                </Row>
+                {!noApiModels && (
+                  <Row
+                    icon={<Wallet className={ICON} aria-hidden />}
+                    label={msg(usageLimit ? "submit.budget.local_label" : "submit.budget.label")}
+                    help={usageLimit ? undefined : tip("submit.cost_ceiling")}
+                  >
+                    <bdi className="tabular-nums">{limit}</bdi>
+                  </Row>
+                )}
                 <Row
                   icon={<Hash className={ICON} aria-hidden />}
                   label={t("submit.v2.optimizer.budget.max_runs")}

@@ -15,7 +15,8 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import type { BlackboxScorer, BlackboxTarget, CatalogModel, ModelConfig } from "@/shared/types/api";
 import type { CreateHardeningJobRequest, HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { WIZARD_HARDENING_KEY, keepSessionValue, readSessionValue } from "../lib/session-state";
-import { hardeningScorer } from "../lib/repo-run";
+import { hardeningCli, hardeningScorer } from "../lib/repo-run";
+import type { MetricCli } from "../lib/run-cli";
 import { METRIC_FILE, isLocalRepo, repoIssue, type RepoDraft } from "../lib/wizard-v2";
 import { useWizardV2 } from "./use-unified-wizard";
 
@@ -40,7 +41,7 @@ export function hardeningDefaultModel(
 
 export type HardeningSettings = Omit<
   CreateHardeningJobRequest,
-  "draft_id" | "target" | "binding_id" | "scorer"
+  "draft_id" | "target" | "binding_id" | "scorer" | "metric_model"
 >;
 
 /** The error key a start throws when the setup has no scorer yet. */
@@ -97,6 +98,8 @@ export interface HardeningState {
   busy: boolean;
   /** The setup has a scorer, so a job can start; without one the runner cannot score. */
   hasScorer: boolean;
+  /** The user's CLI that answers the metric, the attackers and the judge; none on an API run. */
+  cli?: MetricCli | null;
   start: (settings: HardeningSettings) => Promise<void>;
   verdict: (exploitId: string, confirmed: boolean) => Promise<void>;
   /** Approve puts the fix in metric.py; a reject with a note asks for a new draft. */
@@ -222,6 +225,7 @@ export function hardeningErrorText(err: unknown): string | null {
  *   scorer: The run's scorer with its metric model (`hardeningScorer`), or null while the setup has none.
  *   ensureBudget: Opens or reuses the wizard's execution budget.
  *   create: Sends the create request.
+ *   cli: The user's CLI that answers the job (`hardeningCli`), or null on an API run.
  *
  * Returns:
  *   The new job.
@@ -237,12 +241,20 @@ export async function requestHardeningJob(
   scorer: BlackboxScorer | null,
   ensureBudget: () => Promise<{ id: string }>,
   create: (body: CreateHardeningJobRequest) => Promise<HardeningJob> = createHardeningJob,
+  cli: MetricCli | null = null,
 ): Promise<HardeningJob> {
   // A job without a scorer fails on the worker with `hardening.no_scorer`.
   if (!scorer) throw new Error(HARDENING_NO_SCORER);
   const target = hardeningTarget(repo);
   const budget = await ensureBudget();
-  return create({ ...settings, draft_id: draftId, target, binding_id: budget.id, scorer });
+  return create({
+    ...settings,
+    draft_id: draftId,
+    target,
+    binding_id: budget.id,
+    scorer,
+    ...(cli && { metric_model: { source: "cli", ...cli } }),
+  });
 }
 
 // The setup has no server-side draft id yet, so it keeps one beside its
@@ -275,6 +287,7 @@ export function useHardening(active: boolean): HardeningState {
   const { workspace, optimizer } = state;
   const metricCode = workspace.metricCode;
   const scorer = React.useMemo(() => hardeningScorer({ workspace, optimizer }), [workspace, optimizer]);
+  const cli = React.useMemo(() => hardeningCli({ workspace, optimizer }), [workspace, optimizer]);
 
   React.useEffect(() => {
     if (!active || loaded) return;
@@ -343,10 +356,10 @@ export function useHardening(active: boolean): HardeningState {
             if (latest) setJob(latest);
             throw err;
           }
-        }),
+        }, cli),
       );
     },
-    [act, ensureBudget, repo, scorer],
+    [act, cli, ensureBudget, repo, scorer],
   );
   const verdict = React.useCallback(
     async (exploitId: string, confirmed: boolean) => {
@@ -386,6 +399,7 @@ export function useHardening(active: boolean): HardeningState {
     loading: active && !loaded,
     busy,
     hasScorer: scorer !== null,
+    cli,
     start,
     verdict,
     decideFix,

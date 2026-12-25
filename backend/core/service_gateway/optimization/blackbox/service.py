@@ -62,6 +62,7 @@ from ....models.blackbox import (
     BLACKBOX_STRATEGY_AUTO,
     BLACKBOX_TARGET_REPO,
     MAX_SCORER_RUNS,
+    SHINKA_NEEDS_API_MODEL,
     TARGET_RETIRED,
     BlackboxBudget,
     BlackboxCandidateNode,
@@ -79,7 +80,7 @@ from ....models.blackbox import (
     BlackboxTarget,
     BlackboxVersion,
 )
-from ....models.common import ModelConfig
+from ....models.common import ModelConfig, cli_model_name
 from ....models.results import LMActivity, LMStageStats, ModelTokenUsage
 from ....sandbox.timeouts import Phase
 from ...language_models import (
@@ -123,13 +124,14 @@ from .repo_scorer import REPO_SCORER_URL, RUN_FAILED, SETUP_ALLOWANCE_SECONDS
 from .runner import side_info_json_default
 from .sandbox import current_sandbox_runtime
 from .scorer import JobScorer, RemoteScorer
-from .upstream import AUTO_ENGINES, GEPA_REVISION, finite_json
+from .upstream import AUTO_ENGINES, GEPA_REVISION, auto_engines, finite_json
 from .workspace_scorer import run_on_pool
 
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str, dict[str, Any]], None]
 
+CLI_RUN_NEEDS_LOOP = "A run on your own CLI needs the worker's engine loop."
 _REPO_ENGINE_REASON = "This engine does not optimize a repository."
 
 # The ``details`` key of the case positions in each part of the run's split (SKY-694).
@@ -246,7 +248,8 @@ class JobSpec:
     seed: int | None
     budget: BlackboxBudget
     strategy: BlackboxStrategy
-    reflection_model_settings: ModelConfig
+    # ``None`` when the user's own CLI answers the optimizer's calls.
+    reflection_model_settings: ModelConfig | None
     target: BlackboxTarget = field(default_factory=BlackboxTarget)
     proposer: BlackboxProposer = field(default_factory=BlackboxProposer)
     proposer_runtime: str = "vercel"
@@ -378,6 +381,19 @@ class LoopBinding(Protocol):
         ...
 
 
+def _optimization_models(payload: BlackboxRunRequest | JobSpec) -> list[ModelConfig]:
+    """List the job's API optimization models, the reflection model first.
+
+    Args:
+        payload: The submitted job.
+
+    Returns:
+        The models; empty when the user's own CLI answers the optimizer's calls.
+    """
+    models = [payload.reflection_model_settings, *payload.extra_reflection_model_settings]
+    return [model for model in models if model is not None]
+
+
 def _shinka_models(payload: BlackboxRunRequest | JobSpec, gateway: GatewayConfig) -> tuple[dict[str, str], ...]:
     """Name the gateway route of every ShinkaEvolve optimization model, the reflection model first.
 
@@ -389,7 +405,7 @@ def _shinka_models(payload: BlackboxRunRequest | JobSpec, gateway: GatewayConfig
         One ``{"model", "url", "token"}`` route per optimization model.
     """
     routes = []
-    for config in (payload.reflection_model_settings, *payload.extra_reflection_model_settings):
+    for config in _optimization_models(payload):
         route = config.extra.get(ROUTE_KEY)
         if route:
             routes.append({"model": route["model"], "url": route["url"], "token": route["token"]})
@@ -408,7 +424,7 @@ def _shinka_embedding(payload: BlackboxRunRequest | JobSpec, gateway: GatewayCon
     Returns:
         One ``{"model", "url", "token"}`` route, or ``None`` when duplicate rejection is off.
     """
-    if payload.shinka is None or not payload.shinka.novelty:
+    if payload.reflection_model_settings is None or payload.shinka is None or not payload.shinka.novelty:
         return None
     route = (payload.reflection_model_settings.extra.get(ROUTE_KEY) or {}).get(EMBEDDING_ROUTE_KEY)
     if route:
@@ -471,28 +487,33 @@ def validate_job(payload: BlackboxRunRequest | JobSpec, *, api_bases: dict[str, 
         api_bases: Available saved provider endpoints.
 
     Raises:
-        ServiceError: When the engine is unknown or unavailable, a native
-            proposer gets custom model settings or no spending budget, or Auto
-            has too few scorer runs.
+        ServiceError: When the engine is unknown or unavailable, ShinkaEvolve
+            has no API model, a native proposer gets custom model settings or
+            no spending budget, or Auto has too few scorer runs.
     """
-    reflection = payload.reflection_model_settings.model_dump()
-    reflection["token_source"] = reflection.get("token_source") or getattr(payload, "token_source", None)
-    validate_byok_novelty(
-        reflection,
-        bool(payload.shinka and payload.shinka.novelty),
-        api_bases=api_bases,
-    )
+    main = payload.reflection_model_settings
+    if main is not None:
+        reflection = main.model_dump()
+        reflection["token_source"] = reflection.get("token_source") or getattr(payload, "token_source", None)
+        validate_byok_novelty(
+            reflection,
+            bool(payload.shinka and payload.shinka.novelty),
+            api_bases=api_bases,
+        )
+    lanes = auto_engines(api_models=main is not None)
     caps = engine_capabilities()
     if payload.strategy.mode == "single":
         get_engine(str(payload.strategy.engine), caps)
+        if main is None and payload.strategy.engine not in lanes and payload.strategy.engine in AUTO_ENGINES:
+            raise ServiceError(SHINKA_NEEDS_API_MODEL)
     else:
-        for name in AUTO_ENGINES:
+        for name in lanes:
             get_engine(name, caps)
     # A loop-routed run calls the same proposer models with the same budget, so every run gets the same checks.
-    models = [payload.reflection_model_settings, *payload.extra_reflection_model_settings]
+    models = _optimization_models(payload)
     # The proposer CLI applies the main model's effort; the extra models feed
     # ShinkaEvolve's own calls, which have no effort setting.
-    allowed = [{ROUTE_KEY, "reasoning_effort"}, *({ROUTE_KEY} for _ in payload.extra_reflection_model_settings)]
+    allowed = [{ROUTE_KEY, "reasoning_effort"} if model is main else {ROUTE_KEY} for model in models]
     if any(
         model.temperature is not None
         or model.max_tokens is not None
@@ -504,16 +525,17 @@ def validate_job(payload: BlackboxRunRequest | JobSpec, *, api_bases: dict[str, 
         raise ServiceError(
             "Native proposers accept a model selection; custom sampling and routing settings are unsupported."
         )
-    _check_proposer_effort(payload.proposer, payload.reflection_model_settings.extra.get("reasoning_effort"))
+    if main is not None:
+        _check_proposer_effort(payload.proposer, main.extra.get("reasoning_effort"))
     # A run backed by an execution budget keeps its allowance in the ledger
     # and is metered by the gateway route; the parent hands its guest the
     # ceiling the proposer plans against, so only a budget-less run must
-    # state one here.
-    if payload.max_cost_cents is None and payload.execution_budget_id is None:
+    # state one here. A run with no API model spends no model money.
+    if main is not None and payload.max_cost_cents is None and payload.execution_budget_id is None:
         raise ServiceError("Set a total spending budget before starting an upstream agent proposer.")
     runs = payload.budget.max_scorer_runs
-    if payload.strategy.mode == "auto" and runs is not None and runs < len(AUTO_ENGINES) + 1:
-        raise ServiceError(f"Auto needs at least {len(AUTO_ENGINES) + 1} scorer runs.")
+    if payload.strategy.mode == "auto" and runs is not None and runs < len(lanes) + 1:
+        raise ServiceError(f"Auto needs at least {len(lanes) + 1} scorer runs.")
 
 
 def _check_proposer_effort(proposer: BlackboxProposer, effort: str | None) -> None:
@@ -1196,7 +1218,8 @@ def run_blackbox_optimization(
         raise ServiceError(TARGET_RETIRED)
     validate_blackbox_payload(
         payload,
-        verify_scorer=payload.execution_budget_id is None and ROUTE_KEY not in payload.reflection_model_settings.extra,
+        verify_scorer=payload.execution_budget_id is None
+        and not any(ROUTE_KEY in model.extra for model in _optimization_models(payload)[:1]),
     )
     if not evaluator_route:
         raise ServiceError("A repository run is scored only by its trusted parent.")
@@ -1389,34 +1412,50 @@ def _run_job(
     engine_progress = _without_unscored(progress_callback, server)
     seed_candidate = job.seed_candidate
 
-    lm = build_language_model(job.reflection_model_settings, disable_cache=True)
-    reflection_lm, reflection_durations_ms = _reflection_caller(lm)
+    main_model = job.reflection_model_settings
+    byok_reflection = main_model is not None and main_model.token_source == "byok"
+    lm: dspy.LM | None = None
+    reflection_lm: Callable[[str | list[dict[str, Any]]], str] | None = None
+    reflection_durations_ms: list[float] = []
     token_budget = None
-    if job.max_cost_cents is not None and job.reflection_model_settings.token_source != "byok":
-        token_budget = job.max_cost_cents * CENT_USD_VALUE / usage_markup()
-    # The harness step and the refusals read these options: the gateway, the harness and its settings (SKY-1090).
-    budget_route = job.reflection_model_settings.extra.get(ROUTE_KEY)
-    gateway = (
-        GatewayConfig(url=budget_route["url"], api_key=budget_route["token"])
-        if budget_route
-        else gateway_from_settings(settings)
-    )
-    if gateway is None or (token_budget is None and job.reflection_model_settings.token_source != "byok"):
+    budget_route = None
+    if main_model is None:
+        # The loop's own model client asks the user's CLI, so this run has no gateway and no model money.
+        if loop is None:
+            raise ServiceError(CLI_RUN_NEEDS_LOOP)
+        gateway: GatewayConfig | None = GatewayConfig(url="", api_key="")
+        model_name = cli_model_name(str(job.proposer.subscription_cli), job.proposer.subscription_model)
+        effort: Any = job.proposer.subscription_effort
+    else:
+        lm = build_language_model(main_model, disable_cache=True)
+        reflection_lm, reflection_durations_ms = _reflection_caller(lm)
+        if job.max_cost_cents is not None and not byok_reflection:
+            token_budget = job.max_cost_cents * CENT_USD_VALUE / usage_markup()
+        # The harness step and the refusals read these options: the gateway, the harness and its settings (SKY-1090).
+        budget_route = main_model.extra.get(ROUTE_KEY)
+        gateway = (
+            GatewayConfig(url=budget_route["url"], api_key=budget_route["token"])
+            if budget_route
+            else gateway_from_settings(settings)
+        )
+        model_name = budget_route["model"] if budget_route else main_model.name
+        effort = main_model.extra.get("reasoning_effort")
+    if gateway is None or (main_model is not None and token_budget is None and not byok_reflection):
         raise ServiceError("The upstream proposer needs a gateway and a total spending budget.")
     active_runtime = current_sandbox_runtime()
-    effort = job.reflection_model_settings.extra.get("reasoning_effort")
     native_options = NativeOptions(
         shinka=(job.shinka or BlackboxShinkaSettings()).model_dump(),
         shinka_models=_shinka_models(job, gateway),
         shinka_embedding=_shinka_embedding(job, gateway),
         runtime=job.proposer_runtime,
         sandbox_runtime=active_runtime,
-        model=budget_route["model"] if budget_route else job.reflection_model_settings.name,
+        model=model_name,
         gateway=gateway,
         budget_route=budget_route,
         max_token_cost=token_budget,
         proposer=job.proposer,
         reasoning_effort=effort if isinstance(effort, str) and effort else None,
+        api_models=main_model is not None,
         repo=(
             {
                 # The engine loop reads the worker's archive, so its snapshot has no chunks.
@@ -1460,25 +1499,25 @@ def _run_job(
     if native_options.repo is not None:
         fields["proposer"] = HarnessProposer()
     # The loop gives its own model and run directory, so that each step has one place in its log.
-    ctx = (
-        loop.context(**fields)
-        if loop is not None
-        else EngineContext(
+    if loop is not None:
+        ctx = loop.context(**fields)
+    elif reflection_lm is not None:
+        ctx = EngineContext(
             reflection_lm=reflection_lm,
             run_dir=gepa_log_dir_path or tempfile.mkdtemp(prefix=f"app-blackbox-{artifact_id}-"),
             **fields,
         )
-    )
+    else:
+        raise ServiceError(CLI_RUN_NEEDS_LOOP)
     # The scorer's own model calls are part of the run: they count toward
     # the cost ceiling and the usage the worker bills.
     scorer_usage = getattr(base_scorer, "usage", None)
-    lms = [lm] + ([] if scorer_usage is None else [scorer_usage])
-    byok_reflection = job.reflection_model_settings.token_source == "byok"
-    billable_lms = ([] if byok_reflection else [lm]) + (
+    lms = ([] if lm is None else [lm]) + ([] if scorer_usage is None else [scorer_usage])
+    billable_lms = ([] if lm is None or byok_reflection else [lm]) + (
         [] if scorer_usage is None or job.scorer_token_source == "byok" else [scorer_usage]
     )
     native_sources: dict[str, set[str]] = {}
-    for config in (job.reflection_model_settings, *job.extra_reflection_model_settings):
+    for config in _optimization_models(job):
         route = config.extra.get(ROUTE_KEY) or {}
         model = route.get("model", config.name)
         native_sources.setdefault(model, set()).add(config.token_source)

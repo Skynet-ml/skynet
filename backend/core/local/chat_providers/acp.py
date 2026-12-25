@@ -29,6 +29,7 @@ import signal
 import sys
 import tempfile
 import threading
+import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -38,6 +39,7 @@ from typing import Any, Literal
 import httpx
 
 from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.base import (
     COMMAND_LIST_MISSING,
     COMMAND_NOTE_REFUSED,
@@ -509,7 +511,8 @@ def _tool_output(tool_call: dict[str, Any]) -> str:
         tool_call: The tracked tool call.
 
     Returns:
-        The content text and diff paths, else the raw output as JSON.
+        The content text and diff paths, else the raw output as JSON. Images go with the event, so a call
+        that has only images has no text.
     """
     parts: list[str] = []
     for entry in map(_record, tool_call.get("content") or []):
@@ -518,7 +521,7 @@ def _tool_output(tool_call: dict[str, Any]) -> str:
             parts.append(str(inner.get("text") or ""))
         elif entry.get("type") == "diff":
             parts.append(f"Edited {entry.get('path')}")
-    if parts:
+    if parts or tool_images.part_images(tool_call.get("content")):
         return "\n".join(parts)
     raw = tool_call.get("rawOutput")
     if raw is None:
@@ -1071,6 +1074,9 @@ def elicitation_form(params: dict[str, Any]) -> InputForm | None:
         Returns:
             ``accept`` with the content, or ``cancel``.
         """
+        # With only optional fields, no answer would read as an accepted empty form.
+        if not any(text.strip() for texts in answers.values() for text in texts):
+            return {"action": "cancel"}
         content = _form_content(fields, answers, allow_other)
         return {"action": "cancel"} if content is None else {"action": "accept", "content": content}
 
@@ -1220,6 +1226,8 @@ class AcpChatProvider:
             binary: The CLI binary; ``None`` finds it on this host.
         """
         self._binary = binary
+        # The program that starts in the place of the CLI, for a turn of an optimization run.
+        self._launcher: Path | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._reset()
@@ -1233,12 +1241,12 @@ class AcpChatProvider:
         return []
 
     def launch_env(self) -> dict[str, str]:
-        """Return the allow-listed environment of the CLI process.
+        """Return the allow-listed environment of the CLI process, with the variables that the user set for it.
 
         Returns:
             The environment.
         """
-        return {**cli_env(), "PATH": search_path()}
+        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": search_path()}
 
     def client_capabilities(self) -> dict[str, Any]:
         """Return the ``clientCapabilities`` of ``initialize`` (T3 ``AcpSessionRuntime``).
@@ -1525,7 +1533,7 @@ class AcpChatProvider:
         Raises:
             AcpError: When the binary is missing or the handshake fails.
         """
-        binary = self._binary or find_cli(self.binary)
+        binary = str(self._launcher) if self._launcher else self._binary or find_cli(self.binary)
         if binary is None:
             raise AcpError(f"the {self.binary} CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
@@ -1691,6 +1699,11 @@ class AcpChatProvider:
             if parent is None:
                 self._turn_text.append(str(content["text"]))
             self._events.put_nowait(TextDelta(str(content["text"]), parent_call_id=parent))
+        elif kind == "agent_message_chunk" and parent is None and (images := tool_images.part_images([content])):
+            # The chat shows a made image as its own row, so an image in the reply uses the same row.
+            call_id = f"image-{uuid.uuid4()}"
+            self._events.put_nowait(ToolStarted(call_id, "imageGeneration", "", {}, "image_generation"))
+            self._events.put_nowait(ToolFinished(call_id, "", images=images))
         elif kind == "agent_thought_chunk" and content.get("type") == "text" and content.get("text"):
             if parent is None:
                 self._events.put_nowait(ReasoningDelta(str(content["text"])))
@@ -1847,6 +1860,7 @@ class AcpChatProvider:
                 status != "completed",
                 tool_changes(shown),
                 _exit_code(shown),
+                images=tool_images.part_images(shown.get("content")),
             )
         )
 
@@ -1955,7 +1969,8 @@ class AcpChatProvider:
         # T3 drops HTTP entries the agent does not advertise unless the flavor accepts them anyway.
         if self.mcp_over_http and (advertised is True or self.accepts_unadvertised_http_mcp):
             return [http_entry(mcp)]
-        return [bridge_entry(mcp)]
+        # The sandbox of an optimization run closes Skynet's own Python, and the run's server has no tools.
+        return [] if self._launcher else [bridge_entry(mcp)]
 
     def _take_session_state(self, result: Any, opening: bool = False) -> None:
         """Keep the config options, modes and models a session answer reports.
@@ -1979,7 +1994,7 @@ class AcpChatProvider:
         Args:
             config: The session config.
         """
-        self._mode, self._cwd = config.mode, config.cwd
+        self._mode, self._cwd, self._launcher = config.mode, config.cwd, config.launcher
         if not self.reopens or self._proc is None:
             await self._start(config.cwd, config.env)
         base = {"cwd": str(config.cwd), "mcpServers": self._mcp_servers(config.mcp)}
@@ -2317,7 +2332,10 @@ class AcpChatProvider:
                 continue
             self._finished.add(call_id)
             output = clip_output(_tool_output(shown))
-            closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), exit_code))
+            images = tool_images.part_images(shown.get("content"))
+            closed.append(
+                ToolFinished(call_id, output, status != "completed", tool_changes(shown), exit_code, images=images)
+            )
         return closed
 
     def _queue_closed_tools(self, status: Literal["completed", "failed", "interrupted"]) -> None:

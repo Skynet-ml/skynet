@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "メトリックコードで llm(model=...) を使ってモデルを設定してください。",
     "contract.metric_model_empty": "llm() の model= の値を空または空白のみにすることはできません。",
+    "contract.metric_model_needs_api": "メトリックは llm(model=\"…\") を呼び出しますが、この実行には API モデルがありません。model= を削除して CLI に回答させるか、メトリック用の API モデルを選択してください。",
     "contract.metric_model_conflict": "保存済みの指標モデルがコード内の model= と一致しません。保存済みモデルを削除するか、コードを変更してください。",
     "contract.metric_model_declaration": "llm() 呼び出しで指定できるモデルは、model=\"openai/gpt-4.1-mini\" のような文字列リテラルで最大1つです。model= がない場合はリフレクションモデルを使用します。 llm() を直接呼び出してください。設定は **kwargs ではなく名前付き引数で渡してください。",
     "optimization.dspy_run_retired": "Skynet は現在リポジトリのみを最適化します。DSPy プログラムの実行は、開始、再開、複製、提供、スケジュールができなくなりました。代わりにリポジトリの新しい最適化を開始してください。",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} には、Skynet がここで実行できる {command} コマンドがないため、何も送信していません。{cli} のターミナル用コマンドの場合は、ターミナルで {cli} を開いて実行してください。",
     "agent.cli.account_paused": "{cli} のアカウント「{name}」は一時停止中です。モデルメニューで別のアカウントを選ぶか、設定で再開してください。",
     "agent.cli.account_removed": "このチャットの {cli} アカウントは削除されました。モデルメニューで別のアカウントを選んでください。",
-    "agent.cli.account_signed_out": "{cli} のアカウント「{name}」はサインアウトしています。設定 > プロバイダー でサインインしてください。",
+    "agent.cli.account_signed_out": "{cli} のアカウント「{name}」はサインアウトしています。設定 > CLI プロバイダー でサインインしてください。",
     "agent.cli.account_choice_unreadable": "このチャットが使う {cli} アカウントを読み込めません。チャットのアカウントファイルが破損しているか、ロックされています。モデルメニューでアカウントを選んでください。",
     "agent.cli.accounts_unreadable": "保存された CLI アカウントの一覧を読み込めないため、{cli} は起動しませんでした。Skynet のデータフォルダーにある accounts.json が破損しているか、ロックされています。Skynet はこのファイルを変更していません。",
     "agent.conversation.fork_accounts": "このチャットの CLI アカウントをコピーできないため、コピーは作成されませんでした。このチャットのモデルメニューでアカウントを選び、メッセージを送信してから、もう一度お試しください。",

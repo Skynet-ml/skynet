@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "Legen Sie das Modell mit llm(model=...) im Metrikcode fest.",
     "contract.metric_model_empty": "Der Wert model= in llm() darf nicht leer sein oder nur Leerzeichen enthalten.",
+    "contract.metric_model_needs_api": "Die Metrik ruft llm(model=\"…\") auf, aber dieser Lauf hat kein API-Modell. Entferne model=, damit deine CLI antwortet, oder wähle ein API-Modell für die Metrik.",
     "contract.metric_model_conflict": "Das gespeicherte Metrikmodell widerspricht model= im Metrikcode. Entfernen Sie das gespeicherte Modell oder passen Sie den Code an.",
     "contract.metric_model_declaration": "llm()-Aufrufe dürfen höchstens ein Modell als Zeichenfolgenliteral angeben, z. B. model=\"openai/gpt-4.1-mini\". Ohne model= wird das Reflexionsmodell verwendet. Rufe llm() direkt auf. Übergib Einstellungen als benannte Argumente, nicht mit **kwargs.",
     "optimization.dspy_run_retired": "Skynet optimiert jetzt nur noch Repositorys. DSPy-Programmläufe können nicht mehr gestartet, fortgesetzt, geklont, bereitgestellt oder geplant werden. Starten Sie stattdessen eine neue Repository-Optimierung.",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} hat keinen Befehl {command}, den Skynet hier ausführen kann. Es wurde nichts gesendet. Wenn es ein Befehl des {cli}-Terminals ist, öffne {cli} in einem Terminal und führe ihn dort aus.",
     "agent.cli.account_paused": "Das {cli}-Konto „{name}“ ist pausiert. Wählen Sie im Modellmenü ein anderes Konto oder setzen Sie dieses in den Einstellungen fort.",
     "agent.cli.account_removed": "Das {cli}-Konto dieses Chats wurde entfernt. Wählen Sie im Modellmenü ein anderes Konto.",
-    "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > Anbieter an.",
+    "agent.cli.account_signed_out": "Das {cli}-Konto „{name}“ ist abgemeldet. Melden Sie sich unter Einstellungen > CLI-Anbieter an.",
     "agent.cli.account_choice_unreadable": "Skynet kann nicht lesen, welches {cli}-Konto dieser Chat verwendet. Die Kontodatei des Chats ist beschädigt oder gesperrt. Wählen Sie im Modellmenü ein Konto.",
     "agent.cli.accounts_unreadable": "Skynet kann die gespeicherte Liste der CLI-Konten nicht lesen, daher wurde {cli} nicht gestartet. Die Datei accounts.json im Datenordner von Skynet ist beschädigt oder gesperrt. Skynet hat sie nicht geändert.",
     "agent.conversation.fork_accounts": "Skynet hat die Kopie nicht erstellt, weil die CLI-Konten dieses Chats nicht kopiert werden können. Wählen Sie im Modellmenü dieses Chats ein Konto, senden Sie eine Nachricht und versuchen Sie es erneut.",

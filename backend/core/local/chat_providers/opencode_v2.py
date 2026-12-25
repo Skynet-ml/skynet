@@ -136,6 +136,15 @@ class OpenCodeV2:
             before = ids if loaded else None
             await asyncio.sleep(_POLL_SECONDS)
 
+    async def default_model(self) -> str | None:
+        """Read the model that OpenCode uses when nobody picks one.
+
+        Returns:
+            The model as ``providerID/modelID``, or ``None`` when OpenCode names none.
+        """
+        entry = (await self._call("GET", "/api/model/default")).get("data")
+        return f"{entry['providerID']}/{entry['id']}" if entry else None
+
     async def catalog_model(self, model: dict[str, str], variant: str = "") -> dict[str, Any] | None:
         """Read one model in the shape of the OpenCode 1 catalog.
 
@@ -535,6 +544,7 @@ class OpenCodeV2:
             "metadata": tool["metadata"],
             "title": tool["input"].get("description"),
             "output": output,
+            "attachments": [item for item in data.get("content") or [] if item.get("type") == "file"],
             "error": (data.get("error") or {}).get("message"),
         }
         part = {"type": "tool", "sessionID": data.get("sessionID"), "callID": call_id, "tool": tool["name"]}

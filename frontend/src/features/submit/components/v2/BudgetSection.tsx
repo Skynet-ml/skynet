@@ -6,10 +6,11 @@ import type { ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { NumberInput } from "@/shared/ui/number-input";
 
-import { useWizardV2 } from "../../hooks/use-unified-wizard";
+import { useWizardV2, useWizardV2Shell } from "../../hooks/use-unified-wizard";
+import { runOptimizer } from "../../lib/run-cli";
 import { aggregateTokenSource } from "../../lib/run-floor";
 import { minScorerRuns, supportsIterationLimit } from "../../lib/engine-contract";
-import { Disclosure } from "../Disclosure";
+import { Disclosure } from "@/shared/ui/disclosure";
 import { TotalBudgetCard } from "../TotalBudgetCard";
 import { Field } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -24,9 +25,13 @@ import { v2Msg } from "./ArtifactConfirmCard";
  */
 export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
   const ctx = useWizardV2();
+  const { runSource } = useWizardV2Shell();
   const { state, patchOptimizer, guided } = ctx;
   const t = (key: string, params?: Record<string, string>) => v2Msg(key, guided, params);
-  const { budget, taskModel, reflectionModel, extraReflectionModels } = state.optimizer;
+  const { budget } = state.optimizer;
+  // A hosted run uses no CLI, so it keeps each model of the setup.
+  const { taskModel, reflectionModel, extraReflectionModels } =
+    runSource === "hosted" ? state.optimizer : runOptimizer(state.optimizer);
   const minRuns = minScorerRuns(choice);
   const iterationLimit = supportsIterationLimit(choice);
   const patchBudget = (patch: Partial<typeof budget>) =>
@@ -39,7 +44,8 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
 
   return (
     <div className="relative space-y-5">
-      <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />
+      {/* With no API model nothing has a price, so a limit in money stops nothing. */}
+      {!ctx.noApiModels && <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />}
 
       <Disclosure
         id="v2-budget-advanced"

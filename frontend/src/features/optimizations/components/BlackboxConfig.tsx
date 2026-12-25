@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import {
   ArrowsSplit,
+  Brain,
   Coins,
   Cpu,
   Database,
@@ -31,13 +32,17 @@ import {
   Wallet,
 } from "@/shared/ui/icons";
 import { DEFAULT_HARNESS, harnessLabel } from "@/shared/lib/blackbox-harness";
+import { runCliId, runCliLabel } from "@/shared/lib/cli-providers";
+import { effortLabel } from "@/shared/lib/model-efforts";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
 import { HelpTip } from "@/shared/ui/help-tip";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import type {
   BlackboxBudget,
   BlackboxProposer,
+  BlackboxRunRequest,
   BlackboxScorer,
   BlackboxStrategy,
   BlackboxTarget,
@@ -145,6 +150,23 @@ function MiniGrid({ rows }: { rows: ConfigRow[] }) {
   );
 }
 
+function CliLogo({ cli }: { cli: string }) {
+  return <ProviderLogo slug={runCliId(cli)} size={16} />;
+}
+
+/** What a CLI run leaves out of the user's own setup, or that it uses all of it. */
+function cliSetupText(setup: BlackboxProposer["cli_setup"]): string {
+  const off = [
+    ...(["instructions", "skills", "hooks", "mcp_servers"] as const)
+      .filter((part) => setup?.[part] === false)
+      .map((part) => msg(`submit.v2.run_cli.setup.${part}`)),
+    ...(setup?.mcp_servers === false ? [] : (setup?.mcp_servers_off ?? [])),
+  ];
+  return off.length
+    ? formatMsg("submit.v2.run_cli.setup.off", { parts: off.join(", ") })
+    : msg("submit.v2.run_cli.setup.full");
+}
+
 /**
  * The harness a run's proposer uses. A stored run omits a harness it did not
  * choose (SKY-753), so this is the server default (Pi), or "custom" when the stored environment
@@ -184,6 +206,7 @@ export function runProposerLabel(
   proposer: Partial<BlackboxProposer> | null,
   target: Partial<BlackboxTarget>,
 ): ReactNode {
+  if (proposer?.subscription_cli) return runCliLabel(proposer.subscription_cli);
   const harness = runProposerHarness(proposer, target);
   if (!proposer || !harness) return null;
   const entry = target.repo?.environment?.proposer_entry;
@@ -241,6 +264,38 @@ export function BlackboxConfigCard({
   const reflectionCard = toModelCard(payload.reflection_model_config);
   const taskCard = toModelCard(payload.task_model_config);
   const scorerModelCard = toModelCard(scorer.model);
+  // The user's own CLI, for a run in the Mac app.
+  const cli = proposer?.subscription_cli ?? null;
+  const metricCli = (payload.metric_model ?? null) as BlackboxRunRequest["metric_model"];
+  const noApiModels = cli != null && !reflectionCard && !taskCard && !scorerModelCard;
+  const cliModelRows: ConfigRow[] = [];
+  if (proposer && cli) {
+    cliModelRows.push({
+      label: msg("subscription.proposer.model_label"),
+      value: proposer.subscription_model ?? msg("subscription.proposer.model_default"),
+      icon: <CliLogo cli={cli} />,
+    });
+    if (proposer.subscription_effort) {
+      cliModelRows.push({
+        label: msg("agent.model_menu.effort_label"),
+        value: effortLabel(proposer.subscription_effort),
+        icon: <Brain />,
+      });
+    }
+    if (metricCli) {
+      cliModelRows.push({
+        label: msg("submit.v2.run_cli.metric.label"),
+        value: [runCliLabel(metricCli.cli), metricCli.model].filter(Boolean).join(" · "),
+        icon: <CliLogo cli={metricCli.cli} />,
+      });
+    } else if (!scorerModelCard && /\bllm\s*\(/.test(scorer.metric_code ?? "")) {
+      cliModelRows.push({
+        label: msg("submit.v2.run_cli.metric.label"),
+        value: msg("submit.v2.run_cli.metric.same"),
+        icon: <CliLogo cli={cli} />,
+      });
+    }
+  }
   // A run stores the split it chose as ``split`` (SKY-1196); older runs stored
   // ``split_fractions``. A run with neither splits 70/15/15 and shows no row.
   const split = (payload.split ?? payload.split_fractions ?? null) as {
@@ -304,7 +359,7 @@ export function BlackboxConfigCard({
       icon: isPrivate ? <Lock /> : <Globe />,
     });
   }
-  if (tokenSource) {
+  if (tokenSource && !noApiModels) {
     generalRows.push({
       label: msg("submit.budget.billing_source"),
       value: tokenSource === "byok" ? msg("billing.mode.byok") : msg("billing.mode.managed"),
@@ -420,7 +475,7 @@ export function BlackboxConfigCard({
       icon: <Stack />,
     },
   ];
-  if (proposer && !shinkaRun) {
+  if (proposer && (cli || !shinkaRun)) {
     if (proposerLabel) {
       optimizationRows.push({
         label: (
@@ -429,7 +484,14 @@ export function BlackboxConfigCard({
           </HelpTip>
         ),
         value: proposerLabel,
-        icon: <Robot />,
+        icon: cli ? <CliLogo cli={cli} /> : <Robot />,
+      });
+    }
+    if (cli) {
+      optimizationRows.push({
+        label: msg("submit.v2.run_cli.setup.title"),
+        value: cliSetupText(proposer.cli_setup),
+        icon: <Wrench />,
       });
     }
     if (typeof proposer.ralph === "boolean") {
@@ -676,6 +738,7 @@ export function BlackboxConfigCard({
 
             {activeSlide === 3 && (
               <div>
+                <MiniGrid rows={cliModelRows} />
                 {reflectionCard || taskCard || scorerModelCard || target.model ? (
                   <div className="flex flex-col">
                     {reflectionCard && (
@@ -708,7 +771,7 @@ export function BlackboxConfigCard({
                       />
                     )}
                   </div>
-                ) : (
+                ) : cli ? null : (
                   <p className="py-12 text-center text-sm text-muted-foreground">
                     {msg("submit.blackbox.roles.scoring.deterministic_desc")}
                   </p>

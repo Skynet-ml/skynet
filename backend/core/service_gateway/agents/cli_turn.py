@@ -101,6 +101,7 @@ from ...local.chat_providers.base import (
     SubagentStopper,
     TextDelta,
     ToolFinished,
+    ToolImage,
     ToolOutputDelta,
     ToolsListed,
     ToolStarted,
@@ -123,6 +124,7 @@ from ...local.chat_providers.kept_clis import (
     running_background_calls,
     stop_background_call,
 )
+from ...local.claude_chrome import chrome_on, mac_signed_in
 from ...local.cli_accounts import FIRST, AccountError
 from ...local.cli_commands import clean, is_path, remember, split_command, version_stamp
 from ...local.cli_login_folders import claude_login_token
@@ -278,6 +280,7 @@ class CliTurnSettings:
         account_chat: For a subagent, the folder of the chat whose accounts it uses, or ``None``. A helper's own
             session file is in another folder, which never holds the user's choice.
         subagent: The turn is a subagent's: it takes no paused account and offers no other account.
+        store_image: Stores an image of a tool with the chat's files and returns its entry for the call, or ``None``.
     """
 
     effort: str | None = None
@@ -296,6 +299,8 @@ class CliTurnSettings:
     account: str | None = None
     account_chat: Path | None = None
     subagent: bool = False
+    # Not an option that the user picks, so it does not make two settings differ.
+    store_image: Callable[[ToolImage], dict[str, Any]] | None = dataclasses.field(default=None, compare=False)
 
 
 # Tools that a CLI with its own tool search also has itself, so Skynet's copies wait for a search.
@@ -1360,7 +1365,7 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
         event: The CLI's request.
 
     Returns:
-        One ``{id, question, header, options, multi_select}`` dict per question.
+        One dict per question, with the fields of ``InputQuestion``.
     """
     return [
         {
@@ -1369,6 +1374,10 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
             "header": question.header,
             "options": [{"label": option.label, "description": option.description} for option in question.options],
             "multi_select": question.multi_select,
+            "optional": question.optional,
+            "skippable": question.skippable,
+            "confirm": question.confirm,
+            "link": question.link,
         }
         for question in event.questions
     ]
@@ -1402,7 +1411,8 @@ async def _answer_input(
     except Exception:
         logger.warning("The CLI did not take the user's answers", exc_info=True)
     taken = send.done() and not send.cancelled() and send.exception() is None and send.result()
-    if not taken and answers:
+    # The answers to an MCP server's form are for that server, so they never go to the chat.
+    if not taken and answers and not any(question.skippable for question in event.questions):
         emit({"event": "user_input_undelivered", "data": {"questions": _questions(event), "answers": answers}})
     if ended is not None:
         raise ended
@@ -1894,6 +1904,7 @@ async def _stream_turn(
     on_commands: Callable[[CommandsListed], None] | None = None,
     anywhere: bool = False,
     closed: int = 0,
+    store_image: Callable[[ToolImage], dict[str, Any]] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1918,6 +1929,7 @@ async def _stream_turn(
         on_commands: Keeps the list of ``/`` commands that the CLI reports, or ``None``.
         anywhere: Whether the CLI also runs a ``/`` command inside a message.
         closed: How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
+        store_image: Stores an image of a tool with the chat's files, or ``None`` when nothing can store it.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -2077,6 +2089,13 @@ async def _stream_turn(
                     ]
                 if event.exit_code is not None:
                     result["exit_code"] = event.exit_code
+                if event.images:
+                    result["media"] = [
+                        await asyncio.to_thread(store_image, image)
+                        if store_image
+                        else {"kind": "image", "problem": "not_saved"}
+                        for image in event.images
+                    ]
                 if event.background:
                     result["background"] = True
                     if lost_reason == LOST_ENDS_WITH_REPLY or not event.stoppable:
@@ -2263,7 +2282,15 @@ def _account_env(factory: ProviderFactory, account_id: str) -> tuple[dict[str, s
     generation = login_count(factory.provider_id, account_folder(factory.provider_id, env))
     # The plan-use read uses the Claude Code account signed in to Skynet, which is the first account. The
     # token outranks a folder's own login, so an added account must never get it.
-    if factory.binary == "claude" and account_id == FIRST and (login_token := claude_login_token(settings)):
+    if factory.binary != "claude":
+        return env, generation
+    login_token = claude_login_token(settings) if account_id == FIRST else None
+    # The Mac's own sign-in comes first, as it does for local runs. Claude in Chrome also refuses a setup-token.
+    if login_token and mac_signed_in():
+        login_token = None
+    if chrome_on() and login_token is None:
+        env["CLAUDE_CODE_ENABLE_CFC"] = "1"
+    elif login_token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     return env, generation
 
@@ -2377,7 +2404,7 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
         )
     if error.reason == "signed_out":
         return ServiceError(
-            f"The {factory.label} account {name} is signed out. Sign in under Settings > Providers.",
+            f"The {factory.label} account {name} is signed out. Sign in under Settings > CLI providers.",
             code="agent.cli.account_signed_out",
             params={
                 "cli": factory.label,
@@ -3143,6 +3170,7 @@ async def _run_host_cli_turn(
                 on_output=on_output if config.resume_id is None else None,
                 on_commands=keep_commands,
                 anywhere=anywhere,
+                store_image=turn.store_image,
             )
             # Only the first prompt gets another session; a follow-up prompt that fails ends the CLI.
             failed = ended is not None and ended.resume_failed and not turn.wake and not result.prompts

@@ -1,7 +1,7 @@
 "use client";
 
 /*
- * The accounts of Claude Code and Codex on this Mac, in Settings → Providers.
+ * The accounts of Claude Code and Codex on this Mac, in Settings → CLI providers.
  * Each account signs in through the CLI's own login in the shared sign-in
  * terminal; Skynet never sees or copies a credential.
  */
@@ -9,7 +9,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
-import { modelProviderSlug } from "@/shared/lib/model-provider";
+import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
   DotsThree,
@@ -33,6 +33,7 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
   accountLogin,
   addCliAccount,
@@ -46,7 +47,7 @@ import {
 import { useHostCliProviders } from "../hooks/use-host-cli-providers";
 import type { HostCliProvider } from "../lib/add-provider";
 import { FIRST_ACCOUNT, accountErrorKey, type CliAccount, tellAccountsChanged } from "../lib/cli-accounts";
-import { HostLoginTerminal } from "./HostLoginTerminal";
+import { SignInStep } from "./ProviderSetup";
 
 const NAME_MAX_LENGTH = 64;
 
@@ -230,14 +231,28 @@ function AccountRow({
           </div>
         )}
         {mode === "view" && signedIn === false && (
-          <Button variant="outline" size="xs" onClick={() => setMode("sign-in")}>
-            {msg("local_providers.wizard.step.sign_in")}
-          </Button>
+          <TooltipButton tooltip={msg("local_providers.wizard.step.sign_in")} side="top">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label={msg("local_providers.wizard.step.sign_in")}
+              onClick={() => setMode("sign-in")}
+            >
+              <SignIn className="size-4" aria-hidden />
+            </Button>
+          </TooltipButton>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             {/* Not disabled during a change: a disabled button loses the keyboard focus. */}
-            <Button ref={triggerRef} variant="plain" size="icon-sm" aria-label={msg("cli_accounts.actions", { name })}>
+            <Button
+              ref={triggerRef}
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label={msg("cli_accounts.actions", { name })}
+            >
               <DotsThree aria-hidden />
             </Button>
           </DropdownMenuTrigger>
@@ -275,7 +290,7 @@ function AccountRow({
                 {msg("local_providers.wizard.step.sign_in")}
               </DropdownMenuItem>
             )}
-            {/* The Usage tab signs the CLI's own account out. */}
+            {/* The CLI providers tab signs the CLI's own account out. */}
             {!first && signedIn !== false && (
               <DropdownMenuItem
                 onSelect={() =>
@@ -303,7 +318,7 @@ function AccountRow({
       </div>
       {mode === "sign-in" && (
         <div className="flex flex-col gap-2">
-          <HostLoginTerminal
+          <SignInStep
             provider={{
               ...provider,
               // The sign-in needs the account's id: the plain CLI id has no sign-in command.
@@ -345,8 +360,17 @@ function AccountRow({
   );
 }
 
-/** One CLI with its accounts and the way to add one. */
-function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; accounts: CliAccount[] }) {
+/** The accounts of one CLI, under its heading, and the way to add one. */
+function CliAccountGroup({
+  provider,
+  accounts,
+  heading,
+}: {
+  provider: HostCliProvider;
+  accounts: CliAccount[];
+  /** Takes the place of the CLI's logo and name, on a screen that is about this CLI. */
+  heading?: React.ReactNode;
+}) {
   const [adding, setAdding] = React.useState(false);
   const [added, setAdded] = React.useState<string | null>(null);
   const addRef = React.useRef<HTMLButtonElement>(null);
@@ -359,17 +383,29 @@ function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; ac
   }, [adding, accounts]);
   return (
     <div role="group" aria-label={provider.name} className="flex flex-col">
-      <div className="flex items-center gap-2.5">
-        <ProviderLogo slug={modelProviderSlug(`${provider.id}/model`)} size={20} />
-        <p className="min-w-0 flex-1 truncate text-sm font-medium">{provider.name}</p>
+      <div className={cn("flex gap-2.5", heading ? "items-start" : "items-center")}>
+        {heading ?? (
+          <>
+            <ProviderLogo slug={provider.id} size={20} />
+            <p className="min-w-0 flex-1 truncate text-sm font-medium">{provider.name}</p>
+          </>
+        )}
         {provider.installed && !adding && (
-          <Button ref={addRef} variant="ghost" size="xs" onClick={() => setAdding(true)}>
-            <Plus aria-hidden />
-            {msg("cli_accounts.add")}
-          </Button>
+          <TooltipButton tooltip={msg("cli_accounts.add")} side="top">
+            <Button
+              ref={addRef}
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label={msg("cli_accounts.add")}
+              onClick={() => setAdding(true)}
+            >
+              <Plus className="size-4" aria-hidden />
+            </Button>
+          </TooltipButton>
         )}
       </div>
-      <ul className="flex flex-col divide-y divide-border/60 ps-[1.875rem]">
+      <ul className={cn("flex flex-col divide-y divide-border/60", heading ? "ps-7" : "ps-[1.875rem]")}>
         {accounts.map((account) => (
           <AccountRow
             key={account.id}
@@ -403,24 +439,33 @@ function CliAccountGroup({ provider, accounts }: { provider: HostCliProvider; ac
   );
 }
 
-/** Settings → Providers on the Mac app: several subscriptions of the same CLI. */
-export function CliAccountsSection() {
+/** Settings → CLI providers on the Mac app: several subscriptions of the same CLI. */
+export function CliAccountsSection({ providerId }: { providerId?: string }) {
   const { data, error: accountsFailed, reload: reloadAccounts } = useCliAccounts();
   const { providers, error: providersFailed, reload: reloadProviders } = useHostCliProviders();
   const error = accountsFailed || providersFailed;
   const groups = (providers ?? []).flatMap((provider) => {
+    if (providerId && provider.id !== providerId) return [];
     const accounts = data?.accounts[provider.id];
     return accounts && (provider.installed || accounts.length > 1) ? [{ provider, accounts }] : [];
   });
   if (!groups.length && !error) return null;
+  const heading = (
+    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <SettingsHeading id="cli-accounts-title" icon={UserCircle}>
+        {msg("cli_accounts.title")}
+      </SettingsHeading>
+      {/* Under the title, not under its icon, as in a settings row. */}
+      <p className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}>{msg("cli_accounts.description")}</p>
+    </div>
+  );
+  const inGroup = providerId !== undefined && groups.length > 0;
   return (
-    <section aria-labelledby="cli-accounts-title" className="mt-6 flex flex-col gap-4">
-      <div className="flex flex-col gap-0.5">
-        <SettingsHeading id="cli-accounts-title" icon={UserCircle}>
-          {msg("cli_accounts.title")}
-        </SettingsHeading>
-        <p className={SETTINGS_DESCRIPTION_CLASS}>{msg("cli_accounts.description")}</p>
-      </div>
+    <section
+      aria-labelledby="cli-accounts-title"
+      className={cn("flex flex-col gap-4", !providerId && "mt-6")}
+    >
+      {!inGroup && heading}
       {error && (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
           {msg("cli_accounts.load_failed")}
@@ -437,7 +482,7 @@ export function CliAccountsSection() {
         </div>
       )}
       {groups.map(({ provider, accounts }) => (
-        <CliAccountGroup key={provider.id} provider={provider} accounts={accounts} />
+        <CliAccountGroup key={provider.id} provider={provider} accounts={accounts} heading={inGroup ? heading : undefined} />
       ))}
     </section>
   );

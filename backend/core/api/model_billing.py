@@ -14,7 +14,11 @@ from ..models import BlackboxRunRequest
 from ..models.common import ModelConfig
 from ..models.unified import UnifiedModels
 from ..sandbox.bridge import provider_offered
-from ..service_gateway.optimization.unified.metric_model import resolve_metric_model
+from ..service_gateway.optimization.unified.metric_model import (
+    cli_metric_model,
+    resolve_blackbox_metric_model_dict,
+    resolve_metric_model,
+)
 from .errors import DomainError
 
 # The Mac app's own sandbox runtime; a hosted deployment runs only Vercel.
@@ -36,9 +40,20 @@ def request_model_configs(
     Returns:
         Model configs in execution order.
     """
-    if payload.scorer.kind == "python":
+    # The user's CLI answers the metric's calls, so no API model is derived for them.
+    raw = payload.model_dump(include={"metric_model", "proposer", "scorer"})
+    by_cli = cli_metric_model(raw) is not None
+    main_model = payload.reflection_model_settings
+    if main_model is None:
+        error = resolve_blackbox_metric_model_dict(raw)
+        if error:
+            raise DomainError(error, status=422)
+        # A run on the user's CLI needs no API model, but its metric can still have one of its own.
+        if payload.scorer.model is not None and payload.scorer.model.token_source is None:
+            payload.scorer.model.token_source = payload.token_source
+    elif payload.scorer.kind == "python" and not by_cli:
         models = UnifiedModels(
-            reflection_model=payload.reflection_model_settings,
+            reflection_model=main_model,
             metric_model=payload.scorer.model,
             task_model=payload.task_model_settings,
             extra_reflection_models=payload.extra_reflection_model_settings,

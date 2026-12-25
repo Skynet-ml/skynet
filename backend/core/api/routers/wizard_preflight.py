@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterator
 from queue import Empty, Queue
 from threading import Thread
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -24,7 +25,13 @@ from ...billing.byok_vault import safe_connection_params
 from ...config import settings
 from ...i18n import request_locale, t_locale
 from ...models import BlackboxRunRequest, BlackboxScorer
-from ...models.blackbox import BLACKBOX_TARGET_REPO, ONE_DATASET, TARGET_RETIRED
+from ...models.blackbox import (
+    BLACKBOX_TARGET_REPO,
+    ONE_DATASET,
+    TARGET_RETIRED,
+    BlackboxMetricModel,
+    BlackboxProposer,
+)
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox.preflight import SCORER_NOT_CHECKED
 from ...storage.preflights import setup_seed
@@ -261,6 +268,19 @@ def checked_preflight(
             ) from error
         enforce_raw_local_mode_sources(payload)
         payload["scorer"] = scorer.model_dump(mode="json", by_alias=True)
+        if settings.local_mode:
+            # The run request names the harness and the CLI's current id itself, so this scope does the same.
+            clis: dict[str, BlackboxProposer | BlackboxMetricModel] = {}
+            try:
+                proposer = payload.get("proposer")
+                if isinstance(proposer, dict) and proposer.get("subscription_cli"):
+                    clis["proposer"] = BlackboxProposer.model_validate(proposer)
+                if payload.get("metric_model"):
+                    clis["metric_model"] = BlackboxMetricModel.model_validate(payload["metric_model"])
+            except ValidationError as error:
+                raise RequestValidationError(error.errors()) from error
+            check_subscription_clis(SimpleNamespace(**clis))
+            payload.update({name: model.model_dump(mode="json") for name, model in clis.items()})
         # The scorer dry run reads the first case, so a staged or library
         # dataset is inlined here exactly as the execution check inlines it.
         fields = {}

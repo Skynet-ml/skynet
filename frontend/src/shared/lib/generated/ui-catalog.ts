@@ -332,11 +332,15 @@ export type MessageKey =
   | "agent.hotkeys.send"
   | "agent.hotkeys.steer"
   | "agent.hotkeys.title"
+  | "agent.input.accept"
   | "agent.input.choose"
   | "agent.input.hide"
   | "agent.input.hint"
   | "agent.input.hint_free"
+  | "agent.input.hint_link"
+  | "agent.input.hint_optional"
   | "agent.input.late"
+  | "agent.input.link_done"
   | "agent.input.next"
   | "agent.input.none"
   | "agent.input.previous"
@@ -721,6 +725,12 @@ export type MessageKey =
   | "agent.tool.go_back_to_screen.title"
   | "agent.tool.host_repos.any_title"
   | "agent.tool.host_repos.title"
+  | "agent.tool.image.cancelled"
+  | "agent.tool.image.failed"
+  | "agent.tool.image.not_saved"
+  | "agent.tool.image.storage_full"
+  | "agent.tool.image.too_large"
+  | "agent.tool.image.unreadable"
   | "agent.tool.job_list.title"
   | "agent.tool.job_message.title"
   | "agent.tool.job_output.title"
@@ -848,6 +858,9 @@ export type MessageKey =
   | "agent.tool.validate_datasets.invalid"
   | "agent.tool.validate_datasets.title"
   | "agent.tool.validate_datasets.valid"
+  | "agent.tool.verb.image.done"
+  | "agent.tool.verb.image.failed"
+  | "agent.tool.verb.image.running"
   | "agent.tool.verb.list.done"
   | "agent.tool.verb.list.running"
   | "agent.tool.verb.search.done"
@@ -1026,6 +1039,7 @@ export type MessageKey =
   | "app.shell.search.kw.billing"
   | "app.shell.search.kw.blog"
   | "app.shell.search.kw.chat"
+  | "app.shell.search.kw.clis"
   | "app.shell.search.kw.code"
   | "app.shell.search.kw.connectors"
   | "app.shell.search.kw.dashboard"
@@ -1958,7 +1972,6 @@ export type MessageKey =
   | "billing.chip.tooltip"
   | "billing.chip.unavailable"
   | "billing.local.hosted_note"
-  | "billing.local.link_chip"
   | "billing.local.link_prompt"
   | "billing.mode.byok"
   | "billing.mode.byok_hint"
@@ -2157,6 +2170,65 @@ export type MessageKey =
   | "cli_models.load_failed"
   | "cli_models.loading"
   | "cli_models.not_available"
+  | "cli_settings.add_agent"
+  | "cli_settings.advanced"
+  | "cli_settings.apiKey.stored"
+  | "cli_settings.apiKey.title"
+  | "cli_settings.autoCompactTokens.hint"
+  | "cli_settings.autoCompactTokens.title"
+  | "cli_settings.chrome.hint"
+  | "cli_settings.chrome.missing"
+  | "cli_settings.chrome.title"
+  | "cli_settings.configFolder.hint"
+  | "cli_settings.configFolder.title"
+  | "cli_settings.env.add"
+  | "cli_settings.env.hint"
+  | "cli_settings.env.name"
+  | "cli_settings.env.remove"
+  | "cli_settings.env.title"
+  | "cli_settings.env.value"
+  | "cli_settings.error.env_count"
+  | "cli_settings.error.env_credential"
+  | "cli_settings.error.env_duplicate"
+  | "cli_settings.error.env_name"
+  | "cli_settings.error.env_reserved"
+  | "cli_settings.error.env_value"
+  | "cli_settings.error.flag_blocked"
+  | "cli_settings.error.flags"
+  | "cli_settings.error.folder"
+  | "cli_settings.error.number"
+  | "cli_settings.error.program"
+  | "cli_settings.error.url"
+  | "cli_settings.error.value"
+  | "cli_settings.extraFolders.hint"
+  | "cli_settings.extraFolders.title"
+  | "cli_settings.gcpLocation.title"
+  | "cli_settings.gcpProject.title"
+  | "cli_settings.launchFlags.hint"
+  | "cli_settings.launchFlags.title"
+  | "cli_settings.load_failed"
+  | "cli_settings.program.hint"
+  | "cli_settings.program.title"
+  | "cli_settings.secret_remove"
+  | "cli_settings.serverPassword.stored"
+  | "cli_settings.serverPassword.title"
+  | "cli_settings.serverUrl.hint"
+  | "cli_settings.serverUrl.title"
+  | "cli_settings.signInMethod.anthropic_console"
+  | "cli_settings.signInMethod.api_key"
+  | "cli_settings.signInMethod.chatgpt"
+  | "cli_settings.signInMethod.chatgpt_device_code"
+  | "cli_settings.signInMethod.claude_subscription"
+  | "cli_settings.signInMethod.enterprise"
+  | "cli_settings.signInMethod.github"
+  | "cli_settings.signInMethod.hint"
+  | "cli_settings.signInMethod.provider_default"
+  | "cli_settings.signInMethod.sso"
+  | "cli_settings.signInMethod.title"
+  | "cli_settings.signInType.agent_platform"
+  | "cli_settings.signInType.gemini_api_key"
+  | "cli_settings.signInType.oauth_business"
+  | "cli_settings.signInType.oauth_personal"
   | "climb.a11y.chart_label"
   | "climb.a11y.node_label"
   | "climb.a11y.pending_label"
@@ -3020,6 +3092,7 @@ export type MessageKey =
   | "localUsage.noDataBody"
   | "localUsage.noWindows"
   | "localUsage.noWindowsTitle"
+  | "localUsage.openCliSettings"
   | "localUsage.period.1"
   | "localUsage.period.30"
   | "localUsage.period.7"
@@ -3065,6 +3138,7 @@ export type MessageKey =
   | "localUsage.signOut"
   | "localUsage.signOutFailed"
   | "localUsage.signOutFailedTui"
+  | "localUsage.signOutKeyLeft"
   | "localUsage.signedOut"
   | "localUsage.terminal.ask"
   | "localUsage.terminal.back"
@@ -3166,10 +3240,8 @@ export type MessageKey =
   | "local_providers.remove"
   | "local_providers.remove_named"
   | "local_providers.retry"
-  | "local_providers.state.disabled"
   | "local_providers.state.install"
   | "local_providers.state.ready"
-  | "local_providers.use_named"
   | "local_providers.wizard.add"
   | "local_providers.wizard.added"
   | "local_providers.wizard.adding"
@@ -3998,6 +4070,7 @@ export type MessageKey =
   | "settings.tab.api"
   | "settings.tab.billing"
   | "settings.tab.chat"
+  | "settings.tab.clis"
   | "settings.tab.code"
   | "settings.tab.connectors"
   | "settings.tab.mods"
@@ -4117,7 +4190,6 @@ export type MessageKey =
   | "shared.agent.file_preview"
   | "shared.agent.fork"
   | "shared.agent.image_unavailable"
-  | "shared.agent.image_viewer"
   | "shared.agent.info.cost"
   | "shared.agent.info.first_token"
   | "shared.agent.info.input_tokens"
@@ -4160,7 +4232,6 @@ export type MessageKey =
   | "shared.agent.media_zoom_in"
   | "shared.agent.media_zoom_out"
   | "shared.agent.model_changed"
-  | "shared.agent.next_image"
   | "shared.agent.open_file"
   | "shared.agent.open_file_failed"
   | "shared.agent.open_file_local_hint"
@@ -4169,7 +4240,6 @@ export type MessageKey =
   | "shared.agent.pasted_text_remove"
   | "shared.agent.pasted_text_restore"
   | "shared.agent.plain_text"
-  | "shared.agent.previous_image"
   | "shared.agent.rail_jump"
   | "shared.agent.rail_label"
   | "shared.agent.reconnecting"
@@ -4218,7 +4288,6 @@ export type MessageKey =
   | "shared.agent.working_for"
   | "shared.agent.wrap_off"
   | "shared.agent.wrap_on"
-  | "shared.agent.zoom_image"
   | "shared.api.route_missing"
   | "shared.code_editor.collapse"
   | "shared.code_editor.copied"
@@ -5293,6 +5362,29 @@ export type MessageKey =
   | "submit.v2.repo.source.new_folder"
   | "submit.v2.repo.source.new_folder_desc"
   | "submit.v2.repo.target_label"
+  | "submit.v2.run_cli.install"
+  | "submit.v2.run_cli.list_failed"
+  | "submit.v2.run_cli.metric.from_code"
+  | "submit.v2.run_cli.metric.label"
+  | "submit.v2.run_cli.metric.limits"
+  | "submit.v2.run_cli.metric.same"
+  | "submit.v2.run_cli.not_installed"
+  | "submit.v2.run_cli.reflection.shinka"
+  | "submit.v2.run_cli.setup.full"
+  | "submit.v2.run_cli.setup.hooks"
+  | "submit.v2.run_cli.setup.hooks_desc"
+  | "submit.v2.run_cli.setup.instructions"
+  | "submit.v2.run_cli.setup.instructions_desc"
+  | "submit.v2.run_cli.setup.mcp_servers"
+  | "submit.v2.run_cli.setup.mcp_servers_desc"
+  | "submit.v2.run_cli.setup.off"
+  | "submit.v2.run_cli.setup.servers_empty"
+  | "submit.v2.run_cli.setup.servers_failed"
+  | "submit.v2.run_cli.setup.skills"
+  | "submit.v2.run_cli.setup.skills_desc"
+  | "submit.v2.run_cli.setup.title"
+  | "submit.v2.run_cli.signed_out"
+  | "submit.v2.run_cli.unknown"
   | "submit.v2.run_on.blocked.catalog_failed"
   | "submit.v2.run_on.blocked.catalog_loading"
   | "submit.v2.run_on.blocked.local_folder"
@@ -6026,11 +6118,15 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.hotkeys.send": "שליחה",
   "agent.hotkeys.steer": "הכוונת התשובה שרצה",
   "agent.hotkeys.title": "קיצורי מקלדת",
+  "agent.input.accept": "אישור",
   "agent.input.choose": "בחרו תשובה",
   "agent.input.hide": "הסתרת השאלה והאפשרויות שלה",
   "agent.input.hint": "בחרו תשובה, או כתבו תשובה משלכם בתיבת ההודעה",
   "agent.input.hint_free": "כתבו את התשובה שלכם בתיבת ההודעה",
+  "agent.input.hint_link": "פתחו את הקישור, ואז חזרו לכאן ולחצו על סיום",
+  "agent.input.hint_optional": "כתבו את התשובה שלכם בתיבת ההודעה, או השאירו ריק",
   "agent.input.late": "הסוכן כבר לא ממתין לתשובה שלכם. התשובה תישלח כהודעה הבאה שלכם.",
+  "agent.input.link_done": "סיום",
   "agent.input.next": "לשאלה הבאה",
   "agent.input.none": "אף אחת מהאפשרויות",
   "agent.input.previous": "לשאלה הקודמת",
@@ -6415,6 +6511,12 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.tool.go_back_to_screen.title": "חזרה למסך קודם",
   "agent.tool.host_repos.any_title": "מאגרים",
   "agent.tool.host_repos.title": "מאגרי {host}",
+  "agent.tool.image.cancelled": "נעצר לפני שהתמונה הייתה מוכנה.",
+  "agent.tool.image.failed": "לא ניתן היה ליצור את התמונה.",
+  "agent.tool.image.not_saved": "לא ניתן היה לשמור את התמונה.",
+  "agent.tool.image.storage_full": "אחסון הקבצים שלך מלא, ולכן התמונה לא נשמרה.",
+  "agent.tool.image.too_large": "התמונה גדולה מדי להצגה בשיחה.",
+  "agent.tool.image.unreadable": "לא ניתן לקרוא את התמונה.",
   "agent.tool.job_list.title": "רשימת משימות הרקע",
   "agent.tool.job_message.title": "שליחת הודעה למשימה",
   "agent.tool.job_output.title": "קריאת הפלט של משימה",
@@ -6542,6 +6644,9 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.tool.validate_datasets.invalid": "החלוקה לא תקינה",
   "agent.tool.validate_datasets.title": "בדיקת חלוקת הדאטאסט",
   "agent.tool.validate_datasets.valid": "החלוקה תקינה",
+  "agent.tool.verb.image.done": "יצר תמונה",
+  "agent.tool.verb.image.failed": "התמונה לא נוצרה",
+  "agent.tool.verb.image.running": "יוצר תמונה",
   "agent.tool.verb.list.done": "הציג קבצים",
   "agent.tool.verb.list.running": "מציג קבצים",
   "agent.tool.verb.search.done": "חיפש",
@@ -6720,6 +6825,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "app.shell.search.kw.billing": "חיוב יתרה הוספת כסף טעינה {term.appName} Pro מנוי תוכנית תשלום אמצעי תשלום כרטיס קבלות חשבוניות עסקאות billing balance top up subscription payment receipts",
   "app.shell.search.kw.blog": "בלוג פוסטים מאמרים חדשות blog posts essays",
   "app.shell.search.kw.chat": "צ'אט שיחה הודעה התאמה אישית קול הכתבה כללים דפדפן דף אינטרנט קישורים מצב קוד code mode",
+  "app.shell.search.kw.clis": "ספקי CLI שורת פקודה התחברות חשבון סוכן נתיב תוכנה משתני סביבה CLI providers sign in login account Claude Code Codex Antigravity Copilot OpenCode Kiro Pi Muse agent ACP Chrome",
   "app.shell.search.kw.code": "קוד מראה ערכת נושא גופן גודל שינויים צבעים code theme font diff",
   "app.shell.search.kw.connectors": "מחברים חיבורים אינטגרציות connectors integrations Hugging Face Kaggle GitHub Notion BigQuery credentials",
   "app.shell.search.kw.dashboard": "לוח בקרה בית אופטימיזציות ריצות משימות dashboard home optimizations runs jobs",
@@ -7652,7 +7758,6 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "billing.chip.tooltip": "היתרה שלך. לחיצה פותחת את החיוב.",
   "billing.chip.unavailable": "לא זמין",
   "billing.local.hosted_note": "היתרה של חשבון Skynet המקושר.",
-  "billing.local.link_chip": "קישור חשבון",
   "billing.local.link_prompt": "קשרו את חשבון Skynet שלכם כדי לראות את היתרה.",
   "billing.mode.byok": "המפתח שלך",
   "billing.mode.byok_hint": "הספק מחייב את הטוקנים למפתח שלך. {term.appName} אינו גובה עמלה על המודל.",
@@ -7851,6 +7956,65 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "cli_models.load_failed": "לא הצלחנו לטעון את מודלי ה-CLI.",
   "cli_models.loading": "טוענים את מודלי ה-CLI…",
   "cli_models.not_available": "{model} לא זמין בחשבון של השיחה הזו. יש לבחור מודל או חשבון אחר.",
+  "cli_settings.add_agent": "הוספת סוכן",
+  "cli_settings.advanced": "מתקדם",
+  "cli_settings.apiKey.stored": "נשמר. הזינו מפתח חדש כדי להחליף אותו.",
+  "cli_settings.apiKey.title": "מפתח API",
+  "cli_settings.autoCompactTokens.hint": "מספר הטוקנים בצ'אט לפני ש-Claude Code מקצר אותו. השאירו ריק לברירת המחדל.",
+  "cli_settings.autoCompactTokens.title": "סף לדחיסה אוטומטית",
+  "cli_settings.chrome.hint": "נדרש התוסף של Claude ב-Chrome, מחובר לאותו חשבון.",
+  "cli_settings.chrome.missing": "התקינו את התוסף של Claude ב-Chrome",
+  "cli_settings.chrome.title": "Claude ב-Chrome",
+  "cli_settings.configFolder.hint": "השאירו ריק כדי להשתמש בתיקייה של ה-CLI.",
+  "cli_settings.configFolder.title": "תיקיית הגדרות",
+  "cli_settings.env.add": "הוספת משתנה",
+  "cli_settings.env.hint": "Skynet מגדיר אותם כשה-CLI מופעל. אל תוסיפו מפתחות או טוקנים.",
+  "cli_settings.env.name": "שם",
+  "cli_settings.env.remove": "הסרת משתנה",
+  "cli_settings.env.title": "משתני סביבה",
+  "cli_settings.env.value": "ערך",
+  "cli_settings.error.env_count": "יש יותר מדי משתנים.",
+  "cli_settings.error.env_credential": "אי אפשר לשמור כאן מפתחות או טוקנים. השתמשו בהתחברות של ה-CLI.",
+  "cli_settings.error.env_duplicate": "השם הזה כבר ברשימה.",
+  "cli_settings.error.env_name": "בשם מותר להשתמש באותיות באנגלית, בספרות וב-_. אל תתחילו בספרה.",
+  "cli_settings.error.env_reserved": "Skynet מגדיר את {name} בעצמו.",
+  "cli_settings.error.env_value": "הערך לא תקין או ארוך מדי.",
+  "cli_settings.error.flag_blocked": "Skynet מגדיר את {name} בעצמו.",
+  "cli_settings.error.flags": "Skynet לא מצליח לקרוא את הדגלים. בדקו את המירכאות.",
+  "cli_settings.error.folder": "אין תיקייה בנתיב הזה.",
+  "cli_settings.error.number": "הזינו מספר בין {min} ל-{max}.",
+  "cli_settings.error.program": "אין תוכנה בנתיב הזה.",
+  "cli_settings.error.url": "הזינו כתובת מלאה, למשל http://127.0.0.1:4096.",
+  "cli_settings.error.value": "הערך לא תקין.",
+  "cli_settings.extraFolders.hint": "תיקיות שגם אליהן יש ל-Claude Code גישה. נתיב מלא אחד בכל שורה.",
+  "cli_settings.extraFolders.title": "תיקיות נוספות",
+  "cli_settings.gcpLocation.title": "אזור Google Cloud",
+  "cli_settings.gcpProject.title": "פרויקט Google Cloud",
+  "cli_settings.launchFlags.hint": "מתווספים בכל פעם ש-Skynet מפעיל את ה-CLI.",
+  "cli_settings.launchFlags.title": "דגלי הפעלה",
+  "cli_settings.load_failed": "לא הצלחנו לטעון את ההגדרות.",
+  "cli_settings.program.hint": "השאירו ריק כדי ש-Skynet ימצא אותה.",
+  "cli_settings.program.title": "נתיב התוכנה",
+  "cli_settings.secret_remove": "הסרת הערך השמור",
+  "cli_settings.serverPassword.stored": "נשמרה. הזינו סיסמה חדשה כדי להחליף אותה.",
+  "cli_settings.serverPassword.title": "סיסמת השרת",
+  "cli_settings.serverUrl.hint": "עם שרת משלכם אין בצ'אט כלים של Skynet, ונתיב התוכנה ומשתני הסביבה לא משפיעים.",
+  "cli_settings.serverUrl.title": "כתובת השרת",
+  "cli_settings.signInMethod.anthropic_console": "Anthropic Console",
+  "cli_settings.signInMethod.api_key": "מפתח API",
+  "cli_settings.signInMethod.chatgpt": "חשבון ChatGPT",
+  "cli_settings.signInMethod.chatgpt_device_code": "חשבון ChatGPT עם קוד",
+  "cli_settings.signInMethod.claude_subscription": "מנוי Claude",
+  "cli_settings.signInMethod.enterprise": "GitHub Enterprise Cloud (ghe.com)",
+  "cli_settings.signInMethod.github": "GitHub.com",
+  "cli_settings.signInMethod.hint": "השאירו ריק כדי להשתמש בשיטה הראשונה של הסוכן.",
+  "cli_settings.signInMethod.provider_default": "ברירת המחדל של הספק",
+  "cli_settings.signInMethod.sso": "כניסה יחידה (SSO)",
+  "cli_settings.signInMethod.title": "שיטת ההתחברות",
+  "cli_settings.signInType.agent_platform": "Agent Platform",
+  "cli_settings.signInType.gemini_api_key": "מפתח API של Gemini",
+  "cli_settings.signInType.oauth_business": "Gemini Enterprise",
+  "cli_settings.signInType.oauth_personal": "חשבון Google",
   "climb.a11y.chart_label": "מסלול הטיפוס של האופטימיזציה: כל גרסה נוקדה על כל המקרים, לפי סדר הניקוד",
   "climb.a11y.node_label": "גרסה {id}, ציון {score}",
   "climb.a11y.pending_label": "גרסה {id}, נוקדו {done} מתוך {total} מקרים",
@@ -8714,6 +8878,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "localUsage.noDataBody": "{cli} לא מדווח על מגבלות מנוי. העלות והטוקנים שלו מוצגים למטה.",
   "localUsage.noWindows": "{cli} לא מדווח על חלון מגבלה למנוי הזה.",
   "localUsage.noWindowsTitle": "אין מגבלות מנוי",
+  "localUsage.openCliSettings": "פתיחת ספקי CLI",
   "localUsage.period.1": "24 השעות האחרונות",
   "localUsage.period.30": "30 ימים",
   "localUsage.period.7": "7 ימים",
@@ -8759,6 +8924,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "localUsage.signOut": "התנתקות",
   "localUsage.signOutFailed": "לא ניתן להתנתק. הריצו את {command} בטרמינל.",
   "localUsage.signOutFailedTui": "לא ניתן להתנתק. פתחו את {command} בטרמינל והתנתקו שם מ-{cli}.",
+  "localUsage.signOutKeyLeft": "מפתח API שמור עדיין מחבר אותך. אפשר להסיר אותו בהגדרות.",
   "localUsage.signedOut": "{cli} לא מחובר.",
   "localUsage.terminal.ask": "איזה CLI לחבר?",
   "localUsage.terminal.back": "חזרה",
@@ -8860,10 +9026,8 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "local_providers.remove": "הסרה",
   "local_providers.remove_named": "הסרת {name}",
   "local_providers.retry": "נסו שוב",
-  "local_providers.state.disabled": "כבוי",
   "local_providers.state.install": "לא מותקן",
   "local_providers.state.ready": "מוכן",
-  "local_providers.use_named": "שימוש ב-{name} בצ'אטים",
   "local_providers.wizard.add": "הוספת ספק",
   "local_providers.wizard.added": "{name} נוסף",
   "local_providers.wizard.adding": "מוסיפים…",
@@ -9417,7 +9581,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "settings.group.workflows": "תהליכי עבודה",
   "settings.keys.add": "הוספת מפתח",
   "settings.keys.add_another": "הוספת מפתח נוסף",
-  "settings.keys.add_dialog_description": "הספק בודק את המפתח לפני השמירה. אחרי השמירה לא ניתן לראות את המפתח שוב.",
+  "settings.keys.add_dialog_description": "אחרי השמירה לא ניתן לראות את המפתח שוב.",
   "settings.keys.add_dialog_title": "הוספת מפתח {provider}",
   "settings.keys.base_url_placeholder": "כתובת בסיס מותאמת (רשות)",
   "settings.keys.cancel": "ביטול",
@@ -9692,12 +9856,13 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "settings.tab.api": "API",
   "settings.tab.billing": "חיוב",
   "settings.tab.chat": "צ'אט",
+  "settings.tab.clis": "ספקי CLI",
   "settings.tab.code": "קוד",
   "settings.tab.connectors": "חיבורים",
   "settings.tab.mods": "מודים",
   "settings.tab.notifications": "התראות",
   "settings.tab.privacy": "פרטיות ונתונים",
-  "settings.tab.providers": "ספקים",
+  "settings.tab.providers": "מפתח משלכם",
   "settings.tab.secrets": "סודות",
   "settings.tab.security": "אבטחה",
   "settings.tab.skills": "מיומנויות",
@@ -9811,7 +9976,6 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "shared.agent.file_preview": "תצוגה מקדימה של הקובץ",
   "shared.agent.fork": "פיצול מכאן",
   "shared.agent.image_unavailable": "התמונה לא זמינה",
-  "shared.agent.image_viewer": "מציג תמונות",
   "shared.agent.info.cost": "עלות",
   "shared.agent.info.first_token": "טוקן ראשון",
   "shared.agent.info.input_tokens": "טוקנים בקלט",
@@ -9854,7 +10018,6 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "shared.agent.media_zoom_in": "הגדלה",
   "shared.agent.media_zoom_out": "הקטנה",
   "shared.agent.model_changed": "המודל הוחלף מ-{from} ל-{to}.",
-  "shared.agent.next_image": "התמונה הבאה",
   "shared.agent.open_file": "פתיחת {path}",
   "shared.agent.open_file_failed": "לא ניתן לפתוח את {path}",
   "shared.agent.open_file_local_hint": "לחיצה פותחת. ⌘-לחיצה מציגה ב-Finder.",
@@ -9863,7 +10026,6 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "shared.agent.pasted_text_remove": "הסר טקסט מודבק",
   "shared.agent.pasted_text_restore": "הצג בשדה הטקסט",
   "shared.agent.plain_text": "טקסט פשוט",
-  "shared.agent.previous_image": "התמונה הקודמת",
   "shared.agent.rail_jump": "מעבר להודעת משתמש {position}",
   "shared.agent.rail_label": "הודעות המשתמש",
   "shared.agent.reconnecting": "מתחבר מחדש {progress}",
@@ -9912,7 +10074,6 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "shared.agent.working_for": "עובד: {duration}",
   "shared.agent.wrap_off": "כבה/כבי גלישת שורות",
   "shared.agent.wrap_on": "הפעל/הפעילי גלישת שורות",
-  "shared.agent.zoom_image": "הגדלת תמונה: {alt}",
   "shared.api.route_missing": "השרת לא תומך בשלב הזה ({method} {path}). האפליקציה והשרת מריצים גרסאות שונות. עדכנו את השרת ונסו שוב.",
   "shared.code_editor.collapse": "כווץ/י",
   "shared.code_editor.copied": "הועתק",
@@ -10987,6 +11148,29 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "submit.v2.repo.source.new_folder": "יצירת תיקייה חדשה",
   "submit.v2.repo.source.new_folder_desc": "Skynet יוצר תיקייה ריקה ב-Documents/Skynet ב-Mac הזה.",
   "submit.v2.repo.target_label": "מה עובר אופטימיזציה",
+  "submit.v2.run_cli.install": "התקנה",
+  "submit.v2.run_cli.list_failed": "לא ניתן לטעון את ה-CLI שלך. הבחירה השמורה נשארת.",
+  "submit.v2.run_cli.metric.from_code": "המודל שבקוד המדד",
+  "submit.v2.run_cli.metric.label": "מודל המדד",
+  "submit.v2.run_cli.metric.limits": "קריאות למודל נספרות במגבלות המנוי.",
+  "submit.v2.run_cli.metric.same": "אותו CLI כמו הסוכן",
+  "submit.v2.run_cli.not_installed": "{cli} לא מותקן ב-Mac הזה. אפשר להתקין אותו או לבחור CLI אחר.",
+  "submit.v2.run_cli.reflection.shinka": "ShinkaEvolve צריך מודל API. הוא משתמש ב-embeddings וביותר ממודל אחד.",
+  "submit.v2.run_cli.setup.full": "כל ההגדרות",
+  "submit.v2.run_cli.setup.hooks": "Hooks",
+  "submit.v2.run_cli.setup.hooks_desc": "הפקודות שה-CLI שלך מפעיל בעצמו.",
+  "submit.v2.run_cli.setup.instructions": "הוראות",
+  "submit.v2.run_cli.setup.instructions_desc": "ההוראות הכלליות וקובצי הזיכרון שלך.",
+  "submit.v2.run_cli.setup.mcp_servers": "שרתי MCP",
+  "submit.v2.run_cli.setup.mcp_servers_desc": "הכלים שה-CLI שלך מתחבר אליהם.",
+  "submit.v2.run_cli.setup.off": "כבוי: {parts}",
+  "submit.v2.run_cli.setup.servers_empty": "אין שרתי MCP ב-Mac הזה.",
+  "submit.v2.run_cli.setup.servers_failed": "לא ניתן לטעון את שרתי ה-MCP שלך.",
+  "submit.v2.run_cli.setup.skills": "מיומנויות",
+  "submit.v2.run_cli.setup.skills_desc": "המיומנויות, הפקודות, התוספים ותת-הסוכנים שלך.",
+  "submit.v2.run_cli.setup.title": "ההגדרות שלי",
+  "submit.v2.run_cli.signed_out": "{cli} לא מחובר. אפשר להתחבר או לבחור CLI אחר.",
+  "submit.v2.run_cli.unknown": "{cli} לא זמין כאן. יש לבחור CLI אחר.",
   "submit.v2.run_on.blocked.catalog_failed": "המנועים של הווב לא נטענו.",
   "submit.v2.run_on.blocked.catalog_loading": "טוען את המנועים של הווב…",
   "submit.v2.run_on.blocked.local_folder": "הרצה על תיקייה מקומית אפשרית רק ב-Mac הזה. בחרו מאגר, או הריצו ב-Mac הזה.",
@@ -13347,7 +13531,6 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "رصيدك. انقر لفتح الفوترة.",
   "billing.chip.unavailable": "غير متاح",
   "billing.local.hosted_note": "رصيد حساب Skynet المرتبط.",
-  "billing.local.link_chip": "ربط الحساب",
   "billing.local.link_prompt": "اربط حساب Skynet الخاص بك لعرض رصيدك.",
   "billing.mode.byok": "مفتاحك الخاص",
   "billing.mode.byok_hint": "يحاسب المزوّد رموز النموذج على مفتاحك. لا تفرض {term.appName} رسومًا على النموذج.",
@@ -14555,10 +14738,8 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "إزالة",
   "local_providers.remove_named": "إزالة {name}",
   "local_providers.retry": "إعادة المحاولة",
-  "local_providers.state.disabled": "متوقف",
   "local_providers.state.install": "غير مثبّت",
   "local_providers.state.ready": "جاهز",
-  "local_providers.use_named": "استخدام {name} في المحادثات",
   "local_providers.wizard.add": "إضافة مزوّد",
   "local_providers.wizard.added": "تمت إضافة {name}",
   "local_providers.wizard.adding": "جارٍ الإضافة…",
@@ -15112,7 +15293,7 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "مهام سير العمل",
   "settings.keys.add": "إضافة مفتاح",
   "settings.keys.add_another": "إضافة مفتاح آخر",
-  "settings.keys.add_dialog_description": "يتحقق المزوّد من المفتاح قبل حفظه. لا يمكنك رؤية المفتاح مرة أخرى بعد حفظه.",
+  "settings.keys.add_dialog_description": "لا يمكنك رؤية المفتاح مرة أخرى بعد حفظه.",
   "settings.keys.add_dialog_title": "إضافة مفتاح {provider}",
   "settings.keys.base_url_placeholder": "عنوان أساسي مخصّص (اختياري)",
   "settings.keys.cancel": "إلغاء",
@@ -15506,7 +15687,6 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "معاينة الملف",
   "shared.agent.fork": "التفرّع من هنا",
   "shared.agent.image_unavailable": "الصورة غير متاحة",
-  "shared.agent.image_viewer": "عارض الصور",
   "shared.agent.info.cost": "التكلفة",
   "shared.agent.info.first_token": "أول رمز",
   "shared.agent.info.input_tokens": "رموز الإدخال",
@@ -15549,7 +15729,6 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "تكبير",
   "shared.agent.media_zoom_out": "تصغير",
   "shared.agent.model_changed": "تم تغيير النموذج من {from} إلى {to}.",
-  "shared.agent.next_image": "الصورة التالية",
   "shared.agent.open_file": "فتح {path}",
   "shared.agent.open_file_failed": "تعذّر فتح {path}",
   "shared.agent.open_file_local_hint": "انقر للفتح. ⌘-انقر للعرض في Finder.",
@@ -15558,7 +15737,6 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "إزالة النص الملصق",
   "shared.agent.pasted_text_restore": "إظهار في حقل النص",
   "shared.agent.plain_text": "نص عادي",
-  "shared.agent.previous_image": "الصورة السابقة",
   "shared.agent.rail_jump": "الانتقال إلى رسالة المستخدم {position}",
   "shared.agent.rail_label": "رسائل المستخدم",
   "shared.agent.reconnecting": "جارٍ إعادة الاتصال {progress}",
@@ -15607,7 +15785,6 @@ const ui_ar: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "يعمل منذ {duration}",
   "shared.agent.wrap_off": "تعطيل التفاف الأسطر",
   "shared.agent.wrap_on": "تفعيل التفاف الأسطر",
-  "shared.agent.zoom_image": "تكبير الصورة: {alt}",
   "shared.api.route_missing": "الخادم لا يدعم هذه الخطوة ({method} {path}). التطبيق والخادم يعملان بإصدارين مختلفين. حدّث الخادم، ثم حاول مرة أخرى.",
   "shared.code_editor.collapse": "طيّ",
   "shared.code_editor.copied": "تم النسخ",
@@ -19042,7 +19219,6 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Dein Guthaben. Klicke, um die Abrechnung zu öffnen.",
   "billing.chip.unavailable": "Nicht verfügbar",
   "billing.local.hosted_note": "Guthaben deines verknüpften Skynet-Kontos.",
-  "billing.local.link_chip": "Konto verknüpfen",
   "billing.local.link_prompt": "Verknüpfe dein Skynet-Konto, um dein Guthaben zu sehen.",
   "billing.mode.byok": "Dein eigener Schlüssel",
   "billing.mode.byok_hint": "Dein Anbieter rechnet Modell-Tokens über deinen Schlüssel ab. {term.appName} erhebt keine Modellgebühr.",
@@ -20250,10 +20426,8 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Entfernen",
   "local_providers.remove_named": "{name} entfernen",
   "local_providers.retry": "Erneut versuchen",
-  "local_providers.state.disabled": "Aus",
   "local_providers.state.install": "Nicht installiert",
   "local_providers.state.ready": "Bereit",
-  "local_providers.use_named": "{name} in Chats nutzen",
   "local_providers.wizard.add": "Anbieter hinzufügen",
   "local_providers.wizard.added": "{name} hinzugefügt",
   "local_providers.wizard.adding": "Wird hinzugefügt…",
@@ -20807,7 +20981,7 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Workflows",
   "settings.keys.add": "Schlüssel hinzufügen",
   "settings.keys.add_another": "Weiteren Schlüssel hinzufügen",
-  "settings.keys.add_dialog_description": "Der Anbieter prüft den Schlüssel vor dem Speichern. Nach dem Speichern kannst du den Schlüssel nicht mehr sehen.",
+  "settings.keys.add_dialog_description": "Nach dem Speichern kannst du den Schlüssel nicht mehr sehen.",
   "settings.keys.add_dialog_title": "{provider}-Schlüssel hinzufügen",
   "settings.keys.base_url_placeholder": "Eigene Basis-URL (optional)",
   "settings.keys.cancel": "Abbrechen",
@@ -21201,7 +21375,6 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Dateivorschau",
   "shared.agent.fork": "Ab hier abzweigen",
   "shared.agent.image_unavailable": "Bild nicht verfügbar",
-  "shared.agent.image_viewer": "Bildbetrachter",
   "shared.agent.info.cost": "Kosten",
   "shared.agent.info.first_token": "Erstes Token",
   "shared.agent.info.input_tokens": "Eingabe-Tokens",
@@ -21244,7 +21417,6 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Vergrößern",
   "shared.agent.media_zoom_out": "Verkleinern",
   "shared.agent.model_changed": "Modell von {from} zu {to} gewechselt.",
-  "shared.agent.next_image": "Nächstes Bild",
   "shared.agent.open_file": "{path} öffnen",
   "shared.agent.open_file_failed": "{path} konnte nicht geöffnet werden",
   "shared.agent.open_file_local_hint": "Klicken zum Öffnen. ⌘-Klick zeigt die Datei im Finder.",
@@ -21253,7 +21425,6 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Eingefügten Text entfernen",
   "shared.agent.pasted_text_restore": "Im Textfeld anzeigen",
   "shared.agent.plain_text": "Nur-Text",
-  "shared.agent.previous_image": "Vorheriges Bild",
   "shared.agent.rail_jump": "Zu Nutzernachricht {position} springen",
   "shared.agent.rail_label": "Nutzernachrichten",
   "shared.agent.reconnecting": "Verbindung wird wiederhergestellt {progress}",
@@ -21302,7 +21473,6 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Arbeitet seit {duration}",
   "shared.agent.wrap_off": "Zeilenumbruch deaktivieren",
   "shared.agent.wrap_on": "Zeilenumbruch aktivieren",
-  "shared.agent.zoom_image": "Bild vergrößern: {alt}",
   "shared.api.route_missing": "Der Server unterstützt diesen Schritt nicht ({method} {path}). App und Server laufen in verschiedenen Versionen. Aktualisiere den Server und versuche es erneut.",
   "shared.code_editor.collapse": "Einklappen",
   "shared.code_editor.copied": "Kopiert",
@@ -23201,11 +23371,15 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.hotkeys.send": "Send",
   "agent.hotkeys.steer": "Steer the running reply",
   "agent.hotkeys.title": "Keyboard shortcuts",
+  "agent.input.accept": "Accept",
   "agent.input.choose": "Choose an answer",
   "agent.input.hide": "Hide the question and its options",
   "agent.input.hint": "Pick an answer, or type your own in the message box",
   "agent.input.hint_free": "Type your answer in the message box",
+  "agent.input.hint_link": "Open the link, then come back and press Done",
+  "agent.input.hint_optional": "Type your answer in the message box, or leave it empty",
   "agent.input.late": "The agent no longer waits for your answer. Your answer goes as your next message.",
+  "agent.input.link_done": "Done",
   "agent.input.next": "Next question",
   "agent.input.none": "None of these",
   "agent.input.previous": "Previous question",
@@ -23590,6 +23764,12 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.tool.go_back_to_screen.title": "Go back to an earlier screen",
   "agent.tool.host_repos.any_title": "Repositories",
   "agent.tool.host_repos.title": "{host} repositories",
+  "agent.tool.image.cancelled": "Stopped before the image was ready.",
+  "agent.tool.image.failed": "The image could not be created.",
+  "agent.tool.image.not_saved": "This image could not be saved.",
+  "agent.tool.image.storage_full": "Your file storage is full, so this image was not saved.",
+  "agent.tool.image.too_large": "This image is too large to show in the chat.",
+  "agent.tool.image.unreadable": "This image could not be read.",
   "agent.tool.job_list.title": "List background jobs",
   "agent.tool.job_message.title": "Send a message to a job",
   "agent.tool.job_output.title": "Read a job's output",
@@ -23717,6 +23897,9 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.tool.validate_datasets.invalid": "Split is invalid",
   "agent.tool.validate_datasets.title": "Dataset split check",
   "agent.tool.validate_datasets.valid": "Split is valid",
+  "agent.tool.verb.image.done": "Created an image",
+  "agent.tool.verb.image.failed": "Image not created",
+  "agent.tool.verb.image.running": "Creating an image",
   "agent.tool.verb.list.done": "Listed files",
   "agent.tool.verb.list.running": "Listing files",
   "agent.tool.verb.search.done": "Searched",
@@ -23895,6 +24078,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "app.shell.search.kw.billing": "billing balance add funds top up {term.appName} Pro subscription plan payment methods card invoices receipts transactions",
   "app.shell.search.kw.blog": "blog posts essays articles news",
   "app.shell.search.kw.chat": "chat composer message personalize voice rules browser web page links code mode",
+  "app.shell.search.kw.clis": "CLI providers command line sign in login account Claude Code Codex Antigravity Copilot OpenCode Kiro Pi Muse agent ACP program path environment variables Chrome",
   "app.shell.search.kw.code": "code appearance theme font size diff markers syntax colors",
   "app.shell.search.kw.connectors": "connectors integrations Hugging Face Kaggle GitHub Notion BigQuery link connect credentials",
   "app.shell.search.kw.dashboard": "dashboard home optimizations runs jobs",
@@ -23906,7 +24090,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "app.shell.search.kw.open_agent": "agent assistant chat ask help copilot",
   "app.shell.search.kw.privacy": "privacy data notifications email analytics clear cache export my data delete account",
   "app.shell.search.kw.privacy_policy": "privacy policy legal data GDPR",
-  "app.shell.search.kw.providers": "providers API keys BYOK own key OpenAI Anthropic Gemini Google Groq Mistral Together DeepSeek xAI OpenRouter base URL",
+  "app.shell.search.kw.providers": "bring your own key API key keys BYOK providers OpenAI Anthropic Gemini Google Groq Mistral Together DeepSeek xAI OpenRouter",
   "app.shell.search.kw.secrets": "secrets environment variables env API keys tokens repository secrets saved secrets",
   "app.shell.search.kw.security": "security two-factor 2FA authenticator TOTP recovery codes passkeys email codes login",
   "app.shell.search.kw.sign_out": "sign out log out logout exit",
@@ -24827,7 +25011,6 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Your balance. Click to open Billing.",
   "billing.chip.unavailable": "Unavailable",
   "billing.local.hosted_note": "Balance of your linked Skynet account.",
-  "billing.local.link_chip": "Link account",
   "billing.local.link_prompt": "Link your Skynet account to see your balance.",
   "billing.mode.byok": "Your own key",
   "billing.mode.byok_hint": "Your provider bills tokens to your key. {term.appName} charges no model fee.",
@@ -25026,6 +25209,65 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "cli_models.load_failed": "Could not load the CLI models.",
   "cli_models.loading": "Loading the CLI models…",
   "cli_models.not_available": "This chat's account does not have {model}. Choose another model or account.",
+  "cli_settings.add_agent": "Add an agent",
+  "cli_settings.advanced": "Advanced",
+  "cli_settings.apiKey.stored": "Saved. Enter a new key to replace it.",
+  "cli_settings.apiKey.title": "API key",
+  "cli_settings.autoCompactTokens.hint": "Tokens in the chat before Claude Code shortens it. Leave empty for its default.",
+  "cli_settings.autoCompactTokens.title": "Auto-compact limit",
+  "cli_settings.chrome.hint": "Needs the Claude extension in Chrome, signed in to the same account.",
+  "cli_settings.chrome.missing": "Install the Claude extension in Chrome",
+  "cli_settings.chrome.title": "Claude in Chrome",
+  "cli_settings.configFolder.hint": "Leave empty for the CLI's own folder.",
+  "cli_settings.configFolder.title": "Config folder",
+  "cli_settings.env.add": "Add variable",
+  "cli_settings.env.hint": "Skynet sets these when it starts the CLI. Do not add keys or tokens.",
+  "cli_settings.env.name": "Name",
+  "cli_settings.env.remove": "Remove variable",
+  "cli_settings.env.title": "Environment variables",
+  "cli_settings.env.value": "Value",
+  "cli_settings.error.env_count": "Too many variables.",
+  "cli_settings.error.env_credential": "Keys and tokens are not allowed here. Use the CLI's sign-in.",
+  "cli_settings.error.env_duplicate": "This name is already in the list.",
+  "cli_settings.error.env_name": "Use letters, digits and _ in the name. Do not start with a digit.",
+  "cli_settings.error.env_reserved": "Skynet sets {name} itself.",
+  "cli_settings.error.env_value": "This value is not valid or is too long.",
+  "cli_settings.error.flag_blocked": "Skynet sets {name} itself.",
+  "cli_settings.error.flags": "Skynet cannot read these flags. Check the quotes.",
+  "cli_settings.error.folder": "There is no folder at this path.",
+  "cli_settings.error.number": "Enter a number from {min} to {max}.",
+  "cli_settings.error.program": "There is no program at this path.",
+  "cli_settings.error.url": "Enter a full URL, such as http://127.0.0.1:4096.",
+  "cli_settings.error.value": "This value is not valid.",
+  "cli_settings.extraFolders.hint": "Folders Claude Code can also use. One full path per line.",
+  "cli_settings.extraFolders.title": "Extra folders",
+  "cli_settings.gcpLocation.title": "Google Cloud region",
+  "cli_settings.gcpProject.title": "Google Cloud project",
+  "cli_settings.launchFlags.hint": "Added each time Skynet starts the CLI.",
+  "cli_settings.launchFlags.title": "Launch flags",
+  "cli_settings.load_failed": "Could not load the settings.",
+  "cli_settings.program.hint": "Leave empty to let Skynet find it.",
+  "cli_settings.program.title": "Program path",
+  "cli_settings.secret_remove": "Remove saved value",
+  "cli_settings.serverPassword.stored": "Saved. Enter a new password to replace it.",
+  "cli_settings.serverPassword.title": "Server password",
+  "cli_settings.serverUrl.hint": "With your own server, the chat has no Skynet tools. The program path and environment variables have no effect.",
+  "cli_settings.serverUrl.title": "Server URL",
+  "cli_settings.signInMethod.anthropic_console": "Anthropic Console",
+  "cli_settings.signInMethod.api_key": "API key",
+  "cli_settings.signInMethod.chatgpt": "ChatGPT account",
+  "cli_settings.signInMethod.chatgpt_device_code": "ChatGPT account with a code",
+  "cli_settings.signInMethod.claude_subscription": "Claude subscription",
+  "cli_settings.signInMethod.enterprise": "GitHub Enterprise Cloud (ghe.com)",
+  "cli_settings.signInMethod.github": "GitHub.com",
+  "cli_settings.signInMethod.hint": "Leave empty to use the agent's first method.",
+  "cli_settings.signInMethod.provider_default": "Provider default",
+  "cli_settings.signInMethod.sso": "Single sign-on",
+  "cli_settings.signInMethod.title": "Sign-in method",
+  "cli_settings.signInType.agent_platform": "Agent Platform",
+  "cli_settings.signInType.gemini_api_key": "Gemini API key",
+  "cli_settings.signInType.oauth_business": "Gemini Enterprise",
+  "cli_settings.signInType.oauth_personal": "Google account",
   "climb.a11y.chart_label": "The optimization's climb: every version scored on all cases, in scoring order",
   "climb.a11y.node_label": "Version {id}, score {score}",
   "climb.a11y.pending_label": "Version {id}, {done} of {total} cases scored",
@@ -25889,6 +26131,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "localUsage.noDataBody": "{cli} does not report plan limits. Its cost and tokens show below.",
   "localUsage.noWindows": "{cli} reports no limit window for this plan.",
   "localUsage.noWindowsTitle": "No plan limits",
+  "localUsage.openCliSettings": "Open CLI providers",
   "localUsage.period.1": "Past 24h",
   "localUsage.period.30": "30 days",
   "localUsage.period.7": "7 days",
@@ -25934,6 +26177,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "localUsage.signOut": "Sign out",
   "localUsage.signOutFailed": "Could not sign out. Run {command} in a terminal.",
   "localUsage.signOutFailedTui": "Could not sign out. Open {command} in a terminal and sign out of {cli} there.",
+  "localUsage.signOutKeyLeft": "A saved API key still signs you in. Remove it in the settings.",
   "localUsage.signedOut": "{cli} is signed out.",
   "localUsage.terminal.ask": "Which CLI do you want to connect?",
   "localUsage.terminal.back": "back",
@@ -26035,10 +26279,8 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Remove",
   "local_providers.remove_named": "Remove {name}",
   "local_providers.retry": "Try again",
-  "local_providers.state.disabled": "Off",
   "local_providers.state.install": "Not installed",
   "local_providers.state.ready": "Ready",
-  "local_providers.use_named": "Use {name} in chats",
   "local_providers.wizard.add": "Add provider",
   "local_providers.wizard.added": "{name} added",
   "local_providers.wizard.adding": "Adding…",
@@ -26592,7 +26834,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Workflows",
   "settings.keys.add": "Add key",
   "settings.keys.add_another": "Add another key",
-  "settings.keys.add_dialog_description": "The provider checks the key before it is saved. You cannot see the key again after you save it.",
+  "settings.keys.add_dialog_description": "You cannot see the key again after you save it.",
   "settings.keys.add_dialog_title": "Add {provider} key",
   "settings.keys.base_url_placeholder": "Custom base URL (optional)",
   "settings.keys.cancel": "Cancel",
@@ -26867,12 +27109,13 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "settings.tab.api": "API",
   "settings.tab.billing": "Billing",
   "settings.tab.chat": "Chat",
+  "settings.tab.clis": "CLI providers",
   "settings.tab.code": "Code",
   "settings.tab.connectors": "Connectors",
   "settings.tab.mods": "Mods",
   "settings.tab.notifications": "Notifications",
   "settings.tab.privacy": "Privacy & data",
-  "settings.tab.providers": "Providers",
+  "settings.tab.providers": "Bring your own key",
   "settings.tab.secrets": "Secrets",
   "settings.tab.security": "Security",
   "settings.tab.skills": "Skills",
@@ -26986,7 +27229,6 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "File preview",
   "shared.agent.fork": "Fork from here",
   "shared.agent.image_unavailable": "Image unavailable",
-  "shared.agent.image_viewer": "Image viewer",
   "shared.agent.info.cost": "Cost",
   "shared.agent.info.first_token": "First token",
   "shared.agent.info.input_tokens": "Input tokens",
@@ -27029,7 +27271,6 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Zoom in",
   "shared.agent.media_zoom_out": "Zoom out",
   "shared.agent.model_changed": "Model changed from {from} to {to}.",
-  "shared.agent.next_image": "Next image",
   "shared.agent.open_file": "Open {path}",
   "shared.agent.open_file_failed": "Could not open {path}",
   "shared.agent.open_file_local_hint": "Click to open. ⌘-click to show in Finder.",
@@ -27038,7 +27279,6 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Remove pasted text",
   "shared.agent.pasted_text_restore": "Show in text field",
   "shared.agent.plain_text": "Plain text",
-  "shared.agent.previous_image": "Previous image",
   "shared.agent.rail_jump": "Jump to user message {position}",
   "shared.agent.rail_label": "User messages",
   "shared.agent.reconnecting": "Reconnecting {progress}",
@@ -27087,7 +27327,6 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Working for {duration}",
   "shared.agent.wrap_off": "Disable word wrap",
   "shared.agent.wrap_on": "Enable word wrap",
-  "shared.agent.zoom_image": "Zoom image: {alt}",
   "shared.api.route_missing": "The server does not support this step ({method} {path}). The app and the server run different versions. Update the server, then try again.",
   "shared.code_editor.collapse": "Collapse",
   "shared.code_editor.copied": "Copied",
@@ -28162,6 +28401,29 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "submit.v2.repo.source.new_folder": "Create a new folder",
   "submit.v2.repo.source.new_folder_desc": "Skynet makes an empty folder in Documents/Skynet on this Mac.",
   "submit.v2.repo.target_label": "What gets optimized",
+  "submit.v2.run_cli.install": "Install",
+  "submit.v2.run_cli.list_failed": "Could not load your CLIs. Your saved choice stays.",
+  "submit.v2.run_cli.metric.from_code": "The model in the metric code",
+  "submit.v2.run_cli.metric.label": "Metric model",
+  "submit.v2.run_cli.metric.limits": "Model calls use the subscription's limits.",
+  "submit.v2.run_cli.metric.same": "Same CLI as the agent",
+  "submit.v2.run_cli.not_installed": "{cli} is not on this Mac. Install it, or pick another CLI.",
+  "submit.v2.run_cli.reflection.shinka": "ShinkaEvolve needs an API model. It uses embeddings and more than one model.",
+  "submit.v2.run_cli.setup.full": "Full setup",
+  "submit.v2.run_cli.setup.hooks": "Hooks",
+  "submit.v2.run_cli.setup.hooks_desc": "The commands that your CLI starts by itself.",
+  "submit.v2.run_cli.setup.instructions": "Instructions",
+  "submit.v2.run_cli.setup.instructions_desc": "Your global instructions and memory files.",
+  "submit.v2.run_cli.setup.mcp_servers": "MCP servers",
+  "submit.v2.run_cli.setup.mcp_servers_desc": "The tools that your CLI connects to.",
+  "submit.v2.run_cli.setup.off": "Off: {parts}",
+  "submit.v2.run_cli.setup.servers_empty": "There are no MCP servers on this Mac.",
+  "submit.v2.run_cli.setup.servers_failed": "Could not load your MCP servers.",
+  "submit.v2.run_cli.setup.skills": "Skills",
+  "submit.v2.run_cli.setup.skills_desc": "Your skills, commands, plugins and subagents.",
+  "submit.v2.run_cli.setup.title": "Your setup",
+  "submit.v2.run_cli.signed_out": "{cli} is signed out. Sign in, or pick another CLI.",
+  "submit.v2.run_cli.unknown": "{cli} is not available here. Pick another CLI.",
   "submit.v2.run_on.blocked.catalog_failed": "The web engines did not load.",
   "submit.v2.run_on.blocked.catalog_loading": "Loading the web engines…",
   "submit.v2.run_on.blocked.local_folder": "A folder on this Mac runs only on this Mac. Choose a repository, or run on This Mac.",
@@ -30785,7 +31047,6 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Tu saldo. Haz clic para abrir Facturación.",
   "billing.chip.unavailable": "No disponible",
   "billing.local.hosted_note": "Saldo de tu cuenta de Skynet vinculada.",
-  "billing.local.link_chip": "Vincular cuenta",
   "billing.local.link_prompt": "Vincula tu cuenta de Skynet para ver tu saldo.",
   "billing.mode.byok": "Tu propia clave",
   "billing.mode.byok_hint": "Tu proveedor factura los tokens del modelo a tu clave. {term.appName} no cobra ninguna tarifa por el modelo.",
@@ -31993,10 +32254,8 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Quitar",
   "local_providers.remove_named": "Quitar {name}",
   "local_providers.retry": "Reintentar",
-  "local_providers.state.disabled": "Desactivado",
   "local_providers.state.install": "No instalado",
   "local_providers.state.ready": "Listo",
-  "local_providers.use_named": "Usar {name} en los chats",
   "local_providers.wizard.add": "Añadir proveedor",
   "local_providers.wizard.added": "{name} añadido",
   "local_providers.wizard.adding": "Añadiendo…",
@@ -32550,7 +32809,7 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Flujos de trabajo",
   "settings.keys.add": "Añadir clave",
   "settings.keys.add_another": "Añadir otra clave",
-  "settings.keys.add_dialog_description": "El proveedor comprueba la clave antes de guardarla. No podrás volver a ver la clave después de guardarla.",
+  "settings.keys.add_dialog_description": "No podrás volver a ver la clave después de guardarla.",
   "settings.keys.add_dialog_title": "Añadir clave de {provider}",
   "settings.keys.base_url_placeholder": "URL base personalizada (opcional)",
   "settings.keys.cancel": "Cancelar",
@@ -32944,7 +33203,6 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Vista previa del archivo",
   "shared.agent.fork": "Bifurcar desde aquí",
   "shared.agent.image_unavailable": "Imagen no disponible",
-  "shared.agent.image_viewer": "Visor de imágenes",
   "shared.agent.info.cost": "Costo",
   "shared.agent.info.first_token": "Primer token",
   "shared.agent.info.input_tokens": "Tokens de entrada",
@@ -32987,7 +33245,6 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Acercar",
   "shared.agent.media_zoom_out": "Alejar",
   "shared.agent.model_changed": "Modelo cambiado de {from} a {to}.",
-  "shared.agent.next_image": "Imagen siguiente",
   "shared.agent.open_file": "Abrir {path}",
   "shared.agent.open_file_failed": "No se pudo abrir {path}",
   "shared.agent.open_file_local_hint": "Haz clic para abrir. ⌘-clic para mostrar en Finder.",
@@ -32996,7 +33253,6 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Quitar texto pegado",
   "shared.agent.pasted_text_restore": "Mostrar en el campo de texto",
   "shared.agent.plain_text": "Texto sin formato",
-  "shared.agent.previous_image": "Imagen anterior",
   "shared.agent.rail_jump": "Ir al mensaje del usuario {position}",
   "shared.agent.rail_label": "Mensajes del usuario",
   "shared.agent.reconnecting": "Reconectando {progress}",
@@ -33045,7 +33301,6 @@ const ui_es: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Trabajando desde hace {duration}",
   "shared.agent.wrap_off": "Desactivar ajuste de línea",
   "shared.agent.wrap_on": "Activar ajuste de línea",
-  "shared.agent.zoom_image": "Ampliar imagen: {alt}",
   "shared.api.route_missing": "El servidor no admite este paso ({method} {path}). La app y el servidor usan versiones distintas. Actualiza el servidor y vuelve a intentarlo.",
   "shared.code_editor.collapse": "Contraer",
   "shared.code_editor.copied": "Copiado",
@@ -36573,7 +36828,6 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "موجودی شما. برای باز کردن صورت‌حساب کلیک کنید.",
   "billing.chip.unavailable": "در دسترس نیست",
   "billing.local.hosted_note": "موجودی حساب Skynet پیوندشده.",
-  "billing.local.link_chip": "پیوند حساب",
   "billing.local.link_prompt": "حساب Skynet خود را پیوند دهید تا موجودی را ببینید.",
   "billing.mode.byok": "کلید شخصی شما",
   "billing.mode.byok_hint": "ارائه‌دهنده هزینهٔ توکن‌های مدل را از کلید شما دریافت می‌کند. {term.appName} هیچ کارمزدی برای مدل دریافت نمی‌کند.",
@@ -37781,10 +38035,8 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "حذف",
   "local_providers.remove_named": "حذف {name}",
   "local_providers.retry": "تلاش دوباره",
-  "local_providers.state.disabled": "خاموش",
   "local_providers.state.install": "نصب نشده",
   "local_providers.state.ready": "آماده",
-  "local_providers.use_named": "استفاده از {name} در گفتگوها",
   "local_providers.wizard.add": "افزودن ارائه‌دهنده",
   "local_providers.wizard.added": "{name} افزوده شد",
   "local_providers.wizard.adding": "در حال افزودن…",
@@ -38338,7 +38590,7 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "گردش‌های کاری",
   "settings.keys.add": "افزودن کلید",
   "settings.keys.add_another": "افزودن کلید دیگر",
-  "settings.keys.add_dialog_description": "ارائه‌دهنده پیش از ذخیره، کلید را بررسی می‌کند. پس از ذخیره نمی‌توانید کلید را دوباره ببینید.",
+  "settings.keys.add_dialog_description": "پس از ذخیره نمی‌توانید کلید را دوباره ببینید.",
   "settings.keys.add_dialog_title": "افزودن کلید {provider}",
   "settings.keys.base_url_placeholder": "نشانی پایه سفارشی (اختیاری)",
   "settings.keys.cancel": "لغو",
@@ -38732,7 +38984,6 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "پیش‌نمایش فایل",
   "shared.agent.fork": "انشعاب از اینجا",
   "shared.agent.image_unavailable": "تصویر در دسترس نیست",
-  "shared.agent.image_viewer": "نمایشگر تصویر",
   "shared.agent.info.cost": "هزینه",
   "shared.agent.info.first_token": "نخستین توکن",
   "shared.agent.info.input_tokens": "توکن‌های ورودی",
@@ -38775,7 +39026,6 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "بزرگ‌نمایی",
   "shared.agent.media_zoom_out": "کوچک‌نمایی",
   "shared.agent.model_changed": "مدل از {from} به {to} تغییر کرد.",
-  "shared.agent.next_image": "تصویر بعدی",
   "shared.agent.open_file": "باز کردن {path}",
   "shared.agent.open_file_failed": "باز کردن {path} ممکن نشد",
   "shared.agent.open_file_local_hint": "برای باز کردن کلیک کنید. ⌘-کلیک برای نمایش در Finder.",
@@ -38784,7 +39034,6 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "حذف متن جای‌گذاری‌شده",
   "shared.agent.pasted_text_restore": "نمایش در کادر متن",
   "shared.agent.plain_text": "متن ساده",
-  "shared.agent.previous_image": "تصویر قبلی",
   "shared.agent.rail_jump": "رفتن به پیام کاربر {position}",
   "shared.agent.rail_label": "پیام‌های کاربر",
   "shared.agent.reconnecting": "در حال اتصال دوباره {progress}",
@@ -38833,7 +39082,6 @@ const ui_fa: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "در حال کار به مدت {duration}",
   "shared.agent.wrap_off": "غیرفعال کردن شکستن خطوط",
   "shared.agent.wrap_on": "فعال کردن شکستن خطوط",
-  "shared.agent.zoom_image": "بزرگ‌نمایی تصویر: {alt}",
   "shared.api.route_missing": "سرور از این مرحله پشتیبانی نمی‌کند ({method} {path}). برنامه و سرور نسخه‌های متفاوتی دارند. سرور را به‌روز کنید و دوباره تلاش کنید.",
   "shared.code_editor.collapse": "جمع کردن",
   "shared.code_editor.copied": "کپی شد",
@@ -42268,7 +42516,6 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Votre solde. Cliquez pour ouvrir la facturation.",
   "billing.chip.unavailable": "Indisponible",
   "billing.local.hosted_note": "Solde de votre compte Skynet lié.",
-  "billing.local.link_chip": "Lier le compte",
   "billing.local.link_prompt": "Liez votre compte Skynet pour voir votre solde.",
   "billing.mode.byok": "Votre propre clé",
   "billing.mode.byok_hint": "Votre fournisseur facture les jetons du modèle sur votre clé. {term.appName} ne facture aucuns frais de modèle.",
@@ -43476,10 +43723,8 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Retirer",
   "local_providers.remove_named": "Retirer {name}",
   "local_providers.retry": "Réessayer",
-  "local_providers.state.disabled": "Désactivé",
   "local_providers.state.install": "Non installé",
   "local_providers.state.ready": "Prêt",
-  "local_providers.use_named": "Utiliser {name} dans les chats",
   "local_providers.wizard.add": "Ajouter un fournisseur",
   "local_providers.wizard.added": "{name} ajouté",
   "local_providers.wizard.adding": "Ajout…",
@@ -44033,7 +44278,7 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Flux de travail",
   "settings.keys.add": "Ajouter une clé",
   "settings.keys.add_another": "Ajouter une autre clé",
-  "settings.keys.add_dialog_description": "Le fournisseur vérifie la clé avant de l’enregistrer. Vous ne pourrez plus voir la clé après l’avoir enregistrée.",
+  "settings.keys.add_dialog_description": "Vous ne pourrez plus voir la clé après l’avoir enregistrée.",
   "settings.keys.add_dialog_title": "Ajouter une clé {provider}",
   "settings.keys.base_url_placeholder": "URL de base personnalisée (facultatif)",
   "settings.keys.cancel": "Annuler",
@@ -44427,7 +44672,6 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Aperçu du fichier",
   "shared.agent.fork": "Bifurquer à partir d’ici",
   "shared.agent.image_unavailable": "Image indisponible",
-  "shared.agent.image_viewer": "Visionneuse d’images",
   "shared.agent.info.cost": "Coût",
   "shared.agent.info.first_token": "Premier jeton",
   "shared.agent.info.input_tokens": "Jetons d’entrée",
@@ -44470,7 +44714,6 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Zoom avant",
   "shared.agent.media_zoom_out": "Zoom arrière",
   "shared.agent.model_changed": "Modèle changé de {from} à {to}.",
-  "shared.agent.next_image": "Image suivante",
   "shared.agent.open_file": "Ouvrir {path}",
   "shared.agent.open_file_failed": "Impossible d’ouvrir {path}",
   "shared.agent.open_file_local_hint": "Cliquez pour ouvrir. ⌘-clic pour afficher dans le Finder.",
@@ -44479,7 +44722,6 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Retirer le texte collé",
   "shared.agent.pasted_text_restore": "Afficher dans le champ de texte",
   "shared.agent.plain_text": "Texte brut",
-  "shared.agent.previous_image": "Image précédente",
   "shared.agent.rail_jump": "Aller au message de l’utilisateur {position}",
   "shared.agent.rail_label": "Messages de l’utilisateur",
   "shared.agent.reconnecting": "Reconnexion {progress}",
@@ -44528,7 +44770,6 @@ const ui_fr: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Travaille depuis {duration}",
   "shared.agent.wrap_off": "Désactiver le retour à la ligne",
   "shared.agent.wrap_on": "Activer le retour à la ligne",
-  "shared.agent.zoom_image": "Agrandir l’image : {alt}",
   "shared.api.route_missing": "Le serveur ne prend pas en charge cette étape ({method} {path}). L'app et le serveur utilisent des versions différentes. Mettez à jour le serveur, puis réessayez.",
   "shared.code_editor.collapse": "Réduire",
   "shared.code_editor.copied": "Copié",
@@ -48056,7 +48297,6 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "आपका बैलेंस। बिलिंग खोलने के लिए क्लिक करें।",
   "billing.chip.unavailable": "अनुपलब्ध",
   "billing.local.hosted_note": "आपके लिंक किए गए Skynet खाते का बैलेंस।",
-  "billing.local.link_chip": "खाता लिंक करें",
   "billing.local.link_prompt": "अपना बैलेंस देखने के लिए अपना Skynet खाता लिंक करें।",
   "billing.mode.byok": "आपकी अपनी कुंजी",
   "billing.mode.byok_hint": "प्रदाता मॉडल के टोकन का बिल आपकी कुंजी पर लगाता है। {term.appName} मॉडल के लिए कोई शुल्क नहीं लेता।",
@@ -49264,10 +49504,8 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "हटाएँ",
   "local_providers.remove_named": "{name} हटाएँ",
   "local_providers.retry": "फिर से कोशिश करें",
-  "local_providers.state.disabled": "बंद",
   "local_providers.state.install": "इंस्टॉल नहीं है",
   "local_providers.state.ready": "तैयार",
-  "local_providers.use_named": "चैट में {name} इस्तेमाल करें",
   "local_providers.wizard.add": "प्रोवाइडर जोड़ें",
   "local_providers.wizard.added": "{name} जोड़ा गया",
   "local_providers.wizard.adding": "जोड़ा जा रहा है…",
@@ -49821,7 +50059,7 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "वर्कफ़्लो",
   "settings.keys.add": "कुंजी जोड़ें",
   "settings.keys.add_another": "एक और कुंजी जोड़ें",
-  "settings.keys.add_dialog_description": "सहेजने से पहले प्रदाता कुंजी की जाँच करता है। सहेजने के बाद आप कुंजी दोबारा नहीं देख सकते।",
+  "settings.keys.add_dialog_description": "सहेजने के बाद आप कुंजी दोबारा नहीं देख सकते।",
   "settings.keys.add_dialog_title": "{provider} कुंजी जोड़ें",
   "settings.keys.base_url_placeholder": "कस्टम बेस URL (वैकल्पिक)",
   "settings.keys.cancel": "रद्द करें",
@@ -50215,7 +50453,6 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "फ़ाइल पूर्वावलोकन",
   "shared.agent.fork": "यहाँ से फ़ोर्क करें",
   "shared.agent.image_unavailable": "छवि उपलब्ध नहीं है",
-  "shared.agent.image_viewer": "छवि दर्शक",
   "shared.agent.info.cost": "लागत",
   "shared.agent.info.first_token": "पहला टोकन",
   "shared.agent.info.input_tokens": "इनपुट टोकन",
@@ -50258,7 +50495,6 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "ज़ूम इन करें",
   "shared.agent.media_zoom_out": "ज़ूम आउट करें",
   "shared.agent.model_changed": "मॉडल {from} से {to} में बदला गया।",
-  "shared.agent.next_image": "अगली छवि",
   "shared.agent.open_file": "{path} खोलें",
   "shared.agent.open_file_failed": "{path} नहीं खुल सका",
   "shared.agent.open_file_local_hint": "खोलने के लिए क्लिक करें। Finder में दिखाने के लिए ⌘-क्लिक करें।",
@@ -50267,7 +50503,6 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "चिपकाया गया टेक्स्ट हटाएँ",
   "shared.agent.pasted_text_restore": "टेक्स्ट फ़ील्ड में दिखाएँ",
   "shared.agent.plain_text": "सादा टेक्स्ट",
-  "shared.agent.previous_image": "पिछली छवि",
   "shared.agent.rail_jump": "उपयोगकर्ता संदेश {position} पर जाएँ",
   "shared.agent.rail_label": "उपयोगकर्ता संदेश",
   "shared.agent.reconnecting": "फिर से कनेक्ट हो रहा है {progress}",
@@ -50316,7 +50551,6 @@ const ui_hi: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "{duration} से काम कर रहा है",
   "shared.agent.wrap_off": "वर्ड रैप बंद करें",
   "shared.agent.wrap_on": "वर्ड रैप चालू करें",
-  "shared.agent.zoom_image": "छवि बड़ी करें: {alt}",
   "shared.api.route_missing": "सर्वर इस चरण का समर्थन नहीं करता ({method} {path})। ऐप और सर्वर अलग-अलग संस्करण चला रहे हैं। सर्वर अपडेट करें, फिर दोबारा कोशिश करें।",
   "shared.code_editor.collapse": "संक्षिप्त करें",
   "shared.code_editor.copied": "कॉपी किया गया",
@@ -53751,7 +53985,6 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Il tuo saldo. Clicca per aprire la fatturazione.",
   "billing.chip.unavailable": "Non disponibile",
   "billing.local.hosted_note": "Saldo del tuo account Skynet collegato.",
-  "billing.local.link_chip": "Collega account",
   "billing.local.link_prompt": "Collega il tuo account Skynet per vedere il saldo.",
   "billing.mode.byok": "La tua chiave",
   "billing.mode.byok_hint": "Il provider addebita i token del modello sulla tua chiave. {term.appName} non applica costi per il modello.",
@@ -54959,10 +55192,8 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Rimuovi",
   "local_providers.remove_named": "Rimuovi {name}",
   "local_providers.retry": "Riprova",
-  "local_providers.state.disabled": "Disattivato",
   "local_providers.state.install": "Non installato",
   "local_providers.state.ready": "Pronto",
-  "local_providers.use_named": "Usa {name} nelle chat",
   "local_providers.wizard.add": "Aggiungi provider",
   "local_providers.wizard.added": "{name} aggiunto",
   "local_providers.wizard.adding": "Aggiunta…",
@@ -55516,7 +55747,7 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Workflow",
   "settings.keys.add": "Aggiungi una chiave",
   "settings.keys.add_another": "Aggiungi un'altra chiave",
-  "settings.keys.add_dialog_description": "Il provider verifica la chiave prima del salvataggio. Dopo il salvataggio non potrai più vedere la chiave.",
+  "settings.keys.add_dialog_description": "Dopo il salvataggio non potrai più vedere la chiave.",
   "settings.keys.add_dialog_title": "Aggiungi chiave {provider}",
   "settings.keys.base_url_placeholder": "URL di base personalizzato (facoltativo)",
   "settings.keys.cancel": "Annulla",
@@ -55910,7 +56141,6 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Anteprima file",
   "shared.agent.fork": "Dirama da qui",
   "shared.agent.image_unavailable": "Immagine non disponibile",
-  "shared.agent.image_viewer": "Visualizzatore immagini",
   "shared.agent.info.cost": "Costo",
   "shared.agent.info.first_token": "Primo token",
   "shared.agent.info.input_tokens": "Token in ingresso",
@@ -55953,7 +56183,6 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Ingrandisci",
   "shared.agent.media_zoom_out": "Riduci",
   "shared.agent.model_changed": "Modello cambiato da {from} a {to}.",
-  "shared.agent.next_image": "Immagine successiva",
   "shared.agent.open_file": "Apri {path}",
   "shared.agent.open_file_failed": "Impossibile aprire {path}",
   "shared.agent.open_file_local_hint": "Clic per aprire. ⌘-clic per mostrare nel Finder.",
@@ -55962,7 +56191,6 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Rimuovi testo incollato",
   "shared.agent.pasted_text_restore": "Mostra nel campo di testo",
   "shared.agent.plain_text": "Testo semplice",
-  "shared.agent.previous_image": "Immagine precedente",
   "shared.agent.rail_jump": "Vai al messaggio dell’utente {position}",
   "shared.agent.rail_label": "Messaggi dell’utente",
   "shared.agent.reconnecting": "Riconnessione {progress}",
@@ -56011,7 +56239,6 @@ const ui_it: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Al lavoro da {duration}",
   "shared.agent.wrap_off": "Disattiva a capo automatico",
   "shared.agent.wrap_on": "Attiva a capo automatico",
-  "shared.agent.zoom_image": "Ingrandisci immagine: {alt}",
   "shared.api.route_missing": "Il server non supporta questo passaggio ({method} {path}). L'app e il server usano versioni diverse. Aggiorna il server e riprova.",
   "shared.code_editor.collapse": "Comprimi",
   "shared.code_editor.copied": "Copiato",
@@ -59446,7 +59673,6 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "残高です。クリックすると請求画面を開きます。",
   "billing.chip.unavailable": "利用不可",
   "billing.local.hosted_note": "連携した Skynet アカウントの残高です。",
-  "billing.local.link_chip": "アカウントを連携",
   "billing.local.link_prompt": "残高を表示するには Skynet アカウントを連携してください。",
   "billing.mode.byok": "自分のキー",
   "billing.mode.byok_hint": "モデルのトークンはプロバイダーから自分のキーに請求されます。{term.appName} はモデル料金を請求しません。",
@@ -60654,10 +60880,8 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "削除",
   "local_providers.remove_named": "{name}を削除",
   "local_providers.retry": "再試行",
-  "local_providers.state.disabled": "オフ",
   "local_providers.state.install": "未インストール",
   "local_providers.state.ready": "準備完了",
-  "local_providers.use_named": "チャットで{name}を使う",
   "local_providers.wizard.add": "プロバイダーを追加",
   "local_providers.wizard.added": "{name}を追加しました",
   "local_providers.wizard.adding": "追加中…",
@@ -61211,7 +61435,7 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "ワークフロー",
   "settings.keys.add": "キーを追加",
   "settings.keys.add_another": "別のキーを追加",
-  "settings.keys.add_dialog_description": "保存の前にプロバイダーがキーを確認します。保存後はキーを再表示できません。",
+  "settings.keys.add_dialog_description": "保存後はキーを再表示できません。",
   "settings.keys.add_dialog_title": "{provider} のキーを追加",
   "settings.keys.base_url_placeholder": "カスタムベースURL（任意）",
   "settings.keys.cancel": "キャンセル",
@@ -61605,7 +61829,6 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "ファイルのプレビュー",
   "shared.agent.fork": "ここから分岐",
   "shared.agent.image_unavailable": "画像を表示できません",
-  "shared.agent.image_viewer": "画像ビューア",
   "shared.agent.info.cost": "コスト",
   "shared.agent.info.first_token": "最初のトークン",
   "shared.agent.info.input_tokens": "入力トークン",
@@ -61648,7 +61871,6 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "拡大",
   "shared.agent.media_zoom_out": "縮小",
   "shared.agent.model_changed": "モデルを {from} から {to} に変更しました。",
-  "shared.agent.next_image": "次の画像",
   "shared.agent.open_file": "{path} を開く",
   "shared.agent.open_file_failed": "{path} を開けませんでした",
   "shared.agent.open_file_local_hint": "クリックで開きます。⌘-クリックで Finder に表示します。",
@@ -61657,7 +61879,6 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "貼り付けたテキストを削除",
   "shared.agent.pasted_text_restore": "テキスト欄に表示",
   "shared.agent.plain_text": "プレーンテキスト",
-  "shared.agent.previous_image": "前の画像",
   "shared.agent.rail_jump": "ユーザーのメッセージ {position} へ移動",
   "shared.agent.rail_label": "ユーザーのメッセージ",
   "shared.agent.reconnecting": "再接続中 {progress}",
@@ -61706,7 +61927,6 @@ const ui_ja: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "{duration} 作業中",
   "shared.agent.wrap_off": "折り返しを無効にする",
   "shared.agent.wrap_on": "折り返しを有効にする",
-  "shared.agent.zoom_image": "画像を拡大: {alt}",
   "shared.api.route_missing": "サーバーはこの手順に対応していません（{method} {path}）。アプリとサーバーのバージョンが異なります。サーバーを更新してから、もう一度お試しください。",
   "shared.code_editor.collapse": "折りたたむ",
   "shared.code_editor.copied": "コピーしました",
@@ -65141,7 +65361,6 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "잔액입니다. 클릭하면 결제 화면이 열립니다.",
   "billing.chip.unavailable": "사용 불가",
   "billing.local.hosted_note": "연결된 Skynet 계정의 잔액입니다.",
-  "billing.local.link_chip": "계정 연결",
   "billing.local.link_prompt": "잔액을 보려면 Skynet 계정을 연결하세요.",
   "billing.mode.byok": "내 키 사용",
   "billing.mode.byok_hint": "모델 토큰은 제공업체가 내 키로 청구합니다. {term.appName}은 모델 요금을 부과하지 않습니다.",
@@ -66349,10 +66568,8 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "제거",
   "local_providers.remove_named": "{name} 제거",
   "local_providers.retry": "다시 시도",
-  "local_providers.state.disabled": "꺼짐",
   "local_providers.state.install": "설치되지 않음",
   "local_providers.state.ready": "준비됨",
-  "local_providers.use_named": "채팅에서 {name} 사용",
   "local_providers.wizard.add": "공급자 추가",
   "local_providers.wizard.added": "{name} 추가됨",
   "local_providers.wizard.adding": "추가 중…",
@@ -66906,7 +67123,7 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "워크플로",
   "settings.keys.add": "키 추가",
   "settings.keys.add_another": "다른 키 추가",
-  "settings.keys.add_dialog_description": "저장하기 전에 제공업체가 키를 확인합니다. 저장한 후에는 키를 다시 볼 수 없습니다.",
+  "settings.keys.add_dialog_description": "저장한 후에는 키를 다시 볼 수 없습니다.",
   "settings.keys.add_dialog_title": "{provider} 키 추가",
   "settings.keys.base_url_placeholder": "사용자 지정 기본 URL (선택)",
   "settings.keys.cancel": "취소",
@@ -67300,7 +67517,6 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "파일 미리 보기",
   "shared.agent.fork": "여기서 분기",
   "shared.agent.image_unavailable": "이미지를 사용할 수 없음",
-  "shared.agent.image_viewer": "이미지 뷰어",
   "shared.agent.info.cost": "비용",
   "shared.agent.info.first_token": "첫 토큰",
   "shared.agent.info.input_tokens": "입력 토큰",
@@ -67343,7 +67559,6 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "확대",
   "shared.agent.media_zoom_out": "축소",
   "shared.agent.model_changed": "모델이 {from}에서 {to}(으)로 변경되었습니다.",
-  "shared.agent.next_image": "다음 이미지",
   "shared.agent.open_file": "{path} 열기",
   "shared.agent.open_file_failed": "{path}을(를) 열 수 없습니다",
   "shared.agent.open_file_local_hint": "클릭하면 열립니다. ⌘-클릭하면 Finder에서 보여 줍니다.",
@@ -67352,7 +67567,6 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "붙여넣은 텍스트 제거",
   "shared.agent.pasted_text_restore": "텍스트 필드에 표시",
   "shared.agent.plain_text": "일반 텍스트",
-  "shared.agent.previous_image": "이전 이미지",
   "shared.agent.rail_jump": "사용자 메시지 {position}(으)로 이동",
   "shared.agent.rail_label": "사용자 메시지",
   "shared.agent.reconnecting": "다시 연결하는 중 {progress}",
@@ -67401,7 +67615,6 @@ const ui_ko: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "{duration}째 작업 중",
   "shared.agent.wrap_off": "자동 줄 바꿈 끄기",
   "shared.agent.wrap_on": "자동 줄 바꿈 켜기",
-  "shared.agent.zoom_image": "이미지 확대: {alt}",
   "shared.api.route_missing": "서버가 이 단계를 지원하지 않습니다({method} {path}). 앱과 서버의 버전이 다릅니다. 서버를 업데이트한 후 다시 시도하세요.",
   "shared.code_editor.collapse": "접기",
   "shared.code_editor.copied": "복사됨",
@@ -70836,7 +71049,6 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Seu saldo. Clique para abrir a Faturação.",
   "billing.chip.unavailable": "Indisponível",
   "billing.local.hosted_note": "Saldo da sua conta Skynet vinculada.",
-  "billing.local.link_chip": "Vincular conta",
   "billing.local.link_prompt": "Vincule sua conta Skynet para ver seu saldo.",
   "billing.mode.byok": "A sua própria chave",
   "billing.mode.byok_hint": "O provedor cobra os tokens do modelo na sua chave. {term.appName} não cobra taxa pelo modelo.",
@@ -72044,10 +72256,8 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Remover",
   "local_providers.remove_named": "Remover {name}",
   "local_providers.retry": "Tentar novamente",
-  "local_providers.state.disabled": "Desativado",
   "local_providers.state.install": "Não instalado",
   "local_providers.state.ready": "Pronto",
-  "local_providers.use_named": "Usar {name} nos chats",
   "local_providers.wizard.add": "Adicionar provedor",
   "local_providers.wizard.added": "{name} adicionado",
   "local_providers.wizard.adding": "Adicionando…",
@@ -72601,7 +72811,7 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Fluxos de trabalho",
   "settings.keys.add": "Adicionar chave",
   "settings.keys.add_another": "Adicionar outra chave",
-  "settings.keys.add_dialog_description": "O fornecedor verifica a chave antes de a guardar. Depois de guardar, não pode voltar a ver a chave.",
+  "settings.keys.add_dialog_description": "Depois de guardar, não pode voltar a ver a chave.",
   "settings.keys.add_dialog_title": "Adicionar chave {provider}",
   "settings.keys.base_url_placeholder": "URL base personalizada (opcional)",
   "settings.keys.cancel": "Cancelar",
@@ -72995,7 +73205,6 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Pré-visualização do arquivo",
   "shared.agent.fork": "Ramificar daqui",
   "shared.agent.image_unavailable": "Imagem indisponível",
-  "shared.agent.image_viewer": "Visualizador de imagens",
   "shared.agent.info.cost": "Custo",
   "shared.agent.info.first_token": "Primeiro token",
   "shared.agent.info.input_tokens": "Tokens de entrada",
@@ -73038,7 +73247,6 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Ampliar",
   "shared.agent.media_zoom_out": "Reduzir",
   "shared.agent.model_changed": "Modelo alterado de {from} para {to}.",
-  "shared.agent.next_image": "Próxima imagem",
   "shared.agent.open_file": "Abrir {path}",
   "shared.agent.open_file_failed": "Não foi possível abrir {path}",
   "shared.agent.open_file_local_hint": "Clique para abrir. ⌘-clique para mostrar no Finder.",
@@ -73047,7 +73255,6 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Remover texto colado",
   "shared.agent.pasted_text_restore": "Mostrar no campo de texto",
   "shared.agent.plain_text": "Texto simples",
-  "shared.agent.previous_image": "Imagem anterior",
   "shared.agent.rail_jump": "Ir para a mensagem do usuário {position}",
   "shared.agent.rail_label": "Mensagens do usuário",
   "shared.agent.reconnecting": "Reconectando {progress}",
@@ -73096,7 +73303,6 @@ const ui_pt: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "A trabalhar há {duration}",
   "shared.agent.wrap_off": "Desativar quebra de linha",
   "shared.agent.wrap_on": "Ativar quebra de linha",
-  "shared.agent.zoom_image": "Ampliar imagem: {alt}",
   "shared.api.route_missing": "O servidor não suporta este passo ({method} {path}). A app e o servidor usam versões diferentes. Atualize o servidor e tente novamente.",
   "shared.code_editor.collapse": "Reduzir",
   "shared.code_editor.copied": "Copiado",
@@ -76877,7 +77083,6 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Ваш баланс. Нажмите, чтобы открыть оплату.",
   "billing.chip.unavailable": "Недоступно",
   "billing.local.hosted_note": "Баланс привязанного аккаунта Skynet.",
-  "billing.local.link_chip": "Привязать аккаунт",
   "billing.local.link_prompt": "Привяжите аккаунт Skynet, чтобы увидеть баланс.",
   "billing.mode.byok": "Ваш собственный ключ",
   "billing.mode.byok_hint": "Поставщик списывает стоимость токенов модели с вашего ключа. {term.appName} не взимает плату за модель.",
@@ -78085,10 +78290,8 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Удалить",
   "local_providers.remove_named": "Удалить {name}",
   "local_providers.retry": "Повторить",
-  "local_providers.state.disabled": "Выключен",
   "local_providers.state.install": "Не установлен",
   "local_providers.state.ready": "Готов",
-  "local_providers.use_named": "Использовать {name} в чатах",
   "local_providers.wizard.add": "Добавить провайдера",
   "local_providers.wizard.added": "{name} добавлен",
   "local_providers.wizard.adding": "Добавление…",
@@ -78642,7 +78845,7 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Рабочие процессы",
   "settings.keys.add": "Добавить ключ",
   "settings.keys.add_another": "Добавить ещё ключ",
-  "settings.keys.add_dialog_description": "Провайдер проверяет ключ перед сохранением. После сохранения вы не сможете снова увидеть ключ.",
+  "settings.keys.add_dialog_description": "После сохранения вы не сможете снова увидеть ключ.",
   "settings.keys.add_dialog_title": "Добавить ключ {provider}",
   "settings.keys.base_url_placeholder": "Свой базовый URL (необязательно)",
   "settings.keys.cancel": "Отменить",
@@ -79036,7 +79239,6 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Предпросмотр файла",
   "shared.agent.fork": "Ответвить отсюда",
   "shared.agent.image_unavailable": "Изображение недоступно",
-  "shared.agent.image_viewer": "Просмотр изображений",
   "shared.agent.info.cost": "Стоимость",
   "shared.agent.info.first_token": "Первый токен",
   "shared.agent.info.input_tokens": "Входные токены",
@@ -79079,7 +79281,6 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Увеличить",
   "shared.agent.media_zoom_out": "Уменьшить",
   "shared.agent.model_changed": "Модель изменена: {from} → {to}.",
-  "shared.agent.next_image": "Следующее изображение",
   "shared.agent.open_file": "Открыть {path}",
   "shared.agent.open_file_failed": "Не удалось открыть {path}",
   "shared.agent.open_file_local_hint": "Нажмите, чтобы открыть. ⌘-нажатие показывает файл в Finder.",
@@ -79088,7 +79289,6 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Удалить вставленный текст",
   "shared.agent.pasted_text_restore": "Показать в текстовом поле",
   "shared.agent.plain_text": "Обычный текст",
-  "shared.agent.previous_image": "Предыдущее изображение",
   "shared.agent.rail_jump": "Перейти к сообщению пользователя {position}",
   "shared.agent.rail_label": "Сообщения пользователя",
   "shared.agent.reconnecting": "Переподключение {progress}",
@@ -79137,7 +79337,6 @@ const ui_ru: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Работает уже {duration}",
   "shared.agent.wrap_off": "Выключить перенос строк",
   "shared.agent.wrap_on": "Включить перенос строк",
-  "shared.agent.zoom_image": "Увеличить изображение: {alt}",
   "shared.api.route_missing": "Сервер не поддерживает этот шаг ({method} {path}). Приложение и сервер работают на разных версиях. Обновите сервер и повторите попытку.",
   "shared.code_editor.collapse": "Свернуть",
   "shared.code_editor.copied": "Скопировано",
@@ -82572,7 +82771,6 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Bakiyeniz. Faturalandırmayı açmak için tıklayın.",
   "billing.chip.unavailable": "Kullanılamıyor",
   "billing.local.hosted_note": "Bağlı Skynet hesabınızın bakiyesi.",
-  "billing.local.link_chip": "Hesabı bağla",
   "billing.local.link_prompt": "Bakiyenizi görmek için Skynet hesabınızı bağlayın.",
   "billing.mode.byok": "Kendi anahtarınız",
   "billing.mode.byok_hint": "Sağlayıcınız model belirteçlerini kendi anahtarınıza faturalandırır. {term.appName} model ücreti almaz.",
@@ -83780,10 +83978,8 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Kaldır",
   "local_providers.remove_named": "{name} kaldır",
   "local_providers.retry": "Tekrar dene",
-  "local_providers.state.disabled": "Kapalı",
   "local_providers.state.install": "Yüklü değil",
   "local_providers.state.ready": "Hazır",
-  "local_providers.use_named": "{name} sohbetlerde kullan",
   "local_providers.wizard.add": "Sağlayıcı ekle",
   "local_providers.wizard.added": "{name} eklendi",
   "local_providers.wizard.adding": "Ekleniyor…",
@@ -84337,7 +84533,7 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "İş akışları",
   "settings.keys.add": "Anahtar ekle",
   "settings.keys.add_another": "Başka bir anahtar ekle",
-  "settings.keys.add_dialog_description": "Sağlayıcı, anahtarı kaydetmeden önce kontrol eder. Kaydettikten sonra anahtarı tekrar göremezsiniz.",
+  "settings.keys.add_dialog_description": "Kaydettikten sonra anahtarı tekrar göremezsiniz.",
   "settings.keys.add_dialog_title": "{provider} anahtarı ekle",
   "settings.keys.base_url_placeholder": "Özel temel URL (isteğe bağlı)",
   "settings.keys.cancel": "İptal",
@@ -84731,7 +84927,6 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Dosya önizlemesi",
   "shared.agent.fork": "Buradan dallan",
   "shared.agent.image_unavailable": "Görsel kullanılamıyor",
-  "shared.agent.image_viewer": "Görsel görüntüleyici",
   "shared.agent.info.cost": "Maliyet",
   "shared.agent.info.first_token": "İlk token",
   "shared.agent.info.input_tokens": "Girdi tokenları",
@@ -84774,7 +84969,6 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Yakınlaştır",
   "shared.agent.media_zoom_out": "Uzaklaştır",
   "shared.agent.model_changed": "Model {from} yerine {to} olarak değişti.",
-  "shared.agent.next_image": "Sonraki görsel",
   "shared.agent.open_file": "{path} dosyasını aç",
   "shared.agent.open_file_failed": "{path} açılamadı",
   "shared.agent.open_file_local_hint": "Açmak için tıklayın. Finder'da göstermek için ⌘-tıklayın.",
@@ -84783,7 +84977,6 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Yapıştırılan metni kaldır",
   "shared.agent.pasted_text_restore": "Metin alanında göster",
   "shared.agent.plain_text": "Düz metin",
-  "shared.agent.previous_image": "Önceki görsel",
   "shared.agent.rail_jump": "{position}. kullanıcı mesajına git",
   "shared.agent.rail_label": "Kullanıcı mesajları",
   "shared.agent.reconnecting": "Yeniden bağlanıyor {progress}",
@@ -84832,7 +85025,6 @@ const ui_tr: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "{duration} süredir çalışıyor",
   "shared.agent.wrap_off": "Satır kaydırmayı kapat",
   "shared.agent.wrap_on": "Satır kaydırmayı aç",
-  "shared.agent.zoom_image": "Görseli büyüt: {alt}",
   "shared.api.route_missing": "Sunucu bu adımı desteklemiyor ({method} {path}). Uygulama ve sunucu farklı sürümler çalıştırıyor. Sunucuyu güncelleyin ve tekrar deneyin.",
   "shared.code_editor.collapse": "Daralt",
   "shared.code_editor.copied": "Kopyalandı",
@@ -88267,7 +88459,6 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "Ваш баланс. Натисніть, щоб відкрити оплату.",
   "billing.chip.unavailable": "Недоступно",
   "billing.local.hosted_note": "Баланс прив’язаного акаунта Skynet.",
-  "billing.local.link_chip": "Прив’язати акаунт",
   "billing.local.link_prompt": "Прив’яжіть акаунт Skynet, щоб побачити баланс.",
   "billing.mode.byok": "Власний ключ",
   "billing.mode.byok_hint": "Постачальник списує вартість токенів моделі з вашого ключа. {term.appName} не стягує плату за модель.",
@@ -89475,10 +89666,8 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "Вилучити",
   "local_providers.remove_named": "Вилучити {name}",
   "local_providers.retry": "Спробувати ще раз",
-  "local_providers.state.disabled": "Вимкнено",
   "local_providers.state.install": "Не встановлено",
   "local_providers.state.ready": "Готово",
-  "local_providers.use_named": "Використовувати {name} у чатах",
   "local_providers.wizard.add": "Додати провайдера",
   "local_providers.wizard.added": "{name} додано",
   "local_providers.wizard.adding": "Додавання…",
@@ -90032,7 +90221,7 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "Робочі процеси",
   "settings.keys.add": "Додати ключ",
   "settings.keys.add_another": "Додати ще ключ",
-  "settings.keys.add_dialog_description": "Постачальник перевіряє ключ перед збереженням. Після збереження ви не зможете побачити ключ знову.",
+  "settings.keys.add_dialog_description": "Після збереження ви не зможете побачити ключ знову.",
   "settings.keys.add_dialog_title": "Додати ключ {provider}",
   "settings.keys.base_url_placeholder": "Власний базовий URL (необов’язково)",
   "settings.keys.cancel": "Скасувати",
@@ -90426,7 +90615,6 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "Попередній перегляд файлу",
   "shared.agent.fork": "Відгалузити звідси",
   "shared.agent.image_unavailable": "Зображення недоступне",
-  "shared.agent.image_viewer": "Перегляд зображень",
   "shared.agent.info.cost": "Вартість",
   "shared.agent.info.first_token": "Перший токен",
   "shared.agent.info.input_tokens": "Вхідні токени",
@@ -90469,7 +90657,6 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "Збільшити",
   "shared.agent.media_zoom_out": "Зменшити",
   "shared.agent.model_changed": "Модель змінено: {from} → {to}.",
-  "shared.agent.next_image": "Наступне зображення",
   "shared.agent.open_file": "Відкрити {path}",
   "shared.agent.open_file_failed": "Не вдалося відкрити {path}",
   "shared.agent.open_file_local_hint": "Натисніть, щоб відкрити. ⌘-натискання показує файл у Finder.",
@@ -90478,7 +90665,6 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "Видалити вставлений текст",
   "shared.agent.pasted_text_restore": "Показати в текстовому полі",
   "shared.agent.plain_text": "Звичайний текст",
-  "shared.agent.previous_image": "Попереднє зображення",
   "shared.agent.rail_jump": "Перейти до повідомлення користувача {position}",
   "shared.agent.rail_label": "Повідомлення користувача",
   "shared.agent.reconnecting": "Повторне підключення {progress}",
@@ -90527,7 +90713,6 @@ const ui_uk: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "Працює вже {duration}",
   "shared.agent.wrap_off": "Вимкнути перенесення рядків",
   "shared.agent.wrap_on": "Увімкнути перенесення рядків",
-  "shared.agent.zoom_image": "Збільшити зображення: {alt}",
   "shared.api.route_missing": "Сервер не підтримує цей крок ({method} {path}). Застосунок і сервер працюють на різних версіях. Оновіть сервер і спробуйте ще раз.",
   "shared.code_editor.collapse": "Згорнути",
   "shared.code_editor.copied": "Скопійовано",
@@ -93962,7 +94147,6 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "你嘅結餘。撳一下開啟帳單。",
   "billing.chip.unavailable": "無法使用",
   "billing.local.hosted_note": "已連結 Skynet 帳戶嘅結餘。",
-  "billing.local.link_chip": "連結帳戶",
   "billing.local.link_prompt": "連結你嘅 Skynet 帳戶就睇到結餘。",
   "billing.mode.byok": "自備金鑰",
   "billing.mode.byok_hint": "供應商會將模型 token 費用記喺你嘅金鑰。{term.appName} 唔收模型費。",
@@ -95170,10 +95354,8 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "移除",
   "local_providers.remove_named": "移除 {name}",
   "local_providers.retry": "再試",
-  "local_providers.state.disabled": "已關閉",
   "local_providers.state.install": "未安裝",
   "local_providers.state.ready": "準備好",
-  "local_providers.use_named": "喺傾偈入面用 {name}",
   "local_providers.wizard.add": "加入供應商",
   "local_providers.wizard.added": "已加入 {name}",
   "local_providers.wizard.adding": "加入緊…",
@@ -95727,7 +95909,7 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "工作流程",
   "settings.keys.add": "新增金鑰",
   "settings.keys.add_another": "加多一條金鑰",
-  "settings.keys.add_dialog_description": "儲存之前，供應商會檢查金鑰。儲存之後你唔可以再睇到金鑰。",
+  "settings.keys.add_dialog_description": "儲存之後你唔可以再睇到金鑰。",
   "settings.keys.add_dialog_title": "加 {provider} 金鑰",
   "settings.keys.base_url_placeholder": "自訂 Base URL（選填）",
   "settings.keys.cancel": "取消",
@@ -96121,7 +96303,6 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "檔案預覽",
   "shared.agent.fork": "由呢度分支",
   "shared.agent.image_unavailable": "圖片唔可用",
-  "shared.agent.image_viewer": "圖片檢視器",
   "shared.agent.info.cost": "費用",
   "shared.agent.info.first_token": "第一個 token",
   "shared.agent.info.input_tokens": "輸入 token",
@@ -96164,7 +96345,6 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "放大",
   "shared.agent.media_zoom_out": "縮細",
   "shared.agent.model_changed": "模型由 {from} 轉咗做 {to}。",
-  "shared.agent.next_image": "下一張圖片",
   "shared.agent.open_file": "打開 {path}",
   "shared.agent.open_file_failed": "打唔開 {path}",
   "shared.agent.open_file_local_hint": "撳一下打開。⌘-撳喺 Finder 顯示。",
@@ -96173,7 +96353,6 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "移除貼上嘅文字",
   "shared.agent.pasted_text_restore": "喺文字欄顯示",
   "shared.agent.plain_text": "純文字",
-  "shared.agent.previous_image": "上一張圖片",
   "shared.agent.rail_jump": "跳去第 {position} 個用戶訊息",
   "shared.agent.rail_label": "用戶訊息",
   "shared.agent.reconnecting": "重新連線緊 {progress}",
@@ -96222,7 +96401,6 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "做緊，已經 {duration}",
   "shared.agent.wrap_off": "關閉自動換行",
   "shared.agent.wrap_on": "開啟自動換行",
-  "shared.agent.zoom_image": "放大圖片：{alt}",
   "shared.api.route_missing": "伺服器唔支援呢個步驟（{method} {path}）。應用程式同伺服器嘅版本唔同。請更新伺服器，然後再試。",
   "shared.code_editor.collapse": "收起",
   "shared.code_editor.copied": "已複製",
@@ -99657,7 +99835,6 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "billing.chip.tooltip": "你的余额。点击打开账单。",
   "billing.chip.unavailable": "不可用",
   "billing.local.hosted_note": "已关联 Skynet 账户的余额。",
-  "billing.local.link_chip": "关联账户",
   "billing.local.link_prompt": "关联你的 Skynet 账户以查看余额。",
   "billing.mode.byok": "你自己的密钥",
   "billing.mode.byok_hint": "提供商会将模型令牌费用计入你的密钥。{term.appName} 不收取模型费用。",
@@ -100865,10 +101042,8 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "local_providers.remove": "移除",
   "local_providers.remove_named": "移除 {name}",
   "local_providers.retry": "重试",
-  "local_providers.state.disabled": "已关闭",
   "local_providers.state.install": "未安装",
   "local_providers.state.ready": "就绪",
-  "local_providers.use_named": "在聊天中使用 {name}",
   "local_providers.wizard.add": "添加提供商",
   "local_providers.wizard.added": "已添加 {name}",
   "local_providers.wizard.adding": "正在添加…",
@@ -101422,7 +101597,7 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "settings.group.workflows": "工作流",
   "settings.keys.add": "添加密钥",
   "settings.keys.add_another": "添加另一个密钥",
-  "settings.keys.add_dialog_description": "保存前，提供商会检查密钥。保存后将无法再次查看密钥。",
+  "settings.keys.add_dialog_description": "保存后将无法再次查看密钥。",
   "settings.keys.add_dialog_title": "添加 {provider} 密钥",
   "settings.keys.base_url_placeholder": "自定义基础 URL（可选）",
   "settings.keys.cancel": "取消",
@@ -101816,7 +101991,6 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "shared.agent.file_preview": "文件预览",
   "shared.agent.fork": "从此处分支",
   "shared.agent.image_unavailable": "图片不可用",
-  "shared.agent.image_viewer": "图片查看器",
   "shared.agent.info.cost": "费用",
   "shared.agent.info.first_token": "首个令牌",
   "shared.agent.info.input_tokens": "输入令牌",
@@ -101859,7 +102033,6 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "shared.agent.media_zoom_in": "放大",
   "shared.agent.media_zoom_out": "缩小",
   "shared.agent.model_changed": "模型已从 {from} 切换为 {to}。",
-  "shared.agent.next_image": "下一张图片",
   "shared.agent.open_file": "打开 {path}",
   "shared.agent.open_file_failed": "无法打开 {path}",
   "shared.agent.open_file_local_hint": "点击打开。⌘-点击在 Finder 中显示。",
@@ -101868,7 +102041,6 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "shared.agent.pasted_text_remove": "移除粘贴的文本",
   "shared.agent.pasted_text_restore": "在文本框中显示",
   "shared.agent.plain_text": "纯文本",
-  "shared.agent.previous_image": "上一张图片",
   "shared.agent.rail_jump": "跳转到第 {position} 条用户消息",
   "shared.agent.rail_label": "用户消息",
   "shared.agent.reconnecting": "正在重新连接 {progress}",
@@ -101917,7 +102089,6 @@ const ui_zh_Hans: Partial<Record<MessageKey, string>> = {
   "shared.agent.working_for": "正在工作，已 {duration}",
   "shared.agent.wrap_off": "停用自动换行",
   "shared.agent.wrap_on": "启用自动换行",
-  "shared.agent.zoom_image": "放大图片：{alt}",
   "shared.api.route_missing": "服务器不支持此步骤（{method} {path}）。应用和服务器的版本不同。请更新服务器，然后重试。",
   "shared.code_editor.collapse": "折叠",
   "shared.code_editor.copied": "已复制",

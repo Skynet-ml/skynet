@@ -1,0 +1,224 @@
+"""Say how each of the user's CLIs starts for one unattended turn of an optimization run."""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..models.blackbox import CliSetup
+from . import cli_accounts
+from .chat_providers.base import ChatMode, McpEndpoint, SessionConfig
+from .chat_providers.claude import claude_settings
+from .cli_mcp_import import _server_name, config_files
+from .cli_probe import cli_folder_env
+
+# The CLIs with no flag for a turn without tools get the rule as text.
+_NO_TOOLS_NOTE = "Answer from the text of the message only. Do not use any tool."
+# Claude Code refuses a whole settings value when one server name in it has other characters.
+_CLAUDE_SERVER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_CODEX_NO_TOOLS = (
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.view_image=false",
+    "features.image_generation=false",
+    "features.multi_agent=false",
+    'web_search="disabled"',
+)
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    """What one unattended turn changes in the way that a CLI starts."""
+
+    args: tuple[str, ...] = ()
+    # The argument that marks the command of a turn, so that the launcher adds ``args`` to no other command.
+    turn_word: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    # Text that Skynet adds to the system text, such as a rule that no flag of this CLI can set.
+    note: str = ""
+
+
+def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path, temp: Path) -> RunOptions:
+    """Return the start options of one unattended turn.
+
+    Args:
+        cli: The chat provider id, or ``acp:<agent id>``.
+        setup: The parts of the user's setup that the run uses; ``None`` for all of them.
+        tools: Whether the CLI may use tools. A model call for the metric or the optimizer uses none.
+        workdir: The turn's folder.
+        temp: The turn's private temporary folder.
+
+    Returns:
+        The options.
+    """
+    setup = setup or CliSetup()
+    if cli == "claude-code":
+        return _claude(setup, tools, workdir)
+    if cli == "codex-cli":
+        return _codex(setup, tools)
+    if cli == "pi":
+        return _pi(setup, tools, workdir)
+    note = "" if tools else _NO_TOOLS_NOTE
+    if cli == "muse":
+        no_tools = () if tools else ("--disable-shell", "--disable-write")
+        return RunOptions(args=("--no-session-log", *no_tools), turn_word="serve", note=note)
+    # OpenCode gets its rule against tools from ``SessionConfig.tools``. The other CLIs have no proven flag.
+    return RunOptions(note=note)
+
+
+def _account_folders(cli: str, variable: str) -> dict[str, str]:
+    """Return the folder variable of the account that a run uses.
+
+    Args:
+        cli: The chat provider id.
+        variable: The CLI's folder variable.
+
+    Returns:
+        The variable, or nothing when the CLI uses its usual folder.
+    """
+    return {**cli_folder_env(variable), **cli_accounts.account_env(cli)}
+
+
+def _configured_servers(source: str, folders: dict[str, str]) -> list[str]:
+    """List the names of the MCP servers in the user's config of one CLI.
+
+    Args:
+        source: The CLI's name in ``cli_mcp_import.config_files``.
+        folders: The folder variable of the account.
+
+    Returns:
+        The names as the CLI writes them; none when the file is missing or damaged.
+    """
+    path, key = next((path, key) for name, path, key, _ in config_files(Path.home(), folders) if name == source)
+    try:
+        text = path.read_text(encoding="utf-8")
+        data: Any = tomllib.loads(text) if path.suffix == ".toml" else json.loads(text)
+    except (OSError, ValueError):
+        return []
+    servers = data.get(key) if isinstance(data, dict) else None
+    return list(servers) if isinstance(servers, dict) else []
+
+
+def _is_off(name: str, off: list[str]) -> bool:
+    """Tell whether the run leaves out a server.
+
+    Args:
+        name: The name in the CLI's config.
+        off: The names that the user turned off, as the app's server list shows them.
+
+    Returns:
+        Whether the server is off.
+    """
+    return name in off or _server_name(name) in off
+
+
+def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
+    """Return the options of a Claude Code turn.
+
+    Args:
+        setup: The parts of the user's setup that the run uses.
+        tools: Whether the CLI may use tools.
+        workdir: The turn's folder.
+
+    Returns:
+        The options.
+
+    Raises:
+        ValueError: When Claude Code cannot leave out a server because of the characters in its name.
+    """
+    folders = _account_folders("claude-code", "CLAUDE_CONFIG_DIR")
+    # The CLI uses only its last ``--settings``, so this one repeats what the provider sets.
+    config = SessionConfig(model="", cwd=workdir, mode=ChatMode.FULL_ACCESS, mcp=McpEndpoint("", "", ""))
+    # Skynet's sandbox is around the CLI, and macOS cannot start one sandbox in another.
+    settings = {**claude_settings(config), "sandbox": {"enabled": False}}
+    args = ["--no-session-persistence"]
+    env = {}
+    if not setup.instructions:
+        home = Path(folders.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+        settings["claudeMdExcludes"] = [
+            str(folder / part) for folder in dict.fromkeys((home, home.resolve())) for part in ("CLAUDE.md", "rules/**")
+        ]
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    if not setup.hooks:
+        settings["disableAllHooks"] = True
+    if not tools:
+        args += ["--tools", ""]
+    if not setup.skills or not tools:
+        args.append("--disable-slash-commands")
+    if not setup.mcp_servers or not tools:
+        args.append("--strict-mcp-config")
+    elif setup.mcp_servers_off:
+        off = setup.mcp_servers_off
+        names = {*off, *(name for name in _configured_servers("Claude Code", folders) if _is_off(name, off))}
+        for name in names:
+            if not _CLAUDE_SERVER_NAME.fullmatch(name):
+                raise ValueError(f"Claude Code cannot leave out the MCP server {name!r}")
+        settings["deniedMcpServers"] = [{"serverName": name} for name in sorted(names)]
+    return RunOptions(args=(*args, "--settings", json.dumps(settings)), turn_word="-p", env=env)
+
+
+def _codex(setup: CliSetup, tools: bool) -> RunOptions:
+    """Return the options of a Codex turn.
+
+    Args:
+        setup: The parts of the user's setup that the run uses.
+        tools: Whether the CLI may use tools.
+
+    Returns:
+        The options.
+    """
+    values = ['history.persistence="none"']
+    if not setup.hooks:
+        values += ["features.hooks=false", "features.codex_hooks=false"]
+    if not setup.skills:
+        values += ["skills.include_instructions=false", "skills.bundled.enabled=false"]
+    no_servers = not setup.mcp_servers or not tools
+    if no_servers:
+        # Plugins and apps bring MCP servers that are not in ``config.toml``.
+        values += ["features.plugins=false", "features.apps=false", "features.connectors=false"]
+    if no_servers or setup.mcp_servers_off:
+        # Codex refuses to start when a value names a server that ``config.toml`` does not have.
+        off = [
+            f"{json.dumps(name)}={{enabled=false}}"
+            for name in _configured_servers("Codex", _account_folders("codex-cli", "CODEX_HOME"))
+            if no_servers or _is_off(name, setup.mcp_servers_off)
+        ]
+        values += [f"mcp_servers={{{', '.join(off)}}}"] if off else []
+    if not tools:
+        values += _CODEX_NO_TOOLS
+    args = tuple(argument for value in values for argument in ("-c", value))
+    return RunOptions(args=args, turn_word="app-server", note="" if tools else _NO_TOOLS_NOTE)
+
+
+def _pi(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
+    """Return the options of a Pi turn.
+
+    Args:
+        setup: The parts of the user's setup that the run uses.
+        tools: Whether the CLI may use tools.
+        workdir: The turn's folder.
+
+    Returns:
+        The options.
+    """
+    args = []
+    note = ""
+    if not setup.instructions:
+        args.append("--no-context-files")
+        # The flag also drops the repository's own files, which are not a part of the user's setup.
+        found = [name for name in ("AGENTS.md", "CLAUDE.md") if (workdir / name).is_file()]
+        if tools and found:
+            note = f"Before you start, read {found[0]} in the working folder and obey it."
+    if not setup.skills:
+        args.append("--no-skills")
+    if not setup.hooks:
+        args.append("--no-extensions")
+    if not setup.mcp_servers or not tools:
+        args.append("--no-mcp")
+    if not tools:
+        args.append("--no-tools")
+    return RunOptions(args=tuple(args), turn_word="rpc", note=note)

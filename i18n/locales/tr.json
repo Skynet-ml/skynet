@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "Modeli metrik kodunda llm(model=...) ile ayarlayın.",
     "contract.metric_model_empty": "llm() içindeki model= değeri boş veya yalnızca boşluklardan oluşamaz.",
+    "contract.metric_model_needs_api": "Metrik llm(model=\"…\") çağırıyor, ancak bu çalıştırmada API modeli yok. CLI'nizin yanıtlaması için model= ifadesini kaldırın veya metrik için bir API modeli seçin.",
     "contract.metric_model_conflict": "Kaydedilen metrik modeli, kodda belirtilen model= ile eşleşmiyor. Kaydedilen modeli kaldırın veya kodu değiştirin.",
     "contract.metric_model_declaration": "llm() çağrıları en fazla bir modeli model=\"openai/gpt-4.1-mini\" gibi bir dize sabiti olarak belirtmelidir. model= yoksa yansıtma modeli kullanılır. llm() işlevini doğrudan çağırın. Ayarları **kwargs ile değil, adlı argümanlarla iletin.",
     "optimization.dspy_run_retired": "Skynet artık yalnızca depoları optimize eder. DSPy program çalıştırmaları artık başlatılamaz, sürdürülemez, kopyalanamaz, sunulamaz veya zamanlanamaz. Bunun yerine yeni bir depo optimizasyonu başlatın.",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} içinde Skynet'in burada çalıştırabileceği bir {command} komutu yok, bu yüzden hiçbir şey gönderilmedi. Bu bir {cli} terminal komutuysa {cli} uygulamasını terminalde açıp orada çalıştırın.",
     "agent.cli.account_paused": "{cli} hesabı “{name}” duraklatıldı. Model menüsünden başka bir hesap seçin veya bu hesabı Ayarlar'dan devam ettirin.",
     "agent.cli.account_removed": "Bu sohbetin {cli} hesabı kaldırıldı. Model menüsünden başka bir hesap seçin.",
-    "agent.cli.account_signed_out": "{cli} hesabı “{name}” oturumu kapalı. Oturum açma yeri: Ayarlar > Sağlayıcılar.",
+    "agent.cli.account_signed_out": "{cli} hesabı “{name}” oturumu kapalı. Oturum açma yeri: Ayarlar > CLI sağlayıcıları.",
     "agent.cli.account_choice_unreadable": "Skynet bu sohbetin hangi {cli} hesabını kullandığını okuyamıyor. Sohbetin hesap dosyası bozuk veya kilitli. Model menüsünden bir hesap seçin.",
     "agent.cli.accounts_unreadable": "Skynet kayıtlı CLI hesapları listesini okuyamıyor, bu yüzden {cli} başlatılmadı. Skynet veri klasöründeki accounts.json dosyası bozuk veya kilitli. Skynet dosyayı değiştirmedi.",
     "agent.conversation.fork_accounts": "Skynet bu sohbetin CLI hesaplarını kopyalayamadığı için kopyayı oluşturmadı. Bu sohbetin model menüsünden bir hesap seçin, bir mesaj gönderin ve tekrar deneyin.",

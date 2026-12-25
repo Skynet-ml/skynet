@@ -15,6 +15,9 @@ native tools and permission engine and reads its own sign-in. Skynet's MCP
 server joins that one server process through ``POST /mcp``, so the user's
 OpenCode config files never change.
 
+When the user set a server URL, the session joins that server and starts none.
+Other clients share it, so it gets no Skynet MCP server, as in T3 Code.
+
 OpenCode 2 has other routes and events. The session asks the running server
 which API it has, and ``opencode_v2`` translates for OpenCode 2.
 """
@@ -38,6 +41,7 @@ from typing import Any, Literal, TypeVar
 
 import httpx
 
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.base import (
     LIST_READ_SECONDS,
     ApprovalDecision,
@@ -488,7 +492,7 @@ def opencode_env(password: str, extra: dict[str, str] | None = None, *, code_mod
     Returns:
         The environment.
     """
-    env = {**cli_env(), "PATH": search_path(), **(extra or {})}
+    env = {**cli_env(), **cli_settings.user_env(PROVIDER_ID), "PATH": search_path(), **(extra or {})}
     env["OPENCODE_SERVER_PASSWORD"] = password
     env.setdefault("OPENCODE_CONFIG_CONTENT", "{}")
     if code_mode:
@@ -618,19 +622,34 @@ class OpenCodeSession:
         self._command_answer: asyncio.Future[bool] | None = None
         # Set when the server is OpenCode 2; OpenCode 1 has other routes.
         self._v2: OpenCodeV2 | None = None
+        # Set when the user runs the server; it outlives the turn and other clients use it.
+        self._external = False
+        # Set when the server is one turn of an optimization run, which must leave no session in the user's list.
+        self._discard = False
+        self._no_tools = False
 
-    async def _start(self, cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False) -> None:
-        """Start ``opencode serve`` and wait until it listens (T3 ``startServerAttempt``).
+    async def _start(
+        self, cwd: Path, extra_env: dict[str, str], *, code_mode: bool = False, launcher: Path | None = None
+    ) -> None:
+        """Join the user's server, or start ``opencode serve`` and wait until it listens (T3 ``startServerAttempt``).
 
         Args:
             cwd: The server's working folder.
             extra_env: Allow-listed variables from the caller.
             code_mode: Whether this server runs with OpenCode's code mode.
+            launcher: The program to start in the place of ``opencode``, also when the user runs a server.
 
         Raises:
             OpenCodeError: When the binary is missing or the server does not start.
         """
-        binary = self._binary or find_cli("opencode")
+        self._discard = launcher is not None
+        server_url = None if launcher else cli_settings.value_for(PROVIDER_ID, "serverUrl")
+        if server_url:
+            self._external = True
+            user_password = await asyncio.to_thread(cli_settings.secret_for, PROVIDER_ID, "serverPassword")
+            await self._connect(server_url.rstrip("/"), user_password, cwd)
+            return
+        binary = str(launcher) if launcher else self._binary or find_cli("opencode")
         if binary is None:
             raise OpenCodeError("the opencode CLI is not installed")
         password = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
@@ -657,9 +676,20 @@ class OpenCodeSession:
             url = await asyncio.wait_for(ready, _START_TIMEOUT_SECONDS)
         except TimeoutError as exc:
             raise OpenCodeError(self._failure("opencode serve did not start in time")) from exc
+        await self._connect(url, password, cwd, started)
+
+    async def _connect(self, url: str, password: str | None, cwd: Path, started: float | None = None) -> None:
+        """Open the client and ask the server which API it has.
+
+        Args:
+            url: The server's URL.
+            password: Its basic-auth password; ``None`` when it has none.
+            cwd: The chat's folder.
+            started: The ``time.monotonic()`` of the server's start, or ``None`` for the user's own server.
+        """
         self._client = httpx.AsyncClient(
             base_url=url,
-            auth=(_USERNAME, password),
+            auth=(_USERNAME, password) if password else None,
             params={"directory": str(cwd)},
             timeout=_REQUEST_TIMEOUT_SECONDS,
         )
@@ -759,18 +789,26 @@ class OpenCodeSession:
             self._events.put_nowait(_EOF)
 
     async def _open_session(self, config: SessionConfig) -> None:
-        """Add Skynet's MCP server and create, fork or update the OpenCode session.
+        """Add Skynet's MCP server to Skynet's own server, and create, fork or update the OpenCode session.
 
         Args:
             config: The session config.
         """
         mcp = {"type": "remote", "url": config.mcp.url, "headers": config.mcp.headers(), "oauth": False}
-        if self._v2:
+        if self._external:
+            # Every client of a shared server could call Skynet's tools with this chat's token.
+            pass
+        elif self._v2:
             await self._v2.add_mcp(config.mcp.name, mcp)
         else:
             await self._call("POST", "/mcp", {"name": config.mcp.name, "config": mcp})
+        self._no_tools = not config.tools
         rules = permission_rules(config.mode)
-        if config.interaction_mode == "plan":
+        if self._no_tools:
+            # T3 text generation: this one rule gives a session with no tools. In OpenCode 2 it asks, and ``respond``
+            # refuses, because the free models do not start with a denied read or shell tool.
+            rules = [_rule("*", "ask" if self._v2 else "deny")]
+        elif config.interaction_mode == "plan":
             rules = plan_rules(config.mode, "general" if self._v2 else "*")
         session_id = config.resume_id
         if session_id:
@@ -914,7 +952,7 @@ class OpenCodeSession:
         self._code_mode = config.code_mode
         try:
             model = split_model(config.model)
-            await self._start(config.cwd, config.env, code_mode=config.code_mode)
+            await self._start(config.cwd, config.env, code_mode=config.code_mode, launcher=config.launcher)
             connected: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             self._tasks.append(asyncio.create_task(self._read_events(connected)))
             await asyncio.wait_for(connected, _START_TIMEOUT_SECONDS)
@@ -1496,9 +1534,10 @@ class OpenCodeSession:
             changes = file_changes(tool, tool_input, metadata) if kind == "file_change" else ()
             # T3 openCodeCommandFailed: OpenCode's shell tool succeeds when the command exits non-zero.
             failed = kind == "command" and exit_code not in (None, 0)
+            images = tool_images.part_images(state.get("attachments"))
             output = str(state.get("output") or "")
             background = bool(part.get("background"))
-            out.append(ToolFinished(call_id, output, failed, changes, exit_code, background=background))
+            out.append(ToolFinished(call_id, output, failed, changes, exit_code, background=background, images=images))
         elif status == "error":
             out.append(ToolFinished(call_id, str(state.get("error") or ""), is_error=True))
         return out
@@ -1646,6 +1685,8 @@ class OpenCodeSession:
         if request_id not in self._pending:
             return
         self._pending.discard(request_id)
+        if self._no_tools:
+            decision = ApprovalDecision.DECLINE
         with contextlib.suppress(OpenCodeError):
             if self._v2:
                 await self._v2.answer_permission(request_id, _REPLIES[decision])
@@ -1679,10 +1720,20 @@ class OpenCodeSession:
                 self._events.put_nowait({"type": "session.execution.interrupted", "data": stopped})
 
     async def close(self) -> None:
-        """Kill the server's process group (SIGTERM, then SIGKILL after 1 s). Safe to call twice."""
+        """Kill the server's process group (SIGTERM, then SIGKILL after 1 s). Safe to call twice.
+
+        The user's own server stays; only this session's work on it stops.
+        """
+        # The turn's end clears the prompt. Later work in the session comes from another client.
+        if (self._external or self._discard) and self._client is not None and self._prompt:
+            await self.interrupt()
         if self._v2 and self._session_id:
             with contextlib.suppress(OpenCodeError, TimeoutError):
                 await asyncio.wait_for(self._v2.stop_shells(), _STOP_GRACE_SECONDS)
+        if self._discard and self._client is not None and self._session_id:
+            path = f"/api/session/{self._session_id}" if self._v2 else f"/session/{self._session_id}"
+            with contextlib.suppress(OpenCodeError, TimeoutError):
+                await asyncio.wait_for(self._call("DELETE", path), _ABORT_TIMEOUT_SECONDS)
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
@@ -1711,16 +1762,25 @@ class OpenCodeSession:
             with tempfile.TemporaryDirectory(prefix="skynet-opencode-") as folder:
                 await self._start(Path(folder), {})
                 if self._v2:
+                    entries = await self._v2.models()
+                    default = None
+                    # An older server without this route must not lose the models.
+                    with contextlib.suppress(OpenCodeError):
+                        default = await self._v2.default_model()
                     usable = [
                         ProviderModel(
-                            f"{entry['providerID']}/{entry['id']}",
+                            model_id := f"{entry['providerID']}/{entry['id']}",
                             str(entry["name"]),
                             _variants(variant.get("id") for variant in entry.get("variants") or []),
+                            default=model_id == default,
                         )
-                        for entry in await self._v2.models()
+                        for entry in entries
                     ]
                     return sorted(usable, key=lambda model: model.label)
                 listing = await self._call("GET", "/provider")
+                default = None
+                with contextlib.suppress(OpenCodeError):
+                    default = (await self._call("GET", "/config")).get("model")
         except (OpenCodeError, OSError):
             return []
         finally:
@@ -1728,8 +1788,17 @@ class OpenCodeSession:
         if listing.get("connected") == []:
             return SignedOutModels()
         connected = set(listing.get("connected") or [])
+        if not default:
+            # With no model in the user's config, take the default of the first connected provider.
+            own = listing.get("default") or {}
+            default = next((f"{name}/{own[name]}" for name in listing.get("connected") or [] if own.get(name)), None)
         models = [
-            ProviderModel(f"{provider['id']}/{model['id']}", str(model["name"]), _variants(model.get("variants") or {}))
+            ProviderModel(
+                model_id := f"{provider['id']}/{model['id']}",
+                str(model["name"]),
+                _variants(model.get("variants") or {}),
+                default=model_id == default,
+            )
             for provider in listing.get("all") or []
             if provider.get("id") in connected
             for model in (provider.get("models") or {}).values()
@@ -1751,12 +1820,12 @@ class _OpenCodeFactory:
     list_models_seconds = LIST_READ_SECONDS
 
     def available(self) -> bool:
-        """Return whether ``opencode`` is on this host.
+        """Return whether ``opencode`` is on this host, or the user set a server.
 
         Returns:
-            Whether the binary was found.
+            Whether a turn can run.
         """
-        return find_cli(self.binary) is not None
+        return bool(cli_settings.value_for(PROVIDER_ID, "serverUrl")) or find_cli(self.binary) is not None
 
     async def list_models(self) -> list[ProviderModel]:
         """Return the connected providers' models.

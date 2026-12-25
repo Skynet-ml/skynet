@@ -15,6 +15,8 @@ import { msg } from "@/shared/lib/messages";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
+import { SessionGate } from "@/shared/layout/session-gate";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { BalanceChip } from "@/features/billing";
 import { NotificationBell } from "@/features/notifications";
@@ -50,6 +52,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isPhone = useIsPhone();
   const { status } = useSession();
+  const [hadSession, setHadSession] = React.useState(status === "authenticated");
+  if (status === "authenticated" && !hadSession) setHadSession(true);
+  // A page that lost its session is not a signed-out visit, and the Mac app has
+  // no signed-out pages: neither may show the public view below.
+  const publicVisit = status === "unauthenticated" && !hadSession && !isLocalMode();
 
   if (pathname === "/download") {
     return (
@@ -75,7 +82,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // all assume a bearer and would just 401. The session is server-resolved
   // (layout passes it into SessionProvider), so status never flashes through
   // "loading" and the branch is stable from first render.
-  if (pathname.startsWith("/optimizations/") && status === "unauthenticated") {
+  if (pathname.startsWith("/optimizations/") && publicVisit) {
     return (
       <main className="min-h-dvh" dir={dir}>
         {children}
@@ -84,7 +91,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   // The signed-out landing page at "/" ships its own header and footer (SKY-922).
-  if (pathname === "/" && status === "unauthenticated") {
+  if (pathname === "/" && publicVisit) {
     return (
       <main className="min-h-dvh" dir={dir}>
         {children}
@@ -118,6 +125,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/docs" || pathname.startsWith("/docs/")) {
     return <div className="min-h-dvh">{children}</div>;
   }
+
+  // Every page below needs a signed-in user.
+  if (status !== "authenticated") return <SessionGate />;
 
   // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
   if (isPhone) return <MobileShell>{children}</MobileShell>;

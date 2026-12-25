@@ -13,6 +13,9 @@
  */
 export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security"]);
 
+/** Settings tabs only the Mac app shows: they act on the programs of this Mac. */
+export const MAC_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["clis"]);
+
 /**
  * Settings tabs that need a hosted account: the Mac app shows them once linked.
  * There, Skills holds the switch that syncs the Mac's own skills with the account.
@@ -29,7 +32,8 @@ export function hostedFeaturesAvailable(local: boolean, linked: boolean | undefi
 
 /**
  * Drop the settings tabs this runtime cannot use: the web-only tabs in local
- * mode, and the linked-only tabs while hosted features are not available.
+ * mode, the Mac-only tabs outside it, and the linked-only tabs while hosted
+ * features are not available.
  */
 export function withoutHostedOnlyTabs<T extends string>(
   tabs: readonly T[],
@@ -39,6 +43,7 @@ export function withoutHostedOnlyTabs<T extends string>(
   return tabs.filter(
     (tab) =>
       !(local && WEB_ONLY_SETTINGS_TABS.has(tab)) &&
+      (local || !MAC_ONLY_SETTINGS_TABS.has(tab)) &&
       (available || !LINKED_ONLY_SETTINGS_TABS.has(tab)),
   );
 }

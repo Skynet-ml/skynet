@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "Définissez le modèle avec llm(model=...) dans le code de la métrique.",
     "contract.metric_model_empty": "La valeur model= dans llm() ne peut pas être vide ou contenir seulement des espaces.",
+    "contract.metric_model_needs_api": "La métrique appelle llm(model=\"…\"), mais cette exécution n'a pas de modèle d'API. Supprimez model= pour que votre CLI réponde, ou choisissez un modèle d'API pour la métrique.",
     "contract.metric_model_conflict": "Le modèle de métrique enregistré ne correspond pas à model= dans le code. Supprimez le modèle enregistré ou modifiez le code.",
     "contract.metric_model_declaration": "Les appels llm() doivent indiquer au plus un modèle sous forme de chaîne littérale, par exemple model=\"openai/gpt-4.1-mini\". Sans model=, le modèle de réflexion est utilisé. Appelez llm() directement. Passez les paramètres comme arguments nommés, pas avec **kwargs.",
     "optimization.dspy_run_retired": "Skynet optimise désormais uniquement des dépôts. Les exécutions de programmes DSPy ne peuvent plus être lancées, reprises, clonées, servies ni planifiées. Lancez plutôt une nouvelle optimisation de dépôt.",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} n’a pas de commande {command} que Skynet peut exécuter ici, donc rien n’a été envoyé. Si c’est une commande du terminal de {cli}, ouvrez {cli} dans un terminal et exécutez-la là.",
     "agent.cli.account_paused": "Le compte {cli} « {name} » est en pause. Choisissez un autre compte dans le menu des modèles ou réactivez celui-ci dans les réglages.",
     "agent.cli.account_removed": "Le compte {cli} de cette conversation a été supprimé. Choisissez un autre compte dans le menu des modèles.",
-    "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs.",
+    "agent.cli.account_signed_out": "Le compte {cli} « {name} » est déconnecté. Connectez-vous dans Paramètres > Fournisseurs CLI.",
     "agent.cli.account_choice_unreadable": "Skynet ne peut pas lire quel compte {cli} cette conversation utilise. Le fichier des comptes de la conversation est endommagé ou verrouillé. Choisissez un compte dans le menu des modèles.",
     "agent.cli.accounts_unreadable": "Skynet ne peut pas lire la liste enregistrée des comptes CLI, donc {cli} n'a pas démarré. Le fichier accounts.json du dossier de données de Skynet est endommagé ou verrouillé. Skynet ne l'a pas modifié.",
     "agent.conversation.fork_accounts": "Skynet n'a pas créé la copie, car il ne peut pas copier les comptes CLI de cette conversation. Choisissez un compte dans le menu des modèles de cette conversation, envoyez un message, puis réessayez.",

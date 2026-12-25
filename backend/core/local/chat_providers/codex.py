@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -44,6 +45,7 @@ from core.local.chat_providers.base import (
     ChatMode,
     CommandsListed,
     ContextCompacted,
+    ContextCompacting,
     FileChange,
     GoalUpdated,
     InputOption,
@@ -55,11 +57,13 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SignedOutModels,
     SubagentOutcome,
     TextDelta,
     ToolFinished,
+    ToolImage,
     ToolKind,
     ToolOutputDelta,
     ToolStarted,
@@ -69,6 +73,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     unsent_text,
 )
+from core.local.chat_providers.elicitation import CANCEL, elicitation_input
 from core.local.cli_accounts import AccountError, listing_env
 from core.local.cli_commands import (
     CliCommand,
@@ -94,7 +99,8 @@ _EXIT_POLL_SECONDS = 1.0
 # The tail of a background command's output, and the part of a subagent's report, that the chat keeps.
 _END_OUTPUT_CHARS = 2_000
 _REPORT_CHARS = 40_000
-_STDOUT_LIMIT = 16 * 1024 * 1024
+# One line can hold a whole base64 image, and a longer line would end the turn.
+_STDOUT_LIMIT = 64 * 1024 * 1024
 _STDERR_TAIL = 4000
 # T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
 _MCP_TOOL_TIMEOUT_SECONDS = 65 * 60
@@ -104,12 +110,22 @@ _THREAD_CONFIG: dict[str, Any] = {
     "mcp_optional_startup_grace_ms": 10_000,
     "features.concurrent_reasoning_summaries": True,
 }
-_TOOL_ITEMS = {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}
+_TOOL_ITEMS = {
+    "commandExecution",
+    "fileChange",
+    "mcpToolCall",
+    "dynamicToolCall",
+    "webSearch",
+    "imageGeneration",
+    "imageView",
+}
 _TOOL_KINDS: dict[str, ToolKind] = {
     "commandExecution": "command",
     "fileChange": "file_change",
     "mcpToolCall": "mcp_tool",
     "webSearch": "web_search",
+    "imageGeneration": "image_generation",
+    "imageView": "file_read",
 }
 _ONCE_OPTION = re.compile(
     r"^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$", re.IGNORECASE
@@ -695,6 +711,48 @@ def _is_always_field(key: str, field: dict[str, Any]) -> bool:
     return key.lower() == "persist" or any(word in text.lower() for text in words for word in persistent)
 
 
+def _is_approval(params: dict[str, Any]) -> bool:
+    """Tell whether an elicitation only asks for permission, so the approval card answers it.
+
+    Args:
+        params: The ``mcpServer/elicitation/request`` params.
+
+    Returns:
+        Whether Codex marks it as an approval, or its form asks for nothing but how long the permission lasts.
+    """
+    meta = params.get("_meta")
+    if isinstance(meta, dict) and meta.get("codex_approval_kind"):
+        return True
+    schema = params.get("requestedSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if params.get("mode") == "url":
+        return False
+
+    def lasting(key: str, field: Any) -> bool:
+        """Tell whether one field only asks how long the permission lasts.
+
+        Args:
+            key: The field name.
+            field: The field schema.
+
+        Returns:
+            Whether it is a persistence switch, or a choice of once, session and always.
+        """
+        if not isinstance(field, dict):
+            return False
+        options = [str(option.get("const")) for option in field.get("oneOf") or [] if isinstance(option, dict)]
+        options = options or [str(value) for value in field.get("enum") or []]
+        if not options:
+            return field.get("type") == "boolean" and _is_always_field(key, field)
+        return all(
+            _persistence(option) or _ONCE_OPTION.match(option.strip()) or "always" in option.lower()
+            for option in options
+        )
+
+    # A form without fields only asks for a yes.
+    return not isinstance(properties, dict) or all(lasting(key, field) for key, field in properties.items())
+
+
 def elicitation_response(params: dict[str, Any], decision: ApprovalDecision) -> dict[str, Any]:
     """Answer an MCP elicitation (T3 ``toMcpElicitationResponse``).
 
@@ -770,6 +828,81 @@ def _permissions_kind(permissions: dict[str, Any]) -> ApprovalKind:
     return "file_change" if asks("write") else "file_read" if asks("read") else "command"
 
 
+def _content_text(parts: Any) -> str:
+    """Join the text of a tool's content parts.
+
+    Args:
+        parts: MCP content, or the content items of a dynamic tool.
+
+    Returns:
+        The texts.
+    """
+    texts = [part.get("text") for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
+    return "\n".join(str(text) for text in texts if text)
+
+
+def _made_image(item: dict[str, Any]) -> tuple[str, bool, tuple[ToolImage, ...]]:
+    """Read a finished image generation.
+
+    Args:
+        item: The completed ``imageGeneration`` item.
+
+    Returns:
+        The prompt that Codex used or the reason that there is no image, whether the generation failed, and
+        the image.
+    """
+    failure = item.get("failure")
+    if isinstance(failure, dict) and failure.get("type") == "usageLimitExceeded":
+        return "Your plan's image limit is reached.", True, ()
+    image = tool_images.encoded_image(item.get("result")) or tool_images.file_image(item.get("savedPath"))
+    # An item can hold only ``fileId``, a file of the vendor that this app cannot read.
+    if image is None or (failure and not image.data):
+        return "Codex did not return an image.", True, ()
+    return str(item.get("revisedPrompt") or ""), False, (image,)
+
+
+def _shown_images(item: dict[str, Any]) -> tuple[ToolImage, ...]:
+    """Read the images that a finished tool item shows, other than a made one.
+
+    Args:
+        item: The completed thread item.
+
+    Returns:
+        The images.
+    """
+    if item.get("type") == "imageView":
+        image = tool_images.file_image(item.get("path"))
+        return (image,) if image else ()
+    if item.get("type") == "mcpToolCall":
+        return tool_images.part_images((item.get("result") or {}).get("content"))
+    return tool_images.part_images(item.get("contentItems"))
+
+
+def _web_output(item: dict[str, Any]) -> str:
+    """Read what a finished web search did; Codex names the query only at the end.
+
+    Args:
+        item: The completed ``webSearch`` item.
+
+    Returns:
+        The queries or the page, then the results in Claude Code's ``Links:`` form, which the chat shows as links.
+    """
+    action = value if isinstance(value := item.get("action"), dict) else {}
+    if action.get("type") == "openPage":
+        texts = [action.get("url")]
+    elif action.get("type") == "findInPage":
+        texts = [action.get("pattern"), action.get("url")]
+    else:
+        texts = action.get("queries") or [action.get("query") or item.get("query")]
+    links = [
+        {"title": str(result.get("title") or result["url"]), "url": result["url"]}
+        for result in item.get("results") or []
+        if isinstance(result, dict) and result.get("url")
+    ]
+    lines = [str(text) for text in texts if text]
+    return "\n".join([*lines, f"Links: {json.dumps(links, ensure_ascii=False)}"] if links else lines)
+
+
 def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
     """Read a finished tool item's output.
 
@@ -790,13 +923,11 @@ def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
         error = item.get("error") or {}
         if error:
             return str(error.get("message") or error), True
-        content = (item.get("result") or {}).get("content") or []
-        texts = [str(part.get("text")) for part in content if isinstance(part, dict) and part.get("type") == "text"]
-        return "\n".join(texts), failed
+        return _content_text((item.get("result") or {}).get("content")), failed
     if kind == "dynamicToolCall":
-        parts = item.get("contentItems") or []
-        texts = [str(part.get("text")) for part in parts if isinstance(part, dict) and part.get("text")]
-        return "\n".join(texts), failed or item.get("success") is False
+        return _content_text(item.get("contentItems")), failed or item.get("success") is False
+    if kind == "webSearch":
+        return _web_output(item), failed
     return "", failed
 
 
@@ -873,6 +1004,11 @@ def _tool_started(item: dict[str, Any], parent: str | None = None) -> ToolStarte
         return ToolStarted(call_id, kind, title, {"changes": changes}, tool_kind, parent)
     if kind == "webSearch":
         return ToolStarted(call_id, kind, str(item.get("query") or ""), {"query": item.get("query")}, tool_kind, parent)
+    if kind == "imageGeneration":
+        return ToolStarted(call_id, kind, "", {}, tool_kind, parent)
+    if kind == "imageView":
+        path = str(item.get("path") or "")
+        return ToolStarted(call_id, kind, path, {"path": path}, tool_kind, parent)
     arguments = item.get("arguments")
     tool = str(item.get("tool") or kind)
     server = item.get("server")
@@ -912,6 +1048,8 @@ class _PendingInput:
 
     rpc_id: Any
     native_ids: dict[str, str]
+    # Builds the result of an MCP form; ``None`` for Codex's own questions.
+    respond: Callable[[dict[str, list[str]]], dict[str, Any]] | None = None
 
 
 class CodexChatSession:
@@ -953,6 +1091,10 @@ class CodexChatSession:
         self._turn_id: str | None = None
         self._interrupting = False
         self._compacting = False
+        # Whether the chat shows a compaction that has no result yet.
+        self._compaction_open = False
+        self._new_chat = True
+        self._warned: set[str] = set()
         self._error: str | None = None
         self._code: str | None = None
         # Child thread id to the subagent call that started it.
@@ -988,22 +1130,24 @@ class CodexChatSession:
         self._mcp_failed: set[str] = set()
         self._background: set[asyncio.Task[None]] = set()
 
-    async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+    async def _start(self, cwd: Path, env: dict[str, str], launcher: Path | None = None) -> None:
         """Start ``codex app-server`` and initialize it (T3 ``codexAppServerArgs``, ``buildCodexInitializeParams``).
 
         Args:
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``codex``.
 
         Raises:
             CodexRpcError: When the binary is missing or initialize fails.
         """
-        binary = self._binary or find_codex()
+        binary = str(launcher) if launcher else self._binary or find_codex()
         if binary is None:
             raise CodexRpcError("the codex CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
             binary,
             "app-server",
+            *cli_settings.launch_flags("codex-cli"),
             "-c",
             "thread_unload_delay_secs=0",
             cwd=str(cwd),
@@ -1147,6 +1291,12 @@ class CodexChatSession:
             if method in ("turn/started", "turn/completed", "item/started", "item/completed"):
                 self._early.setdefault(str(thread), []).append((method, params))
             return
+        if method == "serverRequest/resolved":
+            request_id = str(params.get("requestId"))
+            # An answer of the user already left both maps; Codex dropped a request that is still in one.
+            if self._pending.pop(request_id, None) or self._inputs.pop(request_id, None):
+                self._emit(RequestWithdrawn(request_id))
+            return
         raw_item = params.get("item")
         item: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
         if method == "item/agentMessage/delta" and params.get("delta"):
@@ -1158,6 +1308,8 @@ class CodexChatSession:
             item_id, text = str(params.get("itemId")), str(params["delta"])
             self._tails[item_id] = (self._tails.get(item_id, "") + text)[-_END_OUTPUT_CHARS:]
             self._emit(ToolOutputDelta(item_id, text))
+        elif method == "item/mcpToolCall/progress" and params.get("message"):
+            self._emit(ToolOutputDelta(str(params.get("itemId")), f"{params['message']}\n"))
         elif method == "item/plan/delta" and parent is None:
             item_id = str(params.get("itemId"))
             self._plans[item_id] = self._plans.get(item_id, "") + str(params.get("delta") or "")
@@ -1252,6 +1404,11 @@ class CodexChatSession:
                 details = str(error.get("additionalDetails") or "").strip()
                 self._error = details or str(error.get("message") or "the turn failed")
                 self._code = _error_code(error.get("codexErrorInfo"))
+        elif method == "model/rerouted":
+            self._warn(f"Codex switched from {params.get('fromModel')} to {params.get('toModel')} for this turn.")
+        elif method in ("warning", "guardianWarning", "configWarning", "deprecationNotice"):
+            text = "\n".join(str(params[key]) for key in ("message", "summary", "details") if params.get(key))
+            self._warn(text, "deprecation" if method == "deprecationNotice" else "other")
         elif method == "hook/completed" and params.get("turnId") is not None:
             self._on_hook(params.get("run") or {})
         elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
@@ -1279,6 +1436,19 @@ class CodexChatSession:
                 self._events.put_nowait(_SELF_TURN)
         elif method == "turn/completed":
             self._on_turn_completed(params.get("turn") or {})
+
+    def _warn(self, message: str, kind: Literal["deprecation", "other"] = "other") -> None:
+        """Show one of Codex's warnings, once.
+
+        Args:
+            message: The warning.
+            kind: The notice kind.
+        """
+        # Each message starts a new process, which repeats its start-up warnings; only a new chat shows them.
+        if not message or message in self._warned or (self._turn_id is None and not self._new_chat):
+            return
+        self._warned.add(message)
+        self._emit(Notice("warning", message, kind))
 
     def _on_hook(self, run: dict[str, Any]) -> None:
         """Report a hook's warnings and its stop reason (T3's ``hook/completed`` handler).
@@ -1360,6 +1530,9 @@ class CodexChatSession:
                     self._add_child(str(thread), item_id, starts=False)
         elif kind == "subAgentActivity":
             self._on_subagent_activity(item, parent)
+        elif kind == "contextCompaction" and parent is None:
+            self._compaction_open = True
+            self._emit(ContextCompacting())
         elif kind in _TOOL_ITEMS:
             if kind == "fileChange":
                 self._file_kinds[item_id] = {
@@ -1387,13 +1560,18 @@ class CodexChatSession:
             self._review = str(item.get("review") or "")
             self._on_text_completed({**item, "text": self._review, "phase": "final_answer"}, None)
         elif kind == "contextCompaction" and parent is None:
+            self._compaction_open = False
             self._emit(ContextCompacted("manual" if self._compacting else "auto"))
         elif kind == "collabAgentToolCall":
             self._on_collab_completed(item, parent)
         elif kind == "subAgentActivity":
             self._on_subagent_activity(item, parent)
         elif kind in _TOOL_ITEMS:
-            output, is_error = _tool_output(item)
+            if kind == "imageGeneration":
+                output, is_error, images = _made_image(item)
+            else:
+                output, is_error = _tool_output(item)
+                images = _shown_images(item)
             denial = self._denials.pop(item_id, None)
             if item.get("status") == "declined" and denial and not output:
                 output = denial
@@ -1402,7 +1580,7 @@ class CodexChatSession:
             if self._commands.pop(item_id, None) is not None:
                 self._tails.pop(item_id, None)
                 self._settle(item_id, is_error)
-            self._emit(ToolFinished(item_id, output, is_error, changes, exit_code))
+            self._emit(ToolFinished(item_id, output, is_error, changes, exit_code, images=images))
 
     def _on_text_completed(self, item: dict[str, Any], parent: str | None) -> None:
         """Finish an assistant message (T3's ``agentMessage`` completion and retry dedupe).
@@ -1553,6 +1731,9 @@ class CodexChatSession:
             return
         if self._turn_id is None and self._compacting:
             return
+        if self._compaction_open:
+            self._compaction_open = False
+            self._emit(ContextCompacting(active=False))
         status = turn.get("status")
         message = (turn.get("error") or {}).get("message") or self._error
         if status == "interrupted" or (status == "completed" and self._interrupting):
@@ -1603,6 +1784,15 @@ class CodexChatSession:
             kind = _permissions_kind(permissions)
             detail = _permissions_prompt(permissions)
             await self._ask(rpc_id, method, params, kind, "", detail, reason, None)
+        elif method == "mcpServer/elicitation/request" and not _is_approval(params):
+            # The user's own data or link is no permission, so full access asks for it too.
+            form = elicitation_input(params)
+            if form is None:
+                await self._answer(rpc_id, CANCEL)
+                return
+            request_id = str(rpc_id)
+            self._inputs[request_id] = _PendingInput(rpc_id, {}, form.respond)
+            self._emit(UserInputRequested(request_id, form.questions))
         elif method == "mcpServer/elicitation/request":
             acceptance = elicitation_response(params, ApprovalDecision.ACCEPT)
             if acceptance["action"] != "accept":
@@ -1697,6 +1887,7 @@ class CodexChatSession:
             review: Whether the turn is a ``/review``.
         """
         self._mode = config.mode
+        self._new_chat = not config.resume_id
         self._mcp_name = config.mcp.name
         env = {**codex_env(config.mcp.token), **config.env}
         if config.resume_id and not config.fork:
@@ -1706,7 +1897,7 @@ class CodexChatSession:
             await kept_clis.end_before_turn(config.resume_id, reason)
         self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
         self._sign_outs = kept_clis.login_count(PROVIDER_ID, self._account)
-        await self._start(config.cwd, env)
+        await self._start(config.cwd, env, config.launcher)
         params: dict[str, Any] = {
             "cwd": str(config.cwd),
             "model": config.model,
@@ -1716,7 +1907,9 @@ class CodexChatSession:
         if not config.resume_id:
             # Unlike `turn/start`, `review/start` takes no permissions, so the thread must have the chat's.
             load = load_permissions(config.mode) if review else {}
-            result = await self._request("thread/start", {**params, **load, "threadSource": "user"})
+            # An ephemeral thread leaves no session file, so a run adds nothing to the user's Codex history.
+            ephemeral = {"ephemeral": True} if config.launcher else {}
+            result = await self._request("thread/start", {**params, **load, "threadSource": "user", **ephemeral})
             self._thread_id = str(result["thread"]["id"])
             return
         try:
@@ -2014,6 +2207,7 @@ class CodexChatSession:
         # An active goal makes Codex start paid turns by itself. An open question needs the user, who is gone.
         if (
             not config.keep_alive
+            or config.launcher is not None
             or config.on_background_end is None
             or end.stop_reason != "end_turn"
             or self._interrupting
@@ -2084,13 +2278,17 @@ class CodexChatSession:
         pending = self._inputs.pop(request_id, None)
         if pending is None:
             return False
-        native = {
-            pending.native_ids[question]: {"answers": [str(value) for value in values]}
-            for question, values in answers.items()
-            if question in pending.native_ids
-        }
+        if pending.respond is not None:
+            result = pending.respond(answers)
+        else:
+            native = {
+                pending.native_ids[question]: {"answers": [str(value) for value in values]}
+                for question, values in answers.items()
+                if question in pending.native_ids
+            }
+            result = {"answers": native}
         try:
-            await self._answer(pending.rpc_id, {"answers": native})
+            await self._answer(pending.rpc_id, result)
         except CodexRpcError:
             return False
         return True
@@ -2352,6 +2550,7 @@ class CodexChatSession:
                             str(row.get("displayName") or row["model"]),
                             _model_efforts(row),
                             _model_fast(row),
+                            default=row.get("isDefault") is True,
                         )
                         for row in result.get("data") or []
                     )

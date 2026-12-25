@@ -244,6 +244,8 @@ from .chat_media import (
     load_media_data,
     load_owned_media,
     media_copy_bytes,
+    store_tool_image,
+    tool_media_ids,
 )
 from .chat_turns import chat_turns
 from .connectors import connector_secret
@@ -2236,7 +2238,7 @@ def _wake_for_results(engine: Engine, late: LateTurn) -> None:
 
 
 def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) -> None:
-    """Delete the chat's files that no stored user turn names any more.
+    """Delete the chat's files that no stored turn names any more.
 
     An edit or a regenerate deletes the turns that named the old files, so
     without this the files stay, and count against storage, until the chat goes.
@@ -2249,13 +2251,14 @@ def _free_unnamed_media(session: Session, conversation_id: str, keep: set[str]) 
     held = set(session.scalars(select(ChatMediaModel.id).where(ChatMediaModel.conversation_id == conversation_id)))
     if not held - keep:
         return
-    metas = session.scalars(
-        select(AgentMessageModel.router_metadata).where(
-            AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "user"
+    turns = session.execute(
+        select(AgentMessageModel.router_metadata, AgentMessageModel.tool_calls).where(
+            AgentMessageModel.conversation_id == conversation_id
         )
     )
     named = set(keep)
-    for meta in metas:
+    for meta, calls in turns:
+        named.update(tool_media_ids(calls))
         media = meta.get("media") if isinstance(meta, dict) else None
         if isinstance(media, list):
             named.update(item.get("id") for item in media if isinstance(item, dict))
@@ -3696,7 +3699,7 @@ def _end_cut_call(
     locked the reloaded wizard's fields for good. A subagent and a command
     also say whether the user stopped them or Skynet stopped watching them.
     A script and its other calls did not fail: they end as stopped, as in the
-    live panel.
+    live panel. So does an image that the user stopped.
 
     Args:
         call: The stored call; changed in place. One that has its own end keeps it.
@@ -3724,7 +3727,8 @@ def _end_cut_call(
         call.update(lost_calls([call], reason)[0])
         return
     call["endedAt"] = ended_at
-    if in_script and not (subagent or command):
+    made_image = payload.get("kind") == "image_generation" and state == "stopped"
+    if made_image or (in_script and not (subagent or command)):
         call["status"] = "done"
         call["payload"] = {**payload, "stopped": True}
         return
@@ -3979,7 +3983,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
         data: The ``tool_end`` data.
 
     Returns:
-        ``changes``, ``exitCode``, ``background``, ``stoppable``, ``startFailure`` and a script's ``outcome``
+        ``changes``, ``media``, ``exitCode``, ``background``, ``stoppable``, ``startFailure`` and a script's ``outcome``
         when the event has them.
     """
     fields: dict[str, Any] = {}
@@ -3995,6 +3999,8 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     ]
     if changes:
         fields["changes"] = changes
+    if data.get("media"):
+        fields["media"] = data["media"]
     exit_code = data.get("exit_code")
     if isinstance(exit_code, int) and not isinstance(exit_code, bool):
         fields["exitCode"] = exit_code
@@ -5935,6 +5941,9 @@ def create_generalist_agent_router(
                     wake=req.user_message == _WAKE_MARK and not away,
                     on_wake=_wake_starter(conversation_id) if wakes and conversation_id else None,
                     on_background_end=turn_ends.record if turn_ends is not None else None,
+                    store_image=partial(store_tool_image, job_store, current_user.username, conversation_id)
+                    if engine is not None
+                    else None,
                 )
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.

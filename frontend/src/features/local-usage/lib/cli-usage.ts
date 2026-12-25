@@ -55,7 +55,7 @@ export type CliLoginResult =
   | { status: "error"; url: null; seconds_left: null };
 
 /** What `POST /local/cli-usage/{cli}/logout` answers. */
-export type CliLogoutStatus = "signed_out" | "error";
+export type CliLogoutStatus = "signed_out" | "mac_signed_in" | "error";
 
 // While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
 export const SIGN_IN_POLL_MS = 3_000;

@@ -30,6 +30,7 @@ function provider(id: string, over: Partial<HostCliProvider> = {}): HostCliProvi
     install_command: null,
     install_url: null,
     description: null,
+    own_plan: true,
     ...over,
   };
 }
@@ -56,9 +57,9 @@ test("navigation holds a missing provider and never blocks going back", () => {
   });
 });
 
-test("the state reads install, then off, then ready", () => {
+test("the state reads install, then ready", () => {
   assert.equal(providerState(provider("kiro", { installed: false })), "install");
-  assert.equal(providerState(provider("kiro", { enabled: false })), "disabled");
+  assert.equal(providerState(provider("kiro", { enabled: false })), "ready");
   assert.equal(providerState(provider("kiro")), "ready");
   // Skynet installs an added agent on its first turn, so it never needs an install here.
   assert.equal(providerState(provider("acp:goose", { kind: "acp", installed: false })), "ready");
@@ -66,7 +67,7 @@ test("the state reads install, then off, then ready", () => {
 
 test("the welcome groups keep T3's first-class order and show only found providers next", () => {
   const groups = groupProviders([
-    provider("opencode", { enabled: false }),
+    provider("opencode"),
     provider("kiro", { installed: false }),
     provider("codex-cli"),
     provider("antigravity", { installed: false }),
@@ -80,7 +81,7 @@ test("the welcome groups keep T3's first-class order and show only found provide
   );
   assert.deepEqual(
     groups.found.map((p) => p.id),
-    // Ready ones by name ("copilot" before "Goose"), then the one turned off.
+    // By name: "copilot" before "Goose".
     ["copilot", "acp:goose", "opencode"],
   );
   assert.deepEqual(
@@ -110,22 +111,22 @@ test("the Provider step lists the top six CLIs in their fixed order, installed o
     provider("copilot"),
     provider("claude-code"),
   ]).map((p) => p.id);
-  assert.deepEqual(ids, ["claude-code", "codex-cli", "antigravity", "muse", "pi", "opencode"]);
+  assert.deepEqual(ids, ["claude-code", "codex-cli", "antigravity", "muse", "opencode", "copilot"]);
 });
 
-test("the other CLIs are search only, matched by name or id", () => {
+test("the other CLIs with their own plan are search only, matched by name or id", () => {
   const rows = [
     provider("claude-code"),
     provider("kiro", { name: "Kiro" }),
     provider("copilot", { name: "GitHub Copilot" }),
-    provider("fx", { name: "fx" }),
+    provider("fx", { name: "fx", own_plan: false }),
     provider("acp:goose", { kind: "acp", name: "Goose" }),
   ];
   assert.deepEqual(
     searchOnlyProviders(rows, "").map((p) => p.id),
-    ["fx", "copilot", "kiro"],
+    ["kiro"],
   );
-  assert.deepEqual(searchOnlyProviders(rows, " git ").map((p) => p.id), ["copilot"]);
+  assert.deepEqual(searchOnlyProviders(rows, " kir ").map((p) => p.id), ["kiro"]);
   assert.deepEqual(searchOnlyProviders(rows, "KIRO").map((p) => p.id), ["kiro"]);
   assert.deepEqual(searchOnlyProviders(rows, "claude"), []);
 });

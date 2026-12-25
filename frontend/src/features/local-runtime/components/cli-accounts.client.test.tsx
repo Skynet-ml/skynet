@@ -76,6 +76,7 @@ const cli = (id: string, name: string, installed = true): HostCliProvider => ({
   install_command: null,
   install_url: null,
   description: null,
+  own_plan: true,
 });
 
 interface Sent {

@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "喺指標程式碼用 llm(model=...) 設定模型。",
     "contract.metric_model_empty": "llm() 入面嘅 model= 唔可以係空，亦唔可以只包含空格。",
+    "contract.metric_model_needs_api": "指標呼叫咗 llm(model=\"…\")，但係呢次執行冇 API 模型。移除 model= 等你嘅 CLI 回答，或者為指標揀一個 API 模型。",
     "contract.metric_model_conflict": "已儲存嘅指標模型同程式碼入面嘅 model= 唔一致。請移除已儲存嘅模型，或者修改程式碼。",
     "contract.metric_model_declaration": "llm() 呼叫最多只可以用字串常值指定一個模型，例如 model=\"openai/gpt-4.1-mini\"。唔指定 model= 就會用反思模型。 請直接呼叫 llm()。請用具名參數傳遞設定，唔好用 **kwargs。",
     "optimization.dspy_run_retired": "Skynet 而家只會優化程式碼庫。DSPy 程式運行已經唔可以再開始、繼續、複製、提供服務或者排程。請改為開始一個新嘅程式碼庫優化。",
@@ -187,7 +188,7 @@
     "agent.cli.unknown_command": "{cli} 冇 Skynet 可以喺呢度執行嘅 {command} 指令，所以冇傳送任何內容。如果佢係 {cli} 終端機嘅指令，請喺終端機開啟 {cli} 再執行。",
     "agent.cli.account_paused": "{cli} 帳戶「{name}」已暫停。請喺模型選單揀另一個帳戶，或者喺設定度恢復佢。",
     "agent.cli.account_removed": "呢個對話嘅 {cli} 帳戶已經移除。請喺模型選單揀另一個帳戶。",
-    "agent.cli.account_signed_out": "{cli} 帳戶「{name}」已登出。請喺 設定 > 供應商 登入。",
+    "agent.cli.account_signed_out": "{cli} 帳戶「{name}」已登出。請喺 設定 > CLI 供應商 登入。",
     "agent.cli.account_choice_unreadable": "Skynet 讀取唔到呢個對話用緊邊個 {cli} 帳戶。對話嘅帳戶檔案損壞咗或者被鎖定。請喺模型選單揀一個帳戶。",
     "agent.cli.accounts_unreadable": "Skynet 讀取唔到已儲存嘅 CLI 帳戶清單，所以 {cli} 冇啟動。Skynet 資料資料夾入面嘅 accounts.json 損壞咗或者被鎖定。Skynet 冇改過佢。",
     "agent.conversation.fork_accounts": "Skynet 冇建立副本，因為複製唔到呢個對話嘅 CLI 帳戶。請喺呢個對話嘅模型選單揀一個帳戶，傳送一個訊息，然後再試一次。",

@@ -73,13 +73,20 @@ import {
   runBalance,
 } from "../lib/budget-limit";
 import { cloneToSlices, withoutRemovedProposerFields } from "../lib/clone-payload";
+import {
+  cliReflects,
+  metricOnCli,
+  runMetricModel,
+  runOptimizer,
+  withoutCliFields,
+  withoutCliHarness,
+} from "../lib/run-cli";
 import { shortfallToast } from "../components/v2/shortfall-toast";
 import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
   metricModelUnpriced,
-  storedMetricModel,
   runFloor as computeRunFloor,
   runModels,
   startingLimitCents,
@@ -805,23 +812,49 @@ export function WizardV2Provider({
   // repository; the task step and Run hold until it verifies the current one.
   const [repoCheck, setRepoCheck] = useState<RepoCheck | null>(null);
   const repoTarget = repoCheckTarget(state.task.repo);
+  const runProposer = useMemo(() => {
+    // A draft saved before a proposer field left the server can still hold it.
+    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
+    // The user's CLIs are on this Mac, so a hosted run uses none; the setup keeps the pick.
+    return runSource === "hosted" ? withoutCliFields(proposer) : withoutCliHarness(proposer);
+  }, [state.optimizer.proposer, runSource]);
+
+  // The setup as this run sends it, so its checks match its request.
+  const runState = useMemo(
+    () => ({ ...state, optimizer: { ...state.optimizer, proposer: runProposer } }),
+    [state, runProposer],
+  );
+  const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
+  const submittedModels = runModels(
+    runOptimizer(runState.optimizer),
+    metricCallsModel && !metricOnCli(state.workspace, runProposer),
+    state.workspace.metricCode,
+    runMetricModel(state.workspace, runProposer),
+  );
+  // A This Mac run bills the user's own plan, so Skynet checks no balance (SKY-1144).
+  const localRun = runSource === "local" && isLocalMode();
+  const noApiModels =
+    localRun &&
+    cliReflects(runProposer, state.optimizer.choice) &&
+    submittedModels.length === 0;
+
   const stepIssue = useCallback(
     (step: WizardStepId) =>
-      computeStepIssue(state, step, optimizerCatalog, { metricCommand, repoCheck }),
-    [state, optimizerCatalog, metricCommand, repoCheck],
+      computeStepIssue(runState, step, optimizerCatalog, { metricCommand, repoCheck }),
+    [runState, optimizerCatalog, metricCommand, repoCheck],
   );
 
   // The Optimizer step is blocked only once it has a setup to judge; before
   // that, Guided's flow must not flash the step in and out.
   const optimizerBlocked =
-    Boolean(mode) && computeStepIssue(state, "optimizer", optimizerCatalog) !== null;
+    Boolean(mode) && computeStepIssue(runState, "optimizer", optimizerCatalog) !== null;
   const baseSteps = useMemo(() => wizardSteps(state, optimizerBlocked), [state, optimizerBlocked]);
   // A cleared limit fails the hardening Start and the run with `budget.invalid`,
   // so Guided keeps its Optimizer step, where the limit is set, until it is fixed (SKY-450).
   const [limitSeen, setLimitSeen] = useState(false);
   if (!limitSeen && budget.maxCostCents != null) setLimitSeen(true);
   const limitCleared = isLimitCleared(
-    { uncapped: budget.budgetUncapped, limit: budget.maxCostCents },
+    { uncapped: budget.budgetUncapped || noApiModels, limit: budget.maxCostCents },
     limitSeen,
     baseSteps,
     state.furthestStep,
@@ -902,17 +935,10 @@ export function WizardV2Provider({
   // While the wizard's agent works, missing code reads as being written.
   const agentWriting = useWizardStateOptional()?.agentBusy ?? false;
   const stepsBlockedReason = useMemo(
-    () => blockedReason(state, optimizerCatalog, { agentWriting, metricCommand, repoCheck }),
-    [state, optimizerCatalog, agentWriting, metricCommand, repoCheck],
+    () => blockedReason(runState, optimizerCatalog, { agentWriting, metricCommand, repoCheck }),
+    [runState, optimizerCatalog, agentWriting, metricCommand, repoCheck],
   );
 
-  const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
-  const submittedModels = runModels(
-    state.optimizer,
-    metricCallsModel,
-    state.workspace.metricCode,
-    storedMetricModel(state.workspace.metricModel, state.workspace.metricCode),
-  );
   const { holds: callHolds, boxHoldCents, settled: costSettled } = useModelCallHolds(
     submittedModels,
     runSource,
@@ -953,8 +979,6 @@ export function WizardV2Provider({
   // The balance that funds the run: the hosted account's for a Web run, the Mac's own otherwise.
   const { totalCents, available: balanceKnown, shown: shownBalance } = useBalance();
 
-  // A This Mac run bills the user's own plan, so Skynet checks no balance (SKY-1144).
-  const localRun = runSource === "local" && isLocalMode();
   const balanceCents = runBalance(
     runOn,
     { available: balanceKnown, totalCents },
@@ -963,7 +987,7 @@ export function WizardV2Provider({
   );
   // The balance must cover the spending limit, or Run holds and says both amounts.
   const overBalance = limitAboveBalance({
-    uncapped: budgetUncapped,
+    uncapped: budgetUncapped || noApiModels,
     limit: maxCostCents,
     balance: balanceCents,
   });
@@ -1031,8 +1055,6 @@ export function WizardV2Provider({
   const username = session?.user?.name ?? "";
   // Submit sends this exact request, and the Web check judges it.
   const repoRequest = useMemo(() => {
-    // A draft saved before a proposer field left the server can still hold it.
-    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
     // The pick stays in the setup, but the request names the provider the
     // picker shows on the run's server: a pick that server does not offer
     // (a Mac/Web switch, a draft from the other server) sends what it shows
@@ -1042,11 +1064,11 @@ export function WizardV2Provider({
       sandboxProviders,
     );
     return repoRunRequest(
-      { ...state, optimizer: { ...state.optimizer, proposer, sandboxProvider } },
+      { ...state, optimizer: { ...state.optimizer, proposer: runProposer, sandboxProvider } },
       {
         username,
         tokenSource,
-        maxCostCents: budgetUncapped ? null : maxCostCents,
+        maxCostCents: budgetUncapped || noApiModels ? null : maxCostCents,
         // The ids belong to this app's server; a web run from the Mac cannot resolve them.
         savedSecrets: runSource === "local" ? savedSecrets : [],
         metricCommand,
@@ -1054,9 +1076,11 @@ export function WizardV2Provider({
     );
   }, [
     state,
+    runProposer,
     username,
     tokenSource,
     budgetUncapped,
+    noApiModels,
     maxCostCents,
     sandboxProviders,
     runSource,
@@ -1138,7 +1162,7 @@ export function WizardV2Provider({
 
   const firstBlockedStep = (): WizardStepId | null => {
     for (const step of WIZARD_V2_STEPS) {
-      if (computeStepIssue(state, step, optimizerCatalog, { metricCommand })) return step;
+      if (computeStepIssue(runState, step, optimizerCatalog, { metricCommand })) return step;
     }
     return null;
   };
@@ -1245,7 +1269,7 @@ export function WizardV2Provider({
     const blocked = firstBlockedStep();
     if (blocked && blocked !== "metric") {
       dispatch({ type: "go", step: blocked });
-      toast.error(v2Text(computeStepIssue(state, blocked, optimizerCatalog) ?? "", guided));
+      toast.error(v2Text(computeStepIssue(runState, blocked, optimizerCatalog) ?? "", guided));
       return;
     }
     return submitRepo();
@@ -1711,9 +1735,10 @@ export function WizardV2Provider({
     costSettled,
     tokenSource,
     maxCostCents,
-    budgetUncapped,
+    budgetUncapped: budgetUncapped || noApiModels,
     balanceCents,
     localRun,
+    noApiModels,
     guided,
     submitPhase,
     hostedChoice,

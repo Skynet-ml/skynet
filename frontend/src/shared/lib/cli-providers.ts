@@ -46,6 +46,24 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   fx: "fx",
 };
 
+// Older drafts and runs name three CLIs by a short id.
+const OLD_CLI_IDS: Readonly<Record<string, string>> = {
+  claude: "claude-code",
+  codex: "codex-cli",
+  opencode_v2: "opencode",
+};
+
+/** The CLI list's id for a stored CLI id. */
+export function runCliId(cli: string): string {
+  return OLD_CLI_IDS[cli] ?? cli;
+}
+
+/** The name of a run's CLI. An ACP agent that this app does not know shows its own id. */
+export function runCliLabel(cli: string): string {
+  const id = runCliId(cli);
+  return HOST_CLI_PROVIDERS[id] ?? id.replace(/^acp:/, "");
+}
+
 /** The subscription menu value of a subscription item. */
 export function subscriptionPick(cli: SubscriptionCli): string {
   return `${SUBSCRIPTION_PICK_PREFIX}${cli}`;

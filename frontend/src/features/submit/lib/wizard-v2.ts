@@ -24,6 +24,7 @@ import {
 import type { TokenSourceMode } from "@/features/billing";
 import type { RepoHost, SandboxProviderCatalog } from "@/shared/lib/api";
 import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
+import { cliReflects, type MetricCli } from "./run-cli";
 import type { RunFloor } from "./run-floor";
 
 export type WizardStepId = "task" | "inputs" | "optimizer" | "metric";
@@ -201,6 +202,8 @@ export interface WorkspaceSlice {
   /** `metric.py`. */
   metricCode: string;
   metricModel: ModelConfig | null;
+  /** Mac app only: the CLI the user picked for the metric's model calls; null or unset for no pick. */
+  metricCli?: MetricCli | null;
   /** Every other workspace file, relative path to text (helpers `run.py` imports). */
   files: Record<string, string>;
   /**
@@ -597,8 +600,8 @@ export function sandboxCatalogForRepo(
 }
 
 /** Whether the models a repository run needs are set. */
-export function optimizerModelsReady(s: WizardV2State): boolean {
-  return hasModel(s.optimizer.reflectionModel);
+export function optimizerModelsReady({ optimizer }: Pick<WizardV2State, "optimizer">): boolean {
+  return hasModel(optimizer.reflectionModel) || cliReflects(optimizer.proposer, optimizer.choice);
 }
 
 /**
@@ -686,7 +689,7 @@ export function withDefaultModels(
 /**
  * The optimizer after a patch. A model role the patch writes was picked (by
  * the user, the setup agent or a cloned run), so it stops following the
- * defaults.
+ * defaults, unless the patch says that it still does.
  */
 export function withOptimizerPatch(
   optimizer: OptimizerSlice,
@@ -696,7 +699,7 @@ export function withOptimizerPatch(
   if (picked.length === 0) return { ...optimizer, ...patch };
   const follows = { ...NOT_FOLLOWING, ...optimizer.followsDefaults };
   for (const role of picked) follows[role] = false;
-  return { ...optimizer, ...patch, followsDefaults: follows };
+  return { ...optimizer, ...patch, followsDefaults: { ...follows, ...patch.followsDefaults } };
 }
 
 /**
@@ -815,7 +818,8 @@ export function fileProposerCommand(
   choice: OptimizerChoice,
 ): readonly string[] | null {
   if (!FILE_PROPOSER_OPTIMIZERS.has(resolveOptimizer(choice))) return null;
-  if (proposer.harness || !proposerCommand?.length) return null;
+  // A run on the user's CLI replaces the file's command too, and names no harness.
+  if (proposer.harness || proposer.subscription_cli || !proposerCommand?.length) return null;
   return proposerCommand;
 }
 
@@ -887,6 +891,8 @@ export interface WizardV2Context {
    * the user's own plan pays, so Skynet charges nothing and checks no balance.
    */
   localRun: boolean;
+  /** The user's own CLI answers every model call, so the run has nothing to limit in money. */
+  noApiModels: boolean;
   /** Guided users get the plainer `<key>.guided` copy where it exists. */
   guided: boolean;
 }

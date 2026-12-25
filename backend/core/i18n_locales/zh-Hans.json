@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "在指标代码中使用 llm(model=...) 设置模型。",
     "contract.metric_model_empty": "llm() 中的 model= 值不能为空或只包含空格。",
+    "contract.metric_model_needs_api": "指标调用了 llm(model=\"…\")，但此次运行没有 API 模型。请移除 model= 以便由您的 CLI 回答，或为指标选择一个 API 模型。",
     "contract.metric_model_conflict": "保存的指标模型与代码中的 model= 不一致。请删除保存的模型或修改代码。",
     "contract.metric_model_declaration": "llm() 调用最多只能用字符串字面量指定一个模型，例如 model=\"openai/gpt-4.1-mini\"。不指定 model= 时使用反思模型。 请直接调用 llm()。请使用具名参数传递设置，不要使用 **kwargs。",
     "optimization.dspy_run_retired": "Skynet 现在只优化代码仓库。DSPy 程序运行已无法开始、恢复、克隆、提供服务或排程。请改为开始新的代码仓库优化。",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli} 没有 Skynet 可以在此运行的 {command} 命令，因此未发送任何内容。如果这是 {cli} 终端的命令，请在终端中打开 {cli} 并运行。",
     "agent.cli.account_paused": "{cli} 账户“{name}”已暂停。请在模型菜单中选择其他账户，或在设置中恢复此账户。",
     "agent.cli.account_removed": "此对话的 {cli} 账户已移除。请在模型菜单中选择其他账户。",
-    "agent.cli.account_signed_out": "{cli} 账户“{name}”已退出登录。请在 设置 > 提供商 中登录。",
+    "agent.cli.account_signed_out": "{cli} 账户“{name}”已退出登录。请在 设置 > CLI 提供商 中登录。",
     "agent.cli.account_choice_unreadable": "Skynet 无法读取此对话使用的 {cli} 账户。对话的账户文件已损坏或被锁定。请在模型菜单中选择一个账户。",
     "agent.cli.accounts_unreadable": "Skynet 无法读取已保存的 CLI 账户列表，因此 {cli} 未启动。Skynet 数据文件夹中的 accounts.json 已损坏或被锁定。Skynet 未更改该文件。",
     "agent.conversation.fork_accounts": "Skynet 未创建副本，因为无法复制此对话的 CLI 账户。请在此对话的模型菜单中选择一个账户并发送一条消息，然后重试。",

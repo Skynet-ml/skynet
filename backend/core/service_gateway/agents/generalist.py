@@ -87,7 +87,7 @@ from ...local.cli_busy import CliUpdatingError
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
-from ...models.blackbox import LOCAL_REPO_PROVIDER
+from ...models.blackbox import BLACKBOX_ENGINE_SHINKA_EVOLVE, LOCAL_REPO_PROVIDER
 from ...models.unified import MIN_PAIRS_FOR_HELD_OUT
 from ...storage.artifacts import ArtifactJobStore, ArtifactStore
 from ...storage.code_state import CodeState
@@ -1190,6 +1190,8 @@ async def _ask_user_input(
         expired, so a late answer goes to the agent as the next message.
     """
     call_id = uuid.uuid4().hex[:12]
+    # An MCP server's form takes no late answer, and its answers are not for the chat, so its card just closes.
+    form = any(question.get("skippable") for question in questions)
     fut = registry.register(call_id, owner)
     emit({"event": "user_input_request", "data": {"request_id": call_id, "questions": questions}})
     try:
@@ -1198,14 +1200,14 @@ async def _ask_user_input(
     except asyncio.CancelledError:
         answers = registry.cancel(call_id)
         # A crashed or ended turn takes no answer either, so the card must not close as if one went.
-        expired = {"expired": True} if answers is None else {}
+        expired = {"expired": True} if answers is None and not form else {}
         emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
-        if answers:
+        if answers and not form:
             emit({"event": "user_input_undelivered", "data": {"questions": questions, "answers": answers}})
         raise
     # The user saw an accepted answer go, so it counts even when the limit ended in the same moment.
     answers = registry.cancel(call_id)
-    expired = {"expired": True} if answers is None else {}
+    expired = {"expired": True} if answers is None and not form else {}
     emit({"event": "user_input_resolved", "data": {"request_id": call_id, **expired}})
     return answers or {}
 
@@ -2339,6 +2341,8 @@ class WizardState(TypedDict, total=False):
     model_config: dict[str, Any]
     model_configured: bool
     reflection_model_config: dict[str, Any]
+    # The user's own CLI that writes this run's versions; set by the client, absent for an API or a hosted run.
+    run_cli: str
     max_cost_cents: int | None
     # The least the spending limit may be: the boxes' opening hold plus spare for the first calls.
     spending_floor_cents: int | None
@@ -2626,7 +2630,9 @@ def _inputs_ready(state: WizardState) -> bool:
 
 
 def _model_ready(state: WizardState) -> bool:
-    """Return True when the reflection model, which every optimizer needs, is chosen."""
+    """Return True when the reflection model is chosen, or when the user's own CLI stands in for it."""
+    if state.get("run_cli") and state.get("optimizer_choice") != BLACKBOX_ENGINE_SHINKA_EVOLVE:
+        return True
     reflection_cfg = state.get("reflection_model_config") or {}
     return bool(isinstance(reflection_cfg, dict) and reflection_cfg.get("name"))
 
@@ -2888,9 +2894,9 @@ _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
     "source": frozenset(
         {"task_objective", "dataset_ready", "dataset_columns", "dataset_case_count", "input_fields", "expected_field"}
     ),
-    "plan": frozenset({"task_objective", "data_mode", "model_configured"}),
+    "plan": frozenset({"task_objective", "data_mode", "model_configured", "run_cli"}),
     "optimizer": frozenset({"data_mode"}),
-    "models": frozenset({"optimizer_choice", "model_configured"}),
+    "models": frozenset({"optimizer_choice", "model_configured", "run_cli"}),
     "budget": frozenset(
         {
             "optimizer_choice",
@@ -4324,7 +4330,8 @@ Rules:
     4. Optimizer — ``optimizer_choice`` (``auto`` is the default and is
        right unless the user names one; ``optimizer_catalog`` lists what
        fits the run and data mode), ``reflection_model_config``
-       (always needed) and ``model_config`` (the task model).
+       (needed unless ``run_cli`` is set; ``shinka_evolve`` always
+       needs it) and ``model_config`` (the task model).
     5. Code — on the Metric screen the wizard writes the scorer that
        reads the repository's checkout. Point the user to that screen;
        its validity check confirms the code before Run.
@@ -4374,7 +4381,8 @@ never claim, suggest, or pass any others):
   ``shinka_evolve``.
   ``optimizer_catalog`` says which are available right now.
   There is no grid search and no model sweep: one run uses one task model
-  and one reflection model.
+  and one reflection model, or the user's own CLI in its place when
+  ``run_cli`` is set.
 * Workspace code: the run's scorer is plain Python that reads the
   repository's checkout. It is written on the wizard's Metric screen,
   never here.
@@ -4498,7 +4506,9 @@ Capabilities worth knowing about:
   unlocks new tools mid-turn: the tool list is computed once at turn
   start from the snapshot you were handed. The unlock happens on the
   next turn.
-* Every optimizer proposes new versions with a reflection model, so
+* Every optimizer proposes new versions with a reflection model. When
+  ``run_cli`` is set, the user's own CLI does that, so leave the model
+  empty unless the user asks for one or picks ``shinka_evolve``. Else
   patch ``reflection_model_config`` in the SAME ``update_wizard_state``
   call as ``model_config`` — typically mirroring the same ``name``.
 * Metric code: NEVER hand-write ``metric_code``, the scorer, here. It is
@@ -5117,15 +5127,17 @@ SCREEN_FOCUS: dict[str, str] = {
     ),
     "plan": (
         "Plan: choose ``optimizer_choice`` (``auto`` unless the user names one) and the task and reflection "
-        "models from ``list_models_for_agent``. " + _MODEL_ROLES
+        "models from ``list_models_for_agent``. When ``run_cli`` is set, the user's own CLI writes the versions, so "
+        "only ``shinka_evolve`` needs a reflection model. " + _MODEL_ROLES
     ),
     "optimizer": (
         "Optimizer: choose ``optimizer_choice``; ``auto`` is right unless the user names one, and "
         "``optimizer_catalog`` lists what fits this repository and data."
     ),
     "models": (
-        "Models: choose ``reflection_model_config`` (always needed) and ``model_config`` (the task model) "
-        "from ``list_models_for_agent``, fitting the chosen optimizer. " + _MODEL_ROLES
+        "Models: choose ``reflection_model_config`` (needed unless ``run_cli`` is set; ``shinka_evolve`` "
+        "always needs it) and ``model_config`` (the task model) from ``list_models_for_agent``, fitting the chosen optimizer. "
+        + _MODEL_ROLES
     ),
     "budget": ("Budget: " + _ASK_FOR_BUDGET + " " + _BUDGET_REFUSED),
     "metric": (
@@ -7257,6 +7269,7 @@ async def _drive_generalist_agent(
                         account=account,
                         account_chat=chat_file.parent if chat_file is not None else None,
                         subagent=True,
+                        store_image=cli_settings.store_image if cli_settings else None,
                     ),
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                     subagent_prompt=program.signature.instructions,

@@ -66,6 +66,7 @@
   "messages": {
     "submit.preflight.scorer_model": "메트릭 코드에서 llm(model=...)으로 모델을 설정하세요.",
     "contract.metric_model_empty": "llm()의 model= 값은 비어 있거나 공백만 포함할 수 없습니다.",
+    "contract.metric_model_needs_api": "메트릭이 llm(model=\"…\")을 호출하지만 이 실행에는 API 모델이 없습니다. model=을 제거하여 CLI가 응답하게 하거나 메트릭에 사용할 API 모델을 선택하세요.",
     "contract.metric_model_conflict": "저장된 지표 모델이 코드의 model=과 일치하지 않습니다. 저장된 모델을 삭제하거나 코드를 변경하세요.",
     "contract.metric_model_declaration": "llm() 호출에는 model=\"openai/gpt-4.1-mini\"처럼 문자열 리터럴로 모델을 최대 하나만 지정해야 합니다. model=이 없으면 리플렉션 모델을 사용합니다. llm()을 직접 호출하세요. 설정은 **kwargs가 아닌 이름이 있는 인수로 전달하세요.",
     "optimization.dspy_run_retired": "Skynet은 이제 저장소만 최적화합니다. DSPy 프로그램 실행은 더 이상 시작, 재개, 복제, 서빙 또는 예약할 수 없습니다. 대신 새 저장소 최적화를 시작하세요.",
@@ -212,7 +213,7 @@
     "agent.cli.unknown_command": "{cli}에는 Skynet이 여기에서 실행할 수 있는 {command} 명령이 없어 아무것도 보내지 않았습니다. {cli} 터미널 명령이라면 터미널에서 {cli}을(를) 열고 실행하세요.",
     "agent.cli.account_paused": "{cli} 계정 “{name}”이(가) 일시 중지되었습니다. 모델 메뉴에서 다른 계정을 선택하거나 설정에서 다시 시작하세요.",
     "agent.cli.account_removed": "이 채팅의 {cli} 계정이 제거되었습니다. 모델 메뉴에서 다른 계정을 선택하세요.",
-    "agent.cli.account_signed_out": "{cli} 계정 “{name}”이(가) 로그아웃되어 있습니다. 설정 > 공급자에서 로그인하세요.",
+    "agent.cli.account_signed_out": "{cli} 계정 “{name}”이(가) 로그아웃되어 있습니다. 설정 > CLI 공급자에서 로그인하세요.",
     "agent.cli.account_choice_unreadable": "이 채팅이 사용하는 {cli} 계정을 읽을 수 없습니다. 채팅의 계정 파일이 손상되었거나 잠겨 있습니다. 모델 메뉴에서 계정을 선택하세요.",
     "agent.cli.accounts_unreadable": "저장된 CLI 계정 목록을 읽을 수 없어 {cli}이(가) 시작되지 않았습니다. Skynet 데이터 폴더의 accounts.json 파일이 손상되었거나 잠겨 있습니다. Skynet은 이 파일을 변경하지 않았습니다.",
     "agent.conversation.fork_accounts": "이 채팅의 CLI 계정을 복사할 수 없어 사본을 만들지 않았습니다. 이 채팅의 모델 메뉴에서 계정을 선택하고 메시지를 보낸 다음 다시 시도하세요.",

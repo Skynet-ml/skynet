@@ -126,7 +126,7 @@ SANDBOX_PROTOCOL = 44
 # unknown proposer field. An image at 39 would run the request the same way, but
 # the worker reads only the current protocol, so it reads no image before 40.
 # Protocol 41 (SKY-1247) removes ``subscription_cli`` from each model config and
-# ``task_subscription_cli`` from the request: only the proposer takes a CLI login.
+# ``task_subscription_cli`` from the request: only the proposer uses a CLI.
 # An image at 40 would still accept a task model on a subscription, so the worker
 # reads no image before 41.
 # Protocol 42 (SKY-1236) does not change the request shape. It adds
