@@ -10,8 +10,11 @@ it the module is skipped. Each test works in its own schema.
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Callable, Iterator
+import logging
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
@@ -24,17 +27,40 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
+from ...billing.budgets import BudgetService
 from ...config import settings
 from ...models.hardening import HardeningJobModel
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents.background_calls import add_reply_notice, end_background_call
+from ...service_gateway.agents.chat_workspace import SavedWorkspace, WorkspaceStore
+from ...service_gateway.agents.feedback import FeedbackTarget, record_feedback
 from ...service_gateway.embedding_pipeline.core import set_embedding_task_name
-from ...storage.models import AgentStagedDatasetModel, ImageBuildModel, JobModel, McpRunDraftModel, UserModel
+from ...storage.artifacts import save_runtime_job
+from ...storage.models import (
+    AgentConversationModel,
+    AgentFeedbackReportModel,
+    AgentMessageModel,
+    AgentStagedDatasetModel,
+    ArtifactJobModel,
+    ArtifactModel,
+    BillingCustomerModel,
+    ChatWorkspaceModel,
+    ExecutionUsageEvidenceModel,
+    ImageBuildModel,
+    JobModel,
+    McpRunDraftModel,
+    ScheduleRunModel,
+    UserModel,
+)
+from ...storage.scratch_files import ScratchFiles
+from ...worker.chat_schedules import KIND_INTERVAL, NewSchedule, RunResult, create_schedule, settle_run
 from .. import model_catalog
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..remote_mcp import mount_remote_mcp
 from ..remote_mcp_repo import register_repo_tools
+from ..routers import generalist_agent as agent_mod
 from ..routers.hardening import create_hardening_router
 from .test_hardening_router import _BODY, _seed, _waiting_fix
 from .test_remote_mcp import MCP_URL, RESOURCE, USER, WRITE_TOKEN, _call, _payload, _seed_token, _Store
@@ -44,6 +70,9 @@ pytestmark = pytest.mark.skipif(
     not TEST_DB_URL or not TEST_DB_URL.startswith("postgresql"),
     reason="Set APP_BUDGET_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
+
+# The conftest turns the title task off for every test, so keep the real one.
+_REAL_AI_TITLE = agent_mod._ai_title
 
 _TEXTS = {
     "nul": ("שלום 😀\x00.", "שלום 😀."),
@@ -228,6 +257,227 @@ def _hardening_create(store: _SchemaJobStore, value: str) -> list[Any]:
     return [job["scorer"]["metric_code"], response.json()["scorer"]["metric_code"]]
 
 
+def _chat(store: _SchemaJobStore) -> tuple[str, int]:
+    """Save alice's chat with one message, and a reply whose background call still runs.
+
+    Args:
+        store: The job store.
+
+    Returns:
+        The chat's id and the message's id.
+    """
+    now = datetime.now(UTC)
+    call = {"id": "call", "tool": "Task", "status": "done", "payload": {"background": True}}
+    with Session(store.engine) as session:
+        session.add(
+            AgentConversationModel(
+                id="chat", username="alice", title="cut", pinned=False, created_at=now, updated_at=now
+            )
+        )
+        session.flush()
+        message = AgentMessageModel(conversation_id="chat", role="user", content="hi", created_at=now)
+        session.add(message)
+        session.flush()
+        session.add(
+            AgentMessageModel(conversation_id="chat", role="assistant", content="ok", tool_calls=[call], created_at=now)
+        )
+        session.commit()
+        return "chat", message.id
+
+
+def _chat_titles(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Name a new chat with the paid title model, then with a CLI's title.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The answered and the stored titles.
+    """
+    chat, _ = _chat(store)
+
+    def title() -> Any:
+        """Read the stored title, and put the cut title back."""
+        with Session(store.engine) as session:
+            row = session.scalars(select(AgentConversationModel)).one()
+            stored, row.title = row.title, cast(Any, "cut")
+            session.commit()
+            return stored
+
+    with (
+        patch.object(agent_mod, "enforce_llm_balance"),
+        patch.object(agent_mod, "_next_prompt_lm", return_value=(object(), None)),
+        patch.object(agent_mod, "write_chat_title", return_value=value),
+        patch.object(agent_mod, "meter_llm_run"),
+    ):
+        answered = [_REAL_AI_TITLE(store, "alice", None, chat, "hi", "cut")]
+    stored = [title()]
+
+    async def from_cli() -> str:
+        """Save the CLI's title."""
+        task, on_title = agent_mod._cli_title_task(store, chat, "cut")
+        await on_title(value)
+        return await task
+
+    answered.append(asyncio.run(from_cli()))
+    return [*answered, *stored, title()]
+
+
+def _chat_ends(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Store what comes after a reply: a background report, a notice and the late metadata.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The stored texts.
+    """
+    chat, message_id = _chat(store)
+    end = {"backgroundEnd": "done", "backgroundEndedAt": 1, "backgroundReport": value}
+    assert end_background_call(store.engine, chat, "call", end)
+    assert add_reply_notice(store.engine, chat, {"text": value})
+    agent_mod._save_late_metadata(store, message_id, {"helpers": [{"report": value}]})
+    with Session(store.engine) as session:
+        message, reply = session.scalars(select(AgentMessageModel).order_by(AgentMessageModel.id)).all()
+        calls, meta, late = cast(Any, reply.tool_calls), cast(Any, reply.router_metadata), message.router_metadata
+    return [
+        calls[0]["payload"]["transcript"][0]["text"],
+        meta["notices"][0]["text"],
+        cast(Any, late)["helpers"][0]["report"],
+    ]
+
+
+def _chat_tools(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Write what the agent's own tools store: a feedback report, a scratch file and the commands of a box.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The stored texts.
+    """
+    chat, message_id = _chat(store)
+    target = FeedbackTarget(store.engine, "alice", chat, message_id)
+    record_feedback(target, agent=value, tool_name=value, user_quote=value, summary=value)
+    files = ScratchFiles(store.engine, chat)
+    files.write("a.txt", value)
+    with Session(store.engine) as session:
+        session.add(
+            ChatWorkspaceModel(id="w", conversation_id=chat, repository="a/b", ref="main", commit="c", box_id="box")
+        )
+        session.commit()
+    workspaces = WorkspaceStore(store.engine, MagicMock(), "alice", chat)
+    workspaces.set_commands("w", "box", [{"id": "1", "text": value}])
+
+    def commands() -> Any:
+        """Read the stored command's text."""
+        with Session(store.engine) as session:
+            return session.scalars(select(ChatWorkspaceModel.commands)).one()[0]["text"]
+
+    started = commands()
+    saved = SavedWorkspace("w", "a/b", "main", "c")
+    workspaces.save(saved, "box", lambda _trees: (saved, set()), lambda: [{"id": "2", "text": value}])
+    with Session(store.engine) as session:
+        report = session.scalars(select(AgentFeedbackReportModel)).one()
+        return [
+            report.agent,
+            report.tool_name,
+            report.user_quote,
+            report.summary,
+            files.read("a.txt"),
+            started,
+            commands(),
+        ]
+
+
+def _chat_schedule(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Create a schedule, then store the error of its paid run.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The stored texts.
+    """
+    chat, _ = _chat(store)
+    now = datetime.now(UTC)
+    new = NewSchedule(value, value, KIND_INTERVAL, "full_access", interval=timedelta(hours=2))
+    with Session(store.engine) as session:
+        row = create_schedule(session, "alice", chat, new, now)
+        row.lease_token = "lease"
+        session.add(
+            ScheduleRunModel(username="alice", schedule_id=row.id, trigger="schedule", token="lease", created_at=now)
+        )
+        session.commit()
+        assert settle_run(session, row.id, "lease", RunResult(error=value, cents=1), now)
+        session.commit()
+        return [row.title, row.prompt, row.last_error, session.scalars(select(ScheduleRunModel.error)).one()]
+
+
+def _runtime_job(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Insert a runtime row with a result, then change its result.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The stored texts.
+    """
+    with Session(store.engine) as session:
+        session.add(ArtifactModel(id="a", username="alice", kind="app", title="t"))
+        session.commit()
+    save = partial(save_runtime_job, store.engine, artifact_id="a", username="alice", request={}, status="done")
+
+    def output() -> Any:
+        """Read the stored output."""
+        with Session(store.engine) as session:
+            return cast(Any, session.scalars(select(ArtifactJobModel.result)).one())["output"]
+
+    job_id = save(result={"output": value})
+    inserted = output()
+    save(result={"output": value}, job_id=job_id)
+    return [inserted, output()]
+
+
+def _usage_evidence(store: _SchemaJobStore, value: str) -> list[Any]:
+    """Settle a paid provider call whose evidence holds the text.
+
+    Args:
+        store: The job store.
+        value: The text.
+
+    Returns:
+        The stored texts.
+    """
+    with Session(store.engine) as session:
+        session.add(
+            BillingCustomerModel(username="alice", stripe_customer_id="fixture", balance_cents=50, grant_remaining=0)
+        )
+        session.commit()
+    service = BudgetService(engine=store.engine)
+    budget = service.create("alice", 50, idempotency_key="b")
+    operation = service.reserve(
+        budget.id,
+        "alice",
+        operation_key="o",
+        generation=0,
+        phase="setup",
+        cost_kind="model",
+        request_fingerprint="fixture",
+        price_snapshot={"version": "fixture-v1"},
+        max_cents=40,
+    )
+    service.mark_dispatched(operation.id, "alice", "provider-1")
+    service.settle(operation.id, "alice", evidence_key="e", actual_cents=2, evidence={"model": value})
+    with Session(store.engine) as session:
+        return [session.scalars(select(ExecutionUsageEvidenceModel.evidence)).one()["model"]]
+
+
 @pytest.mark.parametrize("kind", _TEXTS)
 @pytest.mark.parametrize(
     "write",
@@ -238,6 +488,12 @@ def _hardening_create(store: _SchemaJobStore, value: str) -> list[Any]:
         _staged_dataset,
         _embedding_name,
         _hardening_create,
+        _chat_titles,
+        _chat_ends,
+        _chat_tools,
+        _chat_schedule,
+        _runtime_job,
+        _usage_evidence,
     ],
 )
 def test_each_write_stores_clean_text(
@@ -331,16 +587,17 @@ def _send(client: TestClient, method: str, path: str, body: Any) -> Any:
     return client.request(method, path, content=json.dumps(body), headers={"Content-Type": "application/json"})
 
 
-def _saved_dataset(client: TestClient) -> str:
+def _saved_dataset(client: TestClient, cell: str = "1") -> str:
     """Save a dataset with correct text.
 
     Args:
         client: The client.
+        cell: The only cell; equal datasets share one id.
 
     Returns:
         The dataset id.
     """
-    body = {"name": "d", "dataset": [{"a": "1"}], "column_schema": {"column_order": ["a"]}}
+    body = {"name": "d", "dataset": [{"a": cell}], "column_schema": {"column_order": ["a"]}}
     return _send(client, "POST", "/datasets/library", body).json()["dataset"]["id"]
 
 
@@ -438,7 +695,6 @@ def _owned_job(store: _SchemaJobStore) -> str:
         ("POST", "/telemetry/events", {"events": [{"name": "e", "properties": {"k": "a\ud83d"}}]}),
         ("POST", "/dashboard/search", {"query": "a\x00"}),
         ("POST", "/optimizations/bulk-pin", {"optimization_ids": ["a\x00"], "value": True}),
-        ("POST", "/datasets/library/bulk-delete", {"ids": ["a\ud83d"]}),
         ("POST", "/agent/conversations/bulk-delete", {"ids": ["a\x00"]}),
         ("GET", "/datasets/library/a%00/rows", None),
         ("GET", "/hardening/jobs?draft_id=draft%00", None),
@@ -457,17 +713,121 @@ def test_other_routes_refuse_text_that_postgresql_cannot_hold(
 
 
 @pytest.mark.parametrize(
-    "statement", ["SELECT CAST('x' AS jsonb)", "SELECT CAST('x' AS integer)", "SELECT chr(-1)", "SELECT 1/0"]
+    "statement", [None, "SELECT CAST('x' AS jsonb)", "SELECT CAST('x' AS integer)", "SELECT chr(-1)", "SELECT 1/0"]
 )
 def test_other_database_errors_stay_a_generic_500(
-    app_client: TestClient, store: _SchemaJobStore, statement: str
+    app_client: TestClient, store: _SchemaJobStore, statement: str | None
 ) -> None:
     """Only text that cannot be stored gets the 422: another refused value is a fault of the code."""
 
     def probe() -> None:
-        """Run the statement."""
+        """Run the statement, or raise the parent class of an encoding error."""
+        if statement is None:
+            raise ValueError("boom")
         with store.engine.connect() as connection:
             connection.execute(text(statement))
 
     cast(FastAPI, app_client.app).add_api_route("/__probe", probe)
     assert app_client.get("/__probe").status_code == 500
+
+
+@pytest.mark.parametrize("kind", ["nul", "half"])
+def test_text_that_cannot_be_stored_is_reported_without_the_text(
+    app_client: TestClient, store: _SchemaJobStore, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """A server or a model can make the text, so the 422 also reports the fault, with no text (SM-g-1)."""
+    secret = "private-words" + _TEXTS[kind][0]
+
+    def probe() -> None:
+        """Write the text."""
+        with store.engine.connect() as connection:
+            connection.execute(text("SELECT CAST(:value AS text)"), {"value": secret})
+
+    cast(FastAPI, app_client.app).add_api_route("/__probe", probe)
+    with patch("core.api.app.capture_exception") as capture, caplog.at_level(logging.DEBUG):
+        assert app_client.get("/__probe?q=private-words").status_code == 422
+    [[fault]] = [call.args for call in capture.call_args_list]
+    assert "GET /__probe" in str(fault)
+    assert "private-words" not in str(fault)
+    assert (fault.__cause__, fault.__context__) == (None, None)
+    ours = [record for record in caplog.records if record.name.startswith("core.")]
+    assert [record.getMessage() for record in ours] == [str(fault)]
+    assert ours[0].exc_info is None
+
+
+@pytest.mark.parametrize("bad", ["a\x00", "a\ud83d"], ids=["nul", "half"])
+def test_a_bulk_delete_skips_an_id_that_cannot_be_stored(app_client: TestClient, bad: str) -> None:
+    """One bad id does not hide which datasets the request deleted."""
+    first, last = _saved_dataset(app_client), _saved_dataset(app_client, "2")
+    response = _send(app_client, "POST", "/datasets/library/bulk-delete", {"ids": [first, bad, last]})
+    assert response.status_code == 200, response.text
+    assert response.json()["deleted"] == [first, last]
+    assert [item["reason"] for item in response.json()["skipped"]] == ["not_found"]
+
+
+@pytest.mark.parametrize("kind", _TEXTS)
+def test_a_chat_stores_the_message_that_the_model_reads(
+    app_client: TestClient, store: _SchemaJobStore, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A new message, its edit and its retry are stored, and the model reads the stored text (SM-g-2)."""
+    sent, stored = _TEXTS[kind]
+    with Session(store.engine) as session:
+        session.add(UserModel(email="alice", name="Alice Example", password_hash="x"))
+        session.add(
+            BillingCustomerModel(
+                username="alice", stripe_customer_id="fixture", balance_cents=10_000, grant_remaining=0
+            )
+        )
+        session.commit()
+    seen: list[dict[str, Any]] = []
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note what the model reads and answer.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The end of the turn.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agent_mod, "_ai_title", lambda *_args, **_kwargs: "")
+    end = len(sent)
+
+    def say(message: str, **fields: Any) -> list[tuple[str, Any]]:
+        """Send a message whose last character the user did not write.
+
+        Args:
+            message: The message.
+            **fields: More request fields.
+
+        Returns:
+            The stored user messages with their marked places.
+        """
+        body = {"user_message": message, "wizard_state": {"note": sent}, "trust_mode": "ask", "chat_history": []}
+        response = _send(app_client, "POST", "/optimizations/generalist-agent", {**body, **fields})
+        assert response.status_code == 200, response.text
+        assert "conversation_meta" in response.text
+        with Session(store.engine) as session:
+            rows = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "user")).all()
+            return [(row.content, cast(Any, row.router_metadata or {}).get("model_parts")) for row in rows]
+
+    marked = [[len(stored) - 1, len(stored)]]
+    assert say(sent, model_parts=[[end - 1, end]]) == [(stored, marked)]
+    with Session(store.engine) as session:
+        chat = session.scalars(select(AgentConversationModel.id)).one()
+    history = [
+        {"role": "user", "content": sent, "model_parts": [[end - 1, end]]},
+        {"role": "assistant", "content": "ok"},
+    ]
+    assert say(sent, conversation_id=chat, regenerate=True) == [(stored, None)]
+    assert say("2" + sent, conversation_id=chat, edit_user_text=sent) == [("2" + stored, None)]
+    assert say(sent, conversation_id=chat, chat_history=history) == [("2" + stored, None), (stored, None)]
+    assert [turn["user_message"] for turn in seen] == [stored, stored, "2" + stored, stored]
+    assert [list(part) for part in seen[0]["model_parts"]] == marked
+    assert seen[-1]["chat_history"][0]["content"] == stored
+    assert [list(part) for part in seen[-1]["chat_history"][0]["model_parts"]] == marked

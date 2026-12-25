@@ -359,6 +359,56 @@ class ModelTag(BaseModel):
     )
 
 
+def _clean_offsets(text: str) -> list[int]:
+    """Map each place in a text to its place in the text that :func:`make_storable` returns.
+
+    Args:
+        text: The text as it came in.
+
+    Returns:
+        The new place of each code point, and of the end.
+    """
+    offsets, high = [0], False
+    for char in text:
+        if char == "\x00":
+            offsets.append(offsets[-1])
+            continue
+        # The two halves of a split character become one.
+        joined = high and "\udc00" <= char <= "\udfff"
+        offsets.append(offsets[-1] + (not joined))
+        high = "\ud800" <= char <= "\udbff"
+    return offsets
+
+
+def _storable_message(data: Any, text_field: str, *fields: str) -> Any:
+    """Clean the texts of a chat request, so the model reads the same text that the chat stores.
+
+    PostgreSQL cannot hold a NUL or half a character. The ids stay as they are: two different ids must not
+    become one.
+
+    Args:
+        data: The raw input of the request model.
+        text_field: The field with the message, whose ``model_parts`` move with its text.
+        fields: The other fields that hold text.
+
+    Returns:
+        The input with clean texts.
+    """
+    if not isinstance(data, dict):
+        return data
+    clean = {**data, **{field: make_storable(data[field]) for field in (text_field, *fields) if field in data}}
+    text, parts = data.get(text_field), data.get("model_parts")
+    if isinstance(text, str) and clean[text_field] != text and isinstance(parts, list):
+        offsets = _clean_offsets(text)
+        clean["model_parts"] = [
+            [offsets[at] if isinstance(at, int) and 0 <= at < len(offsets) else at for at in part]
+            if isinstance(part, list | tuple)
+            else part
+            for part in parts
+        ]
+    return clean
+
+
 class ChatTurn(BaseModel):
     """A single prior turn in the agent conversation."""
 
@@ -380,6 +430,19 @@ class ChatTurn(BaseModel):
         default_factory=list,
         description="User turns only: the ``[start, end]`` places in the content that the user did not write.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_storable_text(cls, data: Any) -> Any:
+        """Clean the message's text before a check reads it.
+
+        Args:
+            data: The raw input.
+
+        Returns:
+            The input with text that can be stored.
+        """
+        return _storable_message(data, "content")
 
 
 def history_for_agent(turns: list[ChatTurn]) -> list[dict[str, Any]]:
@@ -666,6 +729,21 @@ class GeneralistAgentRequest(BaseModel):
         ),
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_storable_text(cls, data: Any) -> Any:
+        """Clean the message's text before a check reads it.
+
+        Args:
+            data: The raw input.
+
+        Returns:
+            The input with text that can be stored.
+        """
+        return _storable_message(
+            data, "user_message", "edit_user_text", "model_tags", "compaction_summary", "wizard_state"
+        )
+
     @model_validator(mode="after")
     def _cards_name_sent_media(self) -> GeneralistAgentRequest:
         """Refuse a card link for a file that the message does not send.
@@ -697,6 +775,19 @@ class CompactChatRequest(BaseModel):
     )
     fast_mode: bool = Field(default=False, description="The chat's fast mode.")
     ultrafast_mode: bool = Field(default=False, description="The chat's Ultrafast mode.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_storable_text(cls, data: Any) -> Any:
+        """Clean the texts before a check reads them.
+
+        Args:
+            data: The raw input.
+
+        Returns:
+            The input with text that can be stored.
+        """
+        return _storable_message(data, "instructions", "compaction_summary")
 
 
 class ConfirmApprovalRequest(BaseModel):
@@ -768,6 +859,19 @@ class SteerMessageRequest(BaseModel):
         default_factory=list,
         description="The [start, end] places in text, in code points, that the user did not write.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_storable_text(cls, data: Any) -> Any:
+        """Clean the message's text before a check reads it.
+
+        Args:
+            data: The raw input.
+
+        Returns:
+            The input with text that can be stored.
+        """
+        return _storable_message(data, "text")
 
 
 class SteerMessageResponse(BaseModel):
@@ -1723,7 +1827,7 @@ def _ai_title(
     if lm is None:
         return ""
     try:
-        title = write_chat_title(lm, typed)
+        title = make_storable(write_chat_title(lm, typed))
     except Exception:
         logger.warning("chat title failed", exc_info=True)
         title = ""
@@ -1800,7 +1904,7 @@ def _cli_title_task(
         Args:
             raw: The CLI's title.
         """
-        title = " ".join(raw.split())[:TITLE_MAX_CHARS].rstrip()
+        title = " ".join(make_storable(raw).split())[:TITLE_MAX_CHARS].rstrip()
         saved = ""
         if title and title != cut_title:
             try:
@@ -2428,7 +2532,7 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
         message = session.get(AgentMessageModel, message_id, with_for_update=True, populate_existing=True)
         if message is None:
             return
-        message.router_metadata = {**(message.router_metadata or {}), **updates}
+        message.router_metadata = {**(message.router_metadata or {}), **make_storable(updates)}
         session.commit()
 
 
@@ -4869,6 +4973,7 @@ async def _compaction_events(
             instructions=instructions,
             window=compact_window,
         )
+        summary = make_storable(summary)
     except asyncio.CancelledError:
         if lm is not None:
             result["lost_cents"] = cost(lm)

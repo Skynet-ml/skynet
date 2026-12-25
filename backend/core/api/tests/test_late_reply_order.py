@@ -362,6 +362,44 @@ def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_reply_before_it(
     assert [m["content"] for m in after[-2:]] == [again["user_message"], f"re: {again['user_message']}"]
 
 
+def test_each_part_of_a_reply_is_stored_without_text_that_no_database_can_hold(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A NUL or half an emoji in one part must not lose the reply that the user pays for.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer in two parts with bad text in each.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        for step in _steps_of("one\x00"):
+            yield step
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+        for step in _steps_of("two\ud83d"):
+            yield step
+        yield {"event": "done", "data": {"assistant_message": "text one\x00text two\ud83d", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    shown = _shown(client)
+    assert [m["content"] for m in shown[1:]] == ["go", "text one", "also", "text two?"]
+    for reply, part in zip(shown[2::2], ("one", "two?"), strict=True):
+        assert [call["id"] for call in reply["tool_calls"]] == [f"call-{part}"]
+        assert [row["reasoning"] for row in reply["thinking"]] == [f"think {part}"]
+        assert reply["todos"]["explanation"] == part
+
+
 @pytest.mark.parametrize("action", ["retry", "edit"])
 def test_a_late_save_after_a_new_run_of_a_message_keeps_only_the_reply_before_it(
     database: Engine, client: TestClient, action: str

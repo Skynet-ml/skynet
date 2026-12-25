@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..service_gateway.agents.background_calls import as_utc
+from ..storage.artifacts import make_storable
 from ..storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -482,7 +483,8 @@ def create_schedule(
     if chat is None or chat.username != username:
         raise ScheduleRefusedError("not_found", "This chat is not saved in the user's account.")
     _check_not_shared(session, conversation_id)
-    title, prompt = " ".join(new.title.split())[:MAX_TITLE_CHARS], new.prompt.strip()
+    title = " ".join(make_storable(new.title).split())[:MAX_TITLE_CHARS]
+    prompt = make_storable(new.prompt).strip()
     if not title or not prompt or len(prompt) > MAX_PROMPT_CHARS:
         raise ScheduleRefusedError("invalid", f"Give a title, and a prompt of at most {MAX_PROMPT_CHARS} characters.")
     if new.target not in (TARGET_CHAT, TARGET_NEW_CHAT):
@@ -1400,7 +1402,7 @@ def _keep_result(session: Session, token: str, result: RunResult) -> ScheduleRun
     record = run_record(session, token)
     if record is not None:
         record.outcome = result.outcome
-        record.error = (result.error or "")[:_MAX_ERROR_CHARS] or None
+        record.error = make_storable(result.error or "")[:_MAX_ERROR_CHARS] or None
         record.conversation_id = result.conversation_id
         record.cents = (record.cents or 0.0) + result.cents
     return record
@@ -1440,7 +1442,7 @@ def _settle_row(
     row.needs_user = result.needs_user
     # A restart of this server says nothing about the schedule itself.
     error = "interrupted" if result.outcome == "interrupted" else result.error
-    row.last_error = (error or "")[:_MAX_ERROR_CHARS] or None
+    row.last_error = make_storable(error or "")[:_MAX_ERROR_CHARS] or None
     record = _keep_result(session, token, result)
     manual, serves = _by_hand(record), _serves(row, record)
     # Done is done, also when the user paused or stopped it meanwhile: a resume would pay twice.

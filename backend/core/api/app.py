@@ -1385,10 +1385,13 @@ def create_app(
                 headers=_cors_headers_for(request),
             )
         if _is_unstorable_text(exc):
-            # The request holds the text, so it is not a crash. Log only the type and the
-            # route's template: the database error's text and the path can hold the user's text.
+            # The request, a model or the server itself made the text, so report it too: a server fault must
+            # not stay hidden. Name only the type and the route's template: the error's text, its causes and
+            # the path can hold the user's text.
             route = getattr(request.scope.get("route"), "path", "?")
-            logger.warning("Text that cannot be stored in %s %s (%s)", request.method, route, type(exc).__name__)
+            fault = f"Text that cannot be stored in {request.method} {route} ({type(exc).__name__})"
+            capture_exception(RuntimeError(fault))
+            logger.warning(fault)
             return _problem_response(
                 request,
                 status=422,

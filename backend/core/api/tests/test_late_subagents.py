@@ -59,6 +59,7 @@ class _Chat(_Turn):
         self.poor = False
         self.hold: asyncio.Event | None = None
         self.fails = False
+        self.report_end = ""
         self.conversation_id = ""
         self.loop = asyncio.get_running_loop()
         self.engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
@@ -163,7 +164,7 @@ class _Chat(_Turn):
             await self.gates[task].wait()
         finally:
             self.working -= 1
-        return f"report of {task}"
+        return f"report of {task}{self.report_end}"
 
     async def send(self, text: str, **fields: Any) -> str:
         """Send one message and read its whole stream.
@@ -371,6 +372,15 @@ async def test_the_user_can_write_while_subagents_work(chat: _Chat) -> None:
     await message
     await _until(lambda: "answer 4" in chat.rows())
     assert "report of one" in chat.prompts[3]
+
+
+async def test_a_paid_report_that_cannot_be_stored_is_stored_clean(chat: _Chat) -> None:
+    """The subagent's work is paid, so a NUL or half a character must not lose its report (SM-g-1)."""
+    chat.report_end = " \x00😀\ud83d."
+    chat.gates["one"].set()
+    await _until(lambda: "report of one" in str(chat.helpers()))
+    [result] = [call["payload"]["result"] for call in chat.helpers() if "report of one" in str(call)]
+    assert "report of one 😀?." in str(result)
 
 
 async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(chat: _Chat) -> None:

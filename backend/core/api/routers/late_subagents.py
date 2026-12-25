@@ -29,6 +29,7 @@ from ...service_gateway.agents.host_shell import EXEC_COMMAND_TOOL
 from ...service_gateway.agents.late_helpers import LateTurn, late_turns, open_late_calls, turns_of
 from ...service_gateway.agents.subagent_runs import SUBAGENT_WAITING_EVENT
 from ...service_gateway.agents.subagents import lost_calls
+from ...storage.artifacts import make_storable
 from ...storage.code_state import fold_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, UserModel
 from ..chat_access import list_grants, may_continue
@@ -615,6 +616,8 @@ class LateSubagents:
                 continue
             if event is None:
                 return
+            # A subagent's report is paid work, so the chat must be able to store it.
+            event = make_storable(event)
             self._fold(self._calls, event)
             call_id = str((event.get("data") or {}).get("id"))
             if event.get("event") == "tool_end" and call_id in self._open:

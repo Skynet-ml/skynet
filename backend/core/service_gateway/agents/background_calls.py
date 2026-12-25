@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...local.chat_providers.base import BackgroundEnded
+from ...storage.artifacts import make_storable
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .attachment_sandbox import EXEC_COMMAND_TOOL, held_chat_runner
 from .cli_turn import running_cli_calls, runs_in_background
@@ -137,6 +138,7 @@ def end_background_call(engine: Engine, conversation_id: str, call_id: str, end:
     Returns:
         Whether a stored background call has this id.
     """
+    end = make_storable(end)
     with Session(engine) as session:
         replies = session.execute(
             select(AgentMessageModel.id, AgentMessageModel.tool_calls)
@@ -232,7 +234,7 @@ def add_reply_notice(engine: Engine, conversation_id: str, notice: dict[str, Any
         if row is None or reply is None:
             return False
         meta = reply.router_metadata or {}
-        reply.router_metadata = cast(Any, {**meta, "notices": [*(meta.get("notices") or []), notice]})
+        reply.router_metadata = cast(Any, {**meta, "notices": [*(meta.get("notices") or []), make_storable(notice)]})
         mark_changed(row)
         session.commit()
     return True

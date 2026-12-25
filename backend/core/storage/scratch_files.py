@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
+from .artifacts import make_storable
 from .models import AgentScratchFileModel
 
 SCRATCH_FILES_MAX = 200
@@ -71,7 +72,8 @@ class ScratchFiles:
         Returns:
             ``None`` on success, or the reason the write is refused.
         """
-        if len(text.encode("utf-8", "surrogatepass")) > DRAFT_FILE_BYTES:
+        text = make_storable(text)
+        if len(text.encode("utf-8")) > DRAFT_FILE_BYTES:
             return f"The file is larger than {DRAFT_FILE_BYTES} bytes. Write a smaller file."
         with Session(self.engine) as session:
             row = session.get(AgentScratchFileModel, (self.conversation_id, path))
@@ -90,7 +92,7 @@ class ScratchFiles:
                     )
                 )
             else:
-                row.content = cast(Any, text)
+                row.content = text
                 row.updated_at = cast(Any, datetime.now(UTC))
             session.commit()
         return None

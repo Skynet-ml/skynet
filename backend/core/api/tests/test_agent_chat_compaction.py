@@ -182,6 +182,22 @@ def test_turn_past_the_threshold_compacts_before_the_reply(
     assert kept[0]["role"] == "user"
 
 
+def test_a_summary_that_cannot_be_stored_is_clean_for_the_client_and_the_agent(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The summary call is paid, so its answer must reach the client, which keeps it, and the agent."""
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    monkeypatch.setitem(globals(), "_SUMMARY", _SUMMARY + "\nplan\x00 😀\ud83d")
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "go on", "chat_history": _long_chat(20), "wizard_state": {}, "trust_mode": "ask"},
+        headers=_auth(),
+    )
+
+    assert dict(_events(resp.text))["compaction"]["summary"].endswith("plan 😀?")
+    assert "plan 😀?" in compaction_env["seen"]["history"][0]["content"]
+
+
 def _tool_chat(results: int) -> list[dict[str, Any]]:
     """Build a short chat whose one assistant turn holds ``results`` tool results of 4000 characters.
 

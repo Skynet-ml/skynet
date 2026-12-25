@@ -67,6 +67,7 @@ from ...storage.artifacts import (
     is_json_storable,
     is_storable,
     job_view,
+    make_storable,
 )
 from ...storage.dataset_library import (
     DatasetBusyError,
@@ -785,7 +786,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         if answer.result.status >= 400:
             raise DomainError("artifacts.bridge.model_failed", status=502)
         return BridgeModelCallResponse(
-            text=answer.text, spent_cents=answer.state.spent_cents, cap_cents=answer.state.cap_cents
+            text=make_storable(answer.text), spent_cents=answer.state.spent_cents, cap_cents=answer.state.cap_cents
         )
 
     @router.post(

@@ -3115,6 +3115,7 @@ def save_runtime_job(
     Returns:
         The row id. A changed row that the artifact's delete removed returns its id too.
     """
+    result = make_storable(result)
     now = datetime.now(UTC)
     with Session(engine) as session:
         if job_id is not None:
