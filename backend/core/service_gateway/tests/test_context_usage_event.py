@@ -1824,3 +1824,26 @@ async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch:
         assert task.cancelled()
     finally:
         task.cancel()
+
+
+def test_parallel_first_counts_load_the_tokenizer_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turns that end together share one load of the tokenizer file."""
+    loads: list[str] = []
+
+    def slow_encoding(name: str, **_kwargs: Any) -> Any:
+        """Record a load that is slow enough for the other threads to reach it."""
+        loads.append(name)
+        time.sleep(0.1)
+        return object()
+
+    monkeypatch.setattr(token_count.tiktoken, "Encoding", slow_encoding)
+    token_count._encoder.cache_clear()
+    try:
+        threads = [threading.Thread(target=token_count.token_counter, args=("openai/gpt-5", 5)) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        token_count._encoder.cache_clear()
+    assert loads == ["o200k_base"]

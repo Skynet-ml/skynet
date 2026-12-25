@@ -12,6 +12,7 @@ app, so nothing downloads and no prompt text leaves the process.
 from __future__ import annotations
 
 import base64
+import threading
 import time
 from collections.abc import Callable, Iterable
 from functools import cache
@@ -24,6 +25,9 @@ from tokenizers import Tokenizer
 # tiktoken's time grows with the square of a run with no break (base64, "=====", Hebrew with no
 # spaces). Short pieces keep it linear, and add less than 1% to every part alike.
 _PIECE_CHARS = 1_000
+
+# ``cache`` does not stop parallel first calls from each loading the file, which is slow and takes much memory.
+_LOAD_LOCK = threading.Lock()
 
 _BUNDLED = resources.files(litellm) / "litellm_core_utils" / "tokenizers"
 # The public definition of ``o200k_base``: the file name tiktoken gives its ranks, and how it cuts a text into words.
@@ -86,7 +90,8 @@ def token_counter(model: str, seconds: float) -> Callable[[Iterable[str]], int]:
         ``TimeoutError`` when the time is over, so its thread ends too.
     """
     deadline = time.monotonic() + seconds
-    encode = _encoder(tokenizer_name(model))
+    with _LOAD_LOCK:
+        encode = _encoder(tokenizer_name(model))
 
     def count(texts: Iterable[str]) -> int:
         """Count the tokens of the texts.
