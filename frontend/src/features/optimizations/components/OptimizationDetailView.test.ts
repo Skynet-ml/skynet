@@ -58,7 +58,11 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 after(() => dom.window.close());
 const jiti = createJiti(import.meta.url, {
   jsx: true,
-  alias: { "@/": `${path.join(process.cwd(), "src")}/` },
+  alias: {
+    // The bundled packages of scripts/test-preload.cjs.
+    ...JSON.parse(process.env.SKYNET_TEST_ALIASES ?? "{}"),
+    "@/": `${path.join(process.cwd(), "src")}/`,
+  },
 });
 
 function stub(id: string, exports: Record<string, unknown>) {
