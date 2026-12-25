@@ -55,6 +55,7 @@ def open_step_log(engine: Engine, objects: ObjectStore, worker_id: str) -> StepL
         # The caller gets no store to close, so its flusher thread and shard engines would stay open.
         store.close()
         raise
+    store.skip_recorded_objects = True
     return store
 
 
