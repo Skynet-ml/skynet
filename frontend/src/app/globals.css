@@ -1050,6 +1050,69 @@ table.no-copy-underline tbody tr td:hover {
   }
 }
 
+/* An image that an agent makes now: faint dots, and two lights that wander over them out of step. */
+.image-creating > span {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--foreground) 1px, transparent 1.5px) center / 14px 14px;
+  opacity: 0.14;
+}
+.image-creating > span + span {
+  opacity: 0.6;
+  mask: radial-gradient(closest-side, #000, transparent) 20% 25% / 80% 80% no-repeat;
+  animation: image-light 9s ease-in-out infinite;
+}
+.image-creating > span + span + span {
+  opacity: 0.4;
+  mask-position: 85% 80%;
+  mask-size: 60% 60%;
+  animation: image-light 13s ease-in-out -5s infinite reverse;
+}
+.image-creating[data-paused] > span {
+  animation-play-state: paused;
+}
+@keyframes image-light {
+  0%,
+  100% {
+    mask-position: -10% 10%;
+  }
+  27% {
+    mask-position: 95% 35%;
+  }
+  52% {
+    mask-position: 60% 115%;
+  }
+  78% {
+    mask-position: 5% 75%;
+  }
+}
+/* The finished image comes into focus from the top down. */
+.image-reveal {
+  mask: linear-gradient(#000 45%, transparent 55%) 0 0 / 100% 250% no-repeat;
+  animation: image-reveal 900ms var(--ease-snappy) both;
+}
+@keyframes image-reveal {
+  from {
+    filter: blur(12px);
+    mask-position: 0 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-creating > span + span,
+  .image-creating > span + span + span {
+    animation: none;
+  }
+  .image-reveal {
+    mask: none;
+    animation: image-fade 200ms ease-out both;
+  }
+  @keyframes image-fade {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
 /* Smooth transitions for chart containers on data change */
 .recharts-wrapper {
   transition: opacity 0.3s ease;

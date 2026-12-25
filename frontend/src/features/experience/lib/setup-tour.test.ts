@@ -127,7 +127,7 @@ const HANDS_ON: Record<string, string> = {
   providers: "features/billing/components/ByokKeysSection.tsx",
   connectors: "features/connectors/components/ConnectorsTab.tsx",
   notifications: "features/settings/components/NotificationsTab.tsx",
-  subscriptions: "features/local-usage/components/LocalCliUsagePanel.tsx",
+  subscriptions: "features/local-runtime/components/CliSettingsTab.tsx",
 };
 
 test("each hands-on stop opens its Settings tab on the real controls, with no question", () => {

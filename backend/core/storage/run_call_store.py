@@ -33,6 +33,53 @@ CANDIDATE_ID_MAX = 64
 # A GEPA program event carries this flag: its calls are tagged with the
 # proposal iteration, not with the program index in ``candidate_id`` (SKY-364).
 PROGRAM_EVENT_KEY = "program_event"
+# The state of a candidate that never got its own end mark, by the status its run ended with. ``paused`` is
+# absent: a paused run continues, so its candidates still run.
+END_STATES = {"success": "done", "stopped": "done", "failed": "failed", "cancelled": "failed"}
+
+
+def close_run_candidates(session: Session, optimization_id: str, status: str, ended_at: datetime | None) -> None:
+    """Give each candidate that still runs a final state, in the transaction that ends the run.
+
+    An engine can leave a candidate without an end event: a budget cuts its
+    scoring, its proposal changed nothing, or the worker died.
+
+    Args:
+        session: The session that wrote the run's status; the caller commits.
+        optimization_id: The run.
+        status: The status that the caller wrote; a status that does not end a run changes nothing.
+        ended_at: The run's ``completed_at``. Each closed row keeps it, so
+            :func:`reopen_run_candidates` can find these rows again.
+    """
+    state = END_STATES.get(status)
+    if state is None:
+        return
+    session.execute(
+        update(RunCandidateModel)
+        .where(RunCandidateModel.optimization_id == optimization_id, RunCandidateModel.state == "running")
+        .values(state=state, updated_at=ended_at or datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+
+
+def reopen_run_candidates(session: Session, optimization_id: str, ended_at: datetime | None) -> None:
+    """Set the candidates that the run's end closed back to ``running``, because the run resumes.
+
+    A candidate with its own end mark keeps its state.
+
+    Args:
+        session: The session that resumes the run; the caller commits.
+        optimization_id: The run.
+        ended_at: The ``completed_at`` that the run had before the resume.
+    """
+    if ended_at is None:
+        return
+    session.execute(
+        update(RunCandidateModel)
+        .where(RunCandidateModel.optimization_id == optimization_id, RunCandidateModel.updated_at == ended_at)
+        .values(state="running", updated_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
 
 
 def call_candidate_key(candidate: str, lane: str | None) -> str:
@@ -163,6 +210,8 @@ class PostgresRunCallStore:
         Secrets are removed before the cut, so a cut cannot split a secret and
         leave part of it in the stored body. The candidate is marked
         ``running`` only when it has no state yet; a finished state never changes.
+        A box can report its last calls after the run ended, so a candidate that is
+        new then gets the run's final state.
 
         Args:
             optimization_id: Owning job id.
@@ -212,7 +261,7 @@ class PostgresRunCallStore:
             "response_truncated": response_truncated,
         }
         with Session(self._engine) as session:
-            candidate = self._lock_candidate(session, optimization_id, candidate_id, role, "running")
+            candidate = self._lock_candidate(session, optimization_id, candidate_id, role)
             # A call never changes a finished state: a partial re-evaluation of a scored version
             # (AutoResearch) logs no new progress event, so nothing would set it done again, and a
             # failed candidate stays failed, because a crashed case keeps it out of final selection.
@@ -256,7 +305,7 @@ class PostgresRunCallStore:
             return bool(result.rowcount)
 
     def _lock_candidate(
-        self, session: Session, optimization_id: str, candidate_id: str, role: str, state: str
+        self, session: Session, optimization_id: str, candidate_id: str, role: str
     ) -> RunCandidateModel:
         """Share-lock the job, create the candidate row when it is missing, then lock it until the session commits.
 
@@ -275,22 +324,27 @@ class PostgresRunCallStore:
             optimization_id: Owning job id.
             candidate_id: The candidate within the run, already cut.
             role: The role to give a new candidate row.
-            state: The state to give a new candidate row.
 
         Returns:
             The locked candidate row, read fresh from the database.
         """
         postgres = self._engine.dialect.name == "postgresql"
+        job = select(JobModel.status, JobModel.completed_at).where(JobModel.optimization_id == optimization_id)
         if postgres:
-            session.execute(
-                select(JobModel.optimization_id)
-                .where(JobModel.optimization_id == optimization_id)
-                .with_for_update(read=True, key_share=True)
-            ).all()
+            job = job.with_for_update(read=True, key_share=True)
+        status, ended_at = session.execute(job).one_or_none() or ("", None)
+        state = END_STATES.get(status or "", "running")
         insert = postgres_insert if postgres else sqlite_insert
         session.execute(
             insert(RunCandidateModel)
-            .values(optimization_id=optimization_id, candidate_id=candidate_id, role=role, state=state)
+            .values(
+                optimization_id=optimization_id,
+                candidate_id=candidate_id,
+                role=role,
+                state=state,
+                # A row that starts closed keeps the run's end time, so a resume reopens it.
+                updated_at=(ended_at if state != "running" else None) or datetime.now(UTC),
+            )
             .on_conflict_do_nothing(index_elements=["optimization_id", "candidate_id"])
         )
         return session.scalars(

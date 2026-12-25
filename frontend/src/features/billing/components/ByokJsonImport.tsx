@@ -310,7 +310,7 @@ export function ByokJsonImport() {
               <span>{msg("settings.keys.json_optional")}</span>
             </div>
             <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
-              <TooltipButton tooltip={msg("settings.keys.json_use_example")}>
+              <TooltipButton tooltip={msg("settings.keys.json_use_example")} side="top">
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -321,7 +321,7 @@ export function ByokJsonImport() {
                   <Lightbulb className="size-4" aria-hidden="true" />
                 </Button>
               </TooltipButton>
-              <TooltipButton tooltip={msg("settings.keys.json_format")}>
+              <TooltipButton tooltip={msg("settings.keys.json_format")} side="top">
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -333,12 +333,13 @@ export function ByokJsonImport() {
                   <Eraser className="size-4" aria-hidden="true" />
                 </Button>
               </TooltipButton>
-              <TooltipButton tooltip={msg("settings.keys.json_validate")}>
+              <TooltipButton tooltip={msg("settings.keys.json_validate")} side="top">
                 <Button
-                  variant="plain"
+                  variant="ghost"
                   size="icon-sm"
                   onClick={() => setShowResults(true)}
                   disabled={!text.trim()}
+                  className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("settings.keys.json_validate")}
                 >
                   <Check className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
