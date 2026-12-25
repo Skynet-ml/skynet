@@ -59,14 +59,17 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
     if cli == "claude-code":
         return _claude(setup, tools, workdir)
     if cli == "codex-cli":
-        return _codex(setup, tools)
+        return _codex(setup, tools, temp)
     if cli == "pi":
         return _pi(setup, tools, workdir)
     note = "" if tools else _NO_TOOLS_NOTE
     if cli == "muse":
         no_tools = () if tools else ("--disable-shell", "--disable-write")
         return RunOptions(args=("--no-session-log", *no_tools), turn_word="serve", note=note)
-    # OpenCode gets its rule against tools from ``SessionConfig.tools``. The other CLIs have no proven flag.
+    if cli == "opencode":
+        # Its usual database holds the user's own chats.
+        return RunOptions(env={"OPENCODE_DB": str(temp / "opencode.db")}, note=note)
+    # The other CLIs have no proven flag against tools; OpenCode gets the rule from ``SessionConfig.tools`` too.
     return RunOptions(note=note)
 
 
@@ -161,12 +164,13 @@ def _claude(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
     return RunOptions(args=(*args, "--settings", json.dumps(settings)), turn_word="-p", env=env)
 
 
-def _codex(setup: CliSetup, tools: bool) -> RunOptions:
+def _codex(setup: CliSetup, tools: bool, temp: Path) -> RunOptions:
     """Return the options of a Codex turn.
 
     Args:
         setup: The parts of the user's setup that the run uses.
         tools: Whether the CLI may use tools.
+        temp: The turn's private temporary folder, which takes Codex's own databases.
 
     Returns:
         The options.
@@ -191,7 +195,12 @@ def _codex(setup: CliSetup, tools: bool) -> RunOptions:
     if not tools:
         values += _CODEX_NO_TOOLS
     args = tuple(argument for value in values for argument in ("-c", value))
-    return RunOptions(args=args, turn_word="app-server", note="" if tools else _NO_TOOLS_NOTE)
+    return RunOptions(
+        args=args,
+        turn_word="app-server",
+        env={"CODEX_SQLITE_HOME": str(temp)},
+        note="" if tools else _NO_TOOLS_NOTE,
+    )
 
 
 def _pi(setup: CliSetup, tools: bool, workdir: Path) -> RunOptions:
