@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Перейти к комментарию",
   "agent.line_comments.edit": "Изменить комментарий",
   "agent.line_comments.delete": "Удалить комментарий",
+  "agent.line_comments.changed": "Строка изменена",
   "submit.agentic_ide.minimize_chat": "Свернуть чат",
   "submit.agentic_ide.expand_chat": "Развернуть чат",
   "submit.agentic_ide.dock_chat": "Закрепить чат",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Сопровождение остановлено: этот чат теперь использует другой репозиторий или другую ветку.",
   "agent.follow_up.stopped.disconnected": "Сопровождение остановлено: у Skynet нет доступа к pull request или его проверкам. Проверьте подключение GitHub.",
   "agent.follow_up.stopped.failed": "Сопровождение остановлено: агент не смог начать ход.",
-  "agent.follow_up.stopped.ci_files": "Сопровождение остановлено: исправление меняет файлы CI. Просмотрите изменения и отправьте их сами.",
+  "agent.follow_up.stopped.ci_files": "Сопровождение остановлено: оно не меняет файлы CI. Просмотрите изменения и сделайте эту часть сами в этом чате.",
   "agent.follow_up.stopped.unpublished": "Сопровождение остановлено: в этом чате есть изменения, которых нет в pull request."
 }

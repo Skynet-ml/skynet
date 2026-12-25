@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Vai al commento",
   "agent.line_comments.edit": "Modifica commento",
   "agent.line_comments.delete": "Elimina commento",
+  "agent.line_comments.changed": "Riga modificata",
   "submit.agentic_ide.minimize_chat": "Riduci la chat",
   "submit.agentic_ide.expand_chat": "Espandi la chat",
   "submit.agentic_ide.dock_chat": "Aggancia la chat",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Monitoraggio interrotto: questa chat ora usa un altro repository o un altro branch.",
   "agent.follow_up.stopped.disconnected": "Monitoraggio interrotto: Skynet non ha accesso alla pull request o ai suoi controlli. Verifica la connessione a GitHub.",
   "agent.follow_up.stopped.failed": "Monitoraggio interrotto: l'agente non è riuscito ad avviare il turno.",
-  "agent.follow_up.stopped.ci_files": "Monitoraggio interrotto: la correzione modifica file di CI. Controlla le modifiche, poi inviale tu.",
+  "agent.follow_up.stopped.ci_files": "Monitoraggio interrotto: non modifica i file di CI. Controlla le modifiche e completa tu questa parte in questa chat.",
   "agent.follow_up.stopped.unpublished": "Monitoraggio interrotto: questa chat ha modifiche che non sono nella pull request."
 }

@@ -147,6 +147,8 @@ interface WizardStateContextValue {
   updateLineComment: (comment: LineComment, text: string) => void;
   /** Move a file's comments to new line numbers after a write moves its lines. */
   moveLineComments: (path: string, to: (line: number) => number) => void;
+  /** Put each comment where `place` says; it returns the same object for no change. */
+  placeLineComments: (place: (comment: LineComment) => LineComment) => void;
   clearLineComments: () => void;
 }
 
@@ -333,6 +335,15 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           )
         : prev,
     );
+  }, []);
+  const placeLineComments = React.useCallback((place: (comment: LineComment) => LineComment) => {
+    setLineComments((prev) => {
+      const next = prev.map((c) => {
+        const placed = place(c);
+        return placed === c ? c : carryLineCommentId(c, placed);
+      });
+      return next.some((c, n) => c !== prev[n]) ? next : prev;
+    });
   }, []);
   const clearLineComments = React.useCallback(() => setLineComments([]), []);
   // A ref, not state: the frame re-registers on every render that changes its
@@ -553,6 +564,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       removeLineComment,
       updateLineComment,
       moveLineComments,
+      placeLineComments,
       clearLineComments,
     }),
     [
@@ -605,6 +617,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       removeLineComment,
       updateLineComment,
       moveLineComments,
+      placeLineComments,
       clearLineComments,
     ],
   );

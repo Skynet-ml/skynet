@@ -149,14 +149,17 @@ void test("the list is read when a turn ends, and the switch says what it approv
     view.host.querySelector("[role=switch]")!.getAttribute("aria-describedby")!,
   );
   assert.match(text?.textContent ?? "", /Without asking, it runs commands and pushes.*skynet\/fix/);
-  assert.match(text?.textContent ?? "", /never pushes changes to CI files.*stops when this chat has/);
+  assert.match(
+    text?.textContent ?? "",
+    /never pushes changes to CI files.*stops when this chat has/,
+  );
   assert.equal(text?.querySelector("bdi")?.dir, "ltr");
   view.unmount();
 });
 
 void test("a follow-up that needs the user says why it stopped", async () => {
   for (const [stopped, reason] of [
-    ["ci_files", /changes CI files/],
+    ["ci_files", /does not change CI files.*yourself in this chat/],
     ["unpublished", /not in the pull request/],
   ] as const) {
     serve([pull({ stopped })]);
@@ -193,5 +196,49 @@ void test("a refused change keeps the switch off and shows the server's reason",
     view.host.querySelector("[role=alert]")?.textContent,
     "Another person can edit this chat.",
   );
+  view.unmount();
+});
+
+/** Hold each answer of `serve` until its release, also when the caller aborted the read. */
+function hold(method: string) {
+  const answer = globalThis.fetch;
+  const releases: Array<() => void> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await answer(input, { ...init, signal: undefined });
+    if ((init?.method ?? "GET") === method)
+      await new Promise<void>((release) => releases.push(release));
+    return response;
+  }) as typeof fetch;
+  return releases;
+}
+
+void test("a list from before a turn does not replace the newer list", async () => {
+  const stored = [pull()];
+  serve(stored);
+  const releases = hold("GET");
+  const view = await mount();
+  await view.render(true);
+  stored[0] = pull({ follow_up: true });
+  await view.render(false);
+  assert.equal(releases.length, 2);
+  releases[1]!();
+  await settle();
+  assert.equal(view.isOn(), "true");
+  releases[0]!();
+  await settle();
+  assert.equal(view.isOn(), "true");
+  view.unmount();
+});
+
+void test("a second click during a save sends no second change", async () => {
+  const calls = serve([pull()]);
+  const releases = hold("PUT");
+  const view = await mount();
+  await view.toggle();
+  await view.toggle();
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+  releases[0]!();
+  await settle();
+  assert.equal(view.isOn(), "true");
   view.unmount();
 });

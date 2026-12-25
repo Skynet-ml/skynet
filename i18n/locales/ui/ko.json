@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "댓글로 이동",
   "agent.line_comments.edit": "댓글 편집",
   "agent.line_comments.delete": "댓글 삭제",
+  "agent.line_comments.changed": "줄이 변경됨",
   "submit.agentic_ide.minimize_chat": "채팅 최소화",
   "submit.agentic_ide.expand_chat": "채팅 펼치기",
   "submit.agentic_ide.dock_chat": "채팅 고정",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "후속 처리 중지: 이 채팅이 이제 다른 저장소나 브랜치를 사용합니다.",
   "agent.follow_up.stopped.disconnected": "후속 처리 중지: Skynet이 풀 리퀘스트나 그 검사에 접근할 수 없습니다. GitHub 연결을 확인하세요.",
   "agent.follow_up.stopped.failed": "후속 처리 중지: 에이전트가 턴을 시작하지 못했습니다.",
-  "agent.follow_up.stopped.ci_files": "후속 처리 중지: 수정 사항이 CI 파일을 변경합니다. 변경 사항을 확인한 후 직접 푸시하세요.",
+  "agent.follow_up.stopped.ci_files": "후속 처리 중지: 후속 처리는 CI 파일을 변경하지 않습니다. 변경 사항을 확인하고 이 부분은 이 채팅에서 직접 진행하세요.",
   "agent.follow_up.stopped.unpublished": "후속 처리 중지: 이 채팅에 풀 리퀘스트에 없는 변경 사항이 있습니다."
 }

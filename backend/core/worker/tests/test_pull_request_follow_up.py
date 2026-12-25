@@ -686,6 +686,9 @@ CI_FILES = {
         "mv repo/run.sh repo/.circleci/run.sh",
         "rm repo/Jenkinsfile && echo x > repo/JENKINSFILE",
         "rm -r repo/.circleci && mkdir repo/.CircleCI && echo x > repo/.CircleCI/config.yml",
+        "rm -r repo/.circleci && ln -s docs repo/.circleci",
+        "mkdir -p repo/build && echo x > repo/build/Jenkinsfile.release",
+        "mv repo/run.sh repo/.pre-commit-config.yaml",
     ],
 )
 def test_a_fix_that_changes_a_ci_file_is_not_pushed_and_stops_the_follow_up(
@@ -732,7 +735,7 @@ def test_a_pull_request_that_already_holds_a_ci_file_gets_other_fixes(
         Args:
             kwargs: The turn.
         """
-        await asyncio.to_thread(chat.run, "echo x > repo/docs/Jenkinsfile; echo x > repo/.github.md")
+        await asyncio.to_thread(chat.run, "echo x > repo/docs/jenkins.md; echo x > repo/.github.md")
         await hub.push("fixed")(kwargs)
 
     hub.work = work

@@ -108,6 +108,11 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
           {c.text}
         </button>
       )}
+      {c.changed && (
+        <span className="shrink-0 font-medium text-destructive">
+          {msg("agent.line_comments.changed")}
+        </span>
+      )}
       {!editing && (
         <span className="flex items-center gap-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
           {onEdit && (
@@ -135,15 +140,17 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
 
 /**
  * The line comments queued for the agent's next message, above the composer:
- * one panel with a row for each comment. Two rows show, and the rest scroll.
+ * one panel with a row for each comment. Two rows show, and the rest scroll, so the
+ * comments that need a look before the send come first.
  */
 export function QueuedComments({ comments, ...actions }: Props) {
+  const rows = [...comments].sort((a, b) => Number(!!b.changed) - Number(!!a.changed));
   return (
     <ul
       aria-label={msg("agent.line_comments.queued")}
       className="max-h-[calc(2*1.75rem+0.25rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
     >
-      {comments.map((c) => (
+      {rows.map((c) => (
         <Row key={lineCommentId(c)} c={c} {...actions} />
       ))}
     </ul>

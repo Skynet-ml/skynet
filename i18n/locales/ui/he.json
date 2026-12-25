@@ -78,6 +78,7 @@
   "agent.line_comments.go_to": "מעבר להערה",
   "agent.line_comments.edit": "עריכת ההערה",
   "agent.line_comments.delete": "מחיקת ההערה",
+  "agent.line_comments.changed": "השורה השתנתה",
   "agent.mention.menu": "קבצים",
   "agent.mention.no_match": "אין קבצים תואמים",
   "agent.mention.no_match_all": "אין מיומנויות או קבצים תואמים",
@@ -5370,11 +5371,11 @@
   "agent.follow_up.stopped.closed": "המעקב נעצר: ה-pull request סגור.",
   "agent.follow_up.stopped.moved": "המעקב נעצר: מישהו אחר שינה את הענף, או שהענף נמחק.",
   "agent.follow_up.stopped.budget": "המעקב נעצר: לא נשארה יתרה להפעלת הסוכן.",
-  "agent.follow_up.stopped.limit": "המעקב נעצר: הוא הגיע למגבלת התורות. אפשר להפעיל אותו שוב כדי להמשיך.",
+  "agent.follow_up.stopped.limit": "המעקב נעצר: הוא הגיע למגבלת הסבבים. אפשר להפעיל אותו שוב כדי להמשיך.",
   "agent.follow_up.stopped.shared": "המעקב נעצר: אדם נוסף יכול לערוך את הצ'אט הזה, או היה יכול בעבר.",
   "agent.follow_up.stopped.workspace": "המעקב נעצר: הצ'אט הזה משתמש עכשיו במאגר או בענף אחר.",
   "agent.follow_up.stopped.disconnected": "המעקב נעצר: ל-Skynet אין גישה ל-pull request או לבדיקות שלו. כדאי לבדוק את החיבור ל-GitHub.",
-  "agent.follow_up.stopped.failed": "המעקב נעצר: הסוכן לא הצליח להתחיל את התור.",
-  "agent.follow_up.stopped.ci_files": "המעקב נעצר: התיקון משנה קובצי CI. כדאי לעבור על השינויים ואז לדחוף אותם בעצמך.",
+  "agent.follow_up.stopped.failed": "המעקב נעצר: הסוכן לא הצליח להתחיל את הסבב.",
+  "agent.follow_up.stopped.ci_files": "המעקב נעצר: הוא לא משנה קובצי CI. כדאי לעבור על השינויים ולטפל בחלק הזה בעצמך בצ'אט הזה.",
   "agent.follow_up.stopped.unpublished": "המעקב נעצר: יש בצ'אט הזה שינויים שלא נמצאים ב-pull request."
 }

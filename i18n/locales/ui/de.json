@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Zum Kommentar",
   "agent.line_comments.edit": "Kommentar bearbeiten",
   "agent.line_comments.delete": "Kommentar löschen",
+  "agent.line_comments.changed": "Zeile geändert",
   "submit.agentic_ide.minimize_chat": "Chat minimieren",
   "submit.agentic_ide.expand_chat": "Chat erweitern",
   "submit.agentic_ide.dock_chat": "Chat andocken",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Weiterverfolgung beendet: Dieser Chat nutzt jetzt ein anderes Repository oder einen anderen Branch.",
   "agent.follow_up.stopped.disconnected": "Weiterverfolgung beendet: Skynet hat keinen Zugriff auf den Pull Request oder seine Checks. Prüfe die GitHub-Verbindung.",
   "agent.follow_up.stopped.failed": "Weiterverfolgung beendet: Der Agent konnte nicht starten.",
-  "agent.follow_up.stopped.ci_files": "Weiterverfolgung beendet: Die Korrektur ändert CI-Dateien. Sieh dir die Änderungen an und pushe sie dann selbst.",
+  "agent.follow_up.stopped.ci_files": "Weiterverfolgung beendet: Sie ändert keine CI-Dateien. Sieh dir die Änderungen an und erledige diesen Teil selbst in diesem Chat.",
   "agent.follow_up.stopped.unpublished": "Weiterverfolgung beendet: Dieser Chat hat Änderungen, die nicht im Pull Request sind."
 }

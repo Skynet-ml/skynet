@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "去留言",
   "agent.line_comments.edit": "編輯留言",
   "agent.line_comments.delete": "刪除留言",
+  "agent.line_comments.changed": "呢行已更改",
   "submit.agentic_ide.minimize_chat": "縮細對話",
   "submit.agentic_ide.expand_chat": "展開對話",
   "submit.agentic_ide.dock_chat": "固定對話",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "跟進停咗：呢個對話而家用緊另一個儲存庫或者分支。",
   "agent.follow_up.stopped.disconnected": "跟進停咗：Skynet 存取唔到拉取請求或者佢嘅檢查。請檢查 GitHub 連接。",
   "agent.follow_up.stopped.failed": "跟進停咗：代理開始唔到呢個回合。",
-  "agent.follow_up.stopped.ci_files": "跟進停咗：呢個修正改咗 CI 檔案。睇過啲改動，再自己推送。",
+  "agent.follow_up.stopped.ci_files": "跟進停咗：跟進唔會改 CI 檔案。睇過啲改動，再喺呢個對話自己處理呢部分。",
   "agent.follow_up.stopped.unpublished": "跟進停咗：呢個對話有改動唔喺拉取請求入面。"
 }

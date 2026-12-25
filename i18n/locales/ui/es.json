@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Ir al comentario",
   "agent.line_comments.edit": "Editar comentario",
   "agent.line_comments.delete": "Eliminar comentario",
+  "agent.line_comments.changed": "Línea modificada",
   "submit.agentic_ide.minimize_chat": "Minimizar el chat",
   "submit.agentic_ide.expand_chat": "Expandir el chat",
   "submit.agentic_ide.dock_chat": "Acoplar el chat",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Seguimiento detenido: este chat usa ahora otro repositorio u otra rama.",
   "agent.follow_up.stopped.disconnected": "Seguimiento detenido: Skynet no tiene acceso al pull request o a sus comprobaciones. Revisa la conexión con GitHub.",
   "agent.follow_up.stopped.failed": "Seguimiento detenido: el agente no pudo iniciar su turno.",
-  "agent.follow_up.stopped.ci_files": "Seguimiento detenido: la corrección cambia archivos de CI. Revisa los cambios y luego envíalos tú.",
+  "agent.follow_up.stopped.ci_files": "Seguimiento detenido: no cambia archivos de CI. Revisa los cambios y haz esta parte tú en este chat.",
   "agent.follow_up.stopped.unpublished": "Seguimiento detenido: este chat tiene cambios que no están en el pull request."
 }

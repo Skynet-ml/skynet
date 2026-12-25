@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "コメントへ移動",
   "agent.line_comments.edit": "コメントを編集",
   "agent.line_comments.delete": "コメントを削除",
+  "agent.line_comments.changed": "行が変更されました",
   "submit.agentic_ide.minimize_chat": "チャットを最小化",
   "submit.agentic_ide.expand_chat": "チャットを展開",
   "submit.agentic_ide.dock_chat": "チャットをドッキング",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "フォローアップ停止: このチャットは別のリポジトリまたはブランチを使用しています。",
   "agent.follow_up.stopped.disconnected": "フォローアップ停止: Skynet はプルリクエストまたはそのチェックにアクセスできません。GitHub の接続を確認してください。",
   "agent.follow_up.stopped.failed": "フォローアップ停止: エージェントがターンを開始できませんでした。",
-  "agent.follow_up.stopped.ci_files": "フォローアップ停止: 修正が CI ファイルを変更しています。変更を確認してから、自分でプッシュしてください。",
+  "agent.follow_up.stopped.ci_files": "フォローアップ停止: フォローアップは CI ファイルを変更しません。変更を確認し、この部分はこのチャットで自分で行ってください。",
   "agent.follow_up.stopped.unpublished": "フォローアップ停止: このチャットには、プルリクエストにない変更があります。"
 }

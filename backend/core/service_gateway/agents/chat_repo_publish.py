@@ -27,6 +27,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -119,10 +120,24 @@ _FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try a
 
 
 FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
-# GitHub or another CI service runs what these say, often with secrets. In lower case, because some file
-# systems do not tell the cases apart.
-_CI_FOLDERS = frozenset({".github", ".circleci", ".buildkite"})
-_CI_FILES = frozenset({".gitlab-ci.yml", "azure-pipelines.yml", "jenkinsfile"})
+# GitHub or another CI service runs what these say, often with secrets, and .husky runs on the machines of the
+# people who work on the repository. In lower case, because some file systems do not tell the cases apart.
+_CI_FOLDERS = frozenset({
+    ".github", ".gitlab", ".circleci", ".buildkite", ".travis", ".woodpecker", ".semaphore", ".teamcity",
+    ".azure-pipelines", ".drone", ".forgejo", ".gitea", ".harness", ".husky",
+})  # fmt: skip
+# In any folder, because a CI service can point to a file in one.
+_CI_FILES = (
+    *(
+        f"{name}.{end}"
+        for name in (
+            ".travis", ".drone", "appveyor", ".appveyor", "bitbucket-pipelines", ".cirrus", ".woodpecker",
+            "*.gitlab-ci", "buildspec", "cloudbuild", "codemagic", "bitrise", "wercker", ".buildkite",
+        )
+        for end in ("yml", "yaml")
+    ),
+    "azure-pipelines*", "jenkinsfile*", ".cirrus.star", ".pre-commit-config.yaml",
+)  # fmt: skip
 
 
 class ChangeRefusedError(RuntimeError):
@@ -651,9 +666,9 @@ def _compare(
     changed = edited | new | (set(base) - set(files))
     if links := sorted(path for path in changed if is_link(path)):
         repair = "Put the link of the commit back." if links[0] in base else "Remove it."
-        raise ChangeRefusedError(
-            f"'{links[0]}' is a link or a special file. This chat can send only regular files. {repair}"
-        )
+        # A link in place of a CI file or folder ends a follow-up, as each other change of one does.
+        refusal = WorkflowRefusedError if any(map(_is_ci_file, links)) else ChangeRefusedError
+        raise refusal(f"'{links[0]}' is a link or a special file. This chat can send only regular files. {repair}")
     _refuse_gaps(changed, gaps)
     if not changed:
         raise ChangeRefusedError(f"There is no change in {REPO_FOLDER}/ to send.")
@@ -939,8 +954,8 @@ def _is_ci_file(path: str) -> bool:
     Returns:
         True for such a file.
     """
-    name = path.casefold()
-    return name.split("/", 1)[0] in _CI_FOLDERS or name in _CI_FILES
+    parts = unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold()).split("/")
+    return parts[0] in _CI_FOLDERS or any(fnmatchcase(parts[-1], name) for name in _CI_FILES)
 
 
 def has_unpublished_changes(engine: Any, pull: FollowedPull, token: str) -> bool:
@@ -1051,8 +1066,8 @@ def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
     except (RefusedPathError, WorkflowRefusedError):
         stop(engine, pull, "ci_files")
         return {
-            "error": "The change holds a CI configuration file, which only the user can send. Nothing was sent, and "
-            "follow-up is off now. The edits stay in this chat. Stop here."
+            "error": "The change holds a CI configuration file, and a follow-up does not change build files. Nothing "
+            "was sent, and follow-up is off now. The edits stay in this chat, where the user must do this. Stop here."
         }
     except BaseGoneError as error:
         return {"error": str(error)}
@@ -1091,8 +1106,8 @@ def follow_up_push_tool(engine: Any, pull: FollowedPull) -> dspy.Tool:
         desc=(
             f"Push every change of this chat's copy of {pull.repository} as one commit to the branch of pull request "
             f"#{pull.number}. The user approved this for this one branch. Call it once, after the fix is tested. "
-            "A change of a CI configuration file, for example in .github/, sends nothing and ends the follow-up. "
-            "Returns {branch, commit}, or {error}."
+            "A change of a CI configuration file, for example in .github/ or a Jenkinsfile, sends nothing and ends the "
+            "follow-up. Returns {branch, commit}, or {error}."
         ),
         arg_desc={"message": "The commit message: one line that says what the fix does."},
     )

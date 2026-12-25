@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "رفتن به نظر",
   "agent.line_comments.edit": "ویرایش نظر",
   "agent.line_comments.delete": "حذف نظر",
+  "agent.line_comments.changed": "خط تغییر کرد",
   "submit.agentic_ide.minimize_chat": "کوچک کردن گفتگو",
   "submit.agentic_ide.expand_chat": "بزرگ کردن گفتگو",
   "submit.agentic_ide.dock_chat": "چسباندن گفتگو",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "پیگیری متوقف شد: این گفتگو اکنون از مخزن یا شاخهٔ دیگری استفاده می‌کند.",
   "agent.follow_up.stopped.disconnected": "پیگیری متوقف شد: Skynet به pull request یا بررسی‌های آن دسترسی ندارد. اتصال GitHub را بررسی کنید.",
   "agent.follow_up.stopped.failed": "پیگیری متوقف شد: عامل نتوانست نوبت خود را شروع کند.",
-  "agent.follow_up.stopped.ci_files": "پیگیری متوقف شد: این اصلاح فایل‌های CI را تغییر می‌دهد. تغییرات را ببینید و سپس خودتان آن‌ها را بفرستید.",
+  "agent.follow_up.stopped.ci_files": "پیگیری متوقف شد: پیگیری فایل‌های CI را تغییر نمی‌دهد. تغییرات را ببینید و این بخش را خودتان در همین گفتگو انجام دهید.",
   "agent.follow_up.stopped.unpublished": "پیگیری متوقف شد: این گفتگو تغییراتی دارد که در pull request نیست."
 }

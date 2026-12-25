@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "टिप्पणी पर जाएँ",
   "agent.line_comments.edit": "टिप्पणी संपादित करें",
   "agent.line_comments.delete": "टिप्पणी हटाएँ",
+  "agent.line_comments.changed": "पंक्ति बदल गई",
   "submit.agentic_ide.minimize_chat": "चैट छोटा करें",
   "submit.agentic_ide.expand_chat": "चैट बड़ा करें",
   "submit.agentic_ide.dock_chat": "चैट डॉक करें",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "फ़ॉलो-अप रुका: यह चैट अब किसी और रिपॉज़िटरी या ब्रांच का उपयोग करती है।",
   "agent.follow_up.stopped.disconnected": "फ़ॉलो-अप रुका: Skynet को पुल रिक्वेस्ट या उसकी जाँचों का एक्सेस नहीं है। GitHub कनेक्शन जाँचें।",
   "agent.follow_up.stopped.failed": "फ़ॉलो-अप रुका: एजेंट अपनी बारी शुरू नहीं कर सका।",
-  "agent.follow_up.stopped.ci_files": "फ़ॉलो-अप रुका: यह सुधार CI फ़ाइलें बदलता है। बदलाव देखें, फिर उन्हें खुद पुश करें।",
+  "agent.follow_up.stopped.ci_files": "फ़ॉलो-अप रुका: यह CI फ़ाइलें नहीं बदलता। बदलाव देखें और यह हिस्सा इसी चैट में खुद करें।",
   "agent.follow_up.stopped.unpublished": "फ़ॉलो-अप रुका: इस चैट में ऐसे बदलाव हैं जो पुल रिक्वेस्ट में नहीं हैं।"
 }

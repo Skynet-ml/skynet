@@ -78,6 +78,7 @@
   "agent.line_comments.go_to": "Go to comment",
   "agent.line_comments.edit": "Edit comment",
   "agent.line_comments.delete": "Delete comment",
+  "agent.line_comments.changed": "Line changed",
   "agent.mention.menu": "Files",
   "agent.mention.no_match": "No matching files",
   "agent.mention.no_match_all": "No matching skills or files",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Follow-up stopped: this chat now uses another repository or branch.",
   "agent.follow_up.stopped.disconnected": "Follow-up stopped: Skynet has no access to the pull request or its checks. Check the GitHub connection.",
   "agent.follow_up.stopped.failed": "Follow-up stopped: the agent could not start its turn.",
-  "agent.follow_up.stopped.ci_files": "Follow-up stopped: the fix changes CI files. Look at the changes, then push them yourself.",
+  "agent.follow_up.stopped.ci_files": "Follow-up stopped: it does not change CI files. Look at the changes and do this part yourself in this chat.",
   "agent.follow_up.stopped.unpublished": "Follow-up stopped: this chat has changes that are not in the pull request."
 }

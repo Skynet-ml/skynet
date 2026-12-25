@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "转到评论",
   "agent.line_comments.edit": "编辑评论",
   "agent.line_comments.delete": "删除评论",
+  "agent.line_comments.changed": "该行已更改",
   "submit.agentic_ide.minimize_chat": "最小化聊天",
   "submit.agentic_ide.expand_chat": "展开聊天",
   "submit.agentic_ide.dock_chat": "停靠聊天",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "跟进已停止：此对话现在使用其他仓库或分支。",
   "agent.follow_up.stopped.disconnected": "跟进已停止：Skynet 无法访问该拉取请求或其检查。请检查 GitHub 连接。",
   "agent.follow_up.stopped.failed": "跟进已停止：智能体无法开始本轮。",
-  "agent.follow_up.stopped.ci_files": "跟进已停止：该修复更改了 CI 文件。请查看更改，然后自行推送。",
+  "agent.follow_up.stopped.ci_files": "跟进已停止：跟进不会更改 CI 文件。请查看更改，并在此聊天中自行完成这部分。",
   "agent.follow_up.stopped.unpublished": "跟进已停止：此对话中有拉取请求里没有的更改。"
 }

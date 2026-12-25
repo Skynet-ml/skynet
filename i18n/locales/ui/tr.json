@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Yoruma git",
   "agent.line_comments.edit": "Yorumu düzenle",
   "agent.line_comments.delete": "Yorumu sil",
+  "agent.line_comments.changed": "Satır değişti",
   "submit.agentic_ide.minimize_chat": "Sohbeti küçült",
   "submit.agentic_ide.expand_chat": "Sohbeti genişlet",
   "submit.agentic_ide.dock_chat": "Sohbeti sabitle",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Takip durdu: bu sohbet artık başka bir depo veya dal kullanıyor.",
   "agent.follow_up.stopped.disconnected": "Takip durdu: Skynet'in pull request'e veya denetimlerine erişimi yok. GitHub bağlantısını kontrol et.",
   "agent.follow_up.stopped.failed": "Takip durdu: ajan turunu başlatamadı.",
-  "agent.follow_up.stopped.ci_files": "Takip durdu: düzeltme CI dosyalarını değiştiriyor. Değişikliklere bak, sonra onları kendin gönder.",
+  "agent.follow_up.stopped.ci_files": "Takip durdu: takip, CI dosyalarını değiştirmez. Değişikliklere bak ve bu kısmı bu sohbette kendin yap.",
   "agent.follow_up.stopped.unpublished": "Takip durdu: bu sohbette pull request'te olmayan değişiklikler var."
 }

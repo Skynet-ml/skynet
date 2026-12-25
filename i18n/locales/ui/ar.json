@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "الانتقال إلى التعليق",
   "agent.line_comments.edit": "تعديل التعليق",
   "agent.line_comments.delete": "حذف التعليق",
+  "agent.line_comments.changed": "تغيّر السطر",
   "submit.agentic_ide.minimize_chat": "تصغير المحادثة",
   "submit.agentic_ide.expand_chat": "توسيع المحادثة",
   "submit.agentic_ide.dock_chat": "إرساء المحادثة",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "توقفت المتابعة: تستخدم هذه المحادثة الآن مستودعًا أو فرعًا آخر.",
   "agent.follow_up.stopped.disconnected": "توقفت المتابعة: لا يملك Skynet حق الوصول إلى طلب السحب أو فحوصه. تحقق من اتصال GitHub.",
   "agent.follow_up.stopped.failed": "توقفت المتابعة: تعذر على الوكيل بدء دوره.",
-  "agent.follow_up.stopped.ci_files": "توقفت المتابعة: الإصلاح يغيّر ملفات CI. راجع التغييرات ثم ادفعها بنفسك.",
+  "agent.follow_up.stopped.ci_files": "توقفت المتابعة: لا تغيّر المتابعة ملفات CI. راجع التغييرات ونفّذ هذا الجزء بنفسك في هذه الدردشة.",
   "agent.follow_up.stopped.unpublished": "توقفت المتابعة: تحتوي هذه المحادثة على تغييرات غير موجودة في طلب السحب."
 }

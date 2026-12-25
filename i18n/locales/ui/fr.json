@@ -4250,6 +4250,7 @@
   "agent.line_comments.go_to": "Aller au commentaire",
   "agent.line_comments.edit": "Modifier le commentaire",
   "agent.line_comments.delete": "Supprimer le commentaire",
+  "agent.line_comments.changed": "Ligne modifiée",
   "submit.agentic_ide.minimize_chat": "Réduire le chat",
   "submit.agentic_ide.expand_chat": "Agrandir le chat",
   "submit.agentic_ide.dock_chat": "Ancrer le chat",
@@ -5375,6 +5376,6 @@
   "agent.follow_up.stopped.workspace": "Suivi arrêté : ce chat utilise maintenant un autre dépôt ou une autre branche.",
   "agent.follow_up.stopped.disconnected": "Suivi arrêté : Skynet n'a pas accès à la pull request ou à ses vérifications. Vérifiez la connexion GitHub.",
   "agent.follow_up.stopped.failed": "Suivi arrêté : l'agent n'a pas pu démarrer son tour.",
-  "agent.follow_up.stopped.ci_files": "Suivi arrêté : la correction modifie des fichiers de CI. Examinez les modifications, puis poussez-les vous-même.",
+  "agent.follow_up.stopped.ci_files": "Suivi arrêté : il ne modifie pas les fichiers de CI. Examinez les modifications et faites cette partie vous-même dans ce chat.",
   "agent.follow_up.stopped.unpublished": "Suivi arrêté : ce chat contient des modifications absentes de la pull request."
 }
