@@ -397,6 +397,7 @@ def test_a_notice_waits_for_a_complete_answer_of_the_hooks(tmp_path: Path, monke
         "^(Edit|Write)$",
         "(Edit|Write|MultiEdit)",
         "^(?:Edit|Write).*",
+        ".*Edit",
         r"\bWrite\b",
         "^Edit$|^Write$",
     ],

@@ -749,7 +749,7 @@ for (const denied of [false, true]) {
     });
     const names = container.querySelector('[data-testid="approval-mcp-call"]');
     assert.ok(names, container.innerHTML);
-    assert.equal(names.closest("details, [hidden]"), null);
+    assert.ok(!names.closest("details, [hidden]"));
     const text = names.textContent ?? "";
     assert.match(text, /Server/);
     assert.ok(text.includes("a\\u202eb"), text);
