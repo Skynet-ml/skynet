@@ -38,7 +38,7 @@ from ..config import settings
 from ..models.blackbox import CliSetup
 from ..sandbox import sync_bridge
 from ..service_gateway.agents.command_groups import _process_table, end_session, started_groups
-from . import cli_accounts, cli_run_options, cli_sandbox, cli_settings
+from . import cli_accounts, cli_run_options, cli_sandbox, cli_settings, run_clis
 from .chat_providers import acp_registry, base, pi, registry
 from .chat_providers.base import (
     ApprovalDecision,
@@ -649,6 +649,9 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
     provider = factory.create()
     if not _honours_launcher(provider):
         raise _TurnError(f"This version of Skynet cannot run {factory.label} in a protected environment.")
+    # The check before the run can be old or missing, and a CLI ignores a switch that it does not have.
+    if parts := run_clis.unsupported_parts(cli, request.setup):
+        raise _TurnError(f"{factory.label} cannot turn off {' and '.join(parts)} for one run.")
     # With no sign-in agy opens a login that waits for a user.
     if cli == "antigravity" and not await asyncio.to_thread(chat_sign_in, cli):
         raise _TurnError("Antigravity is signed out. Sign in to it in Skynet's settings.")
