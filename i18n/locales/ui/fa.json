@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "مقدار {name} را خود Skynet تنظیم می‌کند.",
   "cli_settings.error.url": "یک نشانی کامل وارد کنید، مانند http://127.0.0.1:4096.",
   "cli_settings.error.value": "این مقدار معتبر نیست.",
+  "cli_settings.error.file": "خواندن فایل تنظیمات CLI برای Skynet ممکن نیست، بنابراین چیزی ذخیره نشد. \u2068{name}\u2069 را تعمیر یا حذف کنید و دوباره امتحان کنید.",
   "localUsage.openCliSettings": "باز کردن ارائه‌دهنده‌های CLI",
   "local_providers.retry": "تلاش دوباره",
   "local_providers.state.install": "نصب نشده",

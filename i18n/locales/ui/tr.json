@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "{name} değerini Skynet kendisi ayarlar.",
   "cli_settings.error.url": "Tam bir URL girin, örneğin http://127.0.0.1:4096.",
   "cli_settings.error.value": "Bu değer geçerli değil.",
+  "cli_settings.error.file": "Skynet, CLI ayar dosyasını okuyamadığı için hiçbir şey kaydetmedi. {name} dosyasını onarın veya silin, ardından yeniden deneyin.",
   "localUsage.openCliSettings": "CLI sağlayıcılarını aç",
   "local_providers.retry": "Tekrar dene",
   "local_providers.state.install": "Yüklü değil",

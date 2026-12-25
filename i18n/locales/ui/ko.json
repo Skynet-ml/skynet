@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "{name}은(는) Skynet이 직접 설정합니다.",
   "cli_settings.error.url": "전체 URL을 입력하세요(예: http://127.0.0.1:4096).",
   "cli_settings.error.value": "이 값은 올바르지 않습니다.",
+  "cli_settings.error.file": "Skynet이 CLI 설정 파일을 읽을 수 없어 아무것도 저장하지 않았습니다. {name} 파일을 복구하거나 삭제한 후 다시 시도하세요.",
   "localUsage.openCliSettings": "CLI 공급자 열기",
   "local_providers.retry": "다시 시도",
   "local_providers.state.install": "설치되지 않음",

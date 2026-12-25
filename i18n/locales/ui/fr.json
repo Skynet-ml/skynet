@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "Skynet définit lui-même {name}.",
   "cli_settings.error.url": "Saisissez une URL complète, par exemple http://127.0.0.1:4096.",
   "cli_settings.error.value": "Cette valeur n'est pas valide.",
+  "cli_settings.error.file": "Skynet ne peut pas lire son fichier de réglages CLI et n'a donc rien enregistré. Réparez ou supprimez {name}, puis réessayez.",
   "localUsage.openCliSettings": "Ouvrir les fournisseurs CLI",
   "local_providers.retry": "Réessayer",
   "local_providers.state.install": "Non installé",

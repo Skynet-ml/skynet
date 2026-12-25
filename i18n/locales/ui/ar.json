@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "يضبط Skynet قيمة {name} بنفسه.",
   "cli_settings.error.url": "أدخل عنوان URL كاملًا، مثل http://127.0.0.1:4096.",
   "cli_settings.error.value": "هذه القيمة غير صالحة.",
+  "cli_settings.error.file": "تعذّر على Skynet قراءة ملف إعدادات CLI، لذلك لم يُحفظ شيء. أصلِح \u2068{name}\u2069 أو احذفه، ثم حاول مرة أخرى.",
   "localUsage.openCliSettings": "فتح مزوّدي CLI",
   "local_providers.retry": "إعادة المحاولة",
   "local_providers.state.install": "غير مثبّت",

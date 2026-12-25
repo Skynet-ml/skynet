@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "{name} को Skynet खुद सेट करता है।",
   "cli_settings.error.url": "पूरा URL डालें, जैसे http://127.0.0.1:4096.",
   "cli_settings.error.value": "यह मान मान्य नहीं है।",
+  "cli_settings.error.file": "Skynet अपनी CLI सेटिंग फ़ाइल पढ़ नहीं सकता, इसलिए कुछ भी सहेजा नहीं गया। {name} को ठीक करें या हटाएँ, फिर दोबारा कोशिश करें।",
   "localUsage.openCliSettings": "CLI प्रदाता खोलें",
   "local_providers.retry": "फिर से कोशिश करें",
   "local_providers.state.install": "इंस्टॉल नहीं है",

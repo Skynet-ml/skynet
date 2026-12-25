@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "{name} 由 Skynet 自己設定。",
   "cli_settings.error.url": "請輸入完整嘅 URL，例如 http://127.0.0.1:4096。",
   "cli_settings.error.value": "呢個值無效。",
+  "cli_settings.error.file": "Skynet 讀取唔到佢嘅 CLI 設定檔，所以冇儲存任何嘢。請修復或者刪除 {name}，然後再試。",
   "localUsage.openCliSettings": "開啟 CLI 供應商",
   "local_providers.retry": "再試",
   "local_providers.state.install": "未安裝",

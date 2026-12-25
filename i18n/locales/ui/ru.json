@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "Skynet сам задаёт {name}.",
   "cli_settings.error.url": "Введите полный URL, например http://127.0.0.1:4096.",
   "cli_settings.error.value": "Это значение недопустимо.",
+  "cli_settings.error.file": "Skynet не может прочитать свой файл настроек CLI, поэтому ничего не сохранено. Исправьте или удалите {name} и повторите попытку.",
   "localUsage.openCliSettings": "Открыть провайдеры CLI",
   "local_providers.retry": "Повторить",
   "local_providers.state.install": "Не установлен",

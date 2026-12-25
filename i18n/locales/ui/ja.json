@@ -5195,6 +5195,7 @@
   "cli_settings.error.flag_blocked": "{name} は Skynet が設定します。",
   "cli_settings.error.url": "完全な URL を入力してください（例: http://127.0.0.1:4096）。",
   "cli_settings.error.value": "この値は無効です。",
+  "cli_settings.error.file": "Skynet は CLI の設定ファイルを読み取れないため、何も保存しませんでした。{name} を修復するか削除してから、もう一度お試しください。",
   "localUsage.openCliSettings": "CLI プロバイダーを開く",
   "local_providers.retry": "再試行",
   "local_providers.state.install": "未インストール",
