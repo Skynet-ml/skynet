@@ -668,7 +668,7 @@ function IntakeSurface() {
                           <EvolutionMorph
                             durationMs={TITLE_IN_MS}
                             width={240}
-                            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 splash-phone:relative splash-phone:bottom-auto"
+                            className="absolute bottom-full left-1/2 mb-2 -translate-x-1/2 splash-phone:relative splash-phone:bottom-auto splash-phone:h-auto splash-phone:w-[min(240px,60svh)]"
                           />
                           <AnimatedWordmark fluid autoMorph={!reduceMotion} morphSpeed={120} />
                         </motion.div>
