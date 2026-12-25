@@ -63,7 +63,7 @@ from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
-from ...local import cli_accounts, cli_busy
+from ...local import cli_accounts, cli_busy, command_sandbox
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
 from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
@@ -5307,6 +5307,8 @@ def create_generalist_agent_router(
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
+        if settings.local_mode:
+            await asyncio.to_thread(command_sandbox.remember, req.command_sandbox)
         # A turn of a new chat takes its lock in _start_turn, as soon as the chat has an id.
         held: list[asyncio.Lock] = []
         try:
@@ -5527,6 +5529,11 @@ def create_generalist_agent_router(
             finally:
                 for lock in held:
                     lock.release()
+
+        sandbox: bool | None = req.command_sandbox
+        if settings.local_mode and (schedule is not None or req.user_message == _WAKE_MARK):
+            # No window sent this turn's request, so it holds no setting, or the one of hours ago.
+            sandbox = await asyncio.to_thread(command_sandbox.remembered)
 
         saved_times: dict[str, str | None] = {}
 
@@ -6222,7 +6229,7 @@ def create_generalist_agent_router(
                 turn_context=turn_context,
                 subagents=subagents,
                 code_mode=req.code_mode,
-                command_sandbox=req.command_sandbox,
+                command_sandbox=sandbox,
                 # An editor's turn is stored in the owner's chat too, so its changes have the same record.
                 code_journal=CodeState(engine, conversation_id, owner)
                 if engine is not None and conversation_id and user_message_id is not None

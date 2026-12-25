@@ -28,7 +28,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from ...constants import TOKEN_SOURCE_BYOK
-from ...local import cli_accounts, cli_busy, cli_update
+from ...local import cli_accounts, cli_busy, cli_update, command_sandbox
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
 from ...models import ModelConfig
@@ -1572,6 +1572,58 @@ def _helper_world(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     # The Mac app has no hosted model without a linked account, so the turn runs on the user's own key.
     monkeypatch.setattr(agent_mod, "route_agent_model", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(agent_mod, "_subagent_catalog", catalog)
+
+
+@pytest.mark.parametrize("new_chat", [False, True])
+@pytest.mark.parametrize(
+    ("local", "sent", "gets"),
+    [(True, [False, True], True), (True, [True, False], False), (True, [], None), (False, [True], False)],
+)
+async def test_a_scheduled_turn_has_the_command_sandbox_of_the_last_message(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    new_chat: bool,
+    local: bool,
+    sent: list[bool],
+    gets: bool | None,
+) -> None:
+    """On the Mac a run follows the setting that any chat sent last; the hosted service, without one, keeps none.
+
+    Args:
+        world: The world.
+        monkeypatch: Sets the app's settings and notes each turn.
+        tmp_path: The app's state folder.
+        new_chat: Whether each run has its own chat.
+        local: Whether this is the Mac app.
+        sent: The settings of the messages after the schedule, each in another chat.
+        gets: The run's setting; ``None`` when no message sent one yet, as after an update of the app.
+    """
+    await _loop_chat(world, new_chat_each_run=new_chat)
+    _helper_world(world, monkeypatch, tmp_path)
+    monkeypatch.setattr(auth_mod.settings, "local_mode", local)
+    for on in sent:
+        assert (await world.say("Hi", "Hello.", command_sandbox=on)).status_code == 200
+    seen: list[bool | None] = []
+    real = agent_mod.run_generalist_agent
+
+    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note the setting of a turn, and run it.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Returns:
+            The turn's events.
+        """
+        seen.append(kwargs["command_sandbox"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    world.now = _next(world)
+    assert await world.sweep("Green.") == 1
+    assert seen == [gets]
+    assert (tmp_path / command_sandbox.SETTING_FILE).exists() is (local and bool(sent))
 
 
 async def test_a_scheduled_turn_goes_on_when_its_cli_helper_updates(
