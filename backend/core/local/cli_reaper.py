@@ -19,7 +19,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 
 _LIBPROC = "/usr/lib/libproc.dylib"
@@ -160,7 +160,7 @@ def _open_folder(folder: Path) -> int:
 
 
 @contextlib.contextmanager
-def hold(folders: Sequence[Path]) -> Iterator[None]:
+def hold(folders: Sequence[Path]) -> Generator[None]:
     """Mark folders as in use during a turn. The kernel ends the mark when this process dies in any way.
 
     Args:
