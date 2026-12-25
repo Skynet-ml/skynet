@@ -12,11 +12,17 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ...config import Settings, settings
-from ...local import cli_quota, cli_update
+from ...local import cli_quota, cli_session, cli_update
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
 from ..routers.local_cli_usage import create_local_cli_usage_router
+
+
+@pytest.fixture(autouse=True)
+def _no_mac_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the question about a sign-in on this Mac without a start of the user's own CLIs."""
+    monkeypatch.setattr(cli_session, "ready", lambda *_args, **_kwargs: None)
 
 
 def _client() -> TestClient:
@@ -227,7 +233,10 @@ def test_prewarm_route_refuses_an_unknown_mode(monkeypatch: pytest.MonkeyPatch) 
 def test_a_sign_out_stops_the_kept_processes_after_the_login_is_gone(
     cli: str, provider_id: str, fails: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every CLI's sign-out ends its kept processes, last and also when the sign-out fails."""
+    """Every CLI's sign-out ends its kept processes, last and also when the sign-out fails.
+
+    Antigravity's end before the sign-out too, because one that still runs could write its token file again.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[str] = []
 
@@ -246,7 +255,7 @@ def test_a_sign_out_stops_the_kept_processes_after_the_login_is_gone(
     monkeypatch.setattr(local_cli_usage_router, "sign_out_cli", fake_sign_out)
     with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
         assert _client().post(f"/local/cli-usage/{cli}/logout").status_code == 200
-    assert calls == ["sign_out", provider_id]
+    assert calls == [*([provider_id] if cli == "antigravity" else []), "sign_out", provider_id]
 
 
 @pytest.mark.parametrize(

@@ -136,6 +136,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
     const item = record(raw);
     const id = text(item.id);
     const question = text(item.question) ?? "";
+    const link = text(item.link) ?? "";
     if (!id) return [];
     const options = list(item.options).flatMap((opt) => {
       const o = record(opt);
@@ -149,6 +150,10 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
         header: String(item.header ?? ""),
         options,
         multiSelect: item.multi_select === true,
+        ...(item.optional === true ? { optional: true } : {}),
+        ...(item.skippable === true ? { skippable: true } : {}),
+        ...(item.confirm === true ? { confirm: true } : {}),
+        ...(/^https?:\/\//i.test(link) ? { link } : {}),
       },
     ];
   });
@@ -346,6 +351,7 @@ export function dispatchGeneralistEvent(
         result: data.result,
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
+        ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),
         ...(data.background === true ? { background: true } : {}),
         ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
         ...(data.stoppable === false ? { stoppable: false } : {}),
