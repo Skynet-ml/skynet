@@ -266,7 +266,7 @@ import {
   type SetupChat,
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
-import { isArtifactTool } from "../lib/tool-meta";
+import { isArtifactTool, isImageGeneration } from "../lib/tool-meta";
 import { replacedArtifactCalls } from "./ArtifactCard";
 import { isSetupCardCall } from "../lib/tool-results";
 import {
@@ -1814,8 +1814,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const acceptsMidTurn = React.useCallback(
     (message: Message) => {
       const { text } = asWritten(message);
-      // Under a late question, typed text is a normal message.
-      if (pendingInput && !inputLate && text.trim()) {
+      // Under a late question or a consent card, typed text is a normal message.
+      if (pendingInput && !inputLate && !pendingInput.questions[inputStep]?.confirm && text.trim()) {
         const { questions, requestId } = pendingInput;
         const answers = withCustomAnswer(inputAnswerList, inputStep, message, questions.length);
         const next = advanceInput(questions, answers, inputStep);
@@ -1963,8 +1963,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     // The backend's name for the account of a CLI with one account.
     cliAccount ? (cliAccount.current?.id ?? null) : "first",
     shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
-    // The model list reloads after an update too, and can bring the commands of its CLI.
-    React.useMemo(() => ({ activeBusy, models: localMenu.models }), [activeBusy, localMenu.models]),
+    activeBusy,
+    localMenu.models,
   );
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
@@ -1995,6 +1995,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
       // An artifact's card stands apart, so the user can open it from the chat.
       if (isArtifactTool(call.tool)) return false;
+      // A made image is part of the answer, so the steps' fold must not hide it.
+      if (isImageGeneration(call)) return false;
       // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
       if (call.tool === "start_optimization") return !isSetupCardCall(call);
       if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
@@ -2541,7 +2543,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                       : null,
               onRetry: cliAccount ? undefined : chatAccounts.reload,
               onPick: (id) => setCliAccount(cliProvider, id),
-              onManage: () => openSettingsTo("providers"),
+              onManage: () => openSettingsTo("clis", cliProvider),
             }
           : undefined
       }
@@ -2707,7 +2709,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           return;
         case "login":
         case "logout":
-          openSettingsTo("providers");
+          openSettingsTo("clis");
           return;
         case "resume": {
           const value = labelsOnlyValue(command, arg, fromMenu);

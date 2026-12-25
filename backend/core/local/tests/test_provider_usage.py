@@ -89,6 +89,7 @@ def _entry(provider_id: str, **fields: Any) -> dict[str, Any]:
     return {
         "id": provider_id,
         "name": provider_id.title(),
+        "own_plan": True,
         "label": None,
         "enabled": True,
         "added": True,
@@ -97,13 +98,14 @@ def _entry(provider_id: str, **fields: Any) -> dict[str, Any]:
 
 
 def test_providers_lists_added_enabled_ones_without_the_quota_clis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The quota CLIs and disabled or never-added providers stay out; labels win over names."""
+    """The quota CLIs, disabled or never-added providers and agents without an own plan stay out; labels win."""
     entries = [
         _entry("claude-code"),
         _entry("opencode", label="My OpenCode"),
         _entry("pi", enabled=False),
         _entry("acp:cursor", added=False, installed=False),
         _entry("acp:grok-build"),
+        _entry("acp:goose", own_plan=False),
     ]
 
     async def _list() -> list[dict[str, Any]]:

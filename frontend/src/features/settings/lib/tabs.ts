@@ -22,6 +22,7 @@ import {
   Plug,
   Shapes,
   ShieldCheck,
+  Terminal,
   User,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
@@ -44,6 +45,7 @@ const SETTINGS_TAB_ORDER = [
   "chat",
   "code",
   "skills",
+  "clis",
   "providers",
   "connectors",
   "secrets",
@@ -245,6 +247,14 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "localUsage.creditsLeft",
     ],
     group: "billing",
+  },
+  clis: {
+    icon: Terminal,
+    labelKey: "settings.tab.clis",
+    keywordsKey: "app.shell.search.kw.clis",
+    rowKeys: ["cli_settings.program.title", "cli_settings.env.title"],
+    wordKeys: ["cli_accounts.title"],
+    group: "integrations",
   },
   providers: {
     icon: Plug,

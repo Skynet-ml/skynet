@@ -66,7 +66,6 @@ class _Commands:
         self.calls: list[tuple[str, tuple[Grant, ...]]] = []
         self.timeouts: list[tuple[str, float | None]] = []
         self.envs: list[tuple[str, Mapping[str, str] | None]] = []
-        self.logins: list[tuple[str, bool]] = []
 
     def __call__(
         self,
@@ -76,7 +75,6 @@ class _Commands:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
-        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one fake box command.
 
@@ -86,7 +84,6 @@ class _Commands:
             grants: The box's grants.
             timeout_seconds: The command's time limit; ``None`` keeps the box's limit.
             env: The command's extra environment.
-            login: Whether the box mounts the CLI login.
 
         Returns:
             The result and one fixed tree id, so each box round trip gives the same tree.
@@ -98,7 +95,6 @@ class _Commands:
         self.calls.append((command, grants))
         self.timeouts.append((command, timeout_seconds))
         self.envs.append((command, env))
-        self.logins.append((command, login))
         for start, outcome in self.outcomes.items():
             if command.startswith(start):
                 if isinstance(outcome, Exception):
@@ -834,6 +830,38 @@ def test_a_best_of_n_run_takes_a_harness_proposer_choice(proposer: BlackboxPropo
     assert loop_tools.dropped_loop_settings(proposer, BLACKBOX_ENGINE_BEST_OF_N) == []
 
 
+class _Turns:
+    """Record each turn of the user's own CLI, and give one result or failure for each."""
+
+    def __init__(self, outcome: CommandResult | Exception | None = None) -> None:
+        """Set the outcome of every turn.
+
+        Args:
+            outcome: The result or the error; ``None`` for a good turn.
+        """
+        self.outcome = outcome or CommandResult(0, "done")
+        self.calls: list[tuple[str, str, float]] = []
+
+    def __call__(self, tree_id: str, prompt: str, *, timeout_seconds: float) -> tuple[CommandResult, str]:
+        """Run one fake turn.
+
+        Args:
+            tree_id: The tree the turn starts from.
+            prompt: The turn's prompt.
+            timeout_seconds: The turn's time limit.
+
+        Returns:
+            The result and one fixed tree id.
+
+        Raises:
+            Exception: The error that the test set.
+        """
+        self.calls.append((tree_id, prompt, timeout_seconds))
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome, "after"
+
+
 def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_route: object = None) -> Any:
     """Build an engine context for :class:`loop_tools.HarnessProposer` over the fake command call.
 
@@ -877,7 +905,7 @@ def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_rout
         remaining_cost_usd=None,
         read_file=lambda tree, path, limit=None: b"",
         list_files=lambda tree, path="", executable=False: [],
-        record_cli_call=None,
+        run_agent=None,
     )
 
 
@@ -899,71 +927,78 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
     assert commands.calls[-1][0] == f"rm -rf -- {loop_tools.PROPOSE_LAB}"
 
 
-@pytest.mark.parametrize(
-    ("cli", "launch"),
-    [
-        (None, "--mode json"),
-        ("antigravity", "agy "),
-        ("claude", "claude "),
-        ("codex", "/home/user/.local/bin/codex exec"),
-    ],
-)
-def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
-    monkeypatch: pytest.MonkeyPatch, cli: str | None, launch: str
-) -> None:
-    """A subscription step uses the box's login copy, so it gets no gateway key; a routed step gets the key (SKY-1218).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
-        cli: The proposer's subscription, or ``None`` for the routed Pi proposer.
-        launch: Text that only the expected launch puts in the step.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+def test_ctx_propose_gives_a_routed_step_its_key_in_the_environment_only() -> None:
+    """The harness step gets the gateway key as a variable, never in the script."""
     commands = _Commands()
     ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
 
     loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
 
-    steps = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
-    assert len(steps) == 1
-    command, env = steps[0]
-    assert launch in command
+    [(command, env)] = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
     assert "managed-key" not in command
-    if cli is None:
-        assert env == {"ASCENT_MODEL_KEY": "managed-key", "ASCENT_MODEL": "openrouter/m"}
-    else:
-        # The shared launch-file filler still reads ASCENT_MODEL_KEY, so the step must get no such variable.
-        assert env is None
-        assert "OPENAI_API_KEY=" not in command
-        assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
+    assert env == {"ASCENT_MODEL_KEY": "managed-key", "ASCENT_MODEL": "openrouter/m"}
 
 
-@pytest.mark.parametrize("cli", [None, "codex", "claude", "antigravity"])
-def test_only_the_subscription_agent_step_box_mounts_the_login(
-    monkeypatch: pytest.MonkeyPatch, cli: str | None
+def test_ctx_propose_runs_a_cli_proposer_as_one_turn_on_the_mac_and_only_its_setup_in_boxes(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The setup, its checks and the lab removal boxes never mount the CLI login; only the agent step does (SKY-1246).
+    """The user's own CLI gets the task text as its prompt, and no box runs an agent or gets a key or a connector.
 
     Args:
-        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
-        cli: The proposer's subscription, or ``None`` for the routed Pi proposer.
+        monkeypatch: Pytest fixture for the Mac app mode.
     """
     monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    commands = _Commands()
-    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+    commands, turns = _Commands(), _Turns()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex-cli"})
     ctx.native_options.repo["proposer_setup"] = _SETUP
+    ctx.run_agent = turns
+    task = f"{loop_tools.PROPOSE_LAB}/{loop_tools.TASK_FILE}"
+    ctx.read_file = lambda tree, path, limit=None: b"Make it faster." if path == task else b""
 
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+    assert loop_tools.HarnessProposer()(ctx, "Make it faster.", "parent") == "after"  # type: ignore[arg-type]
 
-    agent = [login for command, login in commands.logins if "ASCENT_TASK" in command]
-    others = [login for command, login in commands.logins if "ASCENT_TASK" not in command]
-    assert agent == [cli is not None]
-    assert any("mkdir deps" in command for command, _ in commands.logins)
-    assert any(command.startswith("rm -rf") for command, _ in commands.logins)
-    assert others
-    assert not any(others)
+    [(_, prompt, timeout)] = turns.calls
+    assert prompt.startswith("Make it faster.")
+    assert f"Step limit: {loop_tools._COMMAND_TIMEOUT_SECONDS} seconds." in prompt
+    assert timeout == loop_tools._COMMAND_TIMEOUT_SECONDS
+    assert any("mkdir deps" in command for command, _ in commands.envs)
+    assert commands.calls[-1][0].startswith("rm -rf")
+    assert not any("ASCENT_TASK" in command for command, _ in commands.envs)
+    seen = json.dumps(commands.envs)
+    assert "managed-key" not in seen
+    assert "relay-token" not in seen
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        CommandResult(1, "", "usage limit reached"),
+        CommandResult(124, "", "", timed_out=True),
+        TreeRejectedError("s", "hidden path"),
+        BoxFailureError("s", "no folder"),
+    ],
+    ids=["error", "timeout", "refused", "no-folder"],
+)
+def test_ctx_propose_gives_back_the_parent_when_a_cli_turn_fails(
+    monkeypatch: pytest.MonkeyPatch, outcome: CommandResult | Exception
+) -> None:
+    """A failed turn of the user's own CLI leaves no version, and no other agent runs in its place.
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+        outcome: The turn's result or error.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands, turns = _Commands(), _Turns(outcome)
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "claude-code"})
+    ctx.run_agent = turns
+
+    assert loop_tools.HarnessProposer()(ctx, "task", "parent") == "parent"  # type: ignore[arg-type]
+    assert len(turns.calls) == 1
+    assert not any("ASCENT_TASK" in command for command, _ in commands.envs)
 
 
 @pytest.mark.parametrize(
@@ -971,7 +1006,6 @@ def test_only_the_subscription_agent_step_box_mounts_the_login(
     [
         ({"harness": "opencode"}, True),
         ({"harness": "pi"}, False),
-        ({"subscription_cli": "codex"}, False),
     ],
 )
 def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_relay(
@@ -979,7 +1013,7 @@ def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_rel
 ) -> None:
     """An MCP harness gets each connector's relay url and the relay token in its env, never in the script (SKY-1236).
 
-    A harness that writes no MCP config, and a subscription step with no gateway, get neither.
+    A harness that writes no MCP config gets neither.
 
     Args:
         proposer: The proposer settings.
@@ -1018,241 +1052,7 @@ def test_ctx_propose_gives_the_setup_command_no_relay_token() -> None:
     assert (harness_env or {}).get(MCP_TOKEN_ENV) == "relay-token"
 
 
-@pytest.mark.parametrize(
-    ("cli", "model"),
-    [("antigravity", "gemini-4-neon"), ("claude", "claude-opus-5-5"), ("codex", "gpt-6.3-astra"), ("codex", None)],
-)
-def test_ctx_propose_passes_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch, cli: str, model: str | None) -> None:
-    """A subscription step runs the CLI with the picked ``--model``, and with none it runs the CLI's default (SKY-1190).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
-        cli: The proposer's subscription.
-        model: The picked CLI model, or ``None`` for the CLI's default.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    commands = _Commands()
-    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate(
-        {"subscription_cli": cli, "subscription_model": model}
-    )
-
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
-
-    [command] = [command for command, _env in commands.envs if "APP_HARNESS_DIR" in command]
-    assert '${APP_CLI_MODEL:+--model "$APP_CLI_MODEL"}' in command
-    if model is None:
-        assert "APP_CLI_MODEL=" not in command
-    else:
-        assert f"export APP_CLI_MODEL={model}" in command
-
-
-def test_a_subscription_call_records_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The CLI runs the picked model, so its usage row names that model, not the run's model route (SKY-1190).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    recorded: list[Mapping[str, Any]] = []
-    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate(
-        {"subscription_cli": "claude", "subscription_model": "claude-opus-5-5"}
-    )
-    ctx.record_cli_call = lambda _key, evidence: recorded.append(evidence)
-
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
-
-    [evidence] = recorded
-    assert evidence["model"] == "claude-opus-5-5"
-
-
-_CODEX_JSON = "\n".join(
-    [
-        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
-        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30}}),
-    ]
-)
-
-
-@pytest.mark.parametrize(
-    ("cli", "result", "status", "tokens"),
-    [
-        ("codex", CommandResult(0, _CODEX_JSON), "ok", (120, 30)),
-        ("claude", CommandResult(0, "done"), "ok", (0, 0)),
-        ("antigravity", CommandResult(0, "done"), "ok", (0, 0)),
-        ("codex", CommandResult(1, "", "usage limit reached"), "error", (0, 0)),
-        ("claude", CommandResult(0, "", "", timed_out=True), "error", (0, 0)),
-    ],
-)
-def test_ctx_propose_records_each_subscription_cli_call(
-    monkeypatch: pytest.MonkeyPatch, cli: str, result: CommandResult, status: str, tokens: tuple[int, int]
-) -> None:
-    """Each subscription proposer step records one CLI call with its status and token counts (SKY-1227).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
-        cli: The proposer's subscription.
-        result: The step's result.
-        status: The recorded status.
-        tokens: The recorded prompt and completion tokens.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    recorded: list[tuple[str, Mapping[str, Any]]] = []
-    ctx = _harness_ctx(_Commands({"export ASCENT_MODEL": result}), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
-    ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
-
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
-
-    [(key, evidence)] = recorded
-    assert len(key) == 64
-    assert evidence == {
-        "status": status,
-        "model": "openrouter/m",
-        "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]},
-    }
-
-
-@pytest.mark.parametrize(
-    "stdout",
-    [
-        json.dumps({"type": "turn.completed", "usage": [1]}),
-        json.dumps({"type": "turn.completed", "usage": {"input_tokens": "x", "output_tokens": 1}}),
-    ],
-)
-def test_a_cli_output_with_wrong_types_counts_the_call_with_no_tokens(
-    monkeypatch: pytest.MonkeyPatch, stdout: str
-) -> None:
-    """Codex JSON with wrong types makes the parser raise; the step still gives its version (SKY-1227).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode.
-        stdout: The CLI's bad output.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    recorded: list[Mapping[str, Any]] = []
-    ctx = _harness_ctx(
-        _Commands({"export ASCENT_MODEL": CommandResult(0, stdout)}),
-        repo_seed=RepoSeed(tree_id="seed"),
-        budget_route={},
-    )
-    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
-    ctx.record_cli_call = lambda key, evidence: recorded.append(evidence)
-
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
-
-    assert recorded == [
-        {"status": "ok", "model": "openrouter/m", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
-    ]
-
-
-def test_a_failing_recorder_does_not_fail_the_proposer_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The record is best effort: a recorder that raises only logs (SKY-1227).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    plain = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    plain.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
-    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
-
-    def broken(key: str, evidence: Mapping[str, Any]) -> None:
-        """Fail as a broken database would.
-
-        Args:
-            key: The call key.
-            evidence: The call's evidence.
-
-        Raises:
-            RuntimeError: Always.
-        """
-        raise RuntimeError("database down")
-
-    ctx.record_cli_call = broken
-
-    assert loop_tools.HarnessProposer()(ctx, "task", "parent") == loop_tools.HarnessProposer()(  # type: ignore[arg-type]
-        plain,
-        "task",
-        "parent",  # type: ignore[arg-type]
-    )
-
-
-@pytest.mark.parametrize(
-    ("error", "calls"),
-    [(TreeRejectedError("s", "hidden path"), 1), (BoxFailureError("s", "box died"), 0)],
-)
-def test_a_refused_tree_records_a_failed_call_and_a_box_failure_records_none(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, calls: int
-) -> None:
-    """The box refuses a tree after the CLI ran, so that call counts; a dead box may not have run it (SKY-1227).
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode.
-        error: The step's failure.
-        calls: The calls that the step records.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-
-    def keys() -> list[tuple[str, Mapping[str, Any]]]:
-        """Run the failing step twice through a new proposer and return what it recorded.
-
-        Returns:
-            The call keys and their evidence, in order.
-        """
-        recorded: list[tuple[str, Mapping[str, Any]]] = []
-        ctx = _harness_ctx(
-            _Commands({"export ASCENT_MODEL": error}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
-        )
-        ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "claude"})
-        ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
-        proposer = loop_tools.HarnessProposer()
-        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
-        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
-        return recorded
-
-    first = keys()
-    assert [evidence for _, evidence in first] == calls * 2 * [
-        {"status": "error", "model": "openrouter/m", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
-    ]
-    assert len({key for key, _ in first}) == len(first)
-    assert keys() == first
-
-
-def test_two_same_cli_calls_get_two_keys_and_a_resume_gets_the_same_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two calls with the same content count twice, and a new proposer that replays them gives the same keys.
-
-    Args:
-        monkeypatch: Pytest fixture for the Mac app mode.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-
-    def keys() -> list[str]:
-        """Run two same failed calls through a new proposer and return their call keys.
-
-        Returns:
-            The recorded call keys, in order.
-        """
-        recorded: list[str] = []
-        failure = CommandResult(1, "", "usage limit reached")
-        ctx = _harness_ctx(
-            _Commands({"export ASCENT_MODEL": failure}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
-        )
-        ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
-        ctx.record_cli_call = lambda key, evidence: recorded.append(key)
-        proposer = loop_tools.HarnessProposer()
-        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
-        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
-        return recorded
-
-    first = keys()
-    assert len(set(first)) == 2
-    assert keys() == first
-
-
-@pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
+@pytest.mark.parametrize("cli", ["codex-cli", "claude-code", "antigravity"])
 def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
     monkeypatch: pytest.MonkeyPatch, cli: str
 ) -> None:
@@ -1268,20 +1068,17 @@ def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
     running = [0]
     peak = [0]
 
-    def cli_step(tree: str, command: str, grants: tuple[Grant, ...] = (), **kwargs: Any) -> tuple[CommandResult, str]:
+    def turn(tree_id: str, prompt: str, *, timeout_seconds: float) -> tuple[CommandResult, str]:
         """Count the CLI steps that run at the same time.
 
         Args:
-            tree: The tree the command starts from.
-            command: The shell command.
-            grants: The box's grants.
-            **kwargs: The time limit and the environment.
+            tree_id: The tree the turn starts from.
+            prompt: The turn's prompt.
+            timeout_seconds: The turn's time limit.
 
         Returns:
-            The fake command's result and tree.
+            A good result and one fixed tree id.
         """
-        if not command.startswith("export ASCENT_MODEL"):
-            return commands(tree, command, grants, **kwargs)
         with guard:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
@@ -1291,14 +1088,14 @@ def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
         return CommandResult(0, "done"), "after"
 
     ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.run_command = cli_step
+    ctx.run_agent = turn
     ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
     proposer = loop_tools.HarnessProposer()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda _: proposer(ctx, "task", "parent"), range(4)))
 
-    assert peak[0] == blackbox_models.SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli]
+    assert peak[0] == blackbox_models.SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(cli, 1)
 
 
 def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1326,20 +1123,17 @@ def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monk
                 second_read.set()
             return 10.0 - spent[0]
 
-    def cli_step(tree: str, command: str, grants: tuple[Grant, ...] = (), **kwargs: Any) -> tuple[CommandResult, str]:
+    def turn(tree_id: str, prompt: str, *, timeout_seconds: float) -> tuple[CommandResult, str]:
         """Spend one dollar per CLI step, after a short wait for the other session to read the room.
 
         Args:
-            tree: The tree the command starts from.
-            command: The shell command.
-            grants: The box's grants.
-            **kwargs: The time limit and the environment.
+            tree_id: The tree the turn starts from.
+            prompt: The turn's prompt.
+            timeout_seconds: The turn's time limit.
 
         Returns:
-            The fake command's result and tree.
+            A good result and one fixed tree id.
         """
-        if not command.startswith("export ASCENT_MODEL"):
-            return commands(tree, command, grants, **kwargs)
         # Before the fix the waiting session read the room here; with it, the wait times out.
         second_read.wait(0.3)
         with guard:
@@ -1347,7 +1141,7 @@ def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monk
         return CommandResult(0, "done"), "after"
 
     ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.run_command = cli_step
+    ctx.run_agent = turn
     ctx.remaining_cost_usd = room
     ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
     proposer = loop_tools.HarnessProposer()
@@ -1357,17 +1151,6 @@ def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monk
 
     assert proposer.cost_usd("a") == pytest.approx(1.0)
     assert proposer.cost_usd("b") == pytest.approx(1.0)
-
-
-def test_ctx_propose_records_no_cli_call_without_a_subscription() -> None:
-    """A routed proposer step uses no CLI login, so it records no CLI call (SKY-1227)."""
-    recorded: list[tuple[str, Mapping[str, Any]]] = []
-    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
-    ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
-
-    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
-
-    assert recorded == []
 
 
 def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:
@@ -1439,7 +1222,6 @@ class _DirBox:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
-        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Write the tree to a folder, run the command there and read the folder back.
 
@@ -1449,12 +1231,11 @@ class _DirBox:
             grants: Not used.
             timeout_seconds: Not used.
             env: The command's extra environment.
-            login: Not used.
 
         Returns:
             The result and the tree that the command left.
         """
-        del grants, timeout_seconds, login
+        del grants, timeout_seconds
         self.commands.append(command)
         work = Path(tempfile.mkdtemp(dir=self.root))
         for path, data in self.trees[tree].items():

@@ -477,8 +477,10 @@ export function nativeToolView(
     };
   }
   if (WEB_TOOLS.has(name) || kind === "web_search") {
-    const target = firstText(args, ["url", "query", "q", "prompt"]);
-    if (!target) return null;
+    // Codex names the query only when the search ends, as the first line of the result.
+    const target =
+      firstText(args, ["url", "query", "q", "prompt"]) || (resultText(result).split("\n")[0] ?? "").trim();
+    if (!target || target.startsWith("Links:")) return null;
     const hits = webHits(result);
     // A hit list carries no prose. Text keeps the answer around its links: only
     // Claude's "Links: [...]" blocks and the header that repeats the query go.
@@ -491,7 +493,7 @@ export function nativeToolView(
           .replace(/Links:\s*\[\s*\{[\s\S]*?\}\s*\]/g, "")
           .replace(/\n{3,}/g, "\n\n")
           .trim();
-    return { type: "web", target, hits, text };
+    return { type: "web", target, hits, text: text === target ? "" : text };
   }
   return null;
 }

@@ -300,19 +300,24 @@ function StatusDot({ status, waiting }: { status: SubagentStatus; waiting?: bool
   );
 }
 
+// The same look as the stop button of the terminal sign-in (CliTerminal's ACTION_CLASS).
+const STOP_CLASS =
+  "size-6 text-muted-foreground duration-150 ease-out hover:bg-accent hover:text-foreground focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
+
 function StopButton({ name, onStop }: { name: string; onStop: () => void }) {
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="xs"
-      onClick={onStop}
-      aria-label={formatMsg("agent.background.stop_named", { title: name })}
-      className="text-foreground/80"
-    >
-      <Square aria-hidden="true" />
-      {msg("agent.subagents.stop")}
-    </Button>
+    <TooltipButton tooltip={msg("agent.subagents.stop")}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        onClick={onStop}
+        aria-label={formatMsg("agent.background.stop_named", { title: name })}
+        className={STOP_CLASS}
+      >
+        <Square className="size-3.5" aria-hidden="true" />
+      </Button>
+    </TooltipButton>
   );
 }
 
@@ -633,13 +638,22 @@ function BackgroundList({
       {section(
         "active",
         active,
-        <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
+        <h3 className="flex items-center justify-between gap-2 px-2 text-xs! font-medium! text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
           {active.length > 0 && (
-            <Button type="button" variant="ghost" size="xs" data-stop-all onClick={stopAll} className="text-foreground/80">
-              <Square aria-hidden="true" />
-              {msg("agent.background.stop_all")}
-            </Button>
+            <TooltipButton tooltip={msg("agent.background.stop_all")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                data-stop-all
+                onClick={stopAll}
+                aria-label={msg("agent.background.stop_all")}
+                className={STOP_CLASS}
+              >
+                <Square className="size-3.5" aria-hidden="true" />
+              </Button>
+            </TooltipButton>
           )}
         </h3>,
       )}

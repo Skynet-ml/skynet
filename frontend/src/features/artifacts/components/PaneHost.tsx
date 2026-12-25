@@ -1061,7 +1061,7 @@ export function PaneHost({
                   {status && (
                     <span
                       data-status={kind}
-                      className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
+                      className="ms-auto flex min-w-0 items-center gap-1.5 text-muted-foreground"
                     >
                       {status.mark && (
                         <span aria-hidden className="inline-flex shrink-0">

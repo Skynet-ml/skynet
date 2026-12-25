@@ -153,7 +153,6 @@ class RemoteSandboxRuntime:
                     "vcpus": spec.vcpus,
                     "inject_headers": {},
                     "allowed_hosts": list(spec.allowed_hosts),
-                    "login": spec.login,
                 },
             },
             timeout=max(90, spec.lifetime_seconds + 60),
