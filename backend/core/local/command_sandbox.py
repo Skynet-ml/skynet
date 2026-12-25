@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 from ..config import settings
@@ -19,6 +20,9 @@ SETTING_FILE = "command-sandbox.json"
 
 # The setting of a process without a state folder.
 _without_folder: bool | None = None
+
+# Two messages at once: the later one must compare with what the earlier one wrote.
+_writing = threading.Lock()
 
 
 def remember(on: bool) -> None:
@@ -31,18 +35,19 @@ def remember(on: bool) -> None:
     if not settings.local_state_dir:
         _without_folder = on
         return
-    if remembered() is on:
-        return
-    path = Path(settings.local_state_dir) / SETTING_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps({"on": on}))
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    with _writing:
+        if remembered() is on:
+            return
+        path = Path(settings.local_state_dir) / SETTING_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+        tmp = Path(name)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(json.dumps({"on": on}))
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def remembered() -> bool | None:
