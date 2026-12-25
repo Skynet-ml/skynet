@@ -105,8 +105,7 @@ _PI_MAX_OUTPUT_TOKENS = 64_000
 STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
 _STREAMED_ARG = "content"
 TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
-# The extractor parses its whole buffer on each feed, so feeding every delta of a
-# large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
+# One feed per interval bounds the events that a large artifact sends.
 ARGS_PATCH_INTERVAL = 0.1
 
 
