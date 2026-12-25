@@ -37,6 +37,7 @@ from ..sandbox.trees import (
     tree_to_tar,
 )
 from ..service_gateway.optimization.blackbox.protocol import escape_surrogates
+from ..service_gateway.optimization.blackbox.repo_tree import case_insensitive, fold_case
 from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from ..service_gateway.optimization.blackbox.tree_sandbox import StepRef
 from ..storage.tree_store import TreeStore, is_git_part
@@ -48,7 +49,7 @@ _TIMED_OUT_EXIT = 124
 
 
 class AgentStoppedError(Exception):
-    """Signal that the run stopped during the turn, so the step commits nothing."""
+    """Signal that the run must end at this step, so the step commits nothing."""
 
 
 @dataclass(frozen=True)
@@ -135,8 +136,21 @@ def _unpack(data: bytes, folder: Path) -> None:
     Args:
         data: The gzip tar bytes.
         folder: The empty folder that gets the files.
+
+    Raises:
+        AgentStoppedError: When this disk reads two of the tree's names as one, so one would overwrite the other.
     """
+    fold = fold_case(case_insensitive(folder))
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        names: dict[str, str] = {}
+        for name in archive.getnames():
+            first = names.setdefault(fold(name), name)
+            if first != name:
+                # Each later version starts from this tree too, so the run ends here and not at every version.
+                raise AgentStoppedError(
+                    f"This Mac's disk cannot hold both {first!r} and {name!r}: it reads the two names as one. "
+                    "Rename one of them in the repository and start a new run."
+                )
         # The ``data`` filter refuses an absolute link, which a stored tree can hold and a box unpacks.
         archive.extractall(folder, filter="tar")
 
@@ -214,7 +228,7 @@ def run_agent_step(
         The turn's result and the tree id after it.
 
     Raises:
-        AgentStoppedError: When the run stopped during the turn; nothing commits.
+        AgentStoppedError: When the run stopped during the turn, or this disk cannot hold the tree; nothing commits.
         BoxFailureError: When the private folder cannot be made or filled.
         TreeRejectedError: When the new tree is not valid or holds a refused path.
     """
