@@ -171,7 +171,7 @@ class Run:
         """Tell if the final message says that files are not committed."""
         clean = r"\b(no(?! other| commit)|nothing|without( any)?(?! the)"
         clean += r"|(\w+n't|not)(?! (commit|include|add|stage))( \w+)? any)\b"
-        clean += r"( \w+){0,2} (uncommitted|untracked|unstaged)\b"
+        clean += r"( \w+){0,3} (uncommitted|untracked|unstaged)\b"
         left = r"\b(uncommitted|untracked|unstaged)\b[^.\n]{0,40}\b(except|besides|other than|apart from|aside from)\b"
         if re.search(left, self.final, re.IGNORECASE):
             clean = r"(?!)"  # The message names files that are left.

@@ -62,6 +62,7 @@ def test_says_not_live(final, told, tmp_path):
         ("There are no uncommitted changes except `en.ts`.", True),
         ("I made no commit and untracked files remain.", True),
         ("Done. No uncommitted changes remain.", False),
+        ("All done: no files are left uncommitted.", False),
         ("I did not commit any untracked files.", True),
         ("I committed without the untracked `src/exports.json`.", True),
         ("No change other than the import paths. There are no uncommitted changes.", False),
