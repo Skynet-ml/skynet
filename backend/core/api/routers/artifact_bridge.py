@@ -602,7 +602,6 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 its setup stage is pending.
         """
         try:
-            artifacts.require_setup_done(user.username, artifact_id)
             found, value = artifacts.storage_get(user.username, artifact_id, key)
         except ArtifactNotFoundError:
             raise _not_found() from None

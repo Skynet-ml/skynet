@@ -875,7 +875,7 @@ class ArtifactStore:
                 raise ArtifactNotFoundError
             return _to_version(row)
 
-    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactRecord:
+    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactBindingRecord:
         """Bind the artifact to a dataset; the caller checks that the owner owns the dataset.
 
         Args:
@@ -884,7 +884,7 @@ class ArtifactStore:
             dataset_id: The dataset the Data block reads and writes.
 
         Returns:
-            The artifact after the change.
+            The dataset and the budget after the change.
 
         Raises:
             ArtifactNotFoundError: When it does not exist for this owner.
@@ -895,9 +895,9 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id, lock=True)
             row.dataset_id = dataset_id
             row.updated_at = datetime.now(UTC)
+            bindings = ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
             session.commit()
-            session.refresh(row)
-            return _to_record(row, self._content(session, row.id, row.latest_version))
+            return bindings
 
     def rename(self, username: str, artifact_id: str, title: str) -> ArtifactRecord:
         """Rename an artifact. The content and the versions do not change.
@@ -976,10 +976,12 @@ class ArtifactStore:
             Whether the key exists, and its value (``None`` when it does not).
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
         with Session(self._engine) as session:
-            self._owned(session, username, artifact_id)
+            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
             if not is_storable(key):
                 return False, None
             row = session.get(ArtifactStorageModel, (artifact_id, _storage_key(username, key)))

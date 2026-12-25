@@ -587,6 +587,8 @@ def test_bindings_wait_for_the_setup_stage(engine: Engine, state: str | None, re
         for read in (store.bindings_after_setup, store.require_setup_done):
             with pytest.raises(ArtifactSetupPendingError):
                 read(_OWNER, artifact_id)
+        with pytest.raises(ArtifactSetupPendingError):
+            store.storage_get(_OWNER, artifact_id, "k")
     with pytest.raises(ArtifactNotFoundError) as foreign:
         store.bindings_after_setup(_OTHER, artifact_id)
     assert not isinstance(foreign.value, ArtifactSetupPendingError)
