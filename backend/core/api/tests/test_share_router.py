@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -23,6 +24,7 @@ from sqlalchemy.pool import StaticPool
 from ...storage.models import Base, JobModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import share
 from ..routers.share import create_share_router
 from ..sharing_access import get_grant
 
@@ -219,6 +221,48 @@ def test_get_sharing_reads_the_job_once() -> None:
     assert refused.status_code == unknown.status_code == 404
     assert refused.text.replace("opt-share-1", "opt-unknown") == unknown.text
     assert not [sql for sql in statements if "optimization_share" in sql]
+
+
+def test_sharing_routes_never_load_the_result_or_the_payload() -> None:
+    """The sharing routes read the overview only, never the multi-MB columns of the run."""
+    store = _MemStore()
+    _seed_job(store)
+    owner = _client(store, user="alice")
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+    base = "/optimizations/opt-share-1"
+
+    responses = [
+        owner.get(f"{base}/sharing"),
+        owner.put(f"{base}/sharing", json={"general_access": "anyone"}),
+        owner.post(f"{base}/sharing/members", json={"username": "carol", "role": "viewer"}),
+        owner.patch(f"{base}/sharing/members/carol", json={"role": "editor"}),
+        owner.delete(f"{base}/sharing/members/carol"),
+    ]
+
+    assert [response.status_code for response in responses] == [200] * 5
+    assert any("jobs.payload_overview" in sql for sql in statements)
+    assert not [sql for sql in statements if "jobs.result AS" in sql or "jobs.payload AS" in sql]
+
+
+def test_get_sharing_of_a_run_with_no_overview_is_admin_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row with an empty overview has no owner here, although its payload names one.
+
+    Args:
+        monkeypatch: Fixture that names the admin.
+    """
+    store = _MemStore()
+    _seed_job(store)
+    with Session(store.engine) as session:
+        session.get_one(JobModel, "opt-share-1").payload_overview = {}
+        session.commit()
+    monkeypatch.setattr(share, "is_admin", lambda user: user.username == "root")
+
+    assert _client(store, user="alice").get("/optimizations/opt-share-1/sharing").status_code == 404
+    seen = _client(store, user="root").get("/optimizations/opt-share-1/sharing")
+    assert seen.status_code == 200
+    assert seen.json()["owner"] is None
+    assert seen.json()["is_private"] is False
 
 
 def test_put_visibility_toggles_is_private() -> None:
