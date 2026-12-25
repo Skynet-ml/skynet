@@ -49,23 +49,26 @@ export function ServerLogo({
   /** Changes when the server can name a new logo, such as after a sign-in. */
   version?: string;
 }) {
-  const key = `${name ?? ""}|${host ?? ""}|${version}`;
-  const [, redraw] = React.useReducer((count: number) => count + 1, 0);
+  const owner = `${name ?? ""}|${host ?? ""}|`;
+  const key = owner + version;
+  // The last version whose search ended: its logo stays until the search for the new one ends.
+  const [settled, setSettled] = React.useState({ key });
   const [broken, setBroken] = React.useState<string | null>(null);
   React.useEffect(() => {
-    if (!isLocalMode() || found.has(key)) return;
+    if (!isLocalMode()) return;
     const server = name ? { name } : host ? { host } : null;
     if (!server) return;
     let live = true;
-    void loadLogo(key, server).then((icon) => {
-      if (live && icon) redraw();
+    void (found.has(key) ? Promise.resolve() : loadLogo(key, server)).then(() => {
+      if (live) setSettled({ key });
     });
     return () => {
       live = false;
     };
   }, [key, name, host]);
 
-  const icon = found.get(key);
+  const icon =
+    found.get(key) ?? (settled.key.startsWith(owner) ? found.get(settled.key) : undefined);
   if (!icon || icon === broken)
     return <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />;
   return (

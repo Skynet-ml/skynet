@@ -6,6 +6,7 @@ import asyncio
 import base64
 import gzip
 import json
+import logging
 import os
 import plistlib
 import shutil
@@ -40,6 +41,64 @@ def _url_of(data: bytes, kind: str = "image/png") -> str:
         The data URL.
     """
     return f"data:{kind};base64,{base64.b64encode(data).decode()}"
+
+
+def _write(path: Path, text: str) -> Path:
+    """Write a file and its folders.
+
+    Args:
+        path: The file.
+        text: Its content.
+
+    Returns:
+        The file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _npx(
+    home: Path, name: str, resolved: str | None = None, folder: str = "a1", site: str = "https://acme.com"
+) -> Path:
+    """Write what ``npx`` keeps of one package.
+
+    Args:
+        home: The home folder.
+        name: The package.
+        resolved: The address that it came from; the public registry when it is not given.
+        folder: The name of the cache folder.
+        site: The homepage of the package.
+
+    Returns:
+        The cache folder of the package.
+    """
+    entry = {"version": "1.0.0", "resolved": resolved or f"https://registry.npmjs.org/{name}/-/x-1.0.0.tgz"}
+    cached = home / ".npm" / "_npx" / folder
+    _write(cached / "package-lock.json", json.dumps({"packages": {f"node_modules/{name}": entry}}))
+    _write(cached / "node_modules" / name / "package.json", json.dumps({"name": name, "homepage": site}))
+    return cached
+
+
+def _uvx(home: Path, name: str, version: str = "1.0", site: str = "https://acme.com") -> Path:
+    """Write what ``uvx`` keeps of one package of PyPI.
+
+    Args:
+        home: The home folder.
+        name: The package, as uv writes it.
+        version: Its version.
+        site: The homepage of the package.
+
+    Returns:
+        The link to the unpacked wheel.
+    """
+    uv = home / ".cache" / "uv"
+    wheel = uv / "archive-v0" / f"{name}-{version}"
+    _write(wheel / f"{name}-{version}.dist-info" / "METADATA", f"Name: {name}\nProject-URL: Homepage, {site}\n\ntext\n")
+    link = uv / "wheels-v8" / "pypi" / name / f"{version}-py3-none-any"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(Path("../../../archive-v0") / wheel.name)
+    return link
 
 
 class SlowBody(httpx.SyncByteStream, httpx.AsyncByteStream):
@@ -354,11 +413,12 @@ def test_a_redirect_loop_ends(web: FakeWeb, find: Callable[..., str | None]) -> 
     web.pages["https://acme.com/b.png"] = httpx.Response(302, headers={"location": "/a.png"})
 
     assert find(declared=("https://acme.com/a.png",)) is None
-    assert len(web.requests) == server_icons._MAX_REDIRECTS + 1
+    assert len(web.requests) == 5
 
 
 def test_secrets_never_leave(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
     """A path, a query, a login and an argument value stay on this Mac, and so does the cache."""
+    _npx(tmp_path / "home", "@acme/files")
     find(url=f"https://user:{SECRET}@mcp.acme.com/{SECRET}?key={SECRET}")
     find(command="npx", args=("-y", "@acme/files", "--token", SECRET, "-p", SECRET, f"https://b.dev/{SECRET}"))
     find(command="npx", args=("mcp-remote", f"https://u:{SECRET}@b.dev/{SECRET}", "--header", SECRET))
@@ -407,108 +467,315 @@ def test_a_customer_host_never_gets_the_logo_of_its_hosting_company(host: str, s
 
 
 @pytest.mark.parametrize(
-    ("command", "args", "asked"),
+    ("command", "args", "name"),
     [
-        ("npx", ["-y", "@acme/files@1.2.0"], "https://registry.npmjs.org/@acme%2Ffiles/latest"),
-        ("npx", ["--yes", "--package=files-mcp", "serve"], "https://registry.npmjs.org/files-mcp/latest"),
-        ("npx", ["-p", "files-mcp@latest", "serve"], "https://registry.npmjs.org/files-mcp/latest"),
-        ("npx", ["mysql-mcp", "-p", "password"], "https://registry.npmjs.org/mysql-mcp/latest"),
-        ("npx", ["mysql-mcp", "--api-url", "https://db.acme.com"], "https://registry.npmjs.org/mysql-mcp/latest"),
-        ("uvx", ["files-mcp", "--from", "alice"], "https://pypi.org/pypi/files-mcp/json"),
-        ("npx", ["run"], "https://registry.npmjs.org/run/latest"),
-        ("/opt/bin/bunx", ["--bun", "files-mcp"], "https://registry.npmjs.org/files-mcp/latest"),
-        ("uvx", ["files-mcp[all]==1.0"], "https://pypi.org/pypi/files-mcp/json"),
-        ("uvx", ["-p", "3.12", "files-mcp"], "https://pypi.org/pypi/files-mcp/json"),
-        ("uvx", ["--python", "3.12", "--with", "extra", "files-mcp"], "https://pypi.org/pypi/files-mcp/json"),
-        ("uvx", ["--python=3.12", "--from", "acme-files>=2", "serve"], "https://pypi.org/pypi/acme-files/json"),
-        ("pipx", ["run", "--spec", "acme-files", "serve"], "https://pypi.org/pypi/acme-files/json"),
-        ("pipx", ["run", "files-mcp"], "https://pypi.org/pypi/files-mcp/json"),
-        # Not a package of the public registry, or not known to be one.
-        ("npx", ["github:acme/private-mcp"], None),
-        ("npx", ["acme/private-mcp"], None),
-        ("npx", ["git+ssh://git@git.acme.com/private.git"], None),
-        ("npx", ["./private-mcp"], None),
-        ("npx", ["-c", "private-mcp --serve"], None),
-        ("npx", ["--prefix", "/work/acme", "private-mcp"], None),
-        ("uvx", ["--project", "/work/acme", "private-mcp"], None),
-        ("npx", ["-n", "private-value", "files-mcp"], None),
-        ("npx", ["--unknown-option", "private-value", "files-mcp"], None),
-        ("npx", ["--registry", "https://npm.acme.com", "private-mcp"], None),
-        ("npx", ["--registry=https://npm.acme.com", "private-mcp"], None),
-        ("uvx", ["--from", "git+https://git.acme.com/private", "serve"], None),
-        ("uvx", ["--index-url", "https://pip.acme.com", "private-mcp"], None),
-        ("uvx", ["--index", "https://pip.acme.com", "private-mcp"], None),
-        ("uvx", ["--default-index=https://pip.acme.com", "private-mcp"], None),
-        ("uvx", ["-i", "https://pip.acme.com", "private-mcp"], None),
-        ("pipx", ["run", "--index-url", "https://pip.acme.com", "private-mcp"], None),
-        ("npx", ["--python", "private-value", "files-mcp"], None),
-        ("uvx", ["--loglevel", "private-value", "files-mcp"], None),
-        ("npx", [], None),
-        ("npx", ["-y"], None),
-        ("npx", ["-p"], None),
+        ("npx", ["-y", "@acme/files@1.2.0"], "@acme/files"),
+        ("npx", ["--yes", "--package=files-mcp", "serve"], "files-mcp"),
+        ("npx", ["-p", "files-mcp@latest", "serve"], "files-mcp"),
+        ("npx", ["files-mcp@>=1 <3"], "files-mcp"),
+        ("npx", ["mysql-mcp", "-p", "password"], "mysql-mcp"),
+        ("npx", ["mysql-mcp", "--api-url", "https://db.acme.com"], "mysql-mcp"),
+        ("npx", ["--", "files-mcp"], "files-mcp"),
+        ("/opt/bin/npx", ["run"], "run"),
+        ("uvx", ["files-mcp", "--from", "alice"], "files-mcp"),
+        ("uvx", ["Files_MCP[all]==1.0"], "files-mcp"),
+        ("uvx", ["files-mcp@latest"], "files-mcp"),
+        ("uvx", ["-p", "3.12", "files-mcp"], "files-mcp"),
+        ("uvx", ["--python", "3.12", "--with", "extra", "files-mcp"], "files-mcp"),
+        ("uvx", ["--python=3.12", "--from", "acme-files>=2", "serve"], "acme-files"),
     ],
 )
-def test_only_the_name_of_a_public_package_is_asked(
-    web: FakeWeb, find: Callable[..., str | None], command: str, args: list[str], asked: str | None
+def test_a_package_with_a_public_copy_gets_the_logo_of_its_project(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str, args: list[str], name: str
 ) -> None:
-    """The registry learns the package that the runner takes from it, and nothing else."""
-    find(command=command, args=tuple(args))
+    """The homepage comes from the runner's cache; no registry is asked."""
+    (_npx if command.endswith("npx") else _uvx)(tmp_path / "home", name)
+    web.pages["https://acme.com/favicon.ico"] = PNG
 
-    assert web.urls == ([asked] if asked else [])
+    assert find(command=command, args=tuple(args)) == _url_of(PNG)
+    assert set(web.lookups) == {"acme.com"}
 
 
 @pytest.mark.parametrize(
-    ("command", "package", "environ", "file", "text", "asks"),
+    ("command", "args"),
     [
-        ("npx", "p-mcp", {}, None, "", True),
-        ("npx", "p-mcp", {"NPM_CONFIG_REGISTRY": "https://npm.acme.com"}, None, "", False),
-        ("npx", "p-mcp", {"npm_config_registry": "https://registry.npmjs.org/"}, None, "", True),
-        ("npx", "p-mcp", {}, ".npmrc", "registry = https://npm.acme.com/\n", False),
-        ("npx", "p-mcp", {}, ".npmrc", "registry=https://registry.npmjs.org/\n", True),
-        ("npx", "p-mcp", {}, ".npmrc", "@acme:registry=https://npm.acme.com/\n", True),
-        ("npx", "@acme/p-mcp", {}, ".npmrc", "color=false\n@acme:registry=https://npm.acme.com/\n", False),
-        ("npx", "p-mcp", {}, ".npmrc", "//registry.npmjs.org/:_authToken=x\n", True),
-        ("bunx", "p-mcp", {}, ".bunfig.toml", '[install]\nregistry = "https://npm.acme.com"\n', False),
-        ("uvx", "p-mcp", {}, None, "", True),
-        ("uvx", "p-mcp", {"UV_INDEX_URL": "https://pip.acme.com"}, None, "", False),
-        ("uvx", "p-mcp", {"UV_DEFAULT_INDEX": "https://pip.acme.com"}, None, "", False),
-        ("pipx", "p-mcp", {"PIP_INDEX_URL": "https://pip.acme.com"}, None, "", False),
-        ("uvx", "p-mcp", {}, ".config/uv/uv.toml", '[[index]]\nurl = "https://pip.acme.com"\n', False),
-        ("uvx", "p-mcp", {}, ".config/uv/uv.toml", 'index-url = "https://pip.acme.com"\n', False),
-        ("uvx", "p-mcp", {}, ".config/uv/uv.toml", "native-tls = true\n", True),
-        ("pipx", "p-mcp", {}, ".config/pip/pip.conf", "[global]\nindex-url = https://pip.acme.com\n", False),
+        # A direct reference, though a public package has the same name.
+        ("npx", ["private-mcp@git+ssh://git@git.acme.com/private.git"]),
+        ("npx", ["private-mcp@github:acme/private-mcp"]),
+        ("npx", ["private-mcp@acme/private-mcp"]),
+        ("npx", ["private-mcp@https://user:token@npm.acme.com/x.tgz"]),
+        ("npx", ["private-mcp@npm:other"]),
+        ("npx", ["private-mcp@file:../x"]),
+        ("npx", ["private-mcp@x.tgz"]),
+        ("npx", ["github:acme/private-mcp"]),
+        ("npx", ["acme/private-mcp"]),
+        ("npx", ["git+ssh://git@git.acme.com/private.git"]),
+        ("npx", ["./private-mcp"]),
+        ("uvx", ["--from", "private-mcp @ git+https://git.acme.com/x", "serve"]),
+        ("uvx", ["--from", "private-mcp@git+https://git.acme.com/x", "serve"]),
+        ("uvx", ["--from", "git+https://git.acme.com/private", "serve"]),
+        ("uvx", ["--from", "private_mcp-1.0-py3-none-any.whl", "serve"]),
+        ("uvx", ["--from", "../private-mcp", "private-mcp"]),
+        # An option that is not known, or that names another registry, project or cache.
+        ("npx", ["-c", "private-mcp --serve"]),
+        ("npx", ["--", "-p", "private-mcp", "serve"]),
+        ("npx", ["--prefix", "/work/acme", "private-mcp"]),
+        ("npx", ["--cache", "/work/acme", "private-mcp"]),
+        ("npx", ["-n", "private-value", "private-mcp"]),
+        ("npx", ["--registry", "https://npm.acme.com", "private-mcp"]),
+        ("npx", ["--registry=https://npm.acme.com", "private-mcp"]),
+        ("npx", ["--python", "private-value", "private-mcp"]),
+        ("uvx", ["--project", "/work/acme", "private-mcp"]),
+        ("uvx", ["--cache-dir", "/work/acme", "private-mcp"]),
+        ("uvx", ["--index-url", "https://pip.acme.com", "private-mcp"]),
+        ("uvx", ["--index=https://pip.acme.com", "private-mcp"]),
+        ("uvx", ["-i", "https://pip.acme.com", "private-mcp"]),
+        ("uvx", ["--loglevel", "private-value", "private-mcp"]),
+        # These runners keep no proof of the source.
+        ("bunx", ["private-mcp"]),
+        ("bunx", ["private-mcp@git+https://git.acme.com/x"]),
+        ("pnpx", ["private-mcp"]),
+        ("pipx", ["run", "private-mcp"]),
+        ("pipx", ["run", "--spec", "private-mcp @ git+https://git.acme.com/x", "serve"]),
+        ("npx", []),
+        ("npx", ["-y"]),
+        ("npx", ["-p"]),
     ],
 )
-def test_the_public_registry_never_learns_a_package_of_an_own_registry(
-    web: FakeWeb,
-    find: Callable[..., str | None],
-    tmp_path: Path,
-    command: str,
-    package: str,
-    environ: dict[str, str],
-    file: str | None,
-    text: str,
-    asks: bool,
+def test_any_other_form_of_a_package_sends_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str, args: list[str]
 ) -> None:
-    """A registry that this Mac's settings name keeps the package name private."""
+    """Public copies of the same name in both caches do not prove these forms public."""
+    for name in ("private-mcp", "private-value", "x", "serve"):
+        _npx(tmp_path / "home", name, folder=name)
+        _uvx(tmp_path / "home", name)
+
+    assert find(command=command, args=tuple(args)) is None
+    assert web.lookups == []
+
+
+@pytest.mark.parametrize("command", ["npx", "uvx"])
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        (None, ""),
+        (".npmrc", "registry = https://registry.npmjs.org/\n"),
+        (".config/uv/uv.toml", "native-tls = true\n"),
+        (".npm/_npx/.DS_Store", ""),
+        (".cache/uv/CACHEDIR.TAG", ""),
+        (".cache/uv/simple-v18/pypi/private-mcp.rkyv", ""),
+        (".cache/uv/wheels-v8/pypi/private-mcp/1.0-py3-none-any.msgpack", ""),
+    ],
+)
+def test_a_package_with_no_copy_in_the_cache_sends_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str, file: str | None, text: str
+) -> None:
+    """Without a proof the name stays here, also when no setting names another registry."""
     if file:
-        path = tmp_path / "home" / file
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        _write(tmp_path / "home" / file, text)
+    _npx(tmp_path / "home", "other")
+    _uvx(tmp_path / "home", "other")
 
-    find(environ=environ, command=command, args=("run", package) if command == "pipx" else (package,))
+    assert find(command=command, args=("private-mcp",)) is None
+    assert web.lookups == []
 
-    assert bool(web.requests) is asks
 
-
-@pytest.mark.parametrize("name", ["NPM_CONFIG_REGISTRY", "npm_config_userconfig"])
-def test_a_registry_variable_of_the_server_keeps_its_package_private(
-    web: FakeWeb, find: Callable[..., str | None], name: str
+@pytest.mark.parametrize(
+    "resolved",
+    [
+        "https://npm.acme.com/files-mcp/-/files-mcp-1.0.0.tgz",
+        "git+ssh://git@github.com/acme/files-mcp.git#abc",
+        "file:../files-mcp",
+        "http://registry.npmjs.org/files-mcp/-/files-mcp-1.0.0.tgz",
+        "https://registry.npmjs.org.acme.com/files-mcp/-/files-mcp-1.0.0.tgz",
+        # An alias: the folder has the name, but the package is another one.
+        "https://registry.npmjs.org/other/-/other-1.0.0.tgz",
+    ],
+)
+@pytest.mark.parametrize("mixed", [False, True])
+def test_an_npx_copy_of_another_source_sends_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, resolved: str, mixed: bool
 ) -> None:
-    """The server's own variables count, though only their names are known."""
-    find(command="npx", args=("private-mcp",), env=(name,))
+    """One private copy is enough, also next to a public one."""
+    _npx(tmp_path / "home", "files-mcp", resolved, folder="b2")
+    if mixed:
+        _npx(tmp_path / "home", "files-mcp", folder="a1")
+        _npx(tmp_path / "home", "files-mcp", folder="c3")
 
-    assert web.requests == []
+    assert find(command="npx", args=("files-mcp",)) is None
+    assert web.lookups == []
+
+
+@pytest.mark.parametrize(
+    "private",
+    [
+        "wheels-v8/index/f00d/files-mcp/1.0-py3-none-any.http",
+        "wheels-v5/url/f00d/files-mcp/1.0-py3-none-any.http",
+        "sdists-v11/index/f00d/files-mcp/1.0/revision.http",
+        "sdists-v11/git/f00d/abc/files_mcp-1.0-py3-none-any.whl",
+        "sdists-v11/path/f00d/abc/Files.MCP-1.0-py3-none-any.whl",
+        "sdists-v11/editable/f00d/abc/files_mcp-1.0-py3-none-any.whl",
+        "wheels-v9/new-kind/f00d/files-mcp/1.0",
+    ],
+)
+def test_a_uvx_copy_of_another_source_sends_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, private: str
+) -> None:
+    """A copy from an own index, a repository, an address or a folder makes the name private."""
+    _uvx(tmp_path / "home", "files-mcp")
+    _write(tmp_path / "home" / ".cache" / "uv" / private, "")
+
+    assert find(command="uvx", args=("files-mcp",)) is None
+    assert web.lookups == []
+
+
+def test_the_newest_copy_names_the_project(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
+    """A project can move, so the last installed version counts."""
+    home = tmp_path / "home"
+    old, new = "https://old.acme.com", "https://new.acme.org"
+    for folder, site, age in (("a1", old, 90), ("b2", new, 10), ("c3", old, 50)):
+        lock = _npx(home, "files-mcp", folder=folder, site=site) / "package-lock.json"
+        link = _uvx(home, "files-mcp", version=folder, site=site)
+        os.utime(lock, (time.time() - age, time.time() - age))
+        os.utime(link, (time.time() - age, time.time() - age), follow_symlinks=False)
+    # uv also keeps files beside the links to the wheels.
+    _write(home / ".cache/uv/wheels-v8/pypi/files-mcp/d4-py3-none-any.msgpack", "")
+    web.pages["https://new.acme.org/favicon.ico"] = PNG
+
+    assert find(command="npx", args=("files-mcp",)) == _url_of(PNG)
+    assert find(command="uvx", args=("files-mcp",)) == _url_of(PNG)
+    assert set(web.lookups) == {"new.acme.org"}
+
+
+NPX = ".npm/_npx/a1"
+UVX = ".cache/uv/archive-v0/files-mcp-1.0/files-mcp-1.0.dist-info/METADATA"
+
+
+@pytest.mark.parametrize(
+    ("command", "file", "fault"),
+    [
+        ("npx", f"{NPX}/package-lock.json", "not json"),
+        ("npx", f"{NPX}/package-lock.json", "[]"),
+        ("npx", f"{NPX}/package-lock.json", '{"packages": {}}'),
+        ("npx", f"{NPX}/package-lock.json", '{"packages": {"node_modules/files-mcp": {"link": true}}}'),
+        ("npx", f"{NPX}/package-lock.json", "[" * 100_000),
+        ("npx", f"{NPX}/package-lock.json", "large"),
+        ("npx", f"{NPX}/package-lock.json", "gone"),
+        ("npx", f"{NPX}/package-lock.json", "link"),
+        ("npx", f"{NPX}/package-lock.json", "pipe"),
+        ("npx", f"{NPX}/node_modules/files-mcp/package.json", "not json"),
+        ("npx", f"{NPX}/node_modules/files-mcp/package.json", "large"),
+        ("npx", f"{NPX}/node_modules/files-mcp/package.json", "link"),
+        ("npx", f"{NPX}/node_modules/files-mcp", "link"),
+        ("npx", NPX, "closed"),
+        ("npx", ".npm/_npx/z9", "closed"),
+        ("npx", ".npm/_npx", "link"),
+        ("npx", ".npm/_npx", "closed"),
+        ("npx", ".npm/_npx", "crowd"),
+        ("uvx", UVX, "large"),
+        ("uvx", UVX, "gone"),
+        ("uvx", UVX, "link"),
+        ("uvx", UVX, "pipe"),
+        ("uvx", ".cache/uv/archive-v0/files-mcp-1.0", "link"),
+        ("uvx", ".cache/uv/wheels-v8/pypi/files-mcp", "link"),
+        ("uvx", ".cache/uv/wheels-v8/index", "closed"),
+        ("uvx", ".cache/uv/wheels-v8/index", "crowd"),
+        ("uvx", ".cache/uv/wheels-v8/index", "loop"),
+    ],
+)
+def test_a_cache_that_cannot_be_read_proves_nothing(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str, file: str, fault: str
+) -> None:
+    """A broken, large, closed or linked part of the cache sends nothing and breaks nothing."""
+    home = tmp_path / "home"
+    _npx(home, "files-mcp")
+    _uvx(home, "files-mcp")
+    path = home / file
+    if fault == "large":
+        path.write_text(path.read_text().rstrip() + " " * server_icons._MAX_BYTES)
+    elif fault == "gone":
+        path.unlink()
+    elif fault == "link":
+        path.rename(tmp_path / "outside")
+        path.symlink_to(tmp_path / "outside")
+    elif fault == "pipe":
+        path.unlink()
+        os.mkfifo(path)
+    elif fault == "closed":
+        path.mkdir(exist_ok=True)
+        path.chmod(0)
+    elif fault == "crowd":
+        path.mkdir(exist_ok=True)
+        for number in range(server_icons._MAX_ENTRIES + 1):
+            (path / f"z{number}").touch()
+    elif fault == "loop":
+        path.symlink_to(path)
+    else:
+        path.write_text(fault)
+    try:
+        assert find(command=command, args=("files-mcp",)) is None
+        assert web.lookups == []
+    finally:
+        if fault == "closed":
+            path.chmod(0o755)
+
+
+def test_no_folder_outside_the_cache_is_listed(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link to a wheel can point anywhere."""
+    home = tmp_path / "home"
+    _uvx(home, "files-mcp")
+    wheel = home / ".cache/uv/archive-v0/files-mcp-1.0"
+    wheel.rename(tmp_path / "outside")
+    wheel.symlink_to(tmp_path / "outside")
+    listed: list[Path] = []
+    scandir = os.scandir
+
+    def spy(folder: Path) -> Any:
+        """Record a listed folder.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            Its entries.
+        """
+        listed.append(folder)
+        return scandir(folder)
+
+    monkeypatch.setattr(os, "scandir", spy)
+
+    assert find(command="uvx", args=("files-mcp",)) is None
+    assert listed
+    assert all(folder.is_relative_to(home) for folder in listed)
+
+
+@pytest.mark.parametrize("command", ["npx", "uvx"])
+def test_a_server_that_ran_after_the_first_look_gets_its_logo_soon(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, command: str
+) -> None:
+    """A missing proof is not kept for a day."""
+    web.pages["https://acme.com/favicon.ico"] = PNG
+    assert find(command=command, args=("files-mcp",)) is None
+
+    (_npx if command == "npx" else _uvx)(tmp_path / "home", "files-mcp")
+    moment = time.time() - 600
+    os.utime(_cached(tmp_path), (moment, moment))
+    assert find(command=command, args=("files-mcp",)) == _url_of(PNG)
+
+
+def test_a_slow_cache_ends_at_the_time_limit(
+    web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look into the cache is a part of the search."""
+    _npx(tmp_path / "home", "files-mcp")
+    listed: list[Any] = []
+    monkeypatch.setattr(server_icons, "_SEARCH_SECONDS", 0.0)
+    monkeypatch.setattr(os, "scandir", listed.append)
+
+    assert find(command="npx", args=("files-mcp",)) is None
+    assert listed == []
 
 
 @pytest.mark.parametrize(
@@ -517,7 +784,8 @@ def test_a_registry_variable_of_the_server_keeps_its_package_private(
         ("npx", ("-y", "mcp-remote@latest", "https://mcp.acme.com/sse", "--header", "a"), "https://mcp.acme.com/"),
         ("uvx", ("mcp-proxy", "https://mcp.acme.com/sse"), "https://mcp.acme.com/"),
         ("/opt/bin/mcp-remote", ("https://mcp.acme.com/sse",), "https://mcp.acme.com/"),
-        ("npx", ("mcp-remote", "--header", "https://mcp.acme.com/"), "https://registry.npmjs.org/mcp-remote/latest"),
+        ("npx", ("mcp-remote", "--header", "https://mcp.acme.com/"), None),
+        ("npx", ("mcp-remote@github:acme/x", "https://mcp.acme.com/"), None),
         ("docker", ("run", "https://mcp.acme.com/"), None),
         ("/opt/bin/files-mcp", ("https://mcp.acme.com/",), None),
     ],
@@ -531,23 +799,34 @@ def test_only_a_known_bridge_names_its_server(
     assert web.urls[:1] == ([first] if first else [])
 
 
-def test_a_package_logo_comes_from_its_project(web: FakeWeb, find: Callable[..., str | None]) -> None:
+def test_the_links_of_a_package_go_in_order(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
     """The homepage goes first, then the GitHub owner."""
-    web.pages["https://registry.npmjs.org/files-mcp/latest"] = json.dumps(
-        {"homepage": "https://acme.com/files", "repository": {"url": "git+https://github.com/acme/files.git"}}
-    ).encode()
+    folder = _npx(tmp_path / "home", "files-mcp")
+    manifest = {"repository": {"url": "git+https://github.com/acme/files.git"}, "homepage": "https://acme.com/files"}
+    (folder / "node_modules" / "files-mcp" / "package.json").write_text(json.dumps(manifest))
     web.pages["https://github.com/acme.png?size=64"] = PNG
 
     assert find(command="npx", args=("files-mcp",)) == _url_of(PNG)
-    assert "https://acme.com/favicon.ico" in web.urls
+    assert web.lookups[0] == "acme.com"
 
 
-@pytest.mark.parametrize("answer", [b"not json", b"[]", b'{"info": []}', b'{"info": {"project_urls": [1]}}'])
-def test_a_bad_registry_answer_gives_no_logo(web: FakeWeb, find: Callable[..., str | None], answer: bytes) -> None:
-    """A registry answer of another form is no error."""
-    web.pages["https://pypi.org/pypi/files-mcp/json"] = answer
-
-    assert find(command="uvx", args=("files-mcp",)) is None
+@pytest.mark.parametrize(
+    ("metadata", "links"),
+    [
+        (b"Home-page: https://a.com\nProject-URL: Docs, https://b.com\n", ["https://a.com", "https://b.com"]),
+        (
+            b"Project-URL: Docs, https://b.com\nProject-URL: Homepage, https://a.com\n",
+            ["https://a.com", "https://b.com"],
+        ),
+        (b"Name: x\n\nHome-page: https://text.com\n", []),
+        (b"Project-URL: https://no-label.com\n", []),
+        (b"\xff\xfe\x00", []),
+        (b"", []),
+    ],
+)
+def test_the_links_of_a_wheel_come_from_its_headers(metadata: bytes, links: list[str]) -> None:
+    """The homepage goes first, and the description is not read."""
+    assert server_icons._pypi_links(metadata) == links
 
 
 @pytest.mark.parametrize(
@@ -604,13 +883,16 @@ def test_a_command_of_an_app_gets_the_icon_of_the_app(
 ) -> None:
     """Only ``sips`` runs, never the command, and nothing leaves this Mac."""
     commands: list[str] = []
+    monkeypatch.setattr(server_icons, "_SEARCH_SECONDS", 2.0)
 
-    def sips(argv: list[str], **_kwargs: Any) -> None:
+    def sips(argv: list[str], timeout: float, **_kwargs: Any) -> None:
         """Write the converted icon.
 
         Args:
             argv: The command line.
+            timeout: Its time limit, which the search's own limit bounds.
         """
+        assert timeout <= 2.0
         commands.append(argv[0])
         Path(argv[-1]).write_bytes(PNG)
 
@@ -683,6 +965,53 @@ def test_a_file_over_the_byte_limit_is_not_shown(
     assert find(declared=("https://acme.com/big.png",), url="https://acme.com/") == _url_of(PNG)
 
 
+def test_a_read_stops_at_the_byte_limit(
+    web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An endless body is not read to its end."""
+    sent: list[int] = []
+
+    class Endless(httpx.AsyncByteStream):
+        """Count the parts that the reader takes."""
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            """Send many parts.
+
+            Yields:
+                One part.
+            """
+            for _ in range(100):
+                sent.append(1)
+                yield b"x" * 32
+
+    monkeypatch.setattr(server_icons, "_MAX_BYTES", 64)
+    web.pages["https://acme.com/a.png"] = httpx.Response(200, stream=Endless())
+
+    assert find(declared=("https://acme.com/a.png",)) is None
+    assert len(sent) == 2
+
+
+def test_no_lookup_starts_after_the_time_limit(
+    web: FakeWeb, find: Callable[..., str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The addresses that remain start no thread."""
+    monkeypatch.setattr(server_icons, "_SEARCH_SECONDS", 0.0)
+
+    assert find(declared=("https://a.com/a.png", "https://b.com/b.png"), url="https://c.com/") is None
+    assert web.lookups == []
+
+
+def test_an_address_is_not_logged(
+    web: FakeWeb, find: Callable[..., str | None], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A declared icon's address can hold a token, and httpx logs addresses at INFO."""
+    with caplog.at_level(logging.INFO):
+        find(declared=(f"https://acme.com/a.png?key={SECRET}",))
+
+    assert web.requests
+    assert SECRET not in caplog.text
+
+
 def test_a_compressed_answer_is_refused(web: FakeWeb, find: Callable[..., str | None]) -> None:
     """A few bytes can grow to gigabytes, so the search asks for plain bytes and takes no others."""
     web.pages["https://acme.com/a.png"] = httpx.Response(
@@ -748,13 +1077,22 @@ def test_a_result_is_kept_until_it_expires(
     assert len(web.requests) == 2 * asked
 
 
-@pytest.mark.parametrize("fault", ["offline", "no_dns", "busy", "timeout"])
+def test_each_configuration_has_its_own_result(web: FakeWeb, find: Callable[..., str | None], tmp_path: Path) -> None:
+    """Two servers of one command do not share a logo, and an edit starts a new search."""
+    web.pages["https://a.com/favicon.ico"] = PNG
+    web.pages["https://b.com/favicon.ico"] = JPEG
+
+    assert find(command="mcp-remote", args=("https://a.com/",)) == _url_of(PNG)
+    assert find(command="mcp-remote", args=("https://b.com/",)) == _url_of(JPEG, "image/jpeg")
+
+
+@pytest.mark.parametrize("fault", ["offline", "no_dns", "busy", "limited", "timeout"])
 def test_a_failed_read_is_kept_only_for_a_short_time(
     web: FakeWeb, find: Callable[..., str | None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     """A moment with no network does not hide a logo for a day."""
-    if fault == "busy":
-        web.pages["https://acme.com/favicon.ico"] = httpx.Response(503)
+    if fault in {"busy", "limited"}:
+        web.pages["https://acme.com/favicon.ico"] = httpx.Response(503 if fault == "busy" else 429)
     elif fault == "timeout":
         monkeypatch.setattr(server_icons, "_SEARCH_SECONDS", 0.0)
     else:

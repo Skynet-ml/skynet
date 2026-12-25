@@ -4,9 +4,12 @@ No logo is hard-coded. The sources, in order: the icons that the server names
 in its MCP ``serverInfo``, the icon of the Mac app that ships the command, the
 icon of the server's own site, and the site or GitHub owner that the package
 of the command names. This Mac reads each icon itself, so no icon service
-learns which servers the user has. A request carries only a public host or a
-public package name: never the server's path, query, headers or token. Nothing
-here starts a server. A package of an own registry is never named to the public one.
+learns which servers the user has. A request carries only a public host: never
+the server's path, query, headers or token. Nothing here starts a server.
+
+No registry is asked about a package. Its links come from the runner's own
+cache, and only when the cache proves that the package came from the public
+registry. ``npx`` and ``uvx`` keep that proof; the other runners do not.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import base64
 import concurrent.futures
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -28,6 +32,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from email.parser import BytesHeaderParser
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -51,6 +56,8 @@ _FAILED_SECONDS = 300
 _FAILED = "failed"
 _MAX_BYTES = 512 * 1024
 _MAX_REDIRECTS = 4
+# The most names that one folder of a runner's cache can hold.
+_MAX_ENTRIES = 5000
 _SEARCH_SECONDS = 15.0
 _TIMEOUT = httpx.Timeout(5.0)
 # Some sites refuse a client that does not name itself as a browser.
@@ -66,8 +73,8 @@ _PYPI_RUNNERS = frozenset({"uvx", "pipx"})
 _INTERPRETER = re.compile(r"^(node|bun|deno|python[\d.]*|npm|pnpm|yarn)$")
 # Commands that forward to the remote server that their first argument names.
 _BRIDGES = frozenset({"mcp-proxy", "mcp-remote"})
-# The options that can stand before the package. --prefix, --project and the like
-# are not here, because their folder can name an own registry.
+# The options that can stand before the package. An option for another registry,
+# project or cache is not here: the default cache proves nothing for it.
 _NPM_FLAGS = frozenset(
     [
         "-q",
@@ -84,7 +91,7 @@ _NPM_FLAGS = frozenset(
         "--yes",
     ]
 )
-_NPM_VALUES = frozenset({"--cache", "--loglevel"})
+_NPM_VALUES = frozenset({"--loglevel"})
 _NPM_PACKAGE = frozenset({"-p", "--package"})
 _PYPI_FLAGS = frozenset(
     [
@@ -104,14 +111,13 @@ _PYPI_FLAGS = frozenset(
         "--verbose",
     ]
 )
-_PYPI_VALUES = frozenset({"-p", "--cache-dir", "--python", "--with", "--with-editable", "--with-requirements"})
+_PYPI_VALUES = frozenset({"-p", "--python", "--with", "--with-editable", "--with-requirements"})
 _PYPI_PACKAGE = frozenset({"--from", "--spec"})
-_NPM_REGISTRY_NAME = re.compile(r"^(npm_config_(.*:)?|bun_config_)registry$", re.IGNORECASE)
-_PYPI_REGISTRY_NAME = re.compile(r"^(uv|pip)_.*(index|find_links|config_file)", re.IGNORECASE)
-_NPM_REGISTRY_LINE = re.compile(r"^\s*(?:(@[\w.-]+):)?registry\s*=(.*)$", re.MULTILINE)
-_PYPI_REGISTRY_LINE = re.compile(r"^\s*\[*(extra-|default-)?(index|find-links)", re.MULTILINE)
-_NPM_NAME = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*$", re.IGNORECASE)
-_PYPI_NAME = re.compile(r"^[a-z0-9][\w.-]*$", re.IGNORECASE)
+# A name with an optional version. A git, URL or path reference has a ":" or a "/" after the name.
+_PACKAGE = re.compile(
+    r"(?!.*\.(?:tar|tar\.gz|tgz|whl|zip)$)((?:@[\w.-]+/)?[a-z0-9][\w.-]*)(?:[\[@<>=!~ ][\w.\[\]^~<>=!*+|, -]*)?",
+    re.IGNORECASE | re.ASCII,
+)
 _GITHUB_OWNER = re.compile(
     r"^(?:(?:[a-z+]+://)?(?:[^@/\s]+@)?(?:www\.)?github\.com[/:]|github:)(?!(?:apps|orgs|sponsors)/)"
     r"([A-Za-z0-9-]+)(?:[/#?]|$)"
@@ -190,8 +196,6 @@ class IconSubject:
     url: str | None = None
     command: str | None = None
     args: tuple[str, ...] = ()
-    # The names of the server's own variables, never their values.
-    env: tuple[str, ...] = ()
 
 
 @dataclass
@@ -364,6 +368,9 @@ def _fetch(url: str, limit: _Limit) -> tuple[str, bytes] | None:
         The final address and at most ``_MAX_BYTES`` of the body, or ``None``.
     """
     for _ in range(_MAX_REDIRECTS + 1):
+        if not limit.left():
+            limit.failed = True
+            return None
         try:
             if not url.startswith("https://") or not _is_public_name(urlsplit(url).hostname or ""):
                 return None
@@ -493,22 +500,158 @@ def _npm_links(manifest: Any) -> list[str]:
     return [link for link in links if isinstance(link, str) and link]
 
 
-def _pypi_links(answer: Any) -> list[str]:
-    """Read the project links of a PyPI answer.
+def _pypi_links(metadata: bytes) -> list[str]:
+    """Read the project links of a wheel's ``METADATA``.
 
     Args:
-        answer: The parsed answer.
+        metadata: The file.
 
     Returns:
         The links, homepage first.
     """
-    info = answer.get("info") if isinstance(answer, dict) else None
-    if not isinstance(info, dict):
+    headers = BytesHeaderParser().parsebytes(metadata)
+    named = [str(line).partition(",") for line in headers.get_all("Project-URL", [])]
+    named.sort(key=lambda item: "home" not in item[0].lower())
+    return [link for link in [str(headers.get("Home-page", "")), *(link.strip() for _, _, link in named)] if link]
+
+
+def _children(folder: Path, limit: _Limit) -> list[Path]:
+    """List one folder of a runner's cache.
+
+    Args:
+        folder: The folder.
+        limit: The end of the search.
+
+    Returns:
+        Its entries; none when it is a file or does not exist.
+
+    Raises:
+        OSError: The folder is a link, is closed or is too large, or no time is left.
+    """
+    if folder.is_symlink() or not limit.left():
+        raise OSError("not a folder of the cache that can be read")
+    try:
+        with os.scandir(folder) as entries:
+            names = [entry.name for entry in itertools.islice(entries, _MAX_ENTRIES + 1)]
+    except (FileNotFoundError, NotADirectoryError):
         return []
-    named = info.get("project_urls") or {}
-    ordered = sorted(named.items(), key=lambda item: "home" not in item[0].lower()) if isinstance(named, dict) else []
-    links = [info.get("home_page"), *(link for _, link in ordered)]
-    return [link for link in links if isinstance(link, str) and link]
+    if len(names) > _MAX_ENTRIES:
+        raise OSError("too many entries")
+    return [folder / name for name in names]
+
+
+def _inside(root: Path, path: Path) -> Path:
+    """Resolve the links of a path in a runner's cache.
+
+    Args:
+        root: The cache folder.
+        path: The path.
+
+    Returns:
+        The real path.
+
+    Raises:
+        OSError: The path does not exist or leaves the cache folder.
+    """
+    real = path.resolve(strict=True)
+    if not real.is_relative_to(root.resolve()):
+        raise OSError("a link out of the cache")
+    return real
+
+
+def _cache_file(root: Path, path: Path) -> bytes:
+    """Read one file of a runner's cache.
+
+    Args:
+        root: The cache folder.
+        path: The file.
+
+    Returns:
+        The content.
+
+    Raises:
+        OSError: The file is not a regular file of the cache, or is over ``_MAX_BYTES``.
+    """
+    real = _inside(root, path)
+    if not real.is_file() or real.stat().st_size > _MAX_BYTES:
+        raise OSError("not a small file")
+    return real.read_bytes()
+
+
+def _npx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
+    """Read the links of a package that ``npx`` got from the public registry.
+
+    Args:
+        home: The user's home folder.
+        name: The package.
+        limit: The end of the search.
+
+    Returns:
+        The links, or ``None`` with no proof that each cached copy is the public package.
+    """
+    root = home / ".npm" / "_npx"
+    locks: list[Path] = []
+    for folder in _children(root, limit):
+        try:
+            (folder / "node_modules" / name).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        lock = folder / "package-lock.json"
+        source = json.loads(_cache_file(root, lock))["packages"][f"node_modules/{name}"]["resolved"]
+        if not source.startswith(f"https://registry.npmjs.org/{name}/-/"):
+            return None
+        locks.append(lock)
+    if not locks:
+        return None
+    newest = max(locks, key=lambda lock: lock.stat().st_mtime)
+    return _npm_links(json.loads(_cache_file(root, newest.parent / "node_modules" / name / "package.json")))
+
+
+def _uvx_links(home: Path, name: str, limit: _Limit) -> list[str] | None:
+    """Read the links of a package that ``uvx`` got from the public registry.
+
+    uv keeps the wheels of PyPI in ``pypi/<name>``. The packages of each other
+    source are in ``<source>/<hash>``: by name, or as a built wheel one level deeper.
+
+    Args:
+        home: The user's home folder.
+        name: The package.
+        limit: The end of the search.
+
+    Returns:
+        The links, or ``None`` with no proof that each cached copy is the public package.
+    """
+
+    def plain(text: str) -> str:
+        """Return the one spelling of a package name.
+
+        Args:
+            text: The name.
+
+        Returns:
+            The name as uv writes it.
+        """
+        return re.sub(r"[-_.]+", "-", text).lower()
+
+    root = home / ".cache" / "uv"
+    own = plain(name)
+    wheels: list[Path] = []
+    for bucket in _children(root, limit):
+        if not re.fullmatch(r"(sdists|wheels)-v\d+", bucket.name):
+            continue
+        for source in _children(bucket, limit):
+            if source.name == "pypi":
+                wheels += [entry for entry in _children(source / own, limit) if entry.is_symlink()]
+                continue
+            for entry in (entry for folder in _children(source, limit) for entry in _children(folder, limit)):
+                built = {plain(file.name.split("-")[0]) for file in _children(entry, limit)}
+                if own in built | {plain(entry.name)}:
+                    return None
+    if not wheels:
+        return None
+    wheel = _inside(root, max(wheels, key=lambda entry: entry.lstat().st_mtime))
+    info = next(entry for entry in _children(wheel, limit) if entry.name.endswith(".dist-info"))
+    return _pypi_links(_cache_file(root, info / "METADATA"))
 
 
 def _package(runner: str, args: Sequence[str]) -> tuple[str, list[str]]:
@@ -522,7 +665,7 @@ def _package(runner: str, args: Sequence[str]) -> tuple[str, list[str]]:
         args: Its arguments.
 
     Returns:
-        The package with its version, or an empty text, and the arguments of the server itself.
+        The name of the package, or an empty text, and the arguments of the server itself.
     """
     rest = list(args)
     if runner == "pipx" and (not rest or rest.pop(0) != "run"):
@@ -533,116 +676,30 @@ def _package(runner: str, args: Sequence[str]) -> tuple[str, list[str]]:
     package = ""
     while rest:
         arg = rest.pop(0)
-        if not arg.startswith("-"):
-            return package or arg, rest
-        if arg in flags or arg == "--":
+        if arg == "--" and rest:
+            arg = rest.pop(0)
+        elif arg in flags:
             continue
-        option, equals, value = arg.partition("=")
-        if option not in names | values:
-            return "", []
-        if not equals:
-            value = rest.pop(0) if rest else ""
-        if option in names:
-            package = package or value
-    return package, []
-
-
-def _package_name(runner: str, package: str) -> str:
-    """Drop the version of a package.
-
-    Args:
-        runner: The runner's name.
-        package: The package with its version.
-
-    Returns:
-        The name, not checked.
-    """
-    if runner in _NPM_RUNNERS:
-        return package[0:1] + package[1:].split("@")[0]
-    return re.split(r"[@=<>~!\[ ]", package)[0]
-
-
-def _has_own_registry(runner: str, package: str, env: Sequence[str], environ: Mapping[str, str]) -> bool:
-    """Tell whether this Mac's settings can send a package to another registry than the public one.
-
-    Args:
-        runner: The runner's name.
-        package: The package.
-        env: The names of the server's own variables.
-        environ: The app's environment.
-
-    Returns:
-        True when a variable or a settings file names another registry.
-    """
-    npm = runner in _NPM_RUNNERS
-    variable = _NPM_REGISTRY_NAME if npm else _PYPI_REGISTRY_NAME
-    public = "//registry.npmjs.org" if npm else "//pypi.org/"
-    if any(variable.match(name) or name.lower() == "npm_config_userconfig" for name in env):
-        return True
-    if any(variable.match(name) and public not in value for name, value in environ.items()):
-        return True
-    home = Path(environ.get("HOME") or Path.home())
-    config = Path(environ.get("XDG_CONFIG_HOME") or home / ".config")
-    user = {name.lower(): value for name, value in environ.items()}.get("npm_config_userconfig")
-    files = (
-        [Path(user or home / ".npmrc"), home / ".bunfig.toml"]
-        if npm
-        else [
-            config / "uv" / "uv.toml",
-            config / "pip" / "pip.conf",
-            home / ".pip" / "pip.conf",
-            home / "Library" / "Application Support" / "pip" / "pip.conf",
-        ]
-    )
-    for file in files:
-        try:
-            text = file.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
+        elif arg.startswith("-"):
+            option, equals, value = arg.partition("=")
+            if option not in names | values:
+                return "", []
+            if not equals:
+                value = rest.pop(0) if rest else ""
+            if option in names:
+                package = package or value
             continue
-        except OSError:
-            return True
-        if not npm:
-            if _PYPI_REGISTRY_LINE.search(text):
-                return True
-        elif "[install.scopes" in text or any(
-            public not in address and (not scope or package.startswith(f"{scope}/"))
-            for scope, address in _NPM_REGISTRY_LINE.findall(text)
-        ):
-            return True
-    return False
+        named = _PACKAGE.fullmatch(package or arg)
+        return (named.group(1) if named else ""), rest
+    return "", []
 
 
-def _registry_links(runner: str, package: str, limit: _Limit) -> list[str]:
-    """Ask the public registry which project a package belongs to.
-
-    Args:
-        runner: The runner's name.
-        package: The package with its version.
-        limit: The end of the search.
-
-    Returns:
-        The project's links.
-    """
-    name = _package_name(runner, package)
-    if runner in _NPM_RUNNERS:
-        address = f"https://registry.npmjs.org/{name.replace('/', '%2F')}/latest"
-        valid, read = _NPM_NAME.match(name), _npm_links
-    else:
-        address = f"https://pypi.org/pypi/{name}/json"
-        valid, read = _PYPI_NAME.match(name), _pypi_links
-    answer = _fetch(address, limit) if valid else None
-    if answer is None:
-        return []
-    with contextlib.suppress(ValueError):
-        return read(json.loads(answer[1]))
-    return []
-
-
-def _app_icon(bundle: Path) -> str | None:
+def _app_icon(bundle: Path, limit: _Limit) -> str | None:
     """Read the icon of a Mac app.
 
     Args:
         bundle: The ``.app`` folder.
+        limit: The end of the search.
 
     Returns:
         The data URL, or ``None``.
@@ -659,7 +716,7 @@ def _app_icon(bundle: Path) -> str | None:
                 ["/usr/bin/sips", "-s", "format", "png", "-Z", "64", str(source), "--out", str(target)],
                 check=True,
                 capture_output=True,
-                timeout=10,
+                timeout=min(10.0, limit.left()),
             )
             return _data_url(target.read_bytes())
     except (OSError, ValueError, ExpatError, plistlib.InvalidFileException, subprocess.SubprocessError):
@@ -697,20 +754,25 @@ def _command_icon(subject: IconSubject, environ: Mapping[str, str], limit: _Limi
     """
     runner = Path(subject.command or "").name
     package, args = _package(runner, subject.args) if runner in _NPM_RUNNERS | _PYPI_RUNNERS else ("", subject.args)
-    if args and (_package_name(runner, package) or runner) in _BRIDGES:
+    if args and (package or runner) in _BRIDGES:
         parts = urlsplit(args[0])
         icon = _site_icon(parts.hostname, limit) if parts.scheme == "https" and parts.hostname else None
         if icon:
             return icon
     links: list[str] = []
     if runner in _NPM_RUNNERS | _PYPI_RUNNERS:
-        if package and not _has_own_registry(runner, package, subject.env, environ):
-            links = _registry_links(runner, package, limit)
+        read = {"npx": _npx_links, "uvx": _uvx_links}.get(runner)
+        if package and read:
+            home = Path(environ.get("HOME") or Path.home())
+            proven = read(home, package, limit)
+            # The proof comes with the first start of the server, so ask again soon.
+            limit.failed = limit.failed or proven is None
+            links = proven or []
     else:
         program = _program(subject, environ.get("PATH"))
         for folder in program.parents if program else ():
             if folder.suffix == ".app":
-                icon = _app_icon(folder)
+                icon = _app_icon(folder, limit)
                 if icon:
                     return icon
             manifest = folder / "package.json"

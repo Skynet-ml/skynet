@@ -1566,7 +1566,7 @@ def test_a_stdio_logo_uses_the_server_info_of_the_last_probe(
 
     assert (seen[0].declared, seen[0].website) == ((), None)
     assert (seen[1].declared, seen[1].website) == (("https://acme.com/a.png",), "https://acme.com")
-    assert (seen[1].command, seen[1].args, seen[1].env) == (sys.executable, (str(script),), ("PICKED",))
+    assert (seen[1].command, seen[1].args) == (sys.executable, (str(script),))
     assert "private-value" not in repr(seen)
 
 

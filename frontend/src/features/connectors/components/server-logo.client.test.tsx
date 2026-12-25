@@ -173,14 +173,38 @@ void test("one request serves each row and each later visit of a server", async 
   assert.equal(asked.length, 0);
 });
 
-void test("a new version of a server asks again and drops the old logo", async () => {
+void test("a new version of a server keeps the old logo until its own search ends", async () => {
   const view = await mount(<ServerLogo name="edited" version="a" />);
   await asked.shift()!.answer(PNG);
   await view.render(<ServerLogo name="edited" version="b" />);
-  assert.equal(view.image(), null);
+  assert.equal(view.image(), PNG);
   assert.equal(asked.length, 1);
-  await asked[0]!.answer(SVG);
+  await asked.shift()!.answer(SVG);
   assert.equal(view.image(), SVG);
+  // A known version needs no search, and is then the one that stays.
+  await view.render(<ServerLogo name="edited" version="a" />);
+  assert.equal(view.image(), PNG);
+  assert.equal(asked.length, 0);
+  await view.render(<ServerLogo name="edited" version="c" />);
+  assert.equal(view.image(), PNG);
+  await asked[0]!.answer(null);
+  assert.equal(view.image(), null);
+  assert.equal(view.plugs(), 1);
+});
+
+void test("a late answer for an old version does not replace the new result", async () => {
+  const view = await mount(<ServerLogo name="late" version="a" />);
+  await view.render(<ServerLogo name="late" version="b" />);
+  await asked[1]!.answer(null);
+  await asked[0]!.answer(PNG);
+  assert.equal(view.image(), null);
+});
+
+void test("another server never shows the old server's logo", async () => {
+  const view = await mount(<ServerLogo name="before" />);
+  await asked.shift()!.answer(PNG);
+  await view.render(<ServerLogo name="after" />);
+  assert.equal(view.image(), null);
 });
 
 void test("at most three logos load at once, and each one gets its turn", async () => {
