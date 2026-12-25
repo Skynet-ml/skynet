@@ -12,7 +12,7 @@
     "build": "next build --turbopack",
     "start": "next start -p 3001",
     "lint": "node scripts/lint.mjs",
-    "test:unit": "node --require ./scripts/test-preload.cjs --test --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
+    "test:unit": "node --require ./scripts/test-preload.cjs --test --test-concurrency=$(node scripts/test-concurrency.mjs) --experimental-strip-types \"src/**/*.test.ts\" \"../usercontent/*.test.mjs\"",
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit --types '*'",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
