@@ -264,7 +264,7 @@ void describe("MessageMarkdown", () => {
       ),
     ) as { names: string[]; cases: Array<{ message: string; found: string[] }> };
     const skills = names.map((name) => ({ name, description: "" }));
-  for (const { message, found } of cases) {
+    for (const { message, found } of cases) {
       const html = renderToStaticMarkup(
         <SkillsContext.Provider value={skills}>
           <MessageMarkdown content={message} tone="user-message" />
@@ -272,6 +272,18 @@ void describe("MessageMarkdown", () => {
       );
       const shown = [...html.matchAll(/data-skill-name="([^"]*)"/g)].map((m) => m[1]);
       assert.deepEqual([...new Set(shown)], found, message);
+    }
+  });
+
+  // The composer shows no token for these, so the shared cases do not hold them.
+  void it("shows a token for a skill behind an HTML entity or a table pipe", () => {
+    for (const content of ["&#36;review", "| a | b |\n| - | - |\n| `x|$review` |"]) {
+      const html = renderToStaticMarkup(
+        <SkillsContext.Provider value={REVIEW_SKILL}>
+          <MessageMarkdown content={content} tone="user-message" />
+        </SkillsContext.Provider>,
+      );
+      assert.equal(count(html, 'data-skill-name="review"'), 1, html);
     }
   });
 

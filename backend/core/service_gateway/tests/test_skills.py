@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -304,8 +305,42 @@ def test_a_long_message_of_open_cards_reads_fast() -> None:
     """Each open tag must not search the rest of the message for its end."""
     skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
     started = time.monotonic()
-    assert mentioned_skills("<pasted_text>" * 20_000 + "$deploy", [skill]) == [skill]
+    assert mentioned_skills("$deploy" + "<pasted_text>" * 20_000, [skill]) == [skill]
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("text", ["*a **b ", "2 * 3 * 4 + ", "snake_case _x ", "\\* ", "<pasted_text>"])
+def test_a_long_message_reads_in_little_memory(text: str) -> None:
+    """Many Markdown signs in one paragraph must not make memory grow with the square of its length."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    message = "$deploy " + text * (40_000 // len(text))
+    tracemalloc.start()
+    try:
+        assert mentioned_skills(message, [skill]) == [skill]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 60_000_000
+
+
+def test_a_mention_is_read_only_near_the_start_of_a_huge_message() -> None:
+    """The API sets no length limit, so the parse has its own. A card does not count toward it."""
+    deploy, review = (
+        Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in ("deploy", "review")
+    )
+    long_text = "word " * 30_000
+    assert mentioned_skills(f"$deploy {long_text} $review", [deploy, review]) == [deploy]
+    assert mentioned_skills(f"$deploy <pasted_text>{long_text}</pasted_text> $review", [deploy, review]) == [
+        deploy,
+        review,
+    ]
+
+
+@pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])
+def test_a_mention_that_only_the_sent_message_shows_is_found(message: str) -> None:
+    """The composer shows no token for these, so the shared cases do not hold them."""
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    assert mentioned_skills(message, [skill]) == [skill]
 
 
 def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:

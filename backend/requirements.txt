@@ -238,7 +238,9 @@ litellm==1.103.1
 mako==1.4.2
     # via alembic
 markdown-it-py==4.0.0
-    # via rich
+    # via
+    #   rich
+    #   skynet
 markupsafe==3.0.3
     # via
     #   jinja2

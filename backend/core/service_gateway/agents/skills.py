@@ -23,6 +23,7 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path, PurePath
 from typing import Any
 
@@ -59,7 +60,10 @@ _UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 # The chat shows these parts of a message as cards, not as text.
 _CARDS = ("pasted_text", "attached_file", "line_comment")
 _CARD_TAG_RE = re.compile(rf"<({'|'.join(_CARDS)})\b[^<>]*>|</({'|'.join(_CARDS)})>")
-_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"])
+# These two rules join text pieces two at a time, which takes quadratic memory or time. `_prose` joins them once.
+_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"]).disable(["fragments_join", "text_join"])
+# The API sets no length limit on a message, and the parse of hostile text takes quadratic time.
+_PROSE_LIMIT = 100_000
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -821,18 +825,19 @@ def _prose(message: str) -> list[str]:
         message: The Markdown message.
 
     Returns:
-        The pieces in order. The chat shows HTML as text, so it counts.
+        The pieces in order, from the first ``_PROSE_LIMIT`` characters outside cards. The chat shows HTML as
+        text, so it counts.
     """
     pieces = []
-    for block in _MARKDOWN.parse(_without_cards(message)):
+    for block in _MARKDOWN.parse(_without_cards(message)[:_PROSE_LIMIT]):
         if block.type == "html_block":
             pieces.append(block.content)
         in_link = False
-        for token in block.children or []:
-            if token.type in ("link_open", "link_close"):
-                in_link = token.type == "link_open"
-            elif token.type in ("text", "html_inline") and not in_link:
-                pieces.append(token.content)
+        for kind, tokens in groupby(block.children or [], lambda token: token.type.removesuffix("_special")):
+            if kind in ("link_open", "link_close"):
+                in_link = kind == "link_open"
+            elif kind in ("text", "html_inline") and not in_link:
+                pieces.append("".join(token.content for token in tokens))
     return pieces
 
 

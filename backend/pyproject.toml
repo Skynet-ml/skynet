@@ -54,6 +54,8 @@ dependencies = [
     # forces webauthn down a release, and pulls queue/cache/telemetry we never use.
     "vercel-sandbox>=0.10.0,<0.11",
     "litellm>=1.88.6",
+    # Finds the `$name` skill mentions of a chat message as the chat shows them (core.service_gateway.agents.skills).
+    "markdown-it-py>=4,<5",
     "click>=8.3.3",
     "sqlalchemy>=2.0",
     "alembic>=1.13",
