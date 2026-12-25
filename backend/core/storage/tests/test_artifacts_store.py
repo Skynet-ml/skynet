@@ -1444,6 +1444,51 @@ def test_library_list_reads_every_manifest_in_one_query_without_the_code(engine:
     assert not any("artifact_library_versions.content" in statement for statement in statements)
 
 
+def test_library_writes_and_the_entry_read_leave_the_stored_code_in_the_database(engine: Engine) -> None:
+    """A save, a same-message save, a rename, an accept and an entry read give the stored record, not its code."""
+    _receiver(engine)
+    artifacts = ArtifactStore(engine)
+    library = ArtifactLibraryStore(engine)
+    page = artifacts.create(
+        _OWNER, conversation_id="chat-owner", kind="html", title="t", content="v1", message_id="turn-1"
+    )
+    statements: list[str] = []
+
+    def on_execute(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Record one statement.
+
+        Args:
+            _conn: The connection.
+            _cursor: The cursor.
+            statement: The SQL text.
+            *_rest: The parameters and the context.
+        """
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", on_execute)
+    try:
+        library.save(_OWNER, page.id, columns=["old"], title="Mine")
+        artifacts.rewrite(_OWNER, page.id, content="v2", message_id="turn-1")
+        saved = library.save(_OWNER, page.id, columns=["text"])
+        read = library.entry(_OWNER, saved.id)
+        renamed = library.rename(_OWNER, saved.id, "New")
+        share = library.share(_OWNER, page.id, email=_OTHER, columns=["label"])
+        accepted = library.accept(_OTHER, share.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", on_execute)
+    reads = [statement for statement in statements if statement.startswith("SELECT")]
+    assert not any("artifact_library_versions.content" in statement for statement in reads)
+    for record in (saved, read, renamed):
+        assert (record.latest_version, record.columns, record.author, record.role) == (1, ["text"], _OWNER, "owner")
+    assert (saved.id, saved.title, renamed.title) == (read.id, "Mine", "New")
+    assert library.get(_OWNER, saved.id) == (renamed, "v2")
+    stored, content = library.get(_OTHER, accepted.id)
+    assert (accepted.latest_version, accepted.columns, accepted.shared_by) == (1, ["label"], _OWNER)
+    assert (stored.latest_version, stored.columns, stored.shared_by, content) == (1, ["label"], _OWNER, "v2")
+    with pytest.raises(ArtifactNotFoundError):
+        library.entry(_OTHER, saved.id)
+
+
 def test_library_open_starts_with_empty_storage_and_no_budget(engine: Engine) -> None:
     """An open makes a new artifact with the entry's code, no storage, no budget and no setup stage."""
     artifacts = ArtifactStore(engine)
