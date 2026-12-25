@@ -3386,6 +3386,11 @@ export function listDatasets() {
   return cachedGet<DatasetListResponse>("/datasets/library", 0);
 }
 
+/** List the same datasets without the usage meter, which costs the server a full storage scan. */
+export function listDatasetEntries() {
+  return cachedGet<Pick<DatasetListResponse, "datasets">>("/datasets/library?include_usage=false", 0);
+}
+
 /** Fetch one saved dataset's rows and saved column schema (viewer+). */
 export function getDatasetRows(datasetId: string) {
   return request<DatasetRowsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/rows`);

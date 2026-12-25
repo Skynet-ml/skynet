@@ -29,7 +29,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -134,7 +134,7 @@ class DatasetListResponse(BaseModel):
     """Envelope for ``GET /datasets/library`` — the caller's entries and usage."""
 
     datasets: list[DatasetSummary]
-    usage: UsageMeter
+    usage: UsageMeter | None
 
 
 class DatasetRowsResponse(BaseModel):
@@ -461,6 +461,10 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
     def list_datasets(
         current_user: AuthenticatedUserDep,
         include_shared: bool = True,
+        include_usage: Annotated[
+            bool,
+            Query(description="Set false to skip the storage total; ``usage`` is then null."),
+        ] = True,
     ) -> DatasetListResponse:
         """Return the caller's datasets plus, optionally, those shared with them.
 
@@ -473,10 +477,12 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller whose library is listed.
             include_shared: Whether to fold in datasets shared with the caller.
+            include_usage: Whether to total the caller's storage for the meter.
 
         Returns:
             A :class:`DatasetListResponse` with one summary per entry and the
-            compressed-bytes usage meter for the "X of Y used" display.
+            compressed-bytes usage meter for the "X of Y used" display, or no
+            meter when ``include_usage`` is false.
         """
         owned = store.list_datasets(current_user.username)
         summaries = [_summary(r, ShareRole.owner) for r in owned]
@@ -489,10 +495,13 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
                 if record.owner_username == current_user.username:
                     continue
                 summaries.append(_summary(record, ShareRole(shared_roles[record.id])))
-        usage = UsageMeter(
-            used_bytes=job_store.compute_user_storage(current_user.username).total,
-            quota_bytes=job_store.get_effective_user_storage_quota(current_user.username),
-        )
+        usage = None
+        # The total reads every storage category, so it costs far more than the list.
+        if include_usage:
+            usage = UsageMeter(
+                used_bytes=job_store.compute_user_storage(current_user.username).total,
+                quota_bytes=job_store.get_effective_user_storage_quota(current_user.username),
+            )
         return DatasetListResponse(datasets=summaries, usage=usage)
 
     @router.get(

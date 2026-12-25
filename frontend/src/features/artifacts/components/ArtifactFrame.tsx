@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { apiUrl, listDatasets } from "@/shared/lib/api";
+import { apiUrl, listDatasetEntries } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -57,7 +57,7 @@ const ignoreError = () => {};
  *   artifactId: The artifact that has no dataset.
  */
 async function askForDataset(artifactId: string): Promise<void> {
-  const library = await listDatasets().catch(() => null);
+  const library = await listDatasetEntries().catch(() => null);
   // Only the dataset's owner may write to it, so only owned datasets are choices.
   const own = (library?.datasets ?? []).filter((dataset) => dataset.role === "owner");
   const question: ArtifactQuestion = {
