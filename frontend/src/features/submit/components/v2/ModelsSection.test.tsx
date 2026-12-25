@@ -288,6 +288,9 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       setClientLocale("en");
       await renderAs("local");
       assert.deepEqual(reads, ["https://api.example.test/local/run-clis"]);
+      // A sign-out in the settings changes which CLIs can run.
+      await React.act(async () => void window.dispatchEvent(new window.Event("skynet:cli-accounts-changed")));
+      assert.equal(reads.length, 2);
 
       // Only the proposer runs on a subscription: a candidate box gets no CLI login.
       const task = await open(/task\.label/);

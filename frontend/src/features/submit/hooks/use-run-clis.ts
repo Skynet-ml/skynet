@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
+import { ACCOUNTS_CHANGED_EVENT, PROVIDERS_CHANGED_EVENT } from "@/features/local-runtime";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -63,11 +63,14 @@ export function useRunClis(active: boolean): RunClis {
     };
   }, [enabled, attempt]);
 
-  // A sign-in or an install anywhere in the app changes what the list says.
+  // A sign-in, a sign-out or an install anywhere in the app changes what the list says.
   useEffect(() => {
     if (!enabled) return;
-    window.addEventListener(PROVIDERS_CHANGED_EVENT, reload);
-    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, reload);
+    const events = [PROVIDERS_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT];
+    for (const event of events) window.addEventListener(event, reload);
+    return () => {
+      for (const event of events) window.removeEventListener(event, reload);
+    };
   }, [enabled, reload]);
 
   return enabled ? { ...loaded, reload } : { status: "off", rows: [], reload };
