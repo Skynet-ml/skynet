@@ -713,12 +713,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The list envelope; one entry per supported provider.
         """
+        views = vault.views(username)
         entries: list[ConnectorStatus] = []
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
             # The Mac never uses an old repository host token, so it does not show it as linked.
-            view = None if settings.local_mode and provider in repo_hosts.HOSTS else vault.get(username, provider)
+            view = None if settings.local_mode and provider in repo_hosts.HOSTS else views.get(provider)
             entries.append(
                 ConnectorStatus(
                     provider=provider,
