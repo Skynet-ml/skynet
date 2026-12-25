@@ -419,6 +419,28 @@ def validate_name(name: str) -> str:
     return name
 
 
+def is_web_address(url: object) -> bool:
+    """Tell whether a request can go to a URL that a user gave.
+
+    ``urlsplit`` reads the port only on use, and httpx refuses some hosts that
+    ``urlsplit`` takes, so both must read the URL.
+
+    Args:
+        url: The URL as it came in.
+
+    Returns:
+        Whether it has a host, and a port that exists when it names one.
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        httpx.URL(url)
+        return bool(parts.hostname) and parts.port != 0
+    except (ValueError, httpx.InvalidURL):
+        return False
+
+
 def _validate_server_url(server_url: str) -> str:
     """Check that an MCP server URL is HTTPS without credentials, query or fragment.
 
@@ -431,12 +453,11 @@ def _validate_server_url(server_url: str) -> str:
     Raises:
         McpOAuthError: When the URL is not a plain HTTPS address.
     """
-    parsed = urlsplit(server_url) if isinstance(server_url, str) else None
+    parsed = urlsplit(server_url) if is_web_address(server_url) else None
     plain_http_allowed = settings.discover_allow_private and parsed is not None and parsed.scheme == "http"
     if (
         parsed is None
         or (parsed.scheme != "https" and not plain_http_allowed)
-        or not parsed.hostname
         or parsed.username
         or parsed.password
         or parsed.query

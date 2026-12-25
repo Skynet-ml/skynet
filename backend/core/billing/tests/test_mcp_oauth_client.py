@@ -662,6 +662,9 @@ def test_a_no_auth_connection_that_needs_auth_starts_a_sign_in(
         ("tracker", "ftp://mcp.example/mcp", "mcp_connection.invalid_url"),
         ("tracker", "https://mcp.example/mcp?token=x", "mcp_connection.invalid_url"),
         ("tracker", "https://user:pw@mcp.example/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://[::1/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://mcp.example:84430/mcp", "mcp_connection.invalid_url"),
+        ("tracker", "https://xn--\u00e9.example/mcp", "mcp_connection.invalid_url"),
     ],
 )
 def test_bad_name_or_url_is_refused_before_any_request(connections: Any, name: str, url: str, code: str) -> None:

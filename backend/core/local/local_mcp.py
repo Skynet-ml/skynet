@@ -35,7 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler
@@ -76,6 +76,7 @@ from ..billing.mcp_oauth_client import (
     NAME_PATTERN,
     McpOAuthError,
     callback_error_key,
+    is_web_address,
     serves_client_documents,
 )
 from ..config import settings
@@ -392,9 +393,10 @@ def _origin(url: str | None) -> tuple[str, str | None, int | None] | None:
         url: The URL, or ``None`` for a command server.
 
     Returns:
-        The three parts, with the scheme's own port when the URL names none.
+        The three parts, with the scheme's own port when the URL names none, or
+        ``None`` when no request can go to the URL.
     """
-    if url is None:
+    if url is None or not is_web_address(url):
         return None
     parts = urlsplit(url)
     return parts.scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(parts.scheme)
@@ -931,11 +933,13 @@ class LocalMcpManager:
         return server
 
     @staticmethod
-    def _validate(body: Mapping[str, Any]) -> tuple[ServerConfig, str | None, bool]:
+    def _validate(body: Mapping[str, Any], stored_url: str | None = None) -> tuple[ServerConfig, str | None, bool]:
         """Validate a server body and split out the client secret.
 
         Args:
             body: The request body.
+            stored_url: The URL that the server has now. It stays valid, so the
+                user can still turn off a server whose stored URL cannot be used.
 
         Returns:
             The config, the client secret, and whether the body names a client secret.
@@ -952,16 +956,15 @@ class LocalMcpManager:
         if not isinstance(data.get("name"), str) or not NAME_PATTERN.match(data["name"]):
             raise McpOAuthError("mcp_connection.invalid_name", 422)
         url = data.get("url")
-        if url is not None:
-            try:
-                parts = urlsplit(url) if isinstance(url, str) else None
-            except ValueError:
-                parts = None
-            if parts is None or parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        if url is not None and url != stored_url:
+            parts = urlsplit(url) if is_web_address(url) else None
+            if parts is None or parts.scheme not in ("http", "https") or "@" in parts.netloc:
                 raise McpOAuthError("mcp_connection.invalid_url", 422)
         try:
             config = ServerConfig.model_validate(data)
-        except ValidationError as error:
+            # Half a character passes the model, but then no answer can hold the list.
+            config.model_dump_json()
+        except ValueError as error:
             raise McpOAuthError("mcp_connection.invalid_request", 422) from error
         if client_secret is not None and not (
             isinstance(client_secret, str) and config.oauth and config.oauth.client_id
@@ -1059,7 +1062,11 @@ class LocalMcpManager:
         stored = self.secrets.load(self._values_account(config))
         if stored is None and config.command:
             stored = self._first_values(config)
-        values = json.loads(stored or "{}")
+        try:
+            values = json.loads(stored or "{}")
+        except ValueError:
+            # No values: the import then saves them again.
+            return {}
         return {name: values[name] for name in config.secret_names if name in values}
 
     def _first_values(self, config: ServerConfig) -> str | None:
@@ -1192,7 +1199,11 @@ class LocalMcpManager:
                 self.store.write(servers)
                 _replace_file(record, sorted(seen))
         for config, values in changed:
-            complete = self._follow_cli(config, values) and complete
+            try:
+                complete = self._follow_cli(config, values) and complete
+            except (McpOAuthError, ValueError):
+                logger.info("A change of an MCP server of %s failed and is tried again later.", config.source)
+                complete = False
         # The next list tries a server again that waits for the Keychain.
         self._cli_stamps = stamps if complete else None
 
@@ -1378,6 +1389,20 @@ class LocalMcpManager:
             logger.info("A change of an MCP server of %s does not fit and is skipped.", config.source)
         return True
 
+    @staticmethod
+    def _refuse_unknown(name: str, unknown_names: Collection[str]) -> None:
+        """Say which entry of the list Skynet cannot read, in place of a wrong reason.
+
+        Args:
+            name: The server name.
+            unknown_names: The names of the entries that Skynet cannot read.
+
+        Raises:
+            McpOAuthError: When the name belongs to such an entry.
+        """
+        if name in unknown_names:
+            raise McpOAuthError("mcp_connection.local_entry_unknown", 409, name=name)
+
     def add_server(self, body: Mapping[str, Any]) -> dict[str, Any]:
         """Add one server.
 
@@ -1393,7 +1418,8 @@ class LocalMcpManager:
         config, client_secret, _ = self._validate(body)
         with self.store.locked():
             servers, unknown_names = self.store.read_to_change()
-            if config.name in unknown_names or any(server.name == config.name for server in servers):
+            self._refuse_unknown(config.name, unknown_names)
+            if any(server.name == config.name for server in servers):
                 raise McpOAuthError("mcp_connection.name_reserved", 409, name=config.name)
             if client_secret:
                 self.secrets.save(self._client_account(config), client_secret)
@@ -1418,22 +1444,24 @@ class LocalMcpManager:
             McpOAuthError: When the server is missing, the result is not valid or the list cannot be read.
         """
         with self._name_lock(name), self.store.locked():
-            servers, _ = self.store.read_to_change()
+            servers, unknown_names = self.store.read_to_change()
             index = next((i for i, server in enumerate(servers) if server.name == name), None)
             if index is None:
+                self._refuse_unknown(name, unknown_names)
                 raise McpOAuthError("mcp_connection.not_found", 404)
             old = servers[index]
             if from_cli and old.source is None:
                 return self._view(old)
             merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
-            config, client_secret, has_secret = self._validate(merged)
+            config, client_secret, has_secret = self._validate(merged, old.url)
             if from_cli and place_mark(old.url, old.command, old.args) != place_mark(
                 config.url, config.command, config.args
             ):
                 # The user gave all this to the old place. Another host or command is another server, so it is off too.
                 config.headers, config.oauth, config.oauth_resource, config.scopes = {}, None, None, None
                 config.tool_approvals = {tool: mode for tool, mode in config.tool_approvals.items() if mode != "auto"}
-                if config.url is None or _origin(old.url) != _origin(config.url):
+                origin = _origin(config.url)
+                if origin is None or _origin(old.url) != origin:
                     config.enabled = False
             if self._client_account(old) != self._client_account(config):
                 self.secrets.delete(self._client_account(old))
@@ -1473,9 +1501,10 @@ class LocalMcpManager:
         """
         with self._name_lock(name):
             with self.store.locked():
-                servers, _ = self.store.read_to_change()
+                servers, unknown_names = self.store.read_to_change()
                 config = next((server for server in servers if server.name == name), None)
                 if config is None:
+                    self._refuse_unknown(name, unknown_names)
                     raise McpOAuthError("mcp_connection.not_found", 404)
                 self.store.write([server for server in servers if server.name != name])
             self._stop_login(name)

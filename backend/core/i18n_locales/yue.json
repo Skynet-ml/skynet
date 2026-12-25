@@ -509,6 +509,7 @@
     "mcp_connection.invalid_preset": "呢個 MCP 伺服器唔喺清單入面。",
     "mcp_connection.invalid_request": "請提供預設，或者名稱同 MCP 伺服器網址。",
     "mcp_connection.invalid_tool_approval": "請提供 1 至 128 個字元嘅工具名稱，同有效嘅批准模式。",
+    "mcp_connection.local_entry_unknown": "呢個版本嘅 {term.appName} 讀取唔到呢部 Mac 上 MCP 伺服器清單入面嘅 {name} 項目。請更新 {term.appName}，或者喺 mcp_servers.json 移除呢個項目。",
     "mcp_connection.local_list_unreadable": "讀取唔到呢部 Mac 上嘅 MCP 伺服器清單。{term.appName} 冇更改清單。",
     "mcp_connection.disabled": "連線 {name} 已經關閉。請喺連接器入面開啟。",
     "mcp_connection.not_found": "呢個 MCP 伺服器連線唔存在。",

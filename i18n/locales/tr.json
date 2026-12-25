@@ -509,6 +509,7 @@
     "mcp_connection.invalid_preset": "Bu MCP sunucusu listede yok.",
     "mcp_connection.invalid_request": "Bir ön ayar ya da bir ad ve MCP sunucusu URL'si verin.",
     "mcp_connection.invalid_tool_approval": "1 ile 128 karakter arasında bir araç adı ve geçerli bir onay modu verin.",
+    "mcp_connection.local_entry_unknown": "{term.appName} uygulamasının bu sürümü, bu Mac'teki MCP sunucu listesinde bulunan {name} girdisini okuyamıyor. {term.appName} uygulamasını güncelleyin veya girdiyi mcp_servers.json dosyasından kaldırın.",
     "mcp_connection.local_list_unreadable": "Bu Mac'teki MCP sunucu listesi okunamıyor. {term.appName} listeyi değiştirmedi.",
     "mcp_connection.disabled": "{name} bağlantısı kapalı. Bağlayıcılar bölümünden açın.",
     "mcp_connection.not_found": "Bu MCP sunucusu bağlantısı yok.",

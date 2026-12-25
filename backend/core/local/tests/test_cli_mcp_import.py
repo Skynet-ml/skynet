@@ -850,10 +850,13 @@ def test_only_the_mac_app_reads_the_cli_files(
     assert refused.value.code == "local.not_available"
 
 
-def test_a_bad_url_is_a_refused_request(home: Path, security: FakeSecurity) -> None:
-    """A URL that Python cannot split gives the normal error, not a server error."""
+@pytest.mark.parametrize(
+    "url", ["http://[", "https://a.test:84430/mcp", "https://a.test:0/mcp", "https://xn--\u00e9.test"]
+)
+def test_a_bad_url_is_a_refused_request(home: Path, security: FakeSecurity, url: str) -> None:
+    """A URL that no request can go to gives the normal error, not a server error."""
     with pytest.raises(McpOAuthError) as refused:
-        _manager(home, security).add_server({"name": "bad", "type": "http", "url": "http://["})
+        _manager(home, security).add_server({"name": "bad", "type": "http", "url": url})
     assert refused.value.code == "mcp_connection.invalid_url"
 
 
@@ -1631,10 +1634,159 @@ def test_a_new_url_in_the_cli_gets_nothing_of_the_old_one(
     assert security.items == {}
 
 
-UNREADABLE = ["", '{"servers": [', "[]", "null", "{}x", '{"servers": {}}', b"\xff"]
+def test_the_scheme_counts_on_one_explicit_port(home: Path, security: FakeSecurity) -> None:
+    """The same host and port without TLS is another place, so the server goes off."""
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": "https://notes.test:8443/mcp"}})
+    manager = _manager(home, security)
+    assert _listed(manager)["notes"]["enabled"] is True
+
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": "http://notes.test:8443/mcp"}})
+    assert _listed(manager)["notes"]["enabled"] is False
 
 
-@pytest.mark.parametrize("text", UNREADABLE)
+BAD_URLS = [
+    "https://notes.test:84430/mcp",
+    "https://notes.test:port/mcp",
+    "https://notes.test:0/mcp",
+    "https://[::1/mcp",
+    "https://[notes]/mcp",
+    "https://xn--\u00e9.test/mcp",
+]
+
+
+@pytest.mark.parametrize("bad", BAD_URLS)
+@pytest.mark.parametrize("first", [True, False])
+def test_an_address_that_cannot_be_used_waits_and_stops_no_other_server(
+    home: Path, security: FakeSecurity, bad: str, first: bool
+) -> None:
+    """The servers after it follow the CLI at once, and the server itself follows after the correction."""
+    moved = {**REMOTE, "url": "https://moved.test/mcp", "headers": {"X-Key": "fake-new"}}
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": bad} if first else REMOTE, "z": LOCAL})
+    manager = _manager(home, security)
+    assert set(_listed(manager)) == ({"z"} if first else {"notes", "z"})
+
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": bad}, "z": moved})
+    listed = _listed(manager)
+    assert listed["z"]["url"] == moved["url"]
+    assert manager._imported_values(manager._get("z")) == {"X-Key": "fake-new"}
+    assert first or listed["notes"]["url"] == URL
+
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": "https://notes.test:8443/mcp"}, "z": REMOTE})
+    listed = _listed(manager)
+    assert (listed["notes"]["url"], listed["notes"]["enabled"]) == ("https://notes.test:8443/mcp", first)
+    assert listed["z"]["url"] == URL
+
+
+@pytest.mark.parametrize("bad", BAD_URLS)
+def test_a_listed_address_that_cannot_be_used_is_another_host(home: Path, security: FakeSecurity, bad: str) -> None:
+    """An older version could list one: the user can change it, and its correction in the CLI starts empty and off."""
+    _servers(home, CLAUDE, {"notes": REMOTE, "z": LOCAL})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("notes", {"tool_approvals": {"*": "auto", "write": "prompt"}})
+    data = json.loads(manager.store.path.read_text(encoding="utf-8"))
+    data["servers"][0] |= {"url": bad, "headers": {"X-Plain": "fake-plain"}}
+    manager.store.path.write_text(json.dumps(data), encoding="utf-8")
+
+    manager = _manager(home, security)
+    manager.cli_home = None
+    assert manager.update_server("notes", {"enabled": False})["enabled"] is False
+    assert manager.update_server("notes", {"enabled": True})["enabled"] is True
+
+    _servers(home, CLAUDE, {"notes": REMOTE, "z": {**LOCAL, "args": ["moved"]}})
+    listed = _listed(_manager(home, security))
+    notes = listed["notes"]
+    assert (notes["url"], notes["enabled"], notes["headers"]) == (URL, False, {})
+    assert notes["tool_approvals"] == {"write": "prompt"}
+    assert listed["z"]["args"] == ["moved"]
+
+
+def test_two_addresses_with_no_host_are_not_one_host(
+    home: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No address is equal to one that cannot be read, also not when both sides are so."""
+    assert [local_mcp._origin(url) for url in (None, *BAD_URLS[:2], *BAD_URLS[3:5])] == [None] * 5
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    assert _listed(manager)["notes"]["enabled"] is True
+
+    monkeypatch.setattr(local_mcp, "_origin", lambda url: None)
+    _servers(home, CLAUDE, {"notes": {**REMOTE, "url": f"{URL}/moved"}})
+    assert _listed(manager)["notes"]["enabled"] is False
+
+
+@pytest.mark.parametrize("error", [ValueError("fake-new"), McpOAuthError("mcp_connection.not_found", 404)])
+@pytest.mark.parametrize("step", ["_get", "update_server"])
+def test_a_server_that_fails_does_not_stop_the_next_one(
+    home: Path,
+    security: FakeSecurity,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    step: str,
+) -> None:
+    """The next one follows its CLI, the log has no value, and a later list tries the failed one again."""
+    changed = {**REMOTE, "headers": {"X-Key": "fake-new"}, "timeout": 5000}
+    _servers(home, CLAUDE, {"notes": REMOTE, "z": LOCAL})
+    manager = _manager(home, security)
+    _listed(manager)
+    caplog.set_level("INFO")
+    real = getattr(manager, step)
+
+    def fail(name: str, *args: Any, **kwargs: Any) -> Any:
+        """Fail for one server.
+
+        Args:
+            name: The server name.
+            *args: The other arguments.
+            **kwargs: The keyword arguments.
+
+        Returns:
+            What the real step returns for another server.
+        """
+        if name == "notes":
+            raise error
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(manager, step, fail)
+    _servers(home, CLAUDE, {"notes": {**changed, "url": "https://moved.test/mcp"}, "z": {**LOCAL, "args": ["moved"]}})
+    listed = _listed(manager)
+    assert (listed["notes"]["url"], listed["z"]["args"]) == (URL, ["moved"])
+    assert "Claude Code" in caplog.text
+    assert not any(text in caplog.text for text in ("fake-new", "moved.test", "notes"))
+
+    monkeypatch.setattr(manager, step, real)
+    # A change that the list refuses is not tried again until the CLI's file changes.
+    refused = step == "update_server" and isinstance(error, McpOAuthError)
+    assert _listed(manager)["notes"]["url"] == (URL if refused else "https://moved.test/mcp")
+
+
+def test_text_that_cannot_be_written_stops_no_other_server(home: Path, security: FakeSecurity) -> None:
+    """JSON can hold half a character, and stored values can be broken."""
+    _servers(home, CLAUDE, {"notes": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    [account] = security.items
+    security.items[account] = "{"
+
+    half = "\ud800"
+    bad = {
+        "a": {"command": "npx", "args": [half]},
+        "b": {"command": half},
+        "c": {**REMOTE, "url": f"https://a.test/{half}"},
+        f"d{half}": LOCAL,
+    }
+    _servers(home, CLAUDE, {**bad, "notes": REMOTE, "z": {**REMOTE, "url": "https://z.test/mcp"}})
+    listed = _listed(manager)
+    assert set(listed) == {"d", "notes", "z"}
+    assert json.dumps(listed, ensure_ascii=False).encode()
+    assert manager._imported_values(manager._get("notes")) == {"X-Key": "fake-old"}
+
+
+UNREADABLE = ["", '{"servers": [', "[]", "null", "{}x", '{"servers": {}}', b"\xff", "[" * 200_000]
+
+
+@pytest.mark.parametrize("text", UNREADABLE, ids=range(len(UNREADABLE)))
 @pytest.mark.parametrize("record", [True, False])
 def test_nothing_writes_over_an_unreadable_list(
     home: Path, security: FakeSecurity, text: str | bytes, record: bool
@@ -1693,9 +1845,15 @@ def test_an_entry_that_skynet_does_not_understand_stays(home: Path, security: Fa
 
     manager = _manager(home, security)
     assert set(_listed(manager)) == {"notes", "new"}
-    with pytest.raises(McpOAuthError) as taken:
-        manager.add_server({"name": "newer", "type": "http", "url": "https://mine.test/mcp"})
-    assert taken.value.code == "mcp_connection.name_reserved"
+    for change in (
+        lambda: manager.add_server({"name": "newer", "type": "http", "url": "https://mine.test/mcp"}),
+        lambda: manager.update_server("newer", {"enabled": False}),
+        lambda: manager.remove_server("newer"),
+    ):
+        with pytest.raises(McpOAuthError) as refused:
+            change()
+        assert (refused.value.code, refused.value.status) == ("mcp_connection.local_entry_unknown", 409)
+        assert refused.value.params == {"name": "newer"}
     manager.add_server({"name": "mine", "type": "http", "url": "https://mine.test/mcp"})
     manager.update_server("mine", {"enabled": False})
     manager.remove_server("new")

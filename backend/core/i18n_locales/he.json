@@ -321,6 +321,7 @@
     "mcp_connection.invalid_preset": "שרת ה-MCP הזה לא ברשימה.",
     "mcp_connection.invalid_request": "בחרו שרת מהרשימה, או תנו שם וכתובת של שרת MCP.",
     "mcp_connection.invalid_tool_approval": "תנו שם כלי באורך 1 עד 128 תווים ומצב אישור תקין.",
+    "mcp_connection.local_entry_unknown": "הגרסה הזו של {term.appName} לא יכולה לקרוא את הרשומה {name} ברשימת שרתי ה-MCP ב-Mac הזה. עדכנו את {term.appName}, או הסירו את הרשומה מהקובץ mcp_servers.json.",
     "mcp_connection.local_list_unreadable": "אי אפשר לקרוא את רשימת שרתי ה-MCP ב-Mac הזה. {term.appName} לא שינה אותה.",
     "mcp_connection.disabled": "החיבור {name} כבוי. הפעילו אותו בעמוד החיבורים.",
     "mcp_connection.not_found": "החיבור לשרת ה-MCP הזה לא קיים.",

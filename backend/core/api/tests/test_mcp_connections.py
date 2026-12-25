@@ -1399,6 +1399,34 @@ def test_an_add_that_must_be_new_loses_to_one_that_came_first(
     assert api.get("/mcp/connections").json()["connections"] == first
 
 
+def test_a_sign_in_that_must_be_new_reads_the_name_under_the_lock(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let another device that holds the user's lock add the name first; the sign-in then sees it and refuses."""
+    lock = mcp_oauth_client.lock_user_connections
+    first: list[dict[str, Any]] = []
+
+    def add_first(session: Any, username: str) -> None:
+        """Add the same name from another device, then take the lock.
+
+        Args:
+            session: The transaction.
+            username: The owner.
+        """
+        monkeypatch.setattr(mcp_oauth_client, "lock_user_connections", lock)
+        first.append(_add(api, oauth_server)["connection"])
+        lock(session, username)
+
+    monkeypatch.setattr(mcp_oauth_client, "lock_user_connections", add_first)
+    body = {"name": "tracker", "url": f"{oauth_server.base}/mcp", "must_be_new": True}
+    refused = api.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert api.get("/mcp/connections").json()["connections"] == first
+
+
 @pytest.mark.parametrize("no_auth", [True, False])
 def test_an_add_that_must_be_new_adds_a_free_name(
     api: TestClient,

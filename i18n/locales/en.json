@@ -321,6 +321,7 @@
     "mcp_connection.invalid_preset": "This MCP server is not in the list.",
     "mcp_connection.invalid_request": "Give a preset, or a name and an MCP server URL.",
     "mcp_connection.invalid_tool_approval": "Give a tool name of 1 to 128 characters and a valid approval mode.",
+    "mcp_connection.local_entry_unknown": "This version of {term.appName} cannot read the entry {name} in the MCP server list on this Mac. Update {term.appName}, or remove the entry from mcp_servers.json.",
     "mcp_connection.local_list_unreadable": "The MCP server list on this Mac cannot be read. {term.appName} did not change it.",
     "mcp_connection.disabled": "The connection {name} is turned off. Turn it on in Connectors.",
     "mcp_connection.not_found": "This MCP server connection does not exist.",
