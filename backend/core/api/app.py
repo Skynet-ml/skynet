@@ -1715,8 +1715,8 @@ def create_app(
         tags=["Optimizations"],
     )
 
-    # Mount FastMCP AFTER routers so from_fastapi() sees the full route
-    # table. Only endpoints tagged "agent" are projected into tools; every
+    # Mount FastMCP AFTER routers so agent_openapi() sees every agent route.
+    # Only endpoints tagged "agent" are projected into tools; every
     # other REST route is unaffected. The sub-app handles Streamable HTTP
     # at POST /mcp. Tolerated import error so the backend still boots in
     # environments where the dep hasn't been reinstalled yet.
