@@ -10,11 +10,14 @@ import gc
 import os
 import socketserver
 import sqlite3
+import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from weakref import WeakKeyDictionary
 
+# DSPy puts a lazy stand-in for numpy in ``sys.modules``. When it comes first, a later ``import pyarrow`` fails.
+import numpy as np  # noqa: F401
 from fastapi._compat import v2 as fastapi_models
 from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.engine import Engine
@@ -37,6 +40,42 @@ _real_create_all = MetaData.create_all
 real_flat_models_from_model = fastapi_models.get_flat_models_from_model
 _templates: WeakKeyDictionary[MetaData, dict[tuple[Any, ...], sqlite3.Connection]] = WeakKeyDictionary()
 _lock = threading.Lock()
+
+# A fixture changes these modules before each test. To import them costs about 3 s of CPU and 250 MB, because they need
+# litellm and Stripe. Many test files and the xdist controller do not use them, so no conftest.py imports them.
+_GUARDED_MODULES = frozenset(
+    {
+        "core.api.interview_model",
+        "core.billing.openrouter_prices",
+        "core.local.git_access",
+    }
+)
+
+
+def guarded_module(name: str) -> ModuleType | None:
+    """Return a guarded module when a test file already loaded it.
+
+    Args:
+        name: The full module name.
+
+    Returns:
+        The module, or ``None`` when no loaded code can reach it.
+
+    Raises:
+        KeyError: When the late-import check does not know the module.
+    """
+    if name not in _GUARDED_MODULES:
+        raise KeyError(name)
+    return sys.modules.get(name)
+
+
+def unloaded_guarded_modules() -> set[str]:
+    """Return the guarded modules that this process did not load yet.
+
+    Returns:
+        The names of the modules.
+    """
+    return {name for name in _GUARDED_MODULES if name not in sys.modules}
 
 
 def _flat_models_from_model(model: type[Any], known_models: set[Any] | None = None) -> set[Any]:

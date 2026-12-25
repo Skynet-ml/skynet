@@ -9,7 +9,7 @@ import pytest
 import fast_server_stop
 import fast_test_setup
 import orphan_worker_guard
-from core.local import app_terminal, git_access
+from core.local import app_terminal
 from core.local.tests import real_cli_guard
 from core.service_gateway.agents import local_command_runner
 from core.service_gateway.agents.local_command_runner import allow_commands
@@ -46,6 +46,19 @@ def _no_real_cli() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_late_guarded_import() -> Iterator[None]:
+    """Fail a test that loads a guarded module itself, because the guards ran before the module was there.
+
+    Yields:
+        Nothing.
+    """
+    missing = fast_test_setup.unloaded_guarded_modules()
+    yield
+    late = missing - fast_test_setup.unloaded_guarded_modules()
+    assert not late, f"this test ran without the guards of {sorted(late)}: import them at the top of the test file"
+
+
+@pytest.fixture(autouse=True)
 def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stop any test from probing the developer's own gh, git or SSH sign-in, which calls github.com.
 
@@ -64,6 +77,9 @@ def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
         """
         raise AssertionError("A test must not probe this Mac's real git sign-in.")
 
+    git_access = fast_test_setup.guarded_module("core.local.git_access")
+    if git_access is None:
+        return
     monkeypatch.setattr(git_access, "_DETECTED", [])
     monkeypatch.setattr(git_access, "gh_signed_in", refuse)
     monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
