@@ -229,13 +229,14 @@ class _Server:
 
 
 @contextlib.contextmanager
-def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
+def _running(tmp_path: Path, script: str, *args: str, fresh: bool = False) -> Generator[_Server]:
     """Start a backend on a free port with an empty home folder.
 
     Args:
         tmp_path: The test's folder.
         script: The backend's code.
         *args: The code's arguments after the port.
+        fresh: Always start a new Python process.
 
     Yields:
         The running server.
@@ -244,7 +245,7 @@ def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     (tmp_path / ".bash_profile").write_text(f"PS1='{_PROMPT}'\n")
-    process = start_server(script, str(port), *args, home=tmp_path, SHELL="/bin/bash")
+    process = start_server(script, str(port), *args, home=tmp_path, fresh=fresh, SHELL="/bin/bash")
     found = _Server(process, port)
     try:
         deadline = time.monotonic() + 90
@@ -266,16 +267,19 @@ def _running(tmp_path: Path, script: str, *args: str) -> Generator[_Server]:
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[_Server]:
+def server(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[_Server]:
     """Start the local-mode backend.
 
     Args:
         tmp_path: The test's folder.
+        request: Tells which signal the test sends.
 
     Yields:
         The running server.
     """
-    with _running(tmp_path, _SERVER) as found:
+    # After SIGINT the app's atexit hooks run, and only a new Python process has them.
+    fresh = "sig" in request.fixturenames and request.getfixturevalue("sig") == signal.SIGINT
+    with _running(tmp_path, _SERVER, fresh=fresh) as found:
         yield found
 
 

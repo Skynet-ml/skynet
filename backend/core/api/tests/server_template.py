@@ -1,7 +1,8 @@
 """Load the app one time, so that each test server starts as a copy of a process that has it loaded.
 
-Only the fork server of :mod:`server_process` imports this module. Nothing here may start a thread, an event loop or
-a database engine, because a fork does not copy them in a usable state.
+Only the fork server of :mod:`server_process` imports this module. Nothing here may start a Python
+thread, an event loop or a database engine, because a fork does not copy them in a usable state. Native threads of
+libraries such as pyarrow exist in the template, and a server does not have them.
 """
 
 from __future__ import annotations

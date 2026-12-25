@@ -22,9 +22,10 @@ from unittest.mock import patch
 
 _BACKEND = Path(__file__).parents[3]
 # These differ for each test. The import of the app does not keep them, except for the caches of libraries.
-_PER_TEST = frozenset({"HOME", "TMPDIR", "PYTEST_CURRENT_TEST"})
+_PER_TEST = frozenset({"HOME", "TMPDIR", "SHELL", "PYTEST_CURRENT_TEST"})
 _context = multiprocessing.get_context("forkserver")
 _template_env: dict[str, str] = {}
+_template_pid: int | None = None
 
 
 class ServerProcess(Protocol):
@@ -149,6 +150,15 @@ class _ForkedServer:
         self.send_signal(signal.SIGKILL)
 
 
+def _fork_server_pid() -> int | None:
+    """Return the pid of this process's fork server.
+
+    Returns:
+        The pid, or ``None`` when no test started one.
+    """
+    return vars(forkserver._forkserver)["_forkserver_pid"]
+
+
 def _template_fits(env: dict[str, str]) -> bool:
     """Start the template for the first server, and tell whether it loaded the app with the same settings.
 
@@ -158,17 +168,24 @@ def _template_fits(env: dict[str, str]) -> bool:
     Returns:
         ``True`` when a fork has the settings that a new process would read from ``env``.
     """
+    global _template_pid
     fixed = {name: value for name, value in env.items() if name not in _PER_TEST}
     if not _template_env:
         _template_env.update(fixed)
+        # Python has one fork server for each process. When another test started it, it did not load the app from here.
+        if _fork_server_pid() is not None:
+            return False
         _context.set_forkserver_preload([f"{__package__}.server_template"])
         # The app loads with the first test's empty home folder, not with the developer's.
         with patch.dict(os.environ, env, clear=True):
             forkserver.ensure_running()
-    return fixed == _template_env
+        _template_pid = _fork_server_pid()
+    return _template_pid is not None and _template_pid == _fork_server_pid() and fixed == _template_env
 
 
-def start_server(script: str, *args: str, home: Path, capture: bool = False, **variables: str) -> ServerProcess:
+def start_server(
+    script: str, *args: str, home: Path, capture: bool = False, fresh: bool = False, **variables: str
+) -> ServerProcess:
     """Start a backend script in its own process.
 
     Args:
@@ -176,13 +193,15 @@ def start_server(script: str, *args: str, home: Path, capture: bool = False, **v
         *args: The code's arguments.
         home: The empty folder for the home folder and temporary files.
         capture: Whether the test reads the output.
+        fresh: Always start a new Python. A forked server ends without its ``atexit`` hooks, so a test of an exit that
+            runs them needs this. SIGTERM ends both kinds without them.
         **variables: More environment variables.
 
     Returns:
         The running process.
     """
     env = {**os.environ, "HOME": str(home), "TMPDIR": str(home), "PYTHONPATH": str(_BACKEND), **variables}
-    if sys.platform == "linux" and _template_fits(env):
+    if sys.platform == "linux" and not fresh and _template_fits(env):
         return _ForkedServer(script, args, env, capture=capture)
     return subprocess.Popen(
         [sys.executable, "-c", script, *args],
