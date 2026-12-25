@@ -25,12 +25,11 @@
  *   whole catalog through a `LocaleProvider` prop, which duplicated it in the
  *   serialized Flight payload.
  *
- * The window shim itself is rendered by `MessagesShim` (a client component that
- * takes only the locale as a prop) rather than by the layout: a `<script>` in
- * Server Component output is serialized into the Flight payload as well as the
- * HTML, which shipped the whole catalog twice per page. During SSR the shim
- * looks its catalog up by locale in `__APP_PUBLISHED_CATALOGS__`, so a
- * concurrent request in another language can never swap it.
+ * In production the shim is a separate script that the browser caches (see
+ * `messages-script.server.ts`). In development `MessagesShim` renders it inline,
+ * so an edited catalog reaches the page at once. The shim is a client component
+ * that takes the locale as a prop, because a `<script>` in Server Component
+ * output is serialized into the Flight payload as well as the HTML.
  *
  * The merge across the fallback chain happens once, server-side (see
  * `messages.server.ts`); the value here is already a flat, complete map.
@@ -81,7 +80,7 @@ const browserCatalogs = new WeakMap<UiCatalog, UiCatalog>();
  * Returns:
  *   A copy of the catalog without the server-only keys.
  */
-function browserCatalog(catalog: UiCatalog): UiCatalog {
+export function browserCatalog(catalog: UiCatalog): UiCatalog {
   let filtered = browserCatalogs.get(catalog);
   if (filtered === undefined) {
     filtered = Object.fromEntries(
