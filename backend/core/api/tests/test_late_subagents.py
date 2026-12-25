@@ -535,6 +535,52 @@ async def test_an_edit_stops_the_subagents_of_the_reply_it_replaces(chat: _Chat)
     assert len(chat.bills) == (0 if chat.cli else 3)
 
 
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_a_new_run_of_a_message_sent_during_a_turn_stops_only_the_subagents_after_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, path: str
+) -> None:
+    """A subagent of the kept part of the reply works on, and its end is stored there. Each is billed once."""
+    chat = _Chat(monkeypatch, tmp_path, path)
+    real = agent_mod.run_generalist_agent
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Put a message of the user before the last subagent of the first turn."""
+        started = 0
+        async for item in real(**kwargs):
+            started += item["event"] == "tool_start" and item["data"]["tool"] == SUBAGENT_TOOL
+            if started == 3 and item["event"] == "tool_start":
+                await asyncio.to_thread(kwargs["on_steer"], "also")
+                yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+            yield item
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    try:
+        async with asyncio.timeout(20):
+            await chat.send("Use subagents.")
+        assert chat.rows() == ["Use subagents.", "also", "", _REPLY]
+        kept = [call["payload"]["arguments"]["task"] for call in chat.helpers()][:2]
+        monkeypatch.setattr(agent_mod, "run_generalist_agent", real)
+        await chat.send("also", regenerate=True)
+        await _until(lambda: chat.working == 2)
+        assert [call["payload"]["arguments"]["task"] for call in chat.helpers()] == kept
+        assert {call["payload"].get("background") for call in chat.helpers()} == {True}
+        chat.gates[kept[0]].set()
+        await _until(lambda: "answer 3" in chat.rows())
+        assert f"report of {kept[0]}" in str(chat.helpers()[0]["payload"]["result"])
+        assert f"report of {kept[0]}" in chat.prompts[2]
+        # The other one goes with the message that started the turn.
+        await chat.send("New.", edit_user_text="Use subagents.")
+        await _until(lambda: not late_subagents._TASKS)
+        assert chat.working == 0
+        assert chat.helpers() == []
+        assert chat.bills == ([] if chat.cli else [("alice", 1, chat.source)] * 3)
+    finally:
+        for gate in chat.gates.values():
+            gate.set()
+        await chat.settle()
+        chat.engine.dispose()
+
+
 async def test_the_users_stop_of_a_late_subagent_wakes_nothing(chat: _Chat) -> None:
     """The row ends as stopped, the others work on, and the next message says that the user stopped it."""
     first = next(call for call in chat.helpers() if call["payload"]["arguments"]["task"] == "one")

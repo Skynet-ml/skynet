@@ -8,6 +8,8 @@ The PostgreSQL cases need ``APP_TEST_DB_URL``, a disposable database. Each uses 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sqlite3
 import threading
 from collections.abc import AsyncIterator, Iterator
@@ -252,3 +254,281 @@ def test_a_late_reply_and_the_next_action_never_mix(
             .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
         ).all()
     assert shown == _ROWS[action]
+
+
+_OPEN_LIST = [{"step": "one", "status": "in_progress"}, {"step": "two", "status": "pending"}]
+
+
+def _steps_of(part: str) -> list[dict[str, Any]]:
+    """Return the events of one part of a reply: reasoning, a call, a list and text.
+
+    Args:
+        part: The name of the part.
+
+    Returns:
+        The events.
+    """
+    call = {"id": f"call-{part}", "tool": "exec_command"}
+    return [
+        {"event": "reasoning_patch", "data": {"chunk": f"think {part}"}},
+        {"event": "tool_start", "data": {**call, "arguments": {}}},
+        {"event": "tool_end", "data": {**call, "status": "ok", "result": part}},
+        {"event": "todo_update", "data": {"explanation": part, "steps": _OPEN_LIST}},
+        {"event": "message_patch", "data": {"chunk": f"text {part}"}},
+    ]
+
+
+def _shown(client: TestClient) -> list[dict[str, Any]]:
+    """Return the chat's messages as a reload reads them, without the ids and times.
+
+    Args:
+        client: The signed-in client.
+
+    Returns:
+        The messages, oldest first.
+    """
+    messages = client.get(f"/agent/conversations/{_CHAT}").json()["messages"]
+    return [{key: value for key, value in m.items() if key not in ("id", "created_at")} for m in messages]
+
+
+@pytest.mark.parametrize("model", [None, "claude-code/claude-haiku-5-5"], ids=["skynet", "cli"])
+@pytest.mark.parametrize("action", ["retry", "edit"])
+@pytest.mark.parametrize("end", ["done", "error", "stop"])
+@pytest.mark.parametrize("steers", [1, 2])
+def test_a_new_run_of_a_message_sent_during_a_turn_keeps_the_reply_before_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, steers: int, end: str, action: str, model: str | None
+) -> None:
+    """Each part of the reply is stored before the message that closed it, so only the later part goes (TD-c-2).
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        steers: How many messages the user sent during the turn.
+        end: How the turn ended.
+        action: What the user does with the last of these messages.
+        model: The picked model.
+    """
+    parts = [f"p{number}" for number in range(steers + 1)]
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer in parts, with a message of the user between them.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        for number, part in enumerate(parts):
+            if number:
+                await asyncio.to_thread(kwargs["on_steer"], f"steer {number}")
+                yield {"event": "steer_applied", "data": {"ids": [f"s{number}"], "text": f"steer {number}"}}
+            for step in _steps_of(part):
+                yield step
+        if end == "stop":
+            raise asyncio.CancelledError
+        if end == "error":
+            yield {"event": "error", "data": {"error": "broken"}}
+        else:
+            text = "".join(f"text {part}" for part in parts)
+            yield {"event": "done", "data": {"assistant_message": text, "model": "m", "stats": {"tokens": 5}}}
+
+    answer = agent_mod.run_generalist_agent
+    monkeypatch.setattr(agent_mod.settings, "local_mode", model is not None)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT, "model": model}
+    url = "/optimizations/generalist-agent"
+    with contextlib.suppress(asyncio.CancelledError):
+        client.post(url, json={**body, "user_message": "go"})
+    before = _shown(client)
+    asked = ["go", *(f"steer {number}" for number in range(1, steers + 1))]
+    assert [m["content"] for m in before[1:]] == [
+        text for ask, part in zip(asked, parts, strict=True) for text in (ask, f"text {part}")
+    ]
+    for reply, part in zip(before[2::2], parts, strict=True):
+        assert [(call["id"], call["status"]) for call in reply["tool_calls"]] == [(f"call-{part}", "done")]
+        assert [(row["reasoning"], row["toolsBefore"]) for row in reply["thinking"]] == [(f"think {part}", 0)]
+        assert reply["todos"]["explanation"] == part
+        # Only the turn's last list ends with the turn.
+        assert bool(reply["todos"].get("cut_short")) == (end != "done" and part == parts[-1])
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", answer)
+    again = {"user_message": asked[-1], "regenerate": True}
+    if action == "edit":
+        again = {"user_message": "changed", "edit_user_text": asked[-1]}
+    assert client.post(url, json={**body, **again}).status_code == 200
+    after = _shown(client)
+    assert after[:-2] == before[:-2]
+    assert [m["content"] for m in after[-2:]] == [again["user_message"], f"re: {again['user_message']}"]
+
+
+@pytest.mark.parametrize("action", ["retry", "edit"])
+def test_a_late_save_after_a_new_run_of_a_message_keeps_only_the_reply_before_it(
+    database: Engine, client: TestClient, action: str
+) -> None:
+    """The user acts on a message of a stopped turn before the turn's reply is stored.
+
+    Args:
+        database: The engine.
+        client: The signed-in client.
+        action: What the user does with the message.
+    """
+    store = _StubStore(database)
+    with Session(database) as session:
+        asked = session.scalars(select(AgentMessageModel.id).where(AgentMessageModel.conversation_id == _CHAT)).one()
+    steer = agent_mod._persist_user_turn(store, _CHAT, "also", steer=True, author="alice@example.com")
+    ids = {"also": steer}
+
+    async def run() -> None:
+        """Stop the turn after the message, with the new run between the stop and the save."""
+
+        async def source() -> AsyncIterator[dict[str, Any]]:
+            """Give one part before the message and one after it.
+
+            Yields:
+                The turn's events.
+            """
+            for step in _steps_of("p0"):
+                yield step
+            yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+            for step in _steps_of("p1"):
+                yield step
+            body = {"chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+            again: dict[str, Any] = {"user_message": "also", "regenerate": True}
+            if action == "edit":
+                again = {"user_message": "changed", "edit_user_text": "also"}
+            answer = await asyncio.to_thread(client.post, "/optimizations/generalist-agent", json={**body, **again})
+            assert answer.status_code == 200
+
+        wrapped = agent_mod._wrap_with_persistence(
+            source(),
+            job_store=store,
+            conversation_id=_CHAT,
+            title="hi",
+            wizard_state_before={},
+            user_message_id=asked,
+            steer_ids=ids,
+        )
+        async for _ in wrapped:
+            pass
+
+    asyncio.run(run())
+    sent = "also" if action == "retry" else "changed"
+    assert [m["content"] for m in _shown(client)] == ["ask", "text p0", sent, f"re: {sent}"]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_message_with_no_work_on_one_side_adds_no_empty_reply(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """The open chat has no bubble without work. The part that ends the reply holds the turn's stats.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+        cut: Whether the turn fails.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write a list, then work after the first message only.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "todo_update", "data": {"explanation": "early", "steps": _OPEN_LIST}}
+        for number in (1, 2):
+            await asyncio.to_thread(kwargs["on_steer"], f"steer {number}")
+            yield {"event": "steer_applied", "data": {"ids": [f"s{number}"], "text": f"steer {number}"}}
+            if number == 1:
+                yield {"event": "message_patch", "data": {"chunk": "working", "phase": "commentary"}}
+        if cut:
+            yield {"event": "error", "data": {"error": "broken"}}
+        else:
+            yield {"event": "done", "data": {"assistant_message": "", "model": "m", "stats": {"output_tokens": 5}}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    shown = _shown(client)
+    assert [m["content"] for m in shown] == ["ask", "go", "steer 1", "", "steer 2"]
+    assert shown[3]["commentary"] == "working"
+    assert shown[3]["todos"]["explanation"] == "early"
+    assert bool(shown[3]["todos"].get("cut_short")) == cut
+    assert bool(shown[3].get("stats")) != cut
+
+
+def test_a_subagents_later_call_stays_with_it_and_narration_counts_the_calls_of_its_own_part(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A message during a turn does not move a subagent's work, and each part counts its calls from zero.
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+
+    async def steered(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Start a subagent, then get a message while it works.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "tool_start", "data": {"id": "sub", "tool": "subagent", "arguments": {}}}
+        await asyncio.to_thread(kwargs["on_steer"], "also")
+        yield {"event": "steer_applied", "data": {"ids": ["s1"], "text": "also"}}
+        for call in (
+            {"id": "child", "tool": "exec_command", "parent_id": "sub"},
+            {"id": "own", "tool": "exec_command"},
+        ):
+            yield {"event": "tool_start", "data": {**call, "arguments": {}}}
+            yield {"event": "tool_end", "data": {**call, "status": "ok", "result": ""}}
+        yield {"event": "message_patch", "data": {"chunk": "looking", "phase": "commentary"}}
+        yield {"event": "tool_start", "data": {"id": "next", "tool": "exec_command", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "next", "tool": "exec_command", "status": "ok", "result": ""}}
+        yield {"event": "tool_end", "data": {"id": "sub", "tool": "subagent", "status": "ok", "result": ""}}
+        yield {"event": "done", "data": {"assistant_message": "", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", steered)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    _, _, first, _, second = _shown(client)
+    assert [call["id"] for call in first["tool_calls"]] == ["sub", "child"]
+    assert [call["id"] for call in second["tool_calls"]] == ["own", "next"]
+    assert second["narration"] == [{"text": "looking", "toolsBefore": 1}]
+
+
+def test_a_cut_turn_that_holds_only_a_list_is_stored(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open tab shows the list as cut short, so a reload does too (TD-c-1).
+
+    Args:
+        client: The signed-in client.
+        monkeypatch: Fakes the agent.
+    """
+    steps: list[dict[str, Any]] = []
+
+    async def listed(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write a list, then fail.
+
+        Args:
+            **_kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "todo_update", "data": {"explanation": "", "steps": steps}}
+        yield {"event": "error", "data": {"error": "broken"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", listed)
+    body = {"user_message": "go", "chat_history": [], "wizard_state": {}, "conversation_id": _CHAT}
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    # An empty list shows nothing, so it needs no reply.
+    assert [m["content"] for m in _shown(client)] == ["ask", "go"]
+    steps = _OPEN_LIST
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    assert _shown(client)[-1]["todos"] == {"explanation": "", "steps": _OPEN_LIST, "cut_short": True}
