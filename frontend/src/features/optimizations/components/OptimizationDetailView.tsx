@@ -67,12 +67,7 @@ import type {
 } from "@/shared/types/api";
 import type { SharedOptimizationData } from "@/shared/lib/api";
 import { extractBlackboxScorePoints } from "../lib/blackbox";
-import {
-  canReplay,
-  extractCandidates,
-  minimizesRun,
-  scopeToLatestLane,
-} from "@/features/trajectory";
+import { canReplay, extractCandidates, minimizesRun, scopeToLatestLane } from "@/features/trajectory";
 import {
   rememberRunKind,
   measureOverview,
@@ -1053,9 +1048,7 @@ export function OptimizationDetailView({
                       {resuming ? (
                         <Spinner className="size-4" />
                       ) : (
-                        <Play
-                          className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`}
-                        />
+                        <Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />
                       )}
                     </Button>
                   </TooltipButton>
@@ -1210,7 +1203,10 @@ export function OptimizationDetailView({
                   Number(showUsageTab) +
                   Number(showContinuousTab),
                 phoneTabs:
-                  1 + Number(showBestVersionTab) + Number(showLogsTab) + Number(showUsageTab),
+                  1 +
+                  Number(showBestVersionTab) +
+                  Number(showLogsTab) +
+                  Number(showUsageTab),
                 tabIds: [
                   "overview",
                   ...(showBestVersionTab ? ["best"] : []),
