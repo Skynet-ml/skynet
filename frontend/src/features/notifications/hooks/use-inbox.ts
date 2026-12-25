@@ -123,6 +123,8 @@ export function useInbox({
   // The last polled server counts, to see a change. Not `counts`: that also
   // holds local reads and removals the server may refuse.
   const listCounts = React.useRef<NotificationUnreadCounts | null>(null);
+  // Grows with each read by an open panel: a closed poll from before it is stale.
+  const openReads = React.useRef(0);
   // Ids removed on screen but maybe not on the server yet: a poll racing the
   // DELETE must not bring them back.
   const removing = React.useRef(new Set<string>());
@@ -178,17 +180,25 @@ export function useInbox({
   }, [identity]);
 
   const refresh = () => {
-    const readList = open || headDue.current;
-    if (readList) refreshHead();
-    // The user can read or remove items while the panel is open, so the first
-    // poll after it closes reads the list whatever the counts say.
-    if (open) listCounts.current = null;
+    if (open) {
+      // The user can read or remove items while the panel is open, so the first
+      // poll after it closes reads the list whatever the counts say.
+      listCounts.current = null;
+      openReads.current += 1;
+      refreshHead();
+      void refreshCounts();
+      return;
+    }
+    const reads = openReads.current;
+    // The list goes after the counts: counts newer than the list would hide an
+    // item that arrived between the two from every later poll.
     void refreshCounts().then((next) => {
-      if (!next || open) return;
+      if (tabRef.current !== identity || openReads.current !== reads) return;
       const known = listCounts.current;
-      listCounts.current = next;
-      if (readList) return;
-      if (known?.focused !== next.focused || known.everything !== next.everything) refreshHead();
+      if (next) listCounts.current = next;
+      const changed =
+        next && (known?.focused !== next.focused || known.everything !== next.everything);
+      if (changed || headDue.current) refreshHead();
     });
   };
   usePolling(refresh, INBOX_POLL_MS, enabled, identity);

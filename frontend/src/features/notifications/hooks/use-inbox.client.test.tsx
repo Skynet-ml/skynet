@@ -36,17 +36,31 @@ let requests: string[] = [];
 let ids: string[] = [];
 let counts = { focused: 0, everything: 0 };
 let listDown = false;
+/** Runs once, right after the server took the snapshot of the next answer. */
+let afterSnapshot: (() => void) | null = null;
+/** Holds the next counts answer until it resolves. */
+let holdCounts: Promise<void> | null = null;
+function snapshotTaken() {
+  const run = afterSnapshot;
+  afterSnapshot = null;
+  run?.();
+}
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const { pathname } = new URL(String(input));
   if (pathname.endsWith("/notifications/unread-count")) {
     requests.push("counts");
-    return Response.json(counts);
+    const answer = Response.json(counts);
+    snapshotTaken();
+    const hold = holdCounts;
+    holdCounts = null;
+    await hold;
+    return answer;
   }
   if (pathname.endsWith("/read")) return Response.json({});
   assert.ok(pathname.endsWith("/notifications"), `unexpected request ${pathname}`);
   requests.push("list");
   if (listDown) return Response.json({ detail: "down" }, { status: 500 });
-  return Response.json({
+  const answer = Response.json({
     items: ids.map((id) => ({
       id,
       event_type: "finished",
@@ -60,6 +74,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     })),
     next_cursor: null,
   });
+  snapshotTaken();
+  return answer;
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
@@ -77,7 +93,7 @@ let root: ReturnType<typeof createRoot>;
 /** Let the pending requests finish and return the ones sent since the last call. */
 async function settle() {
   await React.act(async () => {
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
   });
   const sent = requests.sort();
   requests = [];
@@ -99,6 +115,8 @@ beforeEach(() => {
   ids = ["one"];
   counts = { focused: 1, everything: 1 };
   listDown = false;
+  afterSnapshot = null;
+  holdCounts = null;
   hidden = false;
   root = createRoot(document.createElement("div"));
 });
@@ -151,6 +169,31 @@ void test("an open panel reads both, and the first poll after it closes too", as
   assert.deepEqual(await tick(), ["counts", "list"]);
   assert.deepEqual(shown(), ["two"]);
   assert.deepEqual(await tick(), ["counts"]);
+});
+
+void test("an item that arrives between the first two answers is in the list", async () => {
+  afterSnapshot = () => {
+    ids = ["two", "one"];
+    counts = { focused: 2, everything: 2 };
+  };
+  await render();
+  await tick();
+  assert.deepEqual(shown(), ["two", "one"]);
+});
+
+void test("a closed poll that answers after the panel opened does not count as read", async () => {
+  await render();
+  let release = () => {};
+  holdCounts = new Promise((resolve) => (release = resolve));
+  assert.deepEqual(await tick(), ["counts"]);
+  await render({ open: true });
+  release();
+  await settle();
+  await render();
+  // One read and one arrival leave the server counts as they were.
+  ids = ["two"];
+  assert.deepEqual(await tick(), ["counts", "list"]);
+  assert.deepEqual(shown(), ["two"]);
 });
 
 void test("a failed list read is repaired by the next poll", async () => {
