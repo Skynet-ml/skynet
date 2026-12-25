@@ -1073,6 +1073,16 @@ def test_a_bad_path_leaves_the_next_source_in_use(
     assert find(command="node", args=(f"{tmp_path}/a\0.js",), website="https://acme.org/") == _url_of(PNG)
 
 
+@pytest.mark.parametrize("url", ["https://[::1/mcp", "https://mcp.example:84430/mcp", "https://xn--\u00e9.example/mcp"])
+def test_a_bad_server_address_leaves_the_next_source_in_use(
+    web: FakeWeb, find: Callable[..., str | None], url: str
+) -> None:
+    """An address that no request can use stops neither the search nor the list."""
+    web.pages["https://acme.org/favicon.ico"] = PNG
+
+    assert find(url=url, website="https://acme.org/") == _url_of(PNG)
+
+
 # Limits
 
 

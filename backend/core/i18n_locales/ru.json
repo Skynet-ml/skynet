@@ -523,6 +523,7 @@
     "mcp_connection.invalid_preset": "Этого MCP-сервера нет в списке.",
     "mcp_connection.invalid_request": "Укажите пресет либо имя и URL MCP-сервера.",
     "mcp_connection.invalid_tool_approval": "Укажите имя инструмента длиной от 1 до 128 символов и допустимый режим подтверждения.",
+    "mcp_connection.local_entry_unknown": "Эта версия {term.appName} не может прочитать запись {name} в списке серверов MCP на этом Mac. Обновите {term.appName} или удалите запись из mcp_servers.json.",
     "mcp_connection.local_list_unreadable": "Не удаётся прочитать список серверов MCP на этом Mac. {term.appName} не изменил его.",
     "mcp_connection.disabled": "Подключение {name} выключено. Включите его в разделе «Коннекторы».",
     "mcp_connection.not_found": "Такого подключения к MCP-серверу нет.",

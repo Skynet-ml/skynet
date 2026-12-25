@@ -607,6 +607,8 @@ def test_the_agent_lists_and_calls_the_servers_tools(tmp_path: Path, monkeypatch
         needs={"command": "echo", "env": {"KEY": "${MISSING_KEY}"}},
         old={"type": "sse", "url": "https://a.example/sse"},
         file={"url": "file:///etc/passwd"},
+        host={"url": "https://[::1/mcp"},
+        port={"url": "https://mcp.example:84430/mcp"},
         bad=5,
     )
     _, programs = _open(tmp_path, monkeypatch, files, mcp_servers=True)
@@ -617,7 +619,7 @@ def test_the_agent_lists_and_calls_the_servers_tools(tmp_path: Path, monkeypatch
     assert set(tools) == {"env", "echo"}
     assert len(tools["echo"]["description"]) == box.DESCRIPTION_CHARS
     assert tools["echo"]["inputSchema"] == "too large to show"
-    assert set(servers) == {"good", "gone", "silent", "needs", "old", "file", "bad"}
+    assert set(servers) == {"good", "gone", "silent", "needs", "old", "file", "host", "port", "bad"}
     assert all("problem" in servers[name] for name in servers if name != "good")
     assert "MISSING_KEY" in servers["needs"]["problem"]
     assert set(_listed(programs.list_tools("good"))) == {"good"}

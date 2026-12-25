@@ -2288,6 +2288,10 @@ const leaveList = () => {
 for (const [says, now] of [
   ["cannot be read", null],
   ["has no such connection", []],
+  [
+    "has another connection for the same URL",
+    [notesConnection({ id: GITHUB_ID, status: "connected" })],
+  ],
   ["says that it needs a sign-in", [notesConnection({ status: "needs_auth" })]],
   ["has it off", [notesConnection({ status: "connected", enabled: false })]],
   [

@@ -523,6 +523,7 @@
     "mcp_connection.invalid_preset": "이 MCP 서버는 목록에 없습니다.",
     "mcp_connection.invalid_request": "프리셋을 지정하거나, 이름과 MCP 서버 URL을 지정하세요.",
     "mcp_connection.invalid_tool_approval": "1~128자의 도구 이름과 유효한 승인 모드를 지정하세요.",
+    "mcp_connection.local_entry_unknown": "이 버전의 {term.appName}에서는 이 Mac의 MCP 서버 목록에 있는 {name} 항목을 읽을 수 없습니다. {term.appName}을 업데이트하거나 mcp_servers.json에서 항목을 제거하세요.",
     "mcp_connection.local_list_unreadable": "이 Mac의 MCP 서버 목록을 읽을 수 없습니다. {term.appName}에서 목록을 변경하지 않았습니다.",
     "mcp_connection.disabled": "연결 {name}이(가) 꺼져 있습니다. 커넥터에서 켜세요.",
     "mcp_connection.not_found": "이 MCP 서버 연결이 없습니다.",
