@@ -724,6 +724,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     closed=request.closed,
                     caches=caches,
                     marker=marker,
+                    hooks=request.setup is None or request.setup.hooks,
                 )
                 launcher = cli_sandbox.write_launcher(
                     launcher_folder, command, profile, turn_word=options.turn_word, extra=args

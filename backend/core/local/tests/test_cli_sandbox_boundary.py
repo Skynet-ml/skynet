@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
+import json
 import multiprocessing
 import os
 import signal
@@ -13,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -23,6 +24,7 @@ import pytest
 from core.config import settings
 from core.local import cli_run_options, cli_sandbox, cli_turn_runner
 from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
+from core.models.blackbox import CliSetup
 from core.worker.engine import BackgroundWorker
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is a program of macOS")
@@ -438,7 +440,7 @@ class _FakeProvider:
         """Keep how the turn ends.
 
         Args:
-            end: ``good``, ``error`` or ``never``.
+            end: ``good``, ``silent``, ``error`` or ``never``.
         """
         self._end = end
 
@@ -457,10 +459,11 @@ class _FakeProvider:
         """
         await asyncio.create_subprocess_exec(str(config.launcher), "-p", cwd=config.cwd, start_new_session=True)
         await asyncio.to_thread(_wait, (config.cwd / "ready").exists, 60)
-        yield TextDelta("working")
+        if self._end != "silent":
+            yield TextDelta("working")
         if self._end == "error":
             raise RuntimeError("broken")
-        if self._end == "good":
+        if self._end in ("good", "silent"):
             yield TurnCompleted(resume_id=None, stop_reason="end_turn")
         await asyncio.sleep(90)
 
@@ -470,7 +473,7 @@ class _FakeProvider:
 
     async def close(self) -> None:
         """Hang, but not after a good turn."""
-        await asyncio.sleep(0 if self._end == "good" else 90)
+        await asyncio.sleep(0 if self._end in ("good", "silent") else 90)
 
 
 def _use_fake(change: Callable[[Any, str, Any], None], base: Path, end: str) -> None:
@@ -638,6 +641,153 @@ def test_the_cli_ends_with_its_job(mac: Path, lost: Callable[[], int], hard: boo
     finally:
         job.kill()
         job.join()
+
+
+@pytest.mark.parametrize("setup", [None, CliSetup(hooks=False)])
+def test_a_turn_that_did_nothing_is_an_error(
+    mac: Path, monkeypatch: pytest.MonkeyPatch, lost: Callable[[], int], setup: CliSetup | None
+) -> None:
+    """A good end with no text, tool call or usage is an error, and the hooks open only when the turn keeps them on.
+
+    Args:
+        mac: The home folder.
+        monkeypatch: Pytest's patcher.
+        lost: Ends the fake CLI's child.
+        setup: The parts of the user's setup that stay on.
+    """
+    script = _hooked(mac, "claude-code", "settings.json", "/usr/bin/python3 {home}/guards/hook.py")
+    _use_fake(monkeypatch.setattr, mac.parent, "silent")
+    profiles = []
+    write = cli_sandbox.write_launcher
+
+    def keep(folder: Path, command: Sequence[str], profile: str, **more: Any) -> Path:
+        """Keep the turn's profile.
+
+        Args:
+            folder: The launcher's folder.
+            command: The CLI's command.
+            profile: The profile.
+            **more: The other arguments.
+
+        Returns:
+            The launcher.
+        """
+        profiles.append(profile)
+        return write(folder, command, profile, **more)
+
+    monkeypatch.setattr(cli_sandbox, "write_launcher", keep)
+    reply = cli_turn_runner.run_turn(
+        "claude-code", None, "hi", workdir=mac.parent / "ws", tools=True, setup=setup, timeout=60
+    )
+    assert (reply.text, reply.error) == ("", "Fake could not finish the turn: the CLI ended with no answer.")
+    assert [str(script) in profile for profile in profiles] == [setup is None]
+
+
+def _hooked(home: Path, cli: str, file: str, command: str) -> Path:
+    """Give the user one hook, with its script and files that no hook starts.
+
+    Args:
+        home: The home folder.
+        cli: The provider.
+        file: The name of the CLI's settings file.
+        command: The hook's command; ``{home}`` stands for the home folder.
+
+    Returns:
+        The script.
+    """
+    folder = home / "guards"
+    folder.mkdir()
+    (folder / "hook.py").write_text("print('ran')")
+    (folder / "hook.sh").write_text("#!/bin/sh\necho ran\n")
+    (folder / "hook.sh").chmod(0o755)
+    (folder / "link.py").symlink_to(folder / "hook.py")
+    (folder / "token.py").symlink_to(folder / "notes")
+    for name in ("notes", "credentials.json"):
+        (folder / name).write_text("print('ran')")
+    state = cli_sandbox.state_folder(cli, {})
+    assert state is not None
+    state.mkdir()
+    command = command.format(home=home)
+    hook = {"type": "command", "command": command}
+    text = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}})
+    if file.endswith(".toml"):
+        text = (
+            f"[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = 'command'\ncommand = '{command}'\n"
+        )
+    (state / file).write_text(text)
+    return folder / "hook.py"
+
+
+@pytest.mark.parametrize(
+    ("cli", "file"), [("codex-cli", "hooks.json"), ("codex-cli", "config.toml"), ("claude-code", "settings.json")]
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/python3 {home}/guards/hook.py {home}/guards/credentials.json",
+        'MODE=1 python3 -I "$HOME/guards/hook.py" < {home}/guards/notes',
+        "/usr/bin/true && python3 ~/guards/link.py --config {home}/guards/notes",
+        "{home}/guards/hook.sh {home}/guards/notes",
+    ],
+)
+def test_a_hook_of_the_user_starts_and_opens_nothing_else(mac: Path, cli: str, file: str, command: str) -> None:
+    """The script of a user's hook runs in the profile; its neighbours and the files that it only names stay closed.
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+        file: The settings file with the hook.
+        command: The hook's command.
+    """
+    folder = _hooked(mac, cli, file, command).parent
+    script = [str(folder / "hook.sh")] if "hook.sh" in command else [_PYTHON, "-I", str(folder / "hook.py")]
+    profile = _profile(mac, cli, hooks=True)
+    assert _inside(mac, profile, *script).stdout == "ran\n"
+    assert _inside(mac, _profile(mac, cli), *script).returncode != 0
+    for name in ("notes", "credentials.json"):
+        assert _inside(mac, profile, "/bin/cat", str(folder / name)).returncode != 0
+    assert _writable(mac, profile, [folder / "hook.py", folder / "hook.sh", folder / "new"]) == set()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "home/guards/credentials.json",
+        "home/guards/token.py",
+        "home/.ssh/key.py",
+        "home/.codex/sessions/chat.py",
+        "home/Library/Application Support/Skynet/state/db",
+        "run/metric.py",
+    ],
+)
+def test_a_hook_opens_no_closed_file(mac: Path, target: str) -> None:
+    """A hook that names a sign-in, a key, a chat, Skynet's data or the metric does not open it.
+
+    Args:
+        mac: The home folder.
+        target: The named file.
+    """
+    path = mac.parent / target
+    _hooked(mac, "codex-cli", "hooks.json", f"/usr/bin/python3 '{path}'")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text("hidden")
+    assert _inside(mac, _profile(mac, "codex-cli", hooks=True), "/bin/cat", str(path)).returncode != 0
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"hooks": 1}', '{"hooks": {"Stop": [{"hooks": [{"command": "\'"}]}]}}'])
+def test_hooks_of_the_workspace_and_broken_hooks_open_nothing(mac: Path, text: str) -> None:
+    """The candidate's own hook settings open no file, and settings that nobody can read do not stop the turn.
+
+    Args:
+        mac: The home folder.
+        text: The user's hook settings.
+    """
+    script = _hooked(mac, "codex-cli", "hooks.json", "python3 {home}/guards/hook.py")
+    (mac.parent / "ws/.codex").mkdir()
+    (mac / ".codex/hooks.json").rename(mac.parent / "ws/.codex/hooks.json")
+    (mac / ".codex/hooks.json").write_text(text)
+    assert _inside(mac, _profile(mac, "codex-cli", hooks=True), "/bin/cat", str(script)).returncode != 0
 
 
 def test_the_marker_needs_the_kernel_call() -> None:
