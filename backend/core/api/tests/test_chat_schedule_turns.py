@@ -1577,7 +1577,13 @@ def _helper_world(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 @pytest.mark.parametrize("new_chat", [False, True])
 @pytest.mark.parametrize(
     ("local", "sent", "gets"),
-    [(True, [False, True], True), (True, [True, False], False), (True, [], None), (False, [True], False)],
+    [
+        (True, [False, True], True),
+        (True, [True, False], False),
+        (True, [True, None], True),
+        (True, [], None),
+        (False, [True], False),
+    ],
 )
 async def test_a_scheduled_turn_has_the_command_sandbox_of_the_last_message(
     world: _World,
@@ -1585,7 +1591,7 @@ async def test_a_scheduled_turn_has_the_command_sandbox_of_the_last_message(
     tmp_path: Path,
     new_chat: bool,
     local: bool,
-    sent: list[bool],
+    sent: list[bool | None],
     gets: bool | None,
 ) -> None:
     """On the Mac a run follows the setting that any chat sent last; the hosted service, without one, keeps none.
@@ -1596,14 +1602,16 @@ async def test_a_scheduled_turn_has_the_command_sandbox_of_the_last_message(
         tmp_path: The app's state folder.
         new_chat: Whether each run has its own chat.
         local: Whether this is the Mac app.
-        sent: The settings of the messages after the schedule, each in another chat.
+        sent: The settings of the messages after the schedule, each in another chat. ``None`` is for a
+            message without the setting, as of an old window.
         gets: The run's setting; ``None`` when no message sent one yet, as after an update of the app.
     """
     await _loop_chat(world, new_chat_each_run=new_chat)
     _helper_world(world, monkeypatch, tmp_path)
     monkeypatch.setattr(auth_mod.settings, "local_mode", local)
     for on in sent:
-        assert (await world.say("Hi", "Hello.", command_sandbox=on)).status_code == 200
+        setting: dict[str, Any] = {} if on is None else {"command_sandbox": on}
+        assert (await world.say("Hi", "Hello.", **setting)).status_code == 200
     seen: list[bool | None] = []
     real = agent_mod.run_generalist_agent
 

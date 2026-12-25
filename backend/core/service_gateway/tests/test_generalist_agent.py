@@ -5423,6 +5423,8 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
 
     assert await turn == "Done."
     assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
+    system = lm.requests[0]["messages"][0]["content"]
+    assert (generalist_module.COMMAND_SANDBOX_PROMPT in system) is (sandbox is not False)
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
     if sandbox is not False and not runtime:
         assert "the command sandbox cannot start" in end["result"]

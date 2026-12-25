@@ -5307,7 +5307,8 @@ def create_generalist_agent_router(
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
-        if settings.local_mode:
+        # A message without the setting, as of an old window, must not store the default as the user's "off".
+        if settings.local_mode and "command_sandbox" in req.model_fields_set:
             await asyncio.to_thread(command_sandbox.remember, req.command_sandbox)
         # A turn of a new chat takes its lock in _start_turn, as soon as the chat has an id.
         held: list[asyncio.Lock] = []

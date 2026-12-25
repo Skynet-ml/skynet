@@ -1364,7 +1364,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...turnOptions,
             code_mode: readPref("agentCodeMode") || undefined,
             cli_account: pickedCliAccount(cliAccounts, sentModel),
-            command_sandbox: readPref("agentCommandSandbox") || undefined,
+            // Always sent: the Mac keeps it for turns without a window, where "not sent" means unknown.
+            command_sandbox: readPref("agentCommandSandbox"),
             ...(!hosted && Object.keys(cliAccounts).length ? { subagent_accounts: cliAccounts } : {}),
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
