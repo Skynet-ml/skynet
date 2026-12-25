@@ -25,6 +25,7 @@ from core.service_gateway.agents.chat_workspace import (
     SupersededError,
     WorkspaceStore,
 )
+from core.service_gateway.agents.local_command_runner import CommandSession
 from core.service_gateway.agents.tool_output import ToolOutputStream, tool_stream
 from core.service_gateway.tests.chat_repo_rig import FakeTimer, RepoChat
 from core.service_gateway.tests.chat_shell_box import ShellBox, box_cents, no_thread, open_holds
@@ -804,6 +805,121 @@ def test_a_failed_box_that_no_thread_drops_is_dropped_before_the_next_command(
 
     assert "hi" in chat.run("echo hi")
     assert old.stopped
+
+
+@pytest.mark.parametrize("drop_thread", ["cannot start", "runs late"])
+def test_a_command_right_after_a_failure_never_uses_the_failed_box(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, drop_thread: str
+) -> None:
+    """Hold the failed command just after its end shows, until the next command chose its sandbox."""
+    chat.runner = chat.open_runner(storage=False)
+    chat.runner.set_workspace(None)
+    chat.run("true")
+    old = chat.boxes[-1]
+    late: list[threading.Thread] = []
+    if drop_thread == "cannot start":
+        no_thread(monkeypatch, "chat-sandbox-drop")
+    else:
+        start = threading.Thread.start
+
+        def start_late(thread: threading.Thread) -> None:
+            """Keep the first drop thread back, as a busy process can.
+
+            Args:
+                thread: The thread.
+            """
+            if thread.name == "chat-sandbox-drop" and not late:
+                late.append(thread)
+            else:
+                start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start_late)
+    old.lost = True
+    ended, chose = threading.Event(), threading.Event()
+    held: list[bool] = []
+    finish = CommandSession.finish
+
+    def finish_and_hold(session: CommandSession, exit_code: int) -> None:
+        """Show the end of the failed command, and do nothing more until the next command chose its sandbox.
+
+        Args:
+            session: The command.
+            exit_code: Its exit code.
+        """
+        finish(session, exit_code)
+        if not ended.is_set():
+            ended.set()
+            held.append(chose.wait(10))
+
+    def note(name: str) -> None:
+        """Release the failed command at a step of the next command.
+
+        Args:
+            name: The runner's method for the step.
+        """
+        step = getattr(SandboxCommandRunner, name)
+
+        def noted(*args: Any, **options: Any) -> Any:
+            """Do the step.
+
+            Args:
+                *args: The step's arguments.
+                **options: The step's options.
+
+            Returns:
+                What the step returns.
+            """
+            if ended.is_set():
+                chose.set()
+            return step(*args, **options)
+
+        monkeypatch.setattr(SandboxCommandRunner, name, noted)
+
+    monkeypatch.setattr(CommandSession, "finish", finish_and_hold)
+    # The next command sends its text to a box, stops the old box, or opens a new one.
+    for name in ("_launch", "_stop", "_open_env"):
+        note(name)
+
+    assert "failed in the workspace" in chat.run("true")
+    result = chat.run("echo hi")
+    for thread in late:
+        thread.run()
+
+    assert held == [True]
+    assert "hi" in result
+    _wait(lambda: old.stopped)
+    assert chat.open_boxes == [chat.boxes[-1]]
+    assert len(chat.boxes) == 2
+
+
+def test_a_command_that_ended_with_its_box_is_not_called_unknown(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the next command as soon as the end shows: its new sandbox must not report the ended command again."""
+    chat.runner.exec_command("until [ -e go ]; do sleep 0.02; done", None, 250)
+    old = chat.boxes[-1]
+    finish = CommandSession.finish
+    results: list[str] = []
+
+    def finish_and_run(session: CommandSession, exit_code: int) -> None:
+        """Show the end of the first command, and run the next one before anything else.
+
+        Args:
+            session: The command.
+            exit_code: Its exit code.
+        """
+        finish(session, exit_code)
+        if not results:
+            results.append("")
+            results.append(chat.run("echo hi"))
+
+    monkeypatch.setattr(CommandSession, "finish", finish_and_run)
+    assert chat.runner._env is not None
+    chat.runner._drop_box(chat.runner._env)
+    (old.root / "go").touch()
+
+    assert "hi" in results[1]
+    assert "result is unknown" not in results[1]
 
 
 def test_a_command_streams_its_output_when_no_timer_starts(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
