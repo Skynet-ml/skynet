@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
@@ -1335,19 +1335,38 @@ class ArtifactLibraryStore:
         """
         return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
 
-    def _record(self, session: Session, row: ArtifactLibraryEntryModel, role: str = "owner") -> LibraryEntryRecord:
-        """Project an entry row and its newest manifest into a record.
+    @staticmethod
+    def _latest_manifest(session: Session, row: ArtifactLibraryEntryModel) -> dict[str, Any] | None:
+        """Read the manifest of an entry's newest version, and not its code, which can be 1 MiB.
 
         Args:
             session: An open session.
             row: The entry row.
+
+        Returns:
+            The manifest, or None when the entry has no version.
+        """
+        return session.scalar(
+            select(ArtifactLibraryVersionModel.manifest).where(
+                ArtifactLibraryVersionModel.entry_id == row.id,
+                ArtifactLibraryVersionModel.number == row.latest_version,
+            )
+        )
+
+    @staticmethod
+    def _record(
+        row: ArtifactLibraryEntryModel, manifest: Mapping[str, Any] | None, role: str = "owner"
+    ) -> LibraryEntryRecord:
+        """Project an entry row and its newest manifest into a record.
+
+        Args:
+            row: The entry row.
+            manifest: The newest version's manifest; None when the entry has no version.
             role: The reader's tier; a member sees the owner as the sharer.
 
         Returns:
             The record.
         """
-        latest = self._latest(session, row)
-        manifest = latest.manifest if latest else None
         return LibraryEntryRecord(
             id=row.id,
             username=row.username,
@@ -1388,7 +1407,12 @@ class ArtifactLibraryStore:
             .with_for_update()
         ).one()
         if manifest.get("message_id") is not None:
-            latest = session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
+            # A match replaces the stored code, so do not read it.
+            latest = session.get(
+                ArtifactLibraryVersionModel,
+                (row.id, row.latest_version),
+                options=[defer(ArtifactLibraryVersionModel.content)],
+            )
             if (
                 latest is not None
                 and (latest.manifest or {}).get("artifact_id") == manifest.get("artifact_id")
@@ -1474,8 +1498,16 @@ class ArtifactLibraryStore:
                     )
                 )
             }
-            rows = session.scalars(
-                select(ArtifactLibraryEntryModel)
+            # The version's code can be 1 MiB, so read only its manifest.
+            rows = session.execute(
+                select(ArtifactLibraryEntryModel, ArtifactLibraryVersionModel.manifest)
+                .outerjoin(
+                    ArtifactLibraryVersionModel,
+                    and_(
+                        ArtifactLibraryVersionModel.entry_id == ArtifactLibraryEntryModel.id,
+                        ArtifactLibraryVersionModel.number == ArtifactLibraryEntryModel.latest_version,
+                    ),
+                )
                 .where(
                     or_(
                         ArtifactLibraryEntryModel.username == username,
@@ -1485,8 +1517,26 @@ class ArtifactLibraryStore:
                 .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
             )
             return [
-                self._record(session, row, "owner" if row.username == username else granted[row.id]) for row in rows
+                self._record(row, manifest, "owner" if row.username == username else granted[row.id])
+                for row, manifest in rows
             ]
+
+    def entry(self, username: str, entry_id: str) -> LibraryEntryRecord:
+        """Read one entry without its code.
+
+        Args:
+            username: The account.
+            entry_id: The entry.
+
+        Returns:
+            The entry.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this account, owned or shared.
+        """
+        with Session(self._engine) as session:
+            row, role = self._entry(session, username, entry_id, "viewer")
+            return self._record(row, self._latest_manifest(session, row), role)
 
     def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
         """Read one entry with the code of its newest version.
@@ -1504,7 +1554,7 @@ class ArtifactLibraryStore:
         with Session(self._engine) as session:
             row, role = self._entry(session, username, entry_id, "viewer")
             latest = self._latest(session, row)
-            return self._record(session, row, role), latest.content if latest else ""
+            return self._record(row, latest.manifest if latest else None, role), latest.content if latest else ""
 
     def save(
         self,
@@ -1546,7 +1596,8 @@ class ArtifactLibraryStore:
             artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
             if artifact.setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
-            content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
+            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
+            content = written.content if written is not None else ""
             source = None
             source_role = None
             if artifact.library_entry_id is not None:
@@ -1585,7 +1636,6 @@ class ArtifactLibraryStore:
                 row.title = title
             if row.shared_by is None and role == "owner":
                 row.shared_by = shared_by
-            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
             manifest = {
                 **_manifest(columns),
                 # The author makes the owner's next open run the setup stage when a member wrote the code.
@@ -1595,8 +1645,10 @@ class ArtifactLibraryStore:
             }
             self._add_version(session, row, content, manifest)
             artifact.library_entry_id = row.id
+            # The commit expires the rows, so a record built after it reads them back.
+            record = self._record(row, manifest, role)
             session.commit()
-            return self._record(session, row, role)
+            return record
 
     def rename(self, username: str, entry_id: str, title: str) -> LibraryEntryRecord:
         """Rename one entry.
@@ -1619,7 +1671,7 @@ class ArtifactLibraryStore:
             row.title = title
             row.updated_at = datetime.now(UTC)
             session.commit()
-            return self._record(session, row)
+            return self._record(row, self._latest_manifest(session, row))
 
     def delete(self, username: str, entry_id: str) -> None:
         """Delete one entry and its versions. Artifacts opened from it stay.
@@ -1902,12 +1954,15 @@ class ArtifactLibraryStore:
                     source_artifact_id=share.artifact_id,
                     shared_by=share.created_by,
                 )
-            self._add_version(session, row, share.content, dict(share.manifest or {}))
+            manifest = dict(share.manifest or {})
+            self._add_version(session, row, share.content, manifest)
             share.status = "accepted"
             share.entry_id = row.id
             share.responded_at = datetime.now(UTC)
+            # The commit expires the rows, so a record built after it reads them back.
+            record = self._record(row, manifest)
             session.commit()
-            return self._record(session, row)
+            return record
 
     def decline(self, username: str, share_id: str) -> None:
         """Decline a share; its notice goes away.
