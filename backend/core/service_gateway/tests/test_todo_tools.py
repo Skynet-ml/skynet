@@ -121,6 +121,29 @@ def test_a_step_number_outside_the_list_changes_nothing() -> None:
     assert len(_todo_events(events)) == 1
 
 
+@pytest.mark.parametrize("number", [float("inf"), float("-inf"), float("nan"), 1.5, 0])
+def test_a_number_that_names_no_step_changes_nothing(number: float) -> None:
+    """A number that is not a whole step number is an error for the model, not a crash.
+
+    Args:
+        number: The step number.
+    """
+    tool, events = _tool()
+    tool(todos=[_item("Read", "in_progress")])
+    for call in ({"done": [number]}, {"start": number}):
+        assert tool(**call) == "Nothing changed. Step numbers are whole numbers from 1 to 1."
+    assert len(_todo_events(events)) == 1
+
+
+def test_a_long_saved_list_is_short_in_the_note() -> None:
+    """A CLI's saved list can be long. The note has 12 short lines from the first open step, with their own numbers."""
+    steps = [{"step": "x" * 500, "status": "completed" if n < 20 else "pending"} for n in range(1, 41)]
+    note = TodoState({"explanation": "", "steps": steps}).note()
+    assert note is not None
+    lines = re.findall(r"^(\d+)\. \[\w+\] (x+)$", note, re.MULTILINE)
+    assert lines == [(str(n), "x" * 160) for n in range(20, 32)]
+
+
 def test_a_saved_list_comes_back_once_and_can_advance() -> None:
     """The first model call of a turn gets the saved open list, and an update works on it."""
     saved = {"explanation": "I fix it.", "steps": [{"step": "Read", "status": "in_progress"}, {"step": "Fix"}]}

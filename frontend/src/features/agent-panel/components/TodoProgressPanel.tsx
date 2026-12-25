@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { CheckCircle } from "@/shared/ui/icons";
@@ -27,6 +28,19 @@ function latestTodosAt(messages: readonly AgentMessage[]): { todos: TodoList; at
   return null;
 }
 
+/**
+ * The turn of the latest to-do list: the user's message before the list, up to
+ * the user's next message. Empty when the chat shows no list.
+ */
+export function listTurn(messages: readonly AgentMessage[]): readonly AgentMessage[] {
+  const found = latestTodosAt(messages);
+  if (!found) return [];
+  const asks = (m: AgentMessage) => m.role === "user" && !m.hidden;
+  const next = messages.findIndex((m, i) => i > found.at && asks(m));
+  const start = messages.slice(0, found.at).findLastIndex(asks);
+  return messages.slice(Math.max(0, start), next < 0 ? undefined : next);
+}
+
 /** What the plan shows now, or null when it is hidden. */
 export interface PlanState {
   todos: TodoList;
@@ -41,7 +55,8 @@ export interface PlanState {
  * it shows the latest list; a list from before the user's latest message
  * shows with a note, unless every step is done. When the turn ends the plan
  * goes, unless the turn was cut short with steps still open, or `tasks` of it
- * still run in the background.
+ * still run in the background. A finished turn's lone running last step then
+ * shows as done.
  */
 export function planState(
   messages: readonly AgentMessage[],
@@ -65,7 +80,9 @@ export function planState(
   const allDone = todoAllDone(steps) || ((!streaming || !thisTurn) && lastOpen);
   if (!streaming) {
     const stays = thisTurn && (tasks > 0 || (cutShort && !allDone));
-    return stays ? { todos: found.todos, stale: false, working: false } : null;
+    if (!stays) return null;
+    const shown = lastOpen ? steps.map((s): TodoStep => ({ ...s, status: "completed" })) : steps;
+    return { todos: { ...found.todos, steps: shown }, stale: false, working: false };
   }
   if (!thisTurn && allDone) return null;
   return { todos: found.todos, stale: !thisTurn, working: true };
@@ -89,7 +106,7 @@ export function TodoProgressPanel({
   streaming: boolean;
   /** The turn waits for the user or for a compaction, so no step spins. */
   waiting?: boolean;
-  /** The chat's subagents and commands that run in the background now. */
+  /** The subagents and commands of the list's turn that still run (see listTurn). */
   tasks?: number;
   onOpenTasks?: () => void;
   className?: string;
@@ -97,6 +114,7 @@ export function TodoProgressPanel({
   const reduce = useReducedMotion();
   const plan = planState(messages, streaming, tasks);
   const intro = plan?.todos.explanation.trim();
+  const introId = React.useId();
   return (
     <AnimatePresence initial={false}>
       {plan && (
@@ -109,12 +127,17 @@ export function TodoProgressPanel({
           transition={{ duration: 0.2, ease: "easeOut" }}
         >
           <section
-            aria-label={intro || msg("agent.cli.todos")}
+            aria-label={intro ? undefined : msg("agent.cli.todos")}
+            aria-labelledby={intro ? introId : undefined}
             className="mb-1.5 flex flex-col gap-3 rounded-lg border border-border/60 bg-background px-3 py-3"
             data-testid="todo-progress"
           >
             {intro && (
-              <h4 dir="auto" className="select-text text-sm font-medium text-foreground">
+              <h4
+                id={introId}
+                dir="auto"
+                className="select-text text-sm font-medium text-foreground"
+              >
                 <InlineMarkdown content={intro} />
               </h4>
             )}

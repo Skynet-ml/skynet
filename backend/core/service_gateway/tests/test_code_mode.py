@@ -48,6 +48,7 @@ from ..agents.approval_choices import DECLINE_NOTE_MAX_CHARS, post_approval_choi
 from ..agents.auto_review import AutoReviewVerdict
 from ..agents.background_calls import left_work_running
 from ..agents.browser_tools import BROWSER_TOOLS
+from ..agents.cli_turn import CliTurnSettings
 from ..agents.code_mode import (
     EVERYTHING,
     MAX_CONCURRENT_CALLS,
@@ -72,6 +73,7 @@ from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
 from ..agents.subagent_runs import SubagentRuns
 from ..agents.subagents import SubagentRouting, build_catalog, get_subagent_stops, subagent_tool, tag_parent
+from ..agents.todo_tools import TODO_WRITE_TOOL
 from .test_generalist_agent import _FakeSession, _make_fake_tool
 from .test_pi_react import _handlers, _ScriptedLM
 
@@ -3243,6 +3245,37 @@ async def test_a_host_cli_turn_ignores_the_setting(
     # The callbacks are new closures in each turn; all other options are plain data.
     plain = {key for key, value in off["options"].items() if not callable(value)}
     assert {key: on["options"][key] for key in plain} == {key: off["options"][key] for key in plain}
+
+
+@pytest.mark.parametrize(
+    ("cli_model", "mode", "tool", "rule"),
+    [
+        ("claude-code/sonnet", "default", False, True),
+        ("codex-cli/gpt-5", "default", False, True),
+        ("cursor-cli/auto", "default", True, False),
+        (None, "default", True, False),
+        ("claude-code/sonnet", "plan", False, True),
+        # Codex refuses its list tool in plan mode.
+        ("codex-cli/gpt-5", "plan", False, False),
+    ],
+)
+async def test_a_turn_gets_one_todo_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_model: str | None, mode: str, tool: bool, rule: bool
+) -> None:
+    """A CLI with its own list gets the rule for it, and each other turn gets Skynet's list tool.
+
+    Args:
+        monkeypatch: Replaces the harnesses.
+        tmp_path: The CLI turn's folder.
+        cli_model: The chat's model, or ``None`` for a managed one.
+        mode: The composer's interaction mode.
+        tool: Whether the turn has ``TodoWrite``.
+        rule: Whether the prompt has the rule for the CLI's own list.
+    """
+    settings = CliTurnSettings(interaction_mode=cast(Any, mode)) if cli_model else None
+    seen = await _drive(monkeypatch, tmp_path, cli_model=cli_model, cli_settings=settings)
+    assert (TODO_WRITE_TOOL in seen["tools"]) == tool
+    assert (generalist_module._CLI_TODO_RULE in seen["prompt"]) == rule
 
 
 @pytest.mark.parametrize("cli_model", ["claude-code/sonnet", "codex-cli/gpt-5"])

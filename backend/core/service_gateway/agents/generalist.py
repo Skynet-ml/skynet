@@ -79,6 +79,7 @@ from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode, turn_mode
 from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
+from ...local.chat_providers.codex import PROVIDER_ID as CODEX_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
 from ...local.cli_accounts import AccountError, account_env
@@ -5010,7 +5011,7 @@ _LOCAL_COMPUTER = (
 _TODO_RULE = (
     "* The to-do list: the user follows your work on a list under their last message, so keeping it current "
     "is part of the task. When a request will change something or need more than one tool call besides "
-    "``submit``, call ``TodoWrite`` first, before any other tool, even a read, with an ``intro`` in "
+    "``submit``, call ``TodoWrite`` first, before any other tool, even a read, with an intro in "
     "``reply_language``. Send it in the same reply as the first step's call, placed first. When a step ends, "
     'send ``{"advance": true}`` in the same reply as the next step\'s first call. Never send a reply that '
     "holds only a list call. Leave the last step in progress: the app checks it off when you finish. If you "
@@ -7432,7 +7433,8 @@ async def _drive_generalist_agent(
                 complete=_screen_complete(wizard_state),
             )
         )
-        if own_list:
+        # Codex refuses its list tool in plan mode.
+        if own_list and not (planning and host_cli[0].provider_id == CODEX_PROVIDER_ID):
             signature = signature.with_instructions(f"{signature.instructions}\n{_CLI_TODO_RULE}")
         if files_prompt:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{files_prompt}")

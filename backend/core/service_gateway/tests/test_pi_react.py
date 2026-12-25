@@ -43,6 +43,7 @@ from core.service_gateway.agents.generalist import (
 from core.service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, _BridgeApp, turn_stopped
 from core.service_gateway.agents.pi_react import ModelToolsUnsupportedError, ReactOnPi
 from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox
+from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from core.service_gateway.language_models import MeteredLM
 
 _REPLY = "assistant_message"
@@ -1749,19 +1750,23 @@ async def test_other_bad_request_is_not_called_a_tool_refusal() -> None:
             pass
 
 
-async def _program_turn(lm: dspy.BaseLM, monkeypatch: pytest.MonkeyPatch) -> ReactOnPi:
+async def _program_turn(
+    lm: dspy.BaseLM, monkeypatch: pytest.MonkeyPatch, *, max_iters: int = 5, todo: TodoState | None = None
+) -> ReactOnPi:
     """Run one simulated turn through ``_run_program``, forced submit included.
 
     Args:
         lm: The turn's LM.
         monkeypatch: Replaces Pi with the simulation.
+        max_iters: The loop budget.
+        todo: The turn's to-do list, or ``None``.
 
     Returns:
         The handlers after the turn.
     """
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
     handlers, _ = await pi_react._run_program(
-        _program(),
+        _program(max_iters=max_iters),
         {"user_message": "hi"},
         cast(dspy.LM, lm),
         emit=lambda event: None,
@@ -1770,8 +1775,42 @@ async def _program_turn(lm: dspy.BaseLM, monkeypatch: pytest.MonkeyPatch) -> Rea
         binary="pi",
         pending_skip=frozenset(),
         steer_inbox=None,
+        todo=todo,
     )
     return handlers
+
+
+@pytest.mark.parametrize(("max_iters", "reminded"), [(5, True), (1, False)])
+async def test_a_forced_submit_gets_no_to_do_reminder(
+    monkeypatch: pytest.MonkeyPatch, max_iters: int, reminded: bool
+) -> None:
+    """The model can only submit in a forced call, so a reminder that is due then does not go out.
+
+    Args:
+        monkeypatch: Replaces Pi with the simulation.
+        max_iters: The loop budget; with 1 the second call is the forced one.
+        reminded: Whether the second call has the reminder.
+    """
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), ("submit", {_REPLY: "ok"})])
+    todo = TodoState(None, {"write": 9, "reminder": 9})
+
+    await _program_turn(lm, monkeypatch, max_iters=max_iters, todo=todo)
+
+    assert len(lm.requests) == 2
+    assert ("Reminder from the app" in json.dumps(lm.requests[1]["messages"])) == reminded
+
+
+async def test_the_to_do_tool_lets_the_model_call_tools_in_parallel() -> None:
+    """A list call goes in the same reply as other work, so the request does not ask for single calls."""
+    lm = _ScriptedLM([("_lookup", {"name": "a"})])
+    tools = [_lookup, todo_tool(lambda event: None, TodoState())]
+    program = AgentProgram(f"user_message: str -> {_REPLY}: str", tools=tools, max_iters=5)
+    handlers, _ = _handlers(lm, program=program)
+
+    _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert "parallel_tool_calls" not in lm.requests[0]
+    assert {spec["function"]["name"] for spec in lm.requests[0]["tools"]} >= {TODO_WRITE_TOOL}
 
 
 async def test_empty_reply_before_the_limit_gets_a_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:

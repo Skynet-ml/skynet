@@ -1634,6 +1634,63 @@ async def test_persist_on_early_close_after_successful_submit(wrapper_engine: En
     assert rows[0].tool_calls[0]["status"] == "done"
 
 
+def _todo_update(statuses: list[str], status: str = "active") -> dict[str, Any]:
+    """Build a to-do list event.
+
+    Args:
+        statuses: The status of each step.
+        status: The status of the list.
+
+    Returns:
+        The ``todo_update`` event.
+    """
+    steps = [{"step": f"s{n}", "status": step} for n, step in enumerate(statuses)]
+    return {"event": "todo_update", "data": {"explanation": "I fix it.", "steps": steps, "status": status}}
+
+
+@pytest.mark.parametrize(
+    ("updates", "cut", "stored"),
+    [
+        ([_todo_update(["completed", "in_progress"])], False, ["completed", "completed"]),
+        ([_todo_update(["in_progress", "pending"])], False, ["in_progress", "pending"]),
+        ([_todo_update(["completed", "in_progress"])], True, ["completed", "in_progress"]),
+        ([_todo_update(["in_progress"]), _todo_update(["in_progress"], "superseded")], False, []),
+        ([_todo_update(["in_progress"]), _todo_update(["in_progress"], "superseded")], True, []),
+    ],
+)
+async def test_the_stored_reply_keeps_its_to_do_list_as_the_turn_ended(
+    wrapper_engine: Engine, updates: list[dict[str, Any]], cut: bool, stored: list[str]
+) -> None:
+    """A normal end closes a lone last step, a cut keeps it open with a mark, and a removed list is empty.
+
+    Args:
+        wrapper_engine: SQLite engine with a seeded conversation.
+        updates: The turn's list events.
+        cut: Whether the stream closes before ``done``.
+        stored: The status of each stored step.
+    """
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield a reply with a list and its end.
+
+        Yields:
+            The list events, the reply text and ``done``.
+        """
+        for update in updates:
+            yield update
+        yield {"event": "message_patch", "data": {"chunk": "ok"}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    if cut:
+        await _drive_then_close(source(), wrapper_engine, until="message_patch")
+    else:
+        await _drain(source(), wrapper_engine)
+
+    todos = (_assistant_rows(wrapper_engine)[0].router_metadata or {})["todos"]
+    assert [step["status"] for step in todos["steps"]] == stored
+    assert todos.get("cut_short", False) == cut
+
+
 @pytest.mark.parametrize(("wake", "rows"), [(True, 0), (False, 1)])
 async def test_a_wake_turn_with_no_output_stores_no_reply(wrapper_engine: Engine, wake: bool, rows: int) -> None:
     """A wake turn that streamed nothing leaves no empty reply in the chat.
