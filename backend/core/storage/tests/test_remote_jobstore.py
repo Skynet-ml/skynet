@@ -1596,6 +1596,73 @@ def test_recover_orphaned_jobs_skips_a_judge_session(store: SQLiteJobStore, monk
     assert job["attempts"] == 0
 
 
+def check_orphan_sweep_payload_shapes(store: RemoteDBJobStore) -> None:
+    """Sweep one unfunded orphan for each payload shape, and check which ones the sweep ends.
+
+    Only an object that has a ``judge`` member, also a ``null`` one, is a judge
+    session. The sweep decides this in SQL and does not load the payload.
+
+    Args:
+        store: Disposable job store with no other job.
+    """
+    stored = {
+        "sql-null": None,
+        "json-null": "null",
+        "list": '["judge"]',
+        "nested-list": '[{"judge": 1}]',
+        "string": '"judge"',
+        "number": "5",
+        "boolean": "true",
+        "empty": "{}",
+        "run": '{"rows": [1]}',
+        "nested-judge": '{"target": {"judge": {}}}',
+        "judge-null": '{"judge": null}',
+        "judge-false": '{"judge": false}',
+        "judge-empty": '{"judge": {}}',
+        "judge-object": '{"judge": {"version": 1}, "rows": [1]}',
+    }
+    for identifier, payload in stored.items():
+        store.create_job(identifier)
+        store.update_job(identifier, status="running")
+        with store.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE jobs SET payload = :payload WHERE optimization_id = :identifier"),
+                {"payload": payload, "identifier": identifier},
+            )
+    judges = {"judge-null", "judge-false", "judge-empty", "judge-object"}
+    sent: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Keep the SQL of each statement.
+
+        Args:
+            _connection: Unused connection.
+            _cursor: Unused cursor.
+            statement: SQL that the engine sends.
+            *_rest: Unused event arguments.
+        """
+        sent.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", record)
+    try:
+        assert store.recover_orphaned_jobs() == len(stored) - len(judges)
+    finally:
+        event.remove(store.engine, "before_cursor_execute", record)
+
+    assert {identifier for identifier in stored if store.get_job(identifier)["status"] == "running"} == judges
+    [candidates] = [sql for sql in sent if "lease_expires_at IS NULL" in sql]
+    assert "payload" not in candidates.partition("FROM jobs")[0]
+
+
+def test_recover_orphaned_jobs_finds_judge_sessions_without_the_payload(store: SQLiteJobStore) -> None:
+    """The sweep on SQLite skips only the judge sessions and loads no payload.
+
+    Args:
+        store: Disposable job store.
+    """
+    check_orphan_sweep_payload_shapes(store)
+
+
 @pytest.mark.parametrize("status", ["running", "validating"])
 def test_recover_orphaned_jobs_resumes_worker_restart_without_an_attempt(
     store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch, status: str

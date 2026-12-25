@@ -3000,6 +3000,15 @@ class RemoteDBJobStore(ImageBuildStore):
         session = self._get_session()
         try:
             now = datetime.now(UTC)
+            # A judge session (SKY-696) runs on no worker and holds no lease, so
+            # a requeue would waive its budget; only its budget or stop_run ends it.
+            # The type function sees a JSON ``null`` member too, and it gives SQL
+            # ``NULL`` for a payload that is absent or is not an object.
+            judge_type = (
+                func.jsonb_typeof(JobModel.payload["judge"])
+                if self._engine.dialect.name == "postgresql"
+                else func.json_type(JobModel.payload, "$.judge")
+            )
             candidates = [
                 (
                     job.optimization_id,
@@ -3007,15 +3016,16 @@ class RemoteDBJobStore(ImageBuildStore):
                     job.execution_budget_id is not None,
                     isinstance(job.recovery, dict) and job.recovery.get("cause") == WORKER_RESTART_CAUSE,
                 )
-                for job in session.query(JobModel)
-                .filter(
+                for job in session.query(
+                    JobModel.optimization_id,
+                    JobModel.execution_generation,
+                    JobModel.execution_budget_id,
+                    JobModel.recovery,
+                ).filter(
                     JobModel.status.in_(["running", "validating"]),
                     (JobModel.lease_expires_at.is_(None)) | (JobModel.lease_expires_at < now),
+                    judge_type.is_(None),
                 )
-                .all()
-                # A judge session (SKY-696) runs on no worker and holds no lease, so
-                # a requeue would waive its budget; only its budget or stop_run ends it.
-                if not (isinstance(job.payload, dict) and "judge" in job.payload)
             ]
         finally:
             session.close()

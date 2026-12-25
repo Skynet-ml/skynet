@@ -51,6 +51,7 @@ from core.sandbox.pool import BoxOutcome, BoxWork, DurableTrials, SandboxPool, T
 from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.storage.models import MAX_PROGRESS_EVENT_KEY_LENGTH, PROGRESS_EVENT_KEY, BillingCustomerModel
 from core.storage.remote import RemoteDBJobStore
+from core.storage.tests.test_remote_jobstore import check_orphan_sweep_payload_shapes
 from core.worker.checkpoint_compat import checkpoint_manifest
 from load_tests.lib.local_database import foreign_database_targets
 
@@ -651,6 +652,20 @@ def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore
             assert rows[ids[name]]["repo"] is None, name
     finally:
         store.delete_jobs(list(ids.values()))
+
+
+def test_recover_orphaned_jobs_finds_judge_sessions_without_the_payload() -> None:
+    """The sweep on JSONB skips only the judge sessions and loads no payload.
+
+    The sweep ends every orphan that it finds, so this test uses its own database.
+    """
+    with own_database(TEST_DB_URL or "", "orphan_sweep") as url:
+        migrate_test_db(url)
+        own_store = _open_store(url)
+        try:
+            check_orphan_sweep_payload_shapes(own_store)
+        finally:
+            own_store.engine.dispose()
 
 
 @pytest.fixture
