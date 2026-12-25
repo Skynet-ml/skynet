@@ -263,9 +263,10 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         trees_sum = select(func.coalesce(func.sum(TreeObjectModel.byte_size), 0)).where(
             TreeObjectModel.username == normalized
         )
-        # These reads are cheap, so one statement saves their round trips. The sums that
-        # size raw rows or look up each chat stay out: PostgreSQL decides on JIT for each
-        # whole statement, so one costly sum would make it compile every other sum too.
+        # These reads are cheap, so one statement saves their round trips. Staged uploads and
+        # setup drafts size raw rows too, but an account has few of them. The sums over logs,
+        # events, calls, messages and each chat's files stay out: PostgreSQL decides on JIT for
+        # each whole statement, so one costly sum would make it compile every other sum too.
         cheap = {
             "optimizations": select(func.coalesce(func.sum(JobModel.stored_bytes), 0)).where(
                 JobModel.username == normalized
@@ -303,6 +304,10 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
             ).where(SetupDraftModel.username == normalized),
             "optimization_count": select(func.count()).where(JobModel.username == normalized),
             "dataset_count": select(func.count()).where(DatasetModel.owner_username == normalized),
+            # Apart from the message sum: together, PostgreSQL sorts the whole message rows for the distinct count.
+            "chat_count": select(func.count(func.distinct(AgentMessageModel.conversation_id))).where(
+                AgentMessageModel.conversation_id.in_(user_conversation_ids)
+            ),
             "staged_upload_count": select(func.count()).where(AgentStagedDatasetModel.username == normalized),
         }
         # job_embeddings / conversation_embeddings only exist on the semantic
@@ -346,7 +351,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                 logger.warning(
                     "step log shard %s did not answer the storage count; it is left out", name, exc_info=True
                 )
-        message_bytes, chat_count = session.execute(
+        message_bytes = scalar(
             select(
                 func.coalesce(
                     func.sum(
@@ -354,10 +359,9 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
                         + _byte_size(AgentMessageModel.tool_calls, dialect)
                     ),
                     0,
-                ),
-                func.count(func.distinct(AgentMessageModel.conversation_id)),
+                )
             ).where(AgentMessageModel.conversation_id.in_(user_conversation_ids))
-        ).one()
+        )
         chat_files = scalar(
             select(func.coalesce(func.sum(_chat_file_bytes()), 0)).where(AgentConversationModel.username == normalized)
         )
@@ -367,7 +371,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
     counts = {
         "optimizations": sizes["optimization_count"],
         "datasets": sizes["dataset_count"],
-        "agent_chats": int(chat_count),
+        "agent_chats": sizes["chat_count"],
         "staged_uploads": sizes["staged_upload_count"],
     }
     breakdown = {
@@ -380,11 +384,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         + trees
         + optimization_embeddings,
         "datasets": sizes["datasets"],
-        "agent_chats": int(message_bytes)
-        + chat_embeddings
-        + sizes["chat_media"]
-        + chat_files
-        + sizes["account_skills"],
+        "agent_chats": message_bytes + chat_embeddings + sizes["chat_media"] + chat_files + sizes["account_skills"],
         "staged_uploads": sizes["staged_uploads"] + sizes["setup_draft"],
     }
     return StorageUsage(total=sum(breakdown.values()), breakdown=breakdown, counts=counts)
