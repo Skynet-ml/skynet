@@ -971,6 +971,57 @@ def test_a_command_server_of_the_first_version_keeps_its_values_without_its_cli(
     assert not any("on-command" in value or "off-command" in value for value in security.items.values())
 
 
+@pytest.mark.parametrize("cli", ["gone", "broken", "without it"])
+def test_a_command_edited_in_the_first_version_gets_no_values(home: Path, security: FakeSecurity, cli: str) -> None:
+    """The old Keychain name does not hold the arguments, so the record tells that the user changed them."""
+    path, servers = _first_version(home, security)
+    if cli == "gone":
+        path.unlink()
+    elif cli == "broken":
+        path.write_text("{", encoding="utf-8")
+    else:
+        _servers(home, CLAUDE, {name: server for name, server in servers.items() if not name.startswith("edited")})
+    manager = _manager(home, security)
+
+    # A chat can start the server before the first list.
+    assert manager._imported_values(manager._get("edited-command")) == {}
+    assert manager._imported_values(manager._get("on-command")) == {"NOTES_KEY": "fake-on-command"}
+    views = _listed(manager)
+
+    for name in ("edited-command", "edited-http"):
+        assert (views[name]["source"], views[name]["secret_names"]) == (None, [])
+    assert not any("edited" in value for value in security.items.values())
+    assert manager._imported_values(manager._get("on-command")) == {"NOTES_KEY": "fake-on-command"}
+
+    _servers(home, CLAUDE, {**servers, "edited-command": {**servers["edited-command"], "args": ["moved"]}})
+    assert _listed(_manager(home, security))["edited-command"]["args"] == ["mine"]
+    _manager(home, security).remove_server("edited-command")
+    assert "edited-command" not in _listed(_manager(home, security))
+
+
+def test_a_server_of_the_first_version_follows_a_new_name_and_then_a_new_url(
+    home: Path, security: FakeSecurity
+) -> None:
+    """A change that came from the CLI is no edit by the user."""
+    _, servers = _first_version(home, security)
+    entry = servers.pop("on-http")
+    for url in (entry["url"], "https://moved.test/mcp", "https://again.test/mcp"):
+        _servers(home, CLAUDE, {**servers, "uno": {**entry, "url": url}})
+        for _ in range(2):
+            manager = _manager(home, security)
+            view = _listed(manager)["on-http"]
+            assert (view["url"], view["source"]) == (url, "Claude Code")
+            assert manager._imported_values(manager._get("on-http")) == {"X-Key": "fake-on-http"}
+
+
+def test_an_unreadable_record_gives_no_old_values(home: Path, security: FakeSecurity) -> None:
+    """Without the record no one knows whether the user changed the arguments."""
+    _first_version(home, security)
+    (home.parent / "state" / local_mcp.IMPORTED_FILE).write_text("{", encoding="utf-8")
+    manager = _manager(home, security)
+    assert manager._imported_values(manager._get("on-command")) == {}
+
+
 @pytest.mark.parametrize("text", ['["Claude', "", "{}", "null", '{"Claude Code:notes": 1}', "[1]", b"\xff"])
 def test_an_unreadable_record_brings_nothing_back(home: Path, security: FakeSecurity, text: str | bytes) -> None:
     """Without the record no one knows what the user removed, so no server comes in and the file stays."""
@@ -1121,10 +1172,7 @@ def test_a_broken_second_file_does_not_make_a_server_gone(home: Path, security: 
 
 
 @pytest.mark.parametrize("listed", [REMOTE, LOCAL])
-@pytest.mark.parametrize("at_once", [False, True])
-def test_a_renamed_server_gets_its_new_key(
-    home: Path, security: FakeSecurity, listed: dict[str, Any], at_once: bool
-) -> None:
+def test_a_renamed_server_gets_its_new_key(home: Path, security: FakeSecurity, listed: dict[str, Any]) -> None:
     """A listed server keeps its name and settings here, and follows its new name in the CLI, also back again."""
     key = "headers" if "url" in listed else "env"
     place = {name: value for name, value in listed.items() if name != key}
@@ -1135,10 +1183,9 @@ def test_a_renamed_server_gets_its_new_key(
 
     steps = [("uno", "fake-second"), ("uno", "fake-third"), ("one", "fake-fourth"), ("eins", "fake-fifth")]
     for name, value in steps:
-        if not at_once:
-            old = manager._imported_values(manager._get("one"))
-            _servers(home, CLAUDE, {name: {**place, key: old}})
-            assert set(_listed(_manager(home, security))) == {"one", "else"}
+        old = manager._imported_values(manager._get("one"))
+        _servers(home, CLAUDE, {name: {**place, key: old}})
+        assert set(_listed(_manager(home, security))) == {"one", "else"}
         _servers(home, CLAUDE, {name: {**place, key: {"K": value}}})
         manager = _manager(home, security)
         view = _listed(manager)["one"]
@@ -1151,17 +1198,102 @@ def test_a_renamed_server_gets_its_new_key(
     assert set(_listed(_manager(home, security))) == {"else"}
 
 
+@pytest.mark.parametrize("listed", [REMOTE, LOCAL])
+def test_a_new_name_with_another_key_is_a_separate_server_that_is_off(
+    home: Path, security: FakeSecurity, listed: dict[str, Any]
+) -> None:
+    """Another account gets no setting of the listed server, and waits for the user."""
+    key = "headers" if "url" in listed else "env"
+    _servers(home, CLAUDE, {"one": listed})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"enabled": True, "tool_approvals": {"write": "auto"}})
+
+    _servers(home, CLAUDE, {"uno": {**listed, key: {"K": "fake-other"}}})
+    manager = _manager(home, security)
+    views = _listed(manager)
+
+    assert {name: (view["enabled"], view["tool_approvals"]) for name, view in views.items()} == {
+        "one": (True, {"write": "auto"}),
+        "uno": (False, {}),
+    }
+    assert manager._imported_values(manager._get("one")) == listed[key]
+    assert manager._imported_values(manager._get("uno")) == {"K": "fake-other"}
+    manager.update_server("uno", {"enabled": True})
+    assert _listed(_manager(home, security))["uno"]["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    ("entry", "choice", "expected"),
+    [
+        ({"disabled": True}, {}, (False, None, [])),
+        ({}, {"enabled": False}, (False, None, [])),
+        ({"enabledTools": ["read"]}, {}, (True, ["read"], [])),
+        ({}, {"enabled_tools": ["read"]}, (True, ["read"], [])),
+        ({"enabledTools": ["read", "list"]}, {"enabled_tools": ["write", "read"]}, (True, ["read"], [])),
+        ({"enabledTools": ["read"]}, {"enabled_tools": ["write"]}, (True, [], [])),
+        ({"disabledTools": ["write"]}, {"disabled_tools": ["drop"]}, (True, None, ["drop", "write"])),
+    ],
+)
+def test_a_new_name_takes_the_stricter_side(
+    home: Path, security: FakeSecurity, entry: dict[str, Any], choice: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    """A rename turns nothing on that the CLI's entry or the user has off; the user can still do so later."""
+    _servers(home, KIRO, {"one": REMOTE})
+    manager = _manager(home, security)
+    _listed(manager)
+    manager.update_server("one", {"tool_approvals": {"read": "auto"}, **choice})
+
+    _servers(home, KIRO, {"uno": {**REMOTE, **entry}})
+    view = _listed(_manager(home, security))["one"]
+
+    assert (view["enabled"], view["enabled_tools"], view["disabled_tools"]) == expected
+    assert view["tool_approvals"] == {"read": "auto"}
+    loose = {"enabled": True, "enabled_tools": None, "disabled_tools": []}
+    manager.update_server("one", loose)
+    view = _listed(_manager(home, security))["one"]
+    assert {name: view[name] for name in loose} == loose
+
+
+def test_a_copy_beside_the_listed_entry_is_no_new_name(home: Path, security: FakeSecurity) -> None:
+    """The listed server still follows its own entry, and the limits of the copy do not touch it."""
+    _servers(home, KIRO, {"one": REMOTE})
+    _listed(_manager(home, security))
+    copy = {**REMOTE, "disabled": True}
+
+    _servers(home, KIRO, {"copy": copy, "one": REMOTE})
+    [view] = _listed(_manager(home, security)).values()
+
+    assert (view["name"], view["enabled"], view["cli_name"]) == ("one", True, None)
+
+
+def test_the_first_name_with_another_key_waits_for_the_user(home: Path, security: FakeSecurity) -> None:
+    """The listed name is taken, so the entry goes there: off, and with no tool that runs unasked."""
+    for name in ("one", "uno"):
+        _servers(home, CLAUDE, {name: REMOTE})
+        _listed(_manager(home, security))
+    manager = _manager(home, security)
+    manager.update_server("one", {"tool_approvals": {"write": "auto", "read": "prompt"}})
+
+    _servers(home, CLAUDE, {"one": {**REMOTE, "headers": {"X-Key": "fake-other"}}})
+    manager = _manager(home, security)
+    [view] = _listed(manager).values()
+
+    assert (view["name"], view["enabled"], view["tool_approvals"]) == ("one", False, {"read": "prompt"})
+    assert manager._imported_values(manager._get("one")) == {"X-Key": "fake-other"}
+
+
 def test_a_server_renamed_before_the_update_stays_off(home: Path, security: FakeSecurity) -> None:
-    """A server of the first version is known at its old URL, whatever its name is now."""
+    """A server that was off in the first version does not come on under a new name with a new key."""
     _, servers = _first_version(home, security)
     servers["uno"] = {**servers.pop("off-http"), "headers": {"X-Key": "fake-new"}}
     _servers(home, CLAUDE, servers)
     manager = _manager(home, security)
     views = _listed(manager)
 
-    assert "uno" not in views
-    assert views["off-http"]["enabled"] is False
-    assert manager._imported_values(manager._get("off-http")) == {"X-Key": "fake-new"}
+    assert (views["off-http"]["enabled"], views["uno"]["enabled"]) == (False, False)
+    assert manager._imported_values(manager._get("off-http")) == {"X-Key": "fake-off-http"}
+    assert manager._imported_values(manager._get("uno")) == {"X-Key": "fake-new"}
 
 
 @pytest.mark.parametrize("back", ["one", "eins"])

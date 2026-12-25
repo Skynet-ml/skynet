@@ -272,6 +272,20 @@ def test_a_new_connection_takes_the_tool_modes_of_the_request(
     assert (item["status"], item["tool_approvals"]) == ("connected", modes)
 
 
+def test_a_connection_with_an_access_key_takes_the_tool_modes_of_the_request(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Do not drop the modes for a key; a second add with a new key keeps what the connection has."""
+    oauth_server.access |= {"key-1", "key-2"}
+    modes = {"*": "prompt", "add": "approve"}
+
+    added = _add(api, oauth_server, credentials={"token": "key-1"}, tool_approvals=modes)
+    again = _add(api, oauth_server, credentials={"token": "key-2"}, tool_approvals={"*": "auto", "add": "auto"})
+
+    assert added["connection"]["tool_approvals"] == again["connection"]["tool_approvals"] == modes
+
+
 @pytest.mark.parametrize("no_auth", [True, False])
 def test_a_request_without_a_default_mode_keeps_the_usual_one(
     api: TestClient,

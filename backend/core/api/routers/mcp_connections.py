@@ -151,6 +151,7 @@ class McpConnectionListResponse(BaseModel):
 # ``credentials.token`` connects with that access key and no sign-in.
 # ``tool_approvals`` gives a new remote connection its first modes, so a server
 # that moves here from the Mac is never looser for a moment. ``*`` is the default.
+# A ``dataset`` connection refuses them.
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
@@ -387,7 +388,12 @@ def _start_with_key(user: AuthenticatedUser, body: McpConnectionCreateRequest) -
         raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
     try:
         connect_with_key(
-            user.username, body.name, body.url, body.credentials.get("token", "").strip(), title=body.title
+            user.username,
+            body.name,
+            body.url,
+            body.credentials.get("token", "").strip(),
+            title=body.title,
+            tool_approvals=body.tool_approvals,
         )
     except McpOAuthError as error:
         raise _http_error(error) from error
@@ -706,7 +712,7 @@ def create_mcp_connections_router() -> APIRouter:
             connection and no URL when the server needs no sign-in.
 
         Raises:
-            DomainError: 422 for an unknown preset, a preset whose required
+            DomainError: 422 for an unknown preset, tool modes for a dataset, a preset whose required
                 OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
                 server needs a pre-registered client, ``connectors.mac_uses_git``
@@ -717,6 +723,9 @@ def create_mcp_connections_router() -> APIRouter:
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
                 raise _http_error(McpOAuthError("mcp_connection.invalid_preset", 422))
+            if body.tool_approvals is not None:
+                # A dataset link has no first modes; to drop them silently could loosen a tool.
+                raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
             # Before a pasted token is saved or a sign-in starts: the Mac keeps no repository host token.
             refuse_mac_repo_host(body.preset)
             if body.credentials is not None:

@@ -1432,7 +1432,15 @@ def start_dataset_connection(
         return row.id
 
 
-def connect_with_key(username: str, name: str, server_url: str, access_key: str, *, title: str | None = None) -> None:
+def connect_with_key(
+    username: str,
+    name: str,
+    server_url: str,
+    access_key: str,
+    *,
+    title: str | None = None,
+    tool_approvals: Mapping[str, str] | None = None,
+) -> None:
     """Connect a server that takes an access key in place of an OAuth sign-in.
 
     The key has no expiry. A later 401 for it sets ``needs_auth``, as for a
@@ -1445,6 +1453,7 @@ def connect_with_key(username: str, name: str, server_url: str, access_key: str,
         server_url: Remote MCP endpoint.
         access_key: The key, sent as ``Authorization: Bearer``.
         title: Name the management UI shows; defaults to the name.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
 
     Raises:
         McpOAuthError: When the name or URL is invalid, the URL resolves to a
@@ -1459,7 +1468,15 @@ def connect_with_key(username: str, name: str, server_url: str, access_key: str,
     _check_target(username, name, server_url, None)
     if _connection_refusal(server_url, None, access_key=access_key) is not None:
         raise McpOAuthError("mcp_connection.key_refused", 422)
-    _store_connected(username, name, server_url, None, (title or name)[:200], access_key=access_key)
+    _store_connected(
+        username,
+        name,
+        server_url,
+        None,
+        (title or name)[:200],
+        access_key=access_key,
+        tool_approvals=tool_approvals,
+    )
 
 
 def _holds_auth(row: McpServerConnectionModel) -> bool:
