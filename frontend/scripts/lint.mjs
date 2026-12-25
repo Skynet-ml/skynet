@@ -25,7 +25,9 @@ const run = (args) =>
       .on("close", (code) => resolve(code === 0));
   });
 
-const cache = ["--cache", "--cache-strategy", "content", "--cache-location", ".next/cache/eslint/"];
+// A file and not a folder: ESLint names a file in a folder after the worktree path,
+// so `just setup` could not copy the cache to a new worktree.
+const cache = ["--cache", "--cache-strategy", "content", "--cache-location", ".next/cache/eslint.json"];
 const passed = await Promise.all([
   // With a full cache, ESLint warns that two workers are not needed.
   run([
