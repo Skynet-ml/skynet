@@ -61,6 +61,7 @@ _EVALUATION_FIELDS = {
     "model_config",
     "token_source",
     "execution_runtime",
+    "metric_model",
 }
 
 
@@ -123,12 +124,15 @@ def verification_fingerprint(
     Returns:
         Digest only; credential values and authored input are never persisted here.
     """
+    proposer = payload.get("proposer")
+    # The run's CLI also answers its metric, so evaluation evidence for one CLI says nothing about another.
+    by_cli = isinstance(proposer, dict) and bool(proposer.get("subscription_cli"))
     inputs = {
         key: value
         for key, value in payload.items()
         if key not in _COSMETIC_FIELDS
         and not key.startswith("_")
-        and (scope != "evaluation" or key in _EVALUATION_FIELDS)
+        and (scope != "evaluation" or key in _EVALUATION_FIELDS or (by_cli and key == "proposer"))
     }
     connections = session.execute(
         select(BillingProviderKeyModel.id, BillingProviderKeyModel.updated_at, BillingProviderKeyModel.status)

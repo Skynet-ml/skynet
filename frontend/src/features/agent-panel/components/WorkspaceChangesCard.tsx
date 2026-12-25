@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   Caret,
   CodeAppearanceStyle,
+  CommentBoxes,
   Counts,
   DiffView,
   FileGlyph,
@@ -20,18 +21,14 @@ import {
 } from "@/shared/lib/api";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import {
-  lineCommentId,
-  placeLineComment,
-  quoteLine,
-  type LineComment,
-} from "@/shared/ui/agent/line-comments";
+import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { Spinner } from "@/shared/ui/spinner";
 
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
 import type { ExtraRepository } from "../lib/chat-workspace";
+import { placeDraft, withOrigin, type Answer } from "../lib/place-draft";
 import { BranchChip } from "./WorkspaceChip";
 
 // More lines than this make the dialog slow to open, so the later files start closed.
@@ -74,77 +71,13 @@ function numbered(hunk: ChatChangedFile["hunks"][number]): DiffLine[] {
 const pathPrefix = (own: boolean, changes: ChatChanges | null) =>
   own || !changes?.folder ? "" : `${changes.folder}/`;
 
-/** The hunks of a comment's file in an answer. */
-const hunksOf = (comment: LineComment, prefix: string, changes: ChatChanges | null) =>
-  changes?.files.find((file) => prefix + file.path === comment.path)?.hunks ?? [];
-
-/** The lines of a comment's file, as they are now, that an answer shows. */
-const linesOf = (comment: LineComment, prefix: string, changes: ChatChanges | null) =>
-  hunksOf(comment, prefix, changes)
-    .flatMap(numbered)
-    .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
-
-/** Take back a mark that came only from a diff that did not show the line. */
-const settled = (comment: LineComment): LineComment =>
-  comment.unsure ? { ...comment, changed: false, unsure: false } : comment;
-
-/** Put a draft that the old answer shows on its line in a newer answer, or mark it when that line is not certain. */
-function placeDraft(
-  comment: LineComment,
-  prefix: string,
-  before: ChatChanges | null,
-  now: ChatChanges,
-): LineComment {
-  const draft = settled(comment);
-  const old = linesOf(comment, prefix, before);
-  const lines = linesOf(comment, prefix, now);
-  const isSame = (no: number) =>
-    old.find((line) => line.no === no)?.text === lines.find((line) => line.no === no)?.text;
-  // With the same line above it, the line did not move, also when its text is there twice.
-  if (isSame(comment.line) && isSame(comment.line - 1)) return draft;
-  const placed = placeLineComment(draft, lines, old);
-  const isGone = !lines.some((line) => quoteLine(line.text) === comment.quote);
-  return isGone && !draft.changed ? { ...placed, unsure: true } : placed;
-}
-
-/**
- * Check a draft that the old answer for a branch does not show, so that answer cannot tell where its line went.
- * The draft stays. It gets the mark when the new answer shows another text on its line. With its line not
- * shown, it gets the mark when a turn changed the file's hunks, or when an equal line came or went.
- */
-function checkDraft(
-  comment: LineComment,
-  prefix: string,
-  {
-    known,
-    last,
-    now,
-    turned,
-  }: Record<"known" | "last", ChatChanges | null> & {
-    now: ChatChanges;
-    turned: boolean;
-  },
-): LineComment {
-  const equalIn = (changes: ChatChanges | null) =>
-    linesOf(comment, prefix, changes)
-      .filter((line) => quoteLine(line.text) === comment.quote)
-      .map((line) => line.no);
-  const hunks = (changes: ChatChanges | null) => JSON.stringify(hunksOf(comment, prefix, changes));
-  const equal = equalIn(now);
-  if (equal.includes(comment.line)) return settled(comment);
-  const seen = equalIn(last);
-  const changed =
-    linesOf(comment, prefix, now).some((line) => line.no === comment.line) ||
-    (turned
-      ? hunks(known ?? last) !== hunks(now)
-      : equal.some((no) => !seen.includes(no)) || (equalIn(known).length > 0 && !equal.length));
-  return changed && !comment.changed ? { ...comment, changed, unsure: true } : comment;
-}
+// The number of the last state of the files, over all cards: a draft stays when its card goes away.
+let lastState = 0;
 
 /** The comments on the lines of the diff, and what the user does with them. */
 interface Comments {
   list: readonly LineComment[];
-  add: (comment: LineComment) => void;
+  add: (comment: LineComment, file: ChatChangedFile) => void;
   remove: (comment: LineComment) => void;
   edit: (comment: LineComment, text: string) => void;
 }
@@ -221,10 +154,7 @@ function ChangedFileSection({
                   file={part.file}
                   lines={part.lines}
                   comments={shown}
-                  onComment={(comment) => {
-                    const line = part.lines.find(({ newNo }) => newNo === comment.line);
-                    comments.add({ ...comment, quote: line && quoteLine(line.text) });
-                  }}
+                  onComment={(comment) => comments.add(comment, file)}
                   onRemoveComment={(id) => {
                     const comment = byId(id);
                     if (comment) comments.remove(comment);
@@ -389,8 +319,8 @@ function WorkspaceChangesCard({
   remember: (key: string, prefix: string) => void;
 }) {
   const wizard = useWizardStateOptional();
-  const [summary, setSummary] = React.useState<ChatChanges | null>(null);
-  const [shown, setShown] = React.useState<ChatChanges | null>(null);
+  const [summary, setSummary] = React.useState<Answer | null>(null);
+  const [shown, setShown] = React.useState<Answer | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [open, setOpen] = React.useState(false);
@@ -400,11 +330,21 @@ function WorkspaceChangesCard({
   );
   const [target, setTarget] = React.useState<{ path?: string; comment?: string } | null>(null);
   const reading = React.useRef<AbortController | null>(null);
-  // The newest answer, and the newest one of each branch. A turn makes the files uncertain.
-  const newest = React.useRef<ChatChanges | null>(null);
-  const answers = React.useRef(new Map<string, ChatChanges>());
-  // Also at the start: a turn can change the files while the chat and its drafts are off screen.
-  const uncertain = React.useRef(true);
+  // The newest answer against each commit.
+  const answers = React.useRef(new Map<string | null, Answer>());
+  const state = React.useRef(0);
+  // An answer waits while a comment box is open, so the box and its words stay on their line.
+  const boxes = React.useRef(0);
+  const waiting = React.useRef<(() => void) | null>(null);
+  const countBoxes = React.useCallback((change: 1 | -1) => {
+    boxes.current += change;
+    // One click can close a box and open another, so the count is read after both.
+    queueMicrotask(() => {
+      if (boxes.current) return;
+      waiting.current?.();
+      waiting.current = null;
+    });
+  }, []);
   const working = React.useRef(busy);
   // A ref, because it changes with the composer draft on screen, and that must not start a read.
   const placeComments = React.useRef(wizard?.placeLineComments);
@@ -413,58 +353,66 @@ function WorkspaceChangesCard({
   }, [wizard?.placeLineComments]);
   const body = React.useRef<HTMLDivElement>(null);
 
+  const show = React.useCallback(
+    (changes: ChatChanges, branch: string) => {
+      const before = answers.current.get(changes.commit);
+      // The files can change while the agent works, and also from another tab.
+      if (
+        working.current ||
+        (before?.state === state.current &&
+          JSON.stringify(before.files) !== JSON.stringify(changes.files))
+      ) {
+        state.current = ++lastState;
+      }
+      const now = { ...changes, state: state.current };
+      answers.current.set(now.commit, now);
+      const prefix = pathPrefix(own, now);
+      placeComments.current?.((comment) =>
+        placeDraft(comment, { card: cardId, prefix, now, before }),
+      );
+      setShown(now);
+      if (!branch) setSummary(now);
+      setError(null);
+    },
+    [cardId, own],
+  );
+
   const load = React.useCallback(
     async (branch: string) => {
       // Only the newest answer counts: an older one can be of another branch.
       reading.current?.abort();
+      waiting.current = null;
       const read = new AbortController();
       reading.current = read;
       setLoading(true);
       const { source, id } = parseSourceKey(chatId);
+      let apply: () => void;
       try {
         const changes = await getChatChanges(id, repository, branch, source, read.signal);
-        if (read.signal.aborted) return;
-        // Another branch gives another diff of the same files, so only a turn moves the drafts then.
-        // A newer answer for the same branch can hold a turn that this view did not see.
-        const known = answers.current.get(branch);
-        const last = newest.current;
-        const turned = uncertain.current;
-        if (turned || known) {
-          const prefix = pathPrefix(own, changes);
-          const isShown = (comment: LineComment) =>
-            linesOf(comment, prefix, known ?? last).some(
-              ({ no, text }) => no === comment.line && quoteLine(text) === comment.quote,
-            );
-          // Only an answer that shows the draft's line can tell where the line went.
-          const place = (comment: LineComment) =>
-            isShown(comment)
-              ? placeDraft(comment, prefix, known ?? last, changes)
-              : checkDraft(comment, prefix, { known: known ?? null, last, now: changes, turned });
-          // Only a comment of these cards has a quote; the Changes pane places its own ones.
-          placeComments.current?.((comment) =>
-            comment.quote === undefined ? comment : place(comment),
-          );
-        }
-        uncertain.current = working.current;
-        newest.current = changes;
-        answers.current.set(branch, changes);
-        setShown(changes);
-        if (!branch) setSummary(changes);
-        setError(null);
+        apply = () => show(changes, branch);
       } catch (failure) {
-        if (read.signal.aborted) return;
-        // Lines of another branch must not stay under the new branch's name.
-        setShown(null);
-        setError(
-          failure instanceof ApiError && failure.status === 409
-            ? failure.message
-            : msg("agent.changes.load_failed"),
-        );
-      } finally {
-        if (!read.signal.aborted) setLoading(false);
+        apply = () => {
+          // Lines of another branch must not stay under the new branch's name.
+          setShown(null);
+          setError(
+            failure instanceof ApiError && failure.status === 409
+              ? failure.message
+              : msg("agent.changes.load_failed"),
+          );
+          // After a turn, nothing shows where the lines are now.
+          placeComments.current?.((comment) =>
+            comment.origin?.card === cardId && comment.origin.state !== state.current
+              ? { ...comment, changed: true }
+              : comment,
+          );
+        };
       }
+      if (read.signal.aborted) return;
+      setLoading(false);
+      if (boxes.current) waiting.current = apply;
+      else apply();
     },
-    [chatId, repository, own],
+    [chatId, repository, cardId, show],
   );
 
   const againstRef = React.useRef(against);
@@ -473,10 +421,17 @@ function WorkspaceChangesCard({
   }, [against]);
   React.useEffect(() => {
     working.current = busy;
-    if (busy) uncertain.current = true;
-    else void load(againstRef.current);
+    // New at the start too: a turn can change the files while the chat and its drafts are off screen.
+    state.current = ++lastState;
+    if (!busy) void load(againstRef.current);
   }, [busy, load]);
-  React.useEffect(() => () => reading.current?.abort(), []);
+  React.useEffect(
+    () => () => {
+      reading.current?.abort();
+      waiting.current = null;
+    },
+    [],
+  );
 
   const openDialog = React.useCallback(
     (path?: string, comment?: string) => {
@@ -529,11 +484,12 @@ function WorkspaceChangesCard({
   const comments = React.useMemo<Comments>(
     () => ({
       list: wizard?.lineComments ?? [],
-      add: (comment) => wizard?.addLineComment(comment),
+      add: (comment, file) =>
+        shown && wizard?.addLineComment(withOrigin(comment, { card: cardId, answer: shown, file })),
       remove: (comment) => wizard?.removeLineComment(comment),
       edit: (comment, text) => wizard?.updateLineComment(comment, text),
     }),
-    [wizard],
+    [wizard, shown, cardId],
   );
 
   if (!available) return null;
@@ -574,6 +530,14 @@ function WorkspaceChangesCard({
       >
         <DialogContent
           aria-describedby={undefined}
+          // In a comment box, Escape is for the box. From elsewhere it does not drop unsaved words.
+          onEscapeKeyDown={(event) => {
+            if (
+              (event.target as Element).closest("[data-comment-draft]") ||
+              body.current?.querySelector('[data-comment-draft="unsaved"]')
+            )
+              event.preventDefault();
+          }}
           className="flex h-[85dvh] flex-col gap-0 overflow-hidden bg-card p-0 max-sm:h-dvh max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:max-w-[min(72rem,92vw)]"
         >
           <CodeAppearanceStyle />
@@ -629,15 +593,17 @@ function WorkspaceChangesCard({
                 {formatMsg("agent.changes.uncounted", { count: shown.uncounted })}
               </p>
             )}
-            {shown?.files.map((file, n) => (
-              <ChangedFileSection
-                key={file.path}
-                file={file}
-                prefix={prefix}
-                startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
-                comments={comments}
-              />
-            ))}
+            <CommentBoxes.Provider value={countBoxes}>
+              {shown?.files.map((file, n) => (
+                <ChangedFileSection
+                  key={file.path}
+                  file={file}
+                  prefix={prefix}
+                  startOpen={linesBefore(shown.files, n + 1) <= OPEN_LINES}
+                  comments={comments}
+                />
+              ))}
+            </CommentBoxes.Provider>
             {shown && shown.file_count === 0 && (
               <p className="px-4 py-3 text-sm text-muted-foreground">
                 {msg("submit.agentic_ide.review.no_file_changes")}

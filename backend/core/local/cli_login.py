@@ -1,6 +1,7 @@
 """Start a vendor CLI's sign-in or sign-out from the Skynet app.
 
-Every vendor CLI runs in a VM, never on the host (SKY-1219). When the Mac app
+This sign-in runs the CLI in a VM, not on the host (SKY-1219). Chats and local
+optimization runs use the user's own CLI on the Mac instead. When the Mac app
 runs its boxes as Apple container VMs and the CLI is installed in its own
 login folder, ``cli_login_folders`` does the work (SKY-1215). Sign-in runs
 ``claude setup-token``, ``codex login --device-auth`` or ``agy login

@@ -286,7 +286,7 @@ export function SetupTour({
             <div className="flex flex-col gap-1">
               <h2
                 id={`setup-stop-${stop.id}`}
-                className="text-base font-semibold leading-snug text-balance"
+                className="text-base! font-semibold! leading-snug! text-balance"
               >
                 {msg(stop.title)}
               </h2>

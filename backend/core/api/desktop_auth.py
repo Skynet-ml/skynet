@@ -235,6 +235,26 @@ def link_is_live(session: Session, link: DesktopLinkModel, now: datetime) -> boo
     return bool(session.scalar(select(has_live_refresh_token(link.id, now))))
 
 
+def require_live_link(request: Request, link_id: str) -> None:
+    """Refuse a call for a Mac link that may no longer authenticate.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        link_id: The link that a signed session token names.
+
+    Raises:
+        DomainError: 401 ``desktop.link_revoked`` for a dead or unknown link,
+            or 500 when no store is configured.
+    """
+    job_store = getattr(request.app.state, "job_store", None)
+    if job_store is None:
+        raise DomainError("auth.not_configured", status=500)
+    with Session(job_store.engine) as session:
+        link = session.get(DesktopLinkModel, link_id)
+        if link is None or not link_is_live(session, link, datetime.now(UTC)):
+            raise DomainError("desktop.link_revoked", status=401)
+
+
 def resolve_desktop_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:
     """Check a desktop access token and return its principal.
 

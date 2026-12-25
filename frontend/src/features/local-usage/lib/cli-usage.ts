@@ -55,46 +55,7 @@ export type CliLoginResult =
   | { status: "error"; url: null; seconds_left: null };
 
 /** What `POST /local/cli-usage/{cli}/logout` answers. */
-export type CliLogoutStatus = "signed_out" | "error";
-
-// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
-export const SIGN_IN_POLL_MS = 3_000;
-
-/** A sign-in the app started; `endsAt` is when the backend stops it, in epoch milliseconds. */
-export interface CliSignIn {
-  cli: CliProvider;
-  endsAt: number;
-}
-
-/** The sign-in that a `started` answer describes, ending when the backend stops it. */
-export function signInFrom(cli: CliProvider, result: { seconds_left: number }, now: number): CliSignIn {
-  return { cli, endsAt: now + result.seconds_left * 1_000 };
-}
-
-/** Whether the panel still polls fast: the read does not show the CLI's usage yet, and the time is not over. */
-export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
-  if (now >= signIn.endsAt) return false;
-  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status !== "ok";
-}
-
-/** The sign-in that is left after a sign-out of `cli`: the backend stops only that CLI's sign-in. */
-export function afterSignOut(current: CliSignIn | null, cli: CliProvider): CliSignIn | null {
-  return current?.cli === cli ? null : current;
-}
-
-/** The report with `cli` shown as signed out, so the panel shows a sign-out before the next read. */
-export function markSignedOut(
-  report: CliUsageReport | null,
-  cli: CliProvider,
-): CliUsageReport | null {
-  if (report === null) return null;
-  return {
-    ...report,
-    clis: report.clis.map((item) =>
-      item.cli === cli ? { ...item, quota: { status: "reconnect", windows: [] } } : item,
-    ),
-  };
-}
+export type CliLogoutStatus = "signed_out" | "mac_signed_in" | "error";
 
 /**
  * What the CLI answered when the user used a limit reset; `error` means no

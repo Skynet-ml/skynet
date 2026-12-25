@@ -314,7 +314,8 @@ test("a turn asks for code mode only while the setting is on", async () => {
   try {
     await act(() => agent().send("one"));
     assert.equal(calls[0]!.req.code_mode, undefined);
-    assert.equal(calls[0]!.req.command_sandbox, undefined);
+    // The Mac keeps the setting for scheduled turns, so "off" must differ from "not sent".
+    assert.equal(calls[0]!.req.command_sandbox, false);
     await act(() => calls[0]!.handlers.onDone!(done));
     Object.assign(globalThis, { codeMode: true, commandSandbox: true });
     await act(() => agent().send("two"));
@@ -1755,6 +1756,35 @@ test("an answer the server no longer waits for, or that the CLI did not take, be
       assert.equal(marked(calls[1]), "> ⟦Hide the header?⟧\nHide it, ⟦Keep $deploy⟧", way);
     } finally {
       delete g.inputOutcome;
+      await unmount();
+    }
+  }
+});
+
+test("an answer to an MCP server's form that did not go through shows an error, as no message can carry it", async () => {
+  const form = { requestId: "q1", questions: [{ ...lateQuestion.questions[0]!, skippable: true }] };
+  for (const way of ["gone", "undelivered"]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string; toastErrors?: string[] };
+    if (way === "gone") g.inputOutcome = "gone";
+    g.toastErrors = [];
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(form));
+      await act(() => void agent().answerInput("q1", { x: ["Hide it"] }));
+      if (way === "undelivered") {
+        await act(() => h.onUserInputUndelivered!({ questions: form.questions, answers: { x: ["Hide it"] } }));
+      }
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      assert.deepEqual(g.toastErrors, ["agent.input.submit_failed"], way);
+      assert.equal(calls.length, 1, "no message goes out");
+    } finally {
+      delete g.inputOutcome;
+      delete g.toastErrors;
       await unmount();
     }
   }

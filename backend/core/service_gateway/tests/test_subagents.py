@@ -1641,6 +1641,7 @@ async def test_subagent_tokens_stay_out_of_the_reply_speed(monkeypatch: pytest.M
         user_message="hi",
         model_config=ModelConfig(name="openrouter/a/parent"),
         usage_sink=sink,
+        command_variables=True,
     ):
         pass
 

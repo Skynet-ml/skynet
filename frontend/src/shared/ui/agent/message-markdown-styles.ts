@@ -280,7 +280,6 @@ export const MARKDOWN_CSS = `
 
   .md-root img {
     max-width: 100%;
-    border-radius: 0.5rem;
   }
   /* As in Codex: a paragraph of images only wraps as a grid; each image opens the viewer. */
   .md-root .md-image-grid {
@@ -290,17 +289,7 @@ export const MARKDOWN_CSS = `
     gap: 12px;
     margin-block: calc(var(--md-s) * 2);
   }
-  .md-root .md-image-grid img {
-    max-height: 16rem;
-  }
-  .md-root .md-image-button {
-    display: inline-block;
-    max-width: 100%;
-    cursor: zoom-in;
-    border-radius: 0.5rem;
-  }
-  /* A remote image before its click, or an image that did not load. */
-  /* Not under .md-root: the image viewer shows these notes in a portal. */
+  /* A remote image before its click. */
   .md-image-note {
     display: inline-flex;
     max-width: 100%;
