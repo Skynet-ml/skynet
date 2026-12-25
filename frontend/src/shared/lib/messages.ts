@@ -11,8 +11,8 @@
  * registry row in ``locale.ts``, regenerate.
  *
  * Backend i18n codes (errors, validations) take a different path: they live in
- * ``i18n/locales/he.json``, regenerate into ``generated/i18n-catalog.ts``, and
- * resolve via ``tI18n``.
+ * ``i18n/locales/he.json``, regenerate into ``generated/code-catalog.ts``,
+ * travel in the same active catalog, and resolve via ``tI18n``.
  */
 
 import { formatTemplate } from "@/shared/lib/i18n";
