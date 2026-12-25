@@ -1,12 +1,14 @@
 """Find the user's own ``codex`` CLI and build the environment it runs with.
 
 The chat turn itself lives in ``chat_providers.codex``; ``cli_quota`` uses the
-same binary and environment. Skynet never reads the CLI's credentials: the CLI
-reads its own login from its own home.
+same binary and environment. A chat never reads the CLI's credentials: the CLI
+reads its own login from its own home. Only a local run reads them, in
+``cli_session``.
 """
 
 from __future__ import annotations
 
+from core.local import cli_settings
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env, cli_folder_env
 
@@ -37,6 +39,7 @@ def codex_env(token: str | None = None) -> dict[str, str]:
     """
     return {
         **cli_env(),
+        **cli_settings.user_env("codex-cli"),
         **cli_folder_env("CODEX_HOME"),
         "PATH": search_path(),
         **({TOKEN_ENV: token} if token else {}),

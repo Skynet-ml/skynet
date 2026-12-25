@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
     COMMAND_LIST_MISSING,
@@ -130,7 +131,7 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH.
     """
-    return {**cli_env(), "PATH": search_path()}
+    return {**cli_env(), **cli_settings.user_env("fx"), "PATH": search_path()}
 
 
 def session_mode(mode: ChatMode, advertised: list[str]) -> str:
@@ -773,12 +774,13 @@ class FxChatSession:
         self._config_options: list[dict[str, Any]] = []
         self._commands = LiveCommands()
 
-    async def _start(self, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
+    async def _start(self, cwd: Path, env: dict[str, str], launcher: Path | None = None) -> dict[str, Any]:
         """Start ``fx acp`` and run the ACP handshake.
 
         Args:
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``fx``.
 
         Returns:
             The ``initialize`` result.
@@ -786,7 +788,7 @@ class FxChatSession:
         Raises:
             FxRpcError: When the binary is missing or the handshake fails.
         """
-        binary = self._binary or find_cli("fx")
+        binary = str(launcher) if launcher else self._binary or find_cli("fx")
         if binary is None:
             raise FxRpcError("the fx CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
@@ -1121,7 +1123,8 @@ class FxChatSession:
         if was_cancelled(update):
             self._events.put_nowait(ToolFinished(call_id, "Cancelled", True))
             return
-        if not output and update.get("rawOutput") is not None:
+        images = tool_images.part_images(update.get("content"))
+        if not output and not images and update.get("rawOutput") is not None:
             output = json.dumps(update["rawOutput"])
         result = update.get("command_result")
         exit_code = result.get("exit_code") if isinstance(result, dict) else None
@@ -1132,6 +1135,7 @@ class FxChatSession:
                 status == "failed",
                 file_changes(update.get("content")),
                 exit_code if isinstance(exit_code, int) else None,
+                images=images,
             )
         )
 
@@ -1161,7 +1165,7 @@ class FxChatSession:
         Args:
             config: The session config.
         """
-        initialized = await self._start(config.cwd, {**_env(), **config.env})
+        initialized = await self._start(config.cwd, {**_env(), **config.env}, config.launcher)
         capabilities = (initialized or {}).get("agentCapabilities") or {}
         # fx 0.0.18+ advertises steering; a ``session/prompt`` marked ``fx.steer`` then joins the turn.
         self._steering = ((capabilities.get("_meta") or {}).get("fx") or {}).get("steering") is True

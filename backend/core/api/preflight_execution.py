@@ -9,6 +9,7 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -43,7 +44,6 @@ from ..models.blackbox import STORED_PAYLOAD_CONTEXT
 from ..sandbox.image_registry import image_registry
 from ..service_gateway.optimization.blackbox.native_runtime import check_native_runtime
 from ..service_gateway.optimization.blackbox.preflight import judge_lifetime_seconds, preflight_lifetime_seconds
-from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..storage import get_job_store
 from ..storage.preflights import PreflightStore
 from ..worker.loop_host import provider_message
@@ -455,6 +455,15 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
     evidence = PreflightStore(job_store.engine)
     if request.scope == "execution":
         request = request.model_copy(update={"payload": _canonical_execution_payload(request, user.username)})
+    elif not settings.local_mode:
+        # The evaluation scope skips the run request model, so the hosted refusal reads the raw fields.
+        proposer = request.payload.get("proposer")
+        cli = proposer.get("subscription_cli") if isinstance(proposer, dict) else None
+        check_subscription_clis(
+            SimpleNamespace(
+                proposer=SimpleNamespace(subscription_cli=cli), metric_model=request.payload.get("metric_model")
+            )
+        )
     try:
         snapshot = budgets.get(request.execution_budget_id, user.username)
         if snapshot.revision != request.execution_budget_revision:
@@ -610,7 +619,6 @@ def _perform_preflight(
             lifetime_seconds=lifetime_seconds,
             parent_hosts=PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload) else (),
             provider=payload.get("sandbox_provider"),
-            login_cli=login_cli(payload, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             payload,
@@ -852,7 +860,6 @@ def judge_scorer(
             lifetime_seconds=math.ceil(judge_lifetime_seconds(source, case_count)),
             parent_hosts=PACKAGE_REGISTRY_HOSTS,
             provider=source.get("sandbox_provider"),
-            login_cli=login_cli(source, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             source,

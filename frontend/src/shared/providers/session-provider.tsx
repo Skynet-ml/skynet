@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  SessionContext,
   SessionProvider as NextAuthSessionProvider,
   getSession,
   useSession,
 } from "next-auth/react";
 import type { ComponentProps } from "react";
 import * as React from "react";
+import { askSession } from "@/shared/lib/ask-session";
 import { endSession } from "@/shared/lib/end-session";
 import { setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
 import { ACCOUNT_MISSING_EVENT, signOutOnce } from "@/shared/lib/account-missing";
@@ -24,10 +26,40 @@ export function SessionProvider(props: SessionProviderProps) {
       refetchWhenOffline={false}
       {...props}
     >
-      <ApiAuthTokenBridge />
-      {props.children}
+      <KeepSession>
+        <ApiAuthTokenBridge />
+        {props.children}
+      </KeepSession>
     </NextAuthSessionProvider>
   );
+}
+
+/**
+ * Keep the last session until the server itself says "signed out".
+ *
+ * NextAuth reports every failed check (network, sleep, slow server) as signed
+ * out. The app would then close and lose the text that the user typed.
+ */
+function KeepSession({ children }: { children: React.ReactNode }) {
+  const value = React.useContext(SessionContext);
+  const live = value?.data ?? null;
+  const [kept, setKept] = React.useState(live);
+  if (live && live !== kept) setKept(live);
+  const unsure = !live && kept !== null;
+  React.useEffect(() => {
+    if (!unsure) return;
+    return askSession(() => {
+      setKept(null);
+      return true;
+    });
+  }, [unsure]);
+  const data = live ?? kept;
+  const shown = React.useMemo(
+    // NextAuth also says "loading" during an update of a session that it has.
+    () => (value && data ? { ...value, data, status: "authenticated" as const } : value),
+    [value, data],
+  );
+  return <SessionContext.Provider value={shown}>{children}</SessionContext.Provider>;
 }
 
 function ApiAuthTokenBridge() {

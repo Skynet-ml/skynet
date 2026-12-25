@@ -10,4 +10,11 @@ export { useWizardV2, useWizardV2Shell } from "./hooks/use-unified-wizard";
 export { draftReadOnly } from "./lib/setup-draft-sync";
 export { CodeAppearanceStyle } from "./agentic-ide/review/code-style";
 export type { DiffLine } from "./agentic-ide/review/lib";
-export { Caret, Counts, DiffView, FileGlyph, PathLabel } from "./agentic-ide/review/parts";
+export {
+  Caret,
+  CommentBoxes,
+  Counts,
+  DiffView,
+  FileGlyph,
+  PathLabel,
+} from "./agentic-ide/review/parts";

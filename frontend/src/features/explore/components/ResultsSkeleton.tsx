@@ -45,8 +45,8 @@ function ResultsSkeleton({ rows = DEFAULT_ROWS }: ResultsSkeletonProps) {
     <ul aria-hidden="true" className="divide-y divide-border/55">
       {rows.map(([titleLines, summaryLines], i) => (
         <li key={i} className="flex flex-col gap-2 rounded-lg px-3 py-4">
-          {/* The real tag: the global h3 size wins over the text-* classes. */}
-          <h3 className="text-[15.5px] font-medium leading-snug tracking-tight">
+          {/* The real tag and classes, so the row keeps its height. */}
+          <h3 className="text-[15.5px]! font-medium! leading-snug! tracking-tight">
             <Skeleton count={Math.max(1, titleLines)} width={`${50 + ((i * 13) % 30)}%`} />
           </h3>
           {summaryLines > 0 && (

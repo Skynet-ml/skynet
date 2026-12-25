@@ -69,7 +69,9 @@ const { createRoot } = await import("react-dom/client");
 const { Composer } = await import("@/shared/ui/agent/composer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { UserPrefsProvider } = await import("@/features/settings/hooks/use-user-prefs");
-const { useCliCommands, PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
+const { useCliCommands, useLocalAgentMenuModels, PROVIDERS_CHANGED_EVENT } = await import(
+  "@/features/local-runtime"
+);
 const { ToastContainer } = await import("react-toastify");
 
 const realFetch = globalThis.fetch;
@@ -550,7 +552,7 @@ function backend(answers: Array<string | null | Promise<string>>) {
 }
 let seen: string | null = null;
 function Commands({ provider = "kiro", account = "first", turn = 0 }) {
-  const list = useCliCommands(provider, account, "/repo", turn);
+  const list = useCliCommands(provider, account, "/repo", turn, undefined);
   seen = list && list.commands.map((c) => c.name).join();
   return null;
 }
@@ -640,3 +642,50 @@ void test("another CLI or account never shows the list of the one before", async
   await settle();
   assert.equal(seen, null);
 });
+
+/** The commands with the chat's real model list, as the chat panel asks for them. */
+function CommandsWithModels() {
+  const { models } = useLocalAgentMenuModels("claude-code/opus", false);
+  useCliCommands("claude-code", "first", null, false, models);
+  return null;
+}
+
+void test("model lists that load again with the same models do not ask for the commands again", async () => {
+  let asked = 0;
+  let lists = 0;
+  const models = ["opus"];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input instanceof Request ? input.url : input), "http://api.test");
+    if (pathname === "/local/host-cli/commands") {
+      asked += 1;
+      return Response.json({ label: "Claude Code", commands: [row("one")], more: false });
+    }
+    if (pathname !== "/local/host-cli/models") return new Response("{}", { status: 404 });
+    lists += 1;
+    return Response.json({
+      models: models.map((name) => ({ value: `claude-code/${name}`, label: name, provider: "claude-code", reasoning_efforts: [] })),
+    });
+  }) as typeof fetch;
+  await render(<CommandsWithModels />);
+  await settle();
+  const first = asked;
+  assert.ok(first <= 2, `the first view asked ${first} times`);
+  // Other screens that open the menu load the same models again.
+  for (let i = 0; i < 3; i += 1) await render(<OtherMenu />);
+  await settle();
+  assert.equal(lists, 4);
+  assert.equal(asked, first);
+  // A new model of this CLI can come with new commands.
+  models.push("sonnet");
+  await render(<OtherMenu />);
+  await settle();
+  assert.equal(asked, first + 1);
+  // One update is one request, although its model list goes away and comes back.
+  await event(PROVIDERS_CHANGED_EVENT);
+  assert.equal(asked, first + 2);
+});
+
+function OtherMenu() {
+  useLocalAgentMenuModels(null, false);
+  return null;
+}

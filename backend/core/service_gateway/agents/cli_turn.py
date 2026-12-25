@@ -101,6 +101,7 @@ from ...local.chat_providers.base import (
     SubagentStopper,
     TextDelta,
     ToolFinished,
+    ToolImage,
     ToolOutputDelta,
     ToolsListed,
     ToolStarted,
@@ -123,10 +124,12 @@ from ...local.chat_providers.kept_clis import (
     running_background_calls,
     stop_background_call,
 )
+from ...local.claude_chrome import chrome_on, mac_signed_in
 from ...local.cli_accounts import FIRST, AccountError
 from ...local.cli_commands import clean, is_path, remember, split_command, version_stamp
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
+from ...storage.artifacts import HalfCharacterJoiner, make_well_formed
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import local_workspace, path_name
 from .browser_tools import CONCURRENT_BROWSER_TOOLS
@@ -145,7 +148,7 @@ from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import CONCURRENT_TOOLS, _in_thread
 from .skills import SKILL_TOOL
 from .steering import SteerInbox, steer_applied
-from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest
+from .subagent_runs import SUBAGENT_TASKS_TOOL, TOOL_REQUEST, ToolRequest, cut_utf16
 from .subagents import SUBAGENT_TOOL, run_as_subagent, subagent_of_path
 from .todo_tools import TODO_WRITE_TOOL
 from .tool_images import result_images
@@ -277,6 +280,7 @@ class CliTurnSettings:
         account_chat: For a subagent, the folder of the chat whose accounts it uses, or ``None``. A helper's own
             session file is in another folder, which never holds the user's choice.
         subagent: The turn is a subagent's: it takes no paused account and offers no other account.
+        store_image: Stores an image of a tool with the chat's files and returns its entry for the call, or ``None``.
     """
 
     effort: str | None = None
@@ -295,6 +299,8 @@ class CliTurnSettings:
     account: str | None = None
     account_chat: Path | None = None
     subagent: bool = False
+    # Not an option that the user picks, so it does not make two settings differ.
+    store_image: Callable[[ToolImage], dict[str, Any]] | None = dataclasses.field(default=None, compare=False)
 
 
 # Tools that a CLI with its own tool search also has itself, so Skynet's copies wait for a search.
@@ -511,6 +517,7 @@ class _ToolServer:
                 return _result(search_text(self._deferred.search(args, self._hidden(subagent)), schemas=True))
             if name == CALL_TOOL:
                 name, args = proxied_call(args)
+        name, args = make_well_formed(name), make_well_formed(args)
         async with self._place(name):
             served = self._served(subagent)
             if name not in served:
@@ -591,7 +598,9 @@ def _result(text: str, *, is_error: bool = False, images: tuple[tuple[str, str],
     Returns:
         The result.
     """
-    content: list[types.TextContent | types.ImageContent] = [types.TextContent(type="text", text=text)]
+    content: list[types.TextContent | types.ImageContent] = [
+        types.TextContent(type="text", text=make_well_formed(text))
+    ]
     content += [types.ImageContent(type="image", data=data, mimeType=mime) for mime, data in images]
     return types.CallToolResult(content=list(content), isError=is_error)
 
@@ -1356,7 +1365,7 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
         event: The CLI's request.
 
     Returns:
-        One ``{id, question, header, options, multi_select}`` dict per question.
+        One dict per question, with the fields of ``InputQuestion``.
     """
     return [
         {
@@ -1365,6 +1374,10 @@ def _questions(event: UserInputRequested) -> list[dict[str, Any]]:
             "header": question.header,
             "options": [{"label": option.label, "description": option.description} for option in question.options],
             "multi_select": question.multi_select,
+            "optional": question.optional,
+            "skippable": question.skippable,
+            "confirm": question.confirm,
+            "link": question.link,
         }
         for question in event.questions
     ]
@@ -1398,7 +1411,8 @@ async def _answer_input(
     except Exception:
         logger.warning("The CLI did not take the user's answers", exc_info=True)
     taken = send.done() and not send.cancelled() and send.exception() is None and send.result()
-    if not taken and answers:
+    # The answers to an MCP server's form are for that server, so they never go to the chat.
+    if not taken and answers and not any(question.skippable for question in event.questions):
         emit({"event": "user_input_undelivered", "data": {"questions": _questions(event), "answers": answers}})
     if ended is not None:
         raise ended
@@ -1782,6 +1796,31 @@ def get_subagent_stops() -> SubagentStops:
     return _subagent_stops
 
 
+def _whole_characters(event: ProviderEvent, joiner: HalfCharacterJoiner) -> ProviderEvent:
+    """Repair a text or reasoning delta that holds half a character.
+
+    Args:
+        event: The provider's event.
+        joiner: Keeps the half that waits for the next delta of the same text.
+
+    Returns:
+        The event with whole characters; any other event unchanged.
+    """
+    if isinstance(event, ToolStarted):
+        # The text ended at the call, so its half must not start the text after the call.
+        for phase in (None, "commentary", "final"):
+            joiner.take(("text_delta", phase, event.parent_call_id))
+        joiner.take(("reasoning_delta", None, event.parent_call_id))
+    if not isinstance(event, TextDelta | ReasoningDelta):
+        return event
+    key = (event.type, getattr(event, "phase", None), event.parent_call_id)
+    replaces = event.replaces
+    if replaces:
+        # The browser did not get the half that waits, so it is not in the text to take back.
+        replaces = make_well_formed(replaces.removesuffix(joiner.take(key)))
+    return dataclasses.replace(event, text=joiner.join(key, event.text), replaces=replaces)
+
+
 async def _pump(provider: ChatProvider, config: SessionConfig, prompt: str, queue: asyncio.Queue) -> None:
     """Move the provider's events into a queue, so a stopped turn can still read its end.
 
@@ -1791,9 +1830,10 @@ async def _pump(provider: ChatProvider, config: SessionConfig, prompt: str, queu
         prompt: The user message for the CLI.
         queue: Gets each event, then ``None`` when the stream ends.
     """
+    joiner = HalfCharacterJoiner()
     try:
         async for event in provider.run_turn(config, prompt):
-            queue.put_nowait(event)
+            queue.put_nowait(_whole_characters(event, joiner))
             if isinstance(event, TurnCompleted):
                 return
     finally:
@@ -1863,6 +1903,8 @@ async def _stream_turn(
     on_output: Callable[[], None] | None = None,
     on_commands: Callable[[CommandsListed], None] | None = None,
     anywhere: bool = False,
+    closed: int = 0,
+    store_image: Callable[[ToolImage], dict[str, Any]] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1886,6 +1928,8 @@ async def _stream_turn(
         on_output: Called on each text and each tool call of the CLI.
         on_commands: Keeps the list of ``/`` commands that the CLI reports, or ``None``.
         anywhere: Whether the CLI also runs a ``/`` command inside a message.
+        closed: How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
+        store_image: Stores an image of a tool with the chat's files, or ``None`` when nothing can store it.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1897,8 +1941,6 @@ async def _stream_turn(
     session_allowed = set() if allowed is None else allowed
     # Text with no phase is the reply only when no tool call follows it.
     loose = bool(shown)
-    # How much of the reply stands before the last steer. The steer closed its bubble, so it stays there.
-    closed = 0
     plan = ""
     names: dict[str, str] = {}
     # The commands and subagents that got no end yet, each with the last output it sent.
@@ -2047,6 +2089,13 @@ async def _stream_turn(
                     ]
                 if event.exit_code is not None:
                     result["exit_code"] = event.exit_code
+                if event.images:
+                    result["media"] = [
+                        await asyncio.to_thread(store_image, image)
+                        if store_image
+                        else {"kind": "image", "problem": "not_saved"}
+                        for image in event.images
+                    ]
                 if event.background:
                     result["background"] = True
                     if lost_reason == LOST_ENDS_WITH_REPLY or not event.stoppable:
@@ -2233,7 +2282,15 @@ def _account_env(factory: ProviderFactory, account_id: str) -> tuple[dict[str, s
     generation = login_count(factory.provider_id, account_folder(factory.provider_id, env))
     # The plan-use read uses the Claude Code account signed in to Skynet, which is the first account. The
     # token outranks a folder's own login, so an added account must never get it.
-    if factory.binary == "claude" and account_id == FIRST and (login_token := claude_login_token(settings)):
+    if factory.binary != "claude":
+        return env, generation
+    login_token = claude_login_token(settings) if account_id == FIRST else None
+    # The Mac's own sign-in comes first, as it does for local runs. Claude in Chrome also refuses a setup-token.
+    if login_token and mac_signed_in():
+        login_token = None
+    if chrome_on() and login_token is None:
+        env["CLAUDE_CODE_ENABLE_CFC"] = "1"
+    elif login_token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
     return env, generation
 
@@ -2347,7 +2404,7 @@ def _account_refusal(factory: ProviderFactory, error: AccountError) -> ServiceEr
         )
     if error.reason == "signed_out":
         return ServiceError(
-            f"The {factory.label} account {name} is signed out. Sign in under Settings > Providers.",
+            f"The {factory.label} account {name} is signed out. Sign in under Settings > CLI providers.",
             code="agent.cli.account_signed_out",
             params={
                 "cli": factory.label,
@@ -2782,10 +2839,26 @@ class _TurnResult:
         self._shown = self._written = False
         self._cost: float | None = 0.0
         self._prompt_cost: float | None = None
-        self.reply = ""
+        self._reply = ""
+        # The part of the reply that no steer closed.
+        self._rest = ""
+        # The reply text that the chat shows before the last steer, and after it.
+        self._closed = self.open = ""
         self.ended: TurnCompleted | None = None
         self.prompts = 0
         self.joined = False
+
+    @property
+    def reply(self) -> str:
+        """The turn's reply. When steers closed all of it, all closed text, which the chat takes off as a prefix."""
+        return self._closed if not self.open and self._reply in self._closed else self._reply
+
+    def steered(self) -> None:
+        """Note that a steer closed the text above it. That text stays there, so no later prompt sends it again."""
+        if self._shown:
+            self._rest = ""
+        self._closed += self.open
+        self.open = ""
 
     def _total_cost(self) -> float | None:
         """Return the cost of all prompts, or ``None`` when one of them is unknown."""
@@ -2801,11 +2874,16 @@ class _TurnResult:
         """
         if event["event"] == "message_reset":
             self._shown = self._written = False
+            self.open = ""
         elif event["event"] == "message_patch":
             if self._shown:
                 self._shown = False
+                self.open = ""
                 self._emit({"event": "message_reset", "data": {}})
             self._written = True
+            data = event["data"]
+            if data.get("phase") != "commentary" and "parent_id" not in data:
+                self.open = cut_utf16(self.open, data.get("replace", 0)) + data["chunk"]
         elif event["event"] == "context_usage":
             self._prompt_cost = event["data"]["cost_usd"]
             event = {**event, "data": {**event["data"], "cost_usd": self._total_cost()}}
@@ -2828,13 +2906,14 @@ class _TurnResult:
         # The session can hold a part of a failed prompt, so its count is not known.
         self.joined = self.joined or ended is None or failed or ended.joined
         if not failed and reply.strip():
-            self.reply, self._shown = reply, True
-        elif self.reply and not self._shown:
+            self._reply, self._rest, self._shown = reply, self.open, True
+        elif self._reply and not self._shown:
             if self._written:
                 self._emit({"event": "message_reset", "data": {}})
-            self._emit({"event": "message_patch", "data": {"chunk": self.reply}})
-            self._shown = True
-        if not failed or not self.reply:
+            if self._rest:
+                self._emit({"event": "message_patch", "data": {"chunk": self._rest}})
+            self.open, self._shown = self._rest, True
+        if not failed or not self._reply:
             self.ended = ended
         self._written = False
         return not failed
@@ -2942,6 +3021,7 @@ async def _run_host_cli_turn(
             raise
     new_works = False
     shown = ""
+    closed = 0
     taken: list[str] = []
 
     def on_output() -> None:
@@ -2980,8 +3060,10 @@ async def _run_host_cli_turn(
             # so the next turn replays the chat in a new session.
             store(None)
 
+    result = _TurnResult(emit)
     if steer_inbox is not None:
         store_steer = steer_inbox.on_taken
+        send_steered = steer_inbox.emit
 
         def on_taken(text: str) -> None:
             """Store a steer the CLI took, and note a failure.
@@ -3000,10 +3082,18 @@ async def _run_host_cli_turn(
                 raise
             took_steer = True
 
-        steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
+        def send_steer(event: dict) -> None:
+            """Close the reply text above the steer.
+
+            Args:
+                event: The ``steer_applied`` event.
+            """
+            result.steered()
+            send_steered(event)
+
+        steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken, emit=send_steer)
     token = secrets.token_urlsafe(32)
     server = _ToolServer(react, token, subagent_excluded, tool_search="tool_search" in capabilities)
-    result = _TurnResult(emit)
     completed: TurnCompleted | None = None
     deleted = False
     resumed = False
@@ -3076,9 +3166,11 @@ async def _run_host_cli_turn(
                 trace=trace,
                 lost_reason=LOST_CLI_CLOSED if "background_work" in capabilities else LOST_ENDS_WITH_REPLY,
                 shown=shown if config.resume_id is None else "",
+                closed=closed if config.resume_id is None else 0,
                 on_output=on_output if config.resume_id is None else None,
                 on_commands=keep_commands,
                 anywhere=anywhere,
+                store_image=turn.store_image,
             )
             # Only the first prompt gets another session; a follow-up prompt that fails ends the CLI.
             failed = ended is not None and ended.resume_failed and not turn.wake and not result.prompts
@@ -3164,7 +3256,7 @@ async def _run_host_cli_turn(
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
                 if leaves and reply:
                     # The left CLI gave a reply of its own first. The chat shows it, and the new session must know it.
-                    shown = reply
+                    shown, closed = reply, len(reply) - len(result.open)
                     history = [*history, {"role": "assistant", "content": reply.strip()}]
                 if taken:
                     # The refused session took these messages with it, so they join the message that starts the
@@ -3302,8 +3394,9 @@ def _leaves_session(start: SessionStart, code_mode: bool, message: str, commands
     """
     if not start.code_mode or code_mode:
         return False
-    # A path such as ``/Users/me/notes`` is a normal message.
-    if commands and message.startswith("/") and "/" not in message.split(maxsplit=1)[0][1:]:
+    # The new session would run the message by this same rule. With another rule here, a nested command such as
+    # ``/git/commit`` would leave the session and then run without the chat's history.
+    if commands and message.startswith("/") and _typed_command(message):
         raise ServiceError(
             "This chat started with code mode, so the command did not run. Turn on Code mode and leave Auto mode, "
             "or send a normal message first.",

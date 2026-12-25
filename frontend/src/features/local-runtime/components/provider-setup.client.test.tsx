@@ -61,8 +61,7 @@ const { act } = React;
 
 after(() => dom.window.close());
 
-type Choice = { enabled: boolean; label: string | null };
-type HeldPut = { body: Choice; release: (status?: number) => void };
+type HeldRemoval = { id: string; release: (status?: number) => void };
 
 function row(id: string, name: string, kind: HostCliProvider["kind"] = "cli"): HostCliProvider {
   return {
@@ -78,26 +77,26 @@ function row(id: string, name: string, kind: HostCliProvider["kind"] = "cli"): H
     install_command: null,
     install_url: null,
     description: null,
+    own_plan: true,
   };
 }
 
-/** Mount the list on a fake backend that holds each PUT until the test releases it. */
+/** Mount the list on a fake backend that holds each removal until the test releases it. */
 async function mount() {
   let rows = [
     row("claude-code", "Claude"),
     row("codex-cli", "Codex"),
     row("acp:goose", "Goose", "acp"),
   ];
-  const puts: HeldPut[] = [];
+  const removals: HeldRemoval[] = [];
   globalThis.fetch = async (input, init) => {
-    if (init?.method === "PUT") {
+    if (init?.method === "DELETE") {
       const id = decodeURIComponent(String(input).split("/").pop() ?? "");
-      const body = JSON.parse(String(init.body)) as Choice;
       const status = await new Promise<number>((resolve) => {
-        puts.push({ body, release: (code = 200) => resolve(code) });
+        removals.push({ id, release: (code = 200) => resolve(code) });
       });
       if (status !== 200) return new Response("{}", { status });
-      rows = rows.map((p) => (p.id === id ? { ...p, ...body, added: true } : p));
+      rows = rows.filter((p) => p.id !== id);
     }
     return new Response(JSON.stringify({ providers: rows }), { status: 200 });
   };
@@ -117,14 +116,14 @@ async function mount() {
     return found;
   };
   return {
-    puts,
+    removals,
     button,
     click: async (name: string) => {
       await act(async () => button(name).click());
       await flush();
     },
-    release: async (put: HeldPut, status?: number) => {
-      put.release(status);
+    release: async (removal: HeldRemoval, status?: number) => {
+      removal.release(status);
       await flush();
     },
     unmount: async () => {
@@ -134,15 +133,7 @@ async function mount() {
   };
 }
 
-const ROW_CONTROLS = [
-  "Configure Claude",
-  "Use Claude in chats",
-  "Configure Codex",
-  "Use Codex in chats",
-  "Configure Goose",
-  "Remove Goose",
-  "Use Goose in chats",
-];
+const ROW_CONTROLS = ["Configure Claude", "Configure Codex", "Configure Goose", "Remove Goose"];
 
 // This test runs first: it needs the module's provider cache still empty.
 void test("the add-provider dialog preloads its lists and opens complete, with no loading state", async () => {
@@ -231,26 +222,22 @@ void test("the add-provider dialog preloads its lists and opens complete, with n
   }
 });
 
-void test("every row locks while one saves, and Configure then keeps the saved choice", async () => {
+void test("every row locks while one is removed", async () => {
   const list = await mount();
-  await list.click("Use Codex in chats");
-  assert.equal(list.puts[0]?.body.enabled, false);
+  await list.click("Remove Goose");
+  assert.equal(list.removals[0]?.id, "acp:goose");
   for (const name of ROW_CONTROLS) assert.ok(list.button(name).disabled, `${name} is open`);
 
-  await list.release(list.puts[0]!);
-  for (const name of ROW_CONTROLS) assert.ok(!list.button(name).disabled, `${name} is locked`);
-  // Configure opens on the Sign in step, so Save is the only step left.
-  await list.click("Configure Codex");
-  await list.click("Save");
-  assert.deepEqual(list.puts[1]?.body, { enabled: false, label: null });
-  await list.release(list.puts[1]!);
+  await list.release(list.removals[0]!);
+  for (const name of ["Configure Claude", "Configure Codex"])
+    assert.ok(!list.button(name).disabled, `${name} is locked`);
   await list.unmount();
 });
 
-void test("a failed save unlocks every row", async () => {
+void test("a failed removal unlocks every row", async () => {
   const list = await mount();
-  await list.click("Use Codex in chats");
-  await list.release(list.puts[0]!, 500);
+  await list.click("Remove Goose");
+  await list.release(list.removals[0]!, 500);
   for (const name of ROW_CONTROLS) assert.ok(!list.button(name).disabled, `${name} is locked`);
   await list.unmount();
 });
@@ -312,8 +299,14 @@ void test("the arrow keys move the provider choice and its one Tab stop", async 
     ),
   );
   const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  // The logo tile has a <title> of its own, which a screen reader does not read.
+  const name = (r: HTMLElement) => {
+    const copy = r.cloneNode(true) as HTMLElement;
+    for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+    return copy.textContent;
+  };
   const state = () =>
-    radios().map((r) => `${r.textContent}:${r.getAttribute("aria-checked")}:${r.tabIndex}`);
+    radios().map((r) => `${name(r)}:${r.getAttribute("aria-checked")}:${r.tabIndex}`);
   const press = async (key: string) => {
     await act(async () => {
       document.activeElement!.dispatchEvent(

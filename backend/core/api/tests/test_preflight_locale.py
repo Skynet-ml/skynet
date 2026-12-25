@@ -232,6 +232,29 @@ def test_setup_fallback_texts_are_worded_in_the_callers_locale(monkeypatch: pyte
     assert usage["message"] == t_locale("he", code) != message
 
 
+def test_a_failed_check_shows_its_cause_without_private_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure that no catalog text words shows its cause, not a traceback, a home path or a key (SKY-1442).
+
+    Args:
+        monkeypatch: Stands in the setup check and the lease check.
+    """
+    raw = (
+        "Traceback (most recent call last):\n"
+        '  File "/Users/someone/work/metric.py", line 3, in score\n'
+        "ValueError: No rows in /Users/someone/work/cases.csv with token=abc123"
+    )
+    response = _fixed_text_response(raw)
+    response.checks[-1].status = "failed"
+    monkeypatch.setattr(wizard_preflight, "run_preflight", lambda *args: response)
+    monkeypatch.setattr(wizard_preflight, "_require_budget_lease", lambda *args: None)
+    monkeypatch.setattr(wizard_preflight, "enforce_submission_rate", lambda username: None)
+
+    payload = _post("/wizard/preflight", _body(locale="he")).json()
+
+    usage = next(check for check in payload["checks"] if check["key"] == "usage")
+    assert usage["message"] == "ValueError: No rows in cases.csv with token=[REDACTED]"
+
+
 def test_budget_limit_text_keeps_its_amounts_in_the_callers_locale(monkeypatch: pytest.MonkeyPatch) -> None:
     """The spending limit text is coded with its amounts as params, on the check and the pending reason.
 
