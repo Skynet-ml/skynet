@@ -24,6 +24,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select, update
+from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -554,6 +555,58 @@ async def test_a_loop_that_sets_its_own_times_gets_no_rule(world: _World) -> Non
     refused = await world.call("PUT", path, json=_DAILY)
     assert (refused.status_code, refused.json()["code"]) == (422, "agent.schedule.invalid")
     assert (world.rows()[0].kind, world.rows()[0].next_at) == ("self_paced", next_at)
+
+
+@pytest.mark.parametrize("count", [1, 10])
+async def test_the_list_reads_all_runs_with_one_query(world: _World, count: int) -> None:
+    """The number of schedules does not change the number of queries, and each card has its own runs."""
+    with Session(world.engine) as session:
+        for number in range(count):
+            chat, schedule = f"chat{number % 2}", f"s{number}"
+            if number < 2:
+                session.add(AgentConversationModel(id=chat, username=_ALICE, title="Chat"))
+                session.flush()
+            session.add(
+                ChatScheduleModel(
+                    id=schedule,
+                    username=_ALICE,
+                    conversation_id=chat,
+                    title="Build",
+                    prompt="Check.",
+                    kind="interval",
+                    interval_seconds=600,
+                    trust_mode="auto",
+                    anchor_at=_START,
+                    created_at=_START + timedelta(minutes=number),
+                    updated_at=_START,
+                )
+            )
+            session.add(
+                ScheduleRunModel(
+                    username=_ALICE, schedule_id=schedule, trigger="loop", error=schedule, created_at=_START
+                )
+            )
+        session.commit()
+    reads: list[str] = []
+
+    def note(*args: Any) -> None:
+        """Keep a statement that reads the run history.
+
+        Args:
+            *args: The event's arguments; the third is the SQL.
+        """
+        if "FROM schedule_runs" in args[2]:
+            reads.append(args[2])
+
+    sa_event.listen(world.engine, "before_cursor_execute", note)
+    cards = (await world.call("GET", "/chat-schedules")).json()
+    assert len(reads) == 1
+    newest_first = [f"s{number}" for number in reversed(range(count))]
+    assert [(card["id"], [run["error"] for run in card["runs"]]) for card in cards] == [
+        (schedule, [schedule]) for schedule in newest_first
+    ]
+    of_chat = (await world.call("GET", "/chat-schedules?conversation_id=chat0")).json()
+    assert [card["id"] for card in of_chat] == [name for name in newest_first if int(name[1:]) % 2 == 0]
 
 
 async def test_another_users_schedule_is_not_found(world: _World) -> None:

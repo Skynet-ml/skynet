@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ...service_gateway.agents.background_calls import as_utc
 from ...service_gateway.agents.schedule_tools import schedule_view
-from ...storage.models import ChatScheduleModel
+from ...storage.models import ChatScheduleModel, ScheduleRunModel
 from ...worker.chat_schedules import (
     KIND_SELF_PACED,
     ScheduleRefusedError,
@@ -26,6 +26,7 @@ from ...worker.chat_schedules import (
     owned_schedule,
     pause_schedule,
     recent_runs,
+    recent_runs_by_schedule,
     resume_schedule,
     run_now,
     stop_schedule,
@@ -69,12 +70,12 @@ def _require_session(request: Request, user: AuthenticatedUserDep) -> Authentica
 SessionUserDep = Annotated[AuthenticatedUser, Depends(_require_session)]
 
 
-def _item(session: Session, row: ChatScheduleModel, now: datetime) -> dict[str, Any]:
+def _item(row: ChatScheduleModel, last_runs: list[ScheduleRunModel], now: datetime) -> dict[str, Any]:
     """Describe a schedule with its last runs.
 
     Args:
-        session: The open session.
         row: The schedule.
+        last_runs: Its last runs, the newest first.
         now: The current time.
 
     Returns:
@@ -88,7 +89,7 @@ def _item(session: Session, row: ChatScheduleModel, now: datetime) -> dict[str, 
             "error": run.error,
             "conversation_id": run.conversation_id,
         }
-        for run in recent_runs(session, row.id, _SHOWN_RUNS)
+        for run in last_runs
     ]
     return {**schedule_view(row, now), "runs": runs}
 
@@ -152,7 +153,7 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
             with Session(job_store.engine) as session:
                 row = owned_schedule(session, user.username, schedule_id)
                 act(session, row, now)
-                view = _item(session, row, now)
+                view = _item(row, recent_runs(session, row.id, _SHOWN_RUNS), now)
                 session.commit()
                 return view
         except ScheduleRefusedError as error:
@@ -173,7 +174,9 @@ def create_chat_schedules_router(*, job_store: Any) -> APIRouter:
         """
         now = datetime.now(UTC)
         with Session(job_store.engine) as session:
-            return [_item(session, row, now) for row in list_schedules(session, user.username, conversation_id)]
+            rows = list_schedules(session, user.username, conversation_id)
+            runs = recent_runs_by_schedule(session, [row.id for row in rows], _SHOWN_RUNS)
+            return [_item(row, runs[row.id], now) for row in rows]
 
     @router.put("/chat-schedules/{schedule_id}/schedule", summary="Change when a schedule runs")
     def change_schedule(schedule_id: str, req: ScheduleRule, user: SessionUserDep) -> dict[str, Any]:

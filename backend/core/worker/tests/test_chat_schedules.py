@@ -21,7 +21,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, delete, inspect, select, text, update
+from sqlalchemy import create_engine, delete, event, inspect, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -55,6 +55,7 @@ from ..chat_schedules import (
     pause_schedule,
     pause_shared_schedules,
     recent_runs,
+    recent_runs_by_schedule,
     release_run,
     resume_schedule,
     run_now,
@@ -1416,6 +1417,27 @@ def test_a_single_run_gets_a_new_time(engine: Engine) -> None:
     with Session(engine) as session:
         shown = recent_runs(session, schedule_id, 10)
         assert [(record.trigger, record.outcome) for record in shown] == [("schedule", "ok")] * 2
+
+
+def test_one_read_gives_the_last_runs_of_each_schedule(engine: Engine) -> None:
+    """The batch read shows what the single read shows, also for equal times, new times and no runs."""
+    # Schedule a: 8 runs in 4 pairs of equal times. Schedule b: the newest row is a new time, not a run.
+    runs = [("a", "loop", minute // 2) for minute in range(8)]
+    runs += [("b", "manual", 1), ("b", "schedule", 2), ("b", "rerun", 3), ("other", "loop", 4)]
+    with Session(engine) as session:
+        for schedule_id, trigger, minute in runs:
+            at = _START + timedelta(minutes=minute)
+            session.add(ScheduleRunModel(username=_USER, schedule_id=schedule_id, trigger=trigger, created_at=at))
+        session.commit()
+        single = {name: [run.id for run in recent_runs(session, name, 5)] for name in ("a", "b", "empty")}
+        statements: list[str] = []
+        event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+        batch = recent_runs_by_schedule(session, ["a", "b", "empty"], 5)
+        assert len(statements) == 1
+        assert recent_runs_by_schedule(session, [], 5) == {}
+        assert len(statements) == 1
+    assert {name: [run.id for run in found] for name, found in batch.items()} == single
+    assert [len(found) for found in batch.values()] == [5, 2, 0]
 
 
 def test_a_shared_chat_restarts_no_single_run(engine: Engine) -> None:
