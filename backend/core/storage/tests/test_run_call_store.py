@@ -547,3 +547,19 @@ def test_the_worker_marks_child_versions_on_postgresql(postgres: Engine) -> None
         job.execution_generation = 1
         session.commit()
     _drain_child_versions(PostgresRunCallStore(postgres))
+
+
+@needs_postgres
+def test_a_call_with_text_that_postgres_refuses_is_recorded(postgres: Engine) -> None:
+    """A binary answer leaves its record, and a NUL inside a secret does not save the secret from the mask."""
+    store = PostgresRunCallStore(postgres)
+    store.record_call(
+        "job-1",
+        _call(request="key=abc\x00def", response="שלום 😀\x00", failure_reason="bad\x00", target="t\x00"),
+        ["abcdef"],
+    )
+
+    [record] = store.list_calls("job-1", "cand-1")
+    assert record["request"] == f"key={SECRET_MASK}"
+    assert record["response"] == "שלום 😀"
+    assert (record["failure_reason"], record["target"]) == ("bad", "t")
