@@ -16,11 +16,11 @@ import {
   deleteArtifact,
   getArtifact,
   getArtifactSetup,
-  listArtifactVersions,
+  getArtifactVersion,
   renameArtifact,
 } from "../lib/api";
 import type { BridgeApi } from "../lib/bridge-host";
-import type { Artifact, ArtifactSetup, ArtifactVersion } from "../lib/types";
+import type { Artifact, ArtifactSetup } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
 import { artifactInfo, saveForShare, useArtifactActions } from "./ArtifactActions";
@@ -61,12 +61,12 @@ function HeaderActions({ artifact, onChange }: { artifact: Artifact; onChange: (
 
 type Load =
   | { status: "loading" }
-  | { status: "ready"; artifact: Artifact; versions: readonly ArtifactVersion[]; setup: ArtifactSetup | null }
+  | { status: "ready"; artifact: Artifact; setup: ArtifactSetup | null }
   | { status: "error" }
   | { status: "deleted" };
 
 /**
- * Read an artifact and its versions each time its tab asks.
+ * Read an artifact, with its newest version, each time its tab asks.
  *
  * Args:
  *   id: The artifact, or null for a new one the agent still writes.
@@ -84,12 +84,11 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
   React.useEffect(() => {
     if (!id) return;
     let live = true;
-    // A failed versions read is a failed load: an old version needs the list to show.
-    // A failed setup read is one too, so a shared UI never renders before its setup (SKY-1057).
-    Promise.all([getArtifact(id), listArtifactVersions(id), getArtifactSetup(id)]).then(
-      ([artifact, versions, setup]) => {
+    // A failed setup read is a failed load, so a shared UI never renders before its setup (SKY-1057).
+    Promise.all([getArtifact(id), getArtifactSetup(id)]).then(
+      ([artifact, setup]) => {
         const stage = setup?.state ? setup : null;
-        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, versions, setup: stage } });
+        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, setup: stage } });
       },
       (error: unknown) => {
         if (!live) return;
@@ -107,6 +106,49 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
     load &&
     (load.key === key || (load.id === id && load.reload >= saved && load.load.status === "ready"));
   return [current ? load.load : { status: "loading" }, retry];
+}
+
+/**
+ * Read one old version of an artifact when the pane shows it.
+ *
+ * Args:
+ *   id: The artifact.
+ *   number: A version before the latest, or null when the pane shows the latest.
+ *
+ * Returns:
+ *   The version's `content`: undefined before the answer, null when the artifact
+ *   has no such version. `failed` tells that the read failed, and `retry` reads again.
+ */
+function useOldVersion(
+  id: string | null,
+  number: number | null,
+): { content: string | null | undefined; failed: boolean; retry: () => void } {
+  // Only the latest version can change, so an old one is read once.
+  const [read, setRead] = React.useState<Readonly<Record<string, string | null>>>({});
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const [attempt, setAttempt] = React.useState(0);
+  const key = `${id}:${number}`;
+  const content = read[key];
+  const known = content !== undefined;
+  React.useEffect(() => {
+    if (!id || number === null || known) return;
+    let live = true;
+    // A late answer goes under its own key, so it never shows as another version.
+    const keep = (text: string | null) => setRead((all) => ({ ...all, [key]: text }));
+    getArtifactVersion(id, number).then(
+      (version) => keep(version.content),
+      (error: unknown) => {
+        if (error instanceof ArtifactApiError && error.status === 404) keep(null);
+        else if (live) setFailed(key);
+      },
+    );
+    return () => {
+      live = false;
+      setFailed(null);
+    };
+  }, [attempt, id, key, known, number]);
+  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
+  return { content, failed: failed === key, retry };
 }
 
 function Notice({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
@@ -168,17 +210,14 @@ export function ArtifactPane({
   const [kept, setKept] = React.useState<string | null>(null);
 
   const artifact = load.status === "ready" ? load.artifact : null;
-  const versions = load.status === "ready" ? load.versions : [];
   const setup = load.status === "ready" ? load.setup : null;
   const latest = artifact?.latest_version ?? 0;
   // Only a loaded artifact knows its latest version, so no old version shows while it loads or fails.
-  // A version that the list does not have shows the latest.
-  const picked =
-    !tab.writing && artifact && tab.version !== null && tab.version < latest
-      ? versions.find((v) => v.number === tab.version)
-      : undefined;
-  const old = picked ? picked.number : null;
-  const saved = picked ? picked.content : (artifact?.content ?? null);
+  const asked = !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
+  const version = useOldVersion(tab.id, asked);
+  // A version that the artifact does not have shows the latest.
+  const old = version.content === null ? null : asked;
+  const saved = old === null ? (artifact?.content ?? null) : (version.content ?? null);
   // An edit by replacement sends no full text, so its draft keeps the saved text.
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
@@ -196,6 +235,9 @@ export function ArtifactPane({
   // The header follows a version click at once; the body comes one paint later,
   // because a page runs its script on the app's own thread.
   const drawn = useAfterPaint(content);
+  // After a wait for content, `drawn` can still hold the version before it for one paint.
+  const [covered, setCovered] = React.useState(content === null);
+  if (covered ? content !== null && drawn === content : content === null) setCovered(!covered);
   const shownError = error && error.content === content ? error.message : null;
   const reportError = React.useCallback(
     (message: string) => {
@@ -223,16 +265,16 @@ export function ArtifactPane({
     );
   } else if (load.status === "deleted") {
     body = <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.deleted")}</p>;
-  } else if (load.status === "error") {
+  } else if (load.status === "error" || version.failed) {
     body = (
       <div className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
         <p>{msg("artifacts.load_failed")}</p>
-        <Button variant="outline" size="xs" onClick={retry}>
+        <Button variant="outline" size="xs" onClick={version.failed ? version.retry : retry}>
           {msg("artifacts.retry")}
         </Button>
       </div>
     );
-  } else if (content === null || drawn === null || !kind) {
+  } else if (content === null || drawn === null || covered || !kind) {
     body = <FrameLoading />;
   } else {
     const both = kept === drawn;
@@ -273,10 +315,9 @@ export function ArtifactPane({
           ) : null
         }
         versions={
-          artifact && versions.length > 0 && !tab.writing ? (
+          artifact && latest > 0 && !tab.writing ? (
             <VersionSwitcher
               artifactId={artifact.id}
-              versions={versions}
               shown={old ?? latest}
               latest={latest}
               onPick={onVersion}

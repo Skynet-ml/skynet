@@ -87,8 +87,9 @@ export function listWorkspaceArtifacts(): Promise<ArtifactSummary[]> {
   return call("/artifacts");
 }
 
-export function listArtifactVersions(id: string): Promise<ArtifactVersion[]> {
-  return call(`${one(id)}/versions`);
+/** Read one version of an artifact, numbered from 1. */
+export function getArtifactVersion(id: string, number: number): Promise<ArtifactVersion> {
+  return call(`${one(id)}/versions/${number}`);
 }
 
 /** Bind one of the caller's own datasets to an artifact, for its Data block. */
