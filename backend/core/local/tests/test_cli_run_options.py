@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -75,6 +77,38 @@ def test_an_opencode_turn_shares_only_the_sign_in(home: Path) -> None:
     real.write_text("{}")
     assert (data / "auth.json").read_text() == "{}"
     assert [path.name for path in data.iterdir()] == ["auth.json"]
+
+
+def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
+    """The turn has the user's sign-ins, but no chat and no token that renews a sign-in.
+
+    Args:
+        home: The home folder.
+    """
+    real = home / ".local/share/opencode/opencode.db"
+    real.parent.mkdir(parents=True)
+    oauth = {"type": "oauth", "access": "a", "refresh": "r", "expires": 5, "metadata": {"server": "s"}}
+    key = {"type": "key", "key": "k"}
+    with closing(sqlite3.connect(real)) as user, user:
+        user.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
+        user.execute("CREATE TABLE credential (id TEXT PRIMARY KEY, value TEXT NOT NULL, active INTEGER)")
+        user.execute("CREATE TABLE message (id TEXT PRIMARY KEY)")
+        user.execute("CREATE INDEX message_id ON message (id)")
+        user.execute("INSERT INTO migration VALUES ('m1')")
+        user.execute("INSERT INTO message VALUES ('chat')")
+        user.executemany(
+            "INSERT INTO credential VALUES (?, ?, ?)", [("1", json.dumps(oauth), 1), ("2", json.dumps(key), 0)]
+        )
+    before = real.read_bytes()
+    with closing(sqlite3.connect(_options("opencode", home).env["OPENCODE_DB"])) as turn:
+        rows = turn.execute("SELECT id, value, active FROM credential ORDER BY id").fetchall()
+        assert [(name, json.loads(value), active) for name, value, active in rows] == [
+            ("1", {**oauth, "refresh": ""}, 1),
+            ("2", key, 0),
+        ]
+        assert turn.execute("SELECT id FROM migration").fetchall() == [("m1",)]
+        assert turn.execute("SELECT id FROM message").fetchall() == []
+    assert real.read_bytes() == before
 
 
 def test_the_whole_setup_is_the_default(home: Path) -> None:

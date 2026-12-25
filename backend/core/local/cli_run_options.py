@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import tomllib
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,10 +74,44 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
         # Its usual data folder holds the user's own chats and the output of their commands. Only the sign-in is shared.
         data = temp / "data/opencode"
         data.mkdir(parents=True, exist_ok=True)
-        (data / "auth.json").symlink_to(Path.home() / ".local/share/opencode/auth.json")
+        usual = Path.home() / ".local/share/opencode"
+        (data / "auth.json").symlink_to(usual / "auth.json")
+        _copy_opencode_sign_ins(usual / "opencode.db", data / "opencode.db")
         return RunOptions(env={"XDG_DATA_HOME": str(data.parent), "OPENCODE_DB": str(data / "opencode.db")}, note=note)
     # The other CLIs have no proven flag against tools; OpenCode gets the rule from ``SessionConfig.tools`` too.
     return RunOptions(note=note)
+
+
+def _copy_opencode_sign_ins(source: Path, target: Path) -> None:
+    """Make the database of one OpenCode turn, with the user's sign-ins and none of their chats.
+
+    OpenCode 2 keeps its sign-ins in its database, next to the chats. An older one has no such table and uses
+    ``auth.json``.
+
+    Args:
+        source: The user's database.
+        target: The database of the turn, which does not exist yet.
+    """
+    if not source.is_file():
+        return
+    with closing(sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)) as user:
+        # One read transaction, so that an update of OpenCode cannot come between the tables and their rows.
+        user.execute("BEGIN")
+        schema = user.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").fetchall()
+        if not {"credential", "migration"} <= {name for name, _ in schema}:
+            return
+        rows = {name: user.execute(f"SELECT * FROM {name}").fetchall() for name in ("migration", "credential")}
+    with closing(sqlite3.connect(target)) as turn, turn:
+        for name, sql in schema:
+            if not name.startswith("sqlite_"):
+                turn.execute(sql)
+        for name, found in rows.items():
+            if found:
+                turn.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(found[0]))})", found)
+        # A server can accept a renewal token only once, so a renewal in the turn could sign the user out.
+        turn.execute(
+            "UPDATE credential SET value = json_set(value, '$.refresh', '') WHERE value ->> '$.type' = 'oauth'"
+        )
 
 
 def _account_folders(cli: str, variable: str) -> dict[str, str]:
