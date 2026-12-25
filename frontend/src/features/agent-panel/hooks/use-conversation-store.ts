@@ -225,7 +225,8 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
       const seq = ++listSeq.current;
       const savedMarks = new Set([...markedUnreadSnapshot.values()].filter((mark) => mark.saved));
       setLoading(true);
-      const rows = await listConversations(params);
+      // No row of the panel shows the preview text.
+      const rows = await listConversations({ ...params, previews: false });
       if (!isCurrentSide(web) || seq !== listSeq.current) return;
       setLoading(false);
       // A list that left before a model title came back still holds the cut

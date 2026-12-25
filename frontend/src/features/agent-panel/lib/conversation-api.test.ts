@@ -31,7 +31,7 @@ registerHooks({
   },
 });
 
-const { deleteConversation, getSharedChat, toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, listConversations, toSummary } = await import("./conversation-api.ts");
 
 const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
 
@@ -86,6 +86,24 @@ test("toSummary reads the mark of a sandbox start, and an older server's row has
   assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
   assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
   assert.equal(toSummary(ROW).startMark, null);
+});
+
+test("a chat list without previews asks the server to skip them, and a search still gets them", async () => {
+  const asked: string[] = [];
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url) => {
+    asked.push(new URL(String(url), "http://api.test").search);
+    return Response.json([]);
+  };
+  try {
+    await listConversations({ previews: false });
+    await listConversations({ q: "a b", previews: false });
+    await listConversations({ q: "a b" });
+    await listConversations();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  assert.deepEqual(asked, ["?previews=false", "?q=a+b&previews=false", "?q=a+b", ""]);
 });
 
 test("toSummary reads a missing, null or malformed workspace as no workspace", () => {

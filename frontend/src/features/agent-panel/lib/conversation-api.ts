@@ -251,6 +251,8 @@ function rawToToolCall(raw: Record<string, unknown>): AgentToolCall | null {
 export interface ListConversationsParams {
   q?: string;
   pinned?: boolean;
+  /** False leaves every `preview` null, which spares the server a query. */
+  previews?: boolean;
   limit?: number;
   offset?: number;
 }
@@ -262,6 +264,7 @@ export async function listConversations(
   const q = new URLSearchParams();
   if (params?.q) q.set("q", params.q);
   if (params?.pinned !== undefined) q.set("pinned", String(params.pinned));
+  if (params?.previews === false) q.set("previews", "false");
   if (params?.limit) q.set("limit", String(params.limit));
   if (params?.offset) q.set("offset", String(params.offset));
   const qs = q.toString();
