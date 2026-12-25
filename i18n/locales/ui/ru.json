@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "Навык {name} не синхронизирован: его файлы не читаются.",
   "settings.skills.sync.skip_refused": "Навык {name} не синхронизирован: его имя или один из файлов недопустимы.",
   "settings.skills.sync.copies": "Сохранённые копии",
+  "settings.skills.sync.copies_hidden": "На этом Mac есть сохранённые копии навыков. Чтобы увидеть их, подключите аккаунт, который их создал, и выйдите в сеть.",
   "settings.skills.sync.copy_mac": "С этого Mac, {time}",
   "settings.skills.sync.copy_web": "Из веба, {time}",
   "settings.skills.sync.review_new": "Навыка {name} нет на этом Mac.",

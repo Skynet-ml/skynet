@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "لم تتم مزامنة {name}: تتعذر قراءة ملفاتها.",
   "settings.skills.sync.skip_refused": "لم تتم مزامنة {name}: اسمها أو أحد ملفاتها غير مسموح به.",
   "settings.skills.sync.copies": "النسخ المحفوظة",
+  "settings.skills.sync.copies_hidden": "يحتوي هذا الـ Mac على نسخ محفوظة من المهارات. لرؤيتها، اربط الحساب الذي أنشأها واتصل بالإنترنت.",
   "settings.skills.sync.copy_mac": "من جهاز Mac هذا، {time}",
   "settings.skills.sync.copy_web": "من الويب، {time}",
   "settings.skills.sync.review_new": "المهارة {name} غير موجودة على جهاز Mac هذا.",

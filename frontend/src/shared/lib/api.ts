@@ -1225,7 +1225,7 @@ export type LocalSkillVersion = {
   replaces: string | null;
 };
 
-/** The skills sync of this Mac (SKY-1407), as the local API reports it without a hosted call. */
+/** The skills sync of this Mac (SKY-1407), as the local API reports it. */
 export type LocalSkillsSync = {
   /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
   copies: Array<
@@ -1235,7 +1235,11 @@ export type LocalSkillsSync = {
     )
   >;
 } & (
-  | { on: false }
+  | {
+      on: false;
+      /** This Mac holds kept copies, but the linked account is not proven to be the one that made them. */
+      copies_hidden: boolean;
+    }
   | {
       on: true;
       syncing: boolean;

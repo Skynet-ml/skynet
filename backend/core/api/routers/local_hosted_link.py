@@ -275,7 +275,9 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
 
     @router.get("/local/skills-sync", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def skills_sync_status(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Describe the skills sync, without calling hosted.
+        """Describe the skills sync.
+
+        Only kept copies without a link that proves their account make it ask hosted.
 
         Args:
             user: The signed-in local user.
@@ -333,7 +335,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             skills_sync.turn_on(engine, user.username, [skill.model_dump() for skill in body.approved])
             tasks.add_task(skills_sync.sync_skills, engine, user.username)
         else:
-            skills_sync.turn_off()
+            skills_sync.turn_off(engine, user.username)
         return skills_sync.status(engine, user.username)
 
     @router.post("/local/skills-sync/copies/{copy_id}/restore", include_in_schema=False, dependencies=_LOCAL_ONLY)

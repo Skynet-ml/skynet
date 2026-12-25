@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} 스킬을 동기화하지 않았습니다. 파일을 읽을 수 없습니다.",
   "settings.skills.sync.skip_refused": "{name} 스킬을 동기화하지 않았습니다. 이름이나 파일 중 하나가 허용되지 않습니다.",
   "settings.skills.sync.copies": "보관한 사본",
+  "settings.skills.sync.copies_hidden": "이 Mac에 보관한 스킬 사본이 있습니다. 보려면 사본을 만든 계정을 연결하고 온라인 상태로 전환하세요.",
   "settings.skills.sync.copy_mac": "이 Mac의 버전, {time}",
   "settings.skills.sync.copy_web": "웹의 버전, {time}",
   "settings.skills.sync.review_new": "{name} 스킬은 이 Mac에 없습니다.",

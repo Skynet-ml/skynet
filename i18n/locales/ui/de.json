@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} wurde nicht synchronisiert: Die Dateien können nicht gelesen werden.",
   "settings.skills.sync.skip_refused": "{name} wurde nicht synchronisiert: Der Name oder eine Datei ist nicht erlaubt.",
   "settings.skills.sync.copies": "Aufbewahrte Kopien",
+  "settings.skills.sync.copies_hidden": "Auf diesem Mac liegen aufbewahrte Kopien von Skills. Um sie zu sehen, verbinde das Konto, das sie erstellt hat, und geh online.",
   "settings.skills.sync.copy_mac": "Von diesem Mac, {time}",
   "settings.skills.sync.copy_web": "Aus dem Web, {time}",
   "settings.skills.sync.review_new": "{name} ist nicht auf diesem Mac.",

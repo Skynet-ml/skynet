@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} همگام نشد: فایل‌هایش خوانده نمی‌شوند.",
   "settings.skills.sync.skip_refused": "{name} همگام نشد: نام آن یا یکی از فایل‌هایش مجاز نیست.",
   "settings.skills.sync.copies": "کپی‌های نگه‌داشته‌شده",
+  "settings.skills.sync.copies_hidden": "این Mac کپی‌های نگه‌داشته‌شده‌ای از مهارت‌ها دارد. برای دیدن آن‌ها، حسابی را که آن‌ها را ساخته وصل کنید و آنلاین شوید.",
   "settings.skills.sync.copy_mac": "از این Mac، {time}",
   "settings.skills.sync.copy_web": "از وب، {time}",
   "settings.skills.sync.review_new": "مهارت {name} روی این Mac نیست.",

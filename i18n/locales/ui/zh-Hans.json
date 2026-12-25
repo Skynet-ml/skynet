@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "未同步 {name}：无法读取它的文件。",
   "settings.skills.sync.skip_refused": "未同步 {name}：它的名称或其中一个文件不被允许。",
   "settings.skills.sync.copies": "留存的副本",
+  "settings.skills.sync.copies_hidden": "这台 Mac 上有留存的技能副本。要查看它们，请连接创建它们的账户并联网。",
   "settings.skills.sync.copy_mac": "来自这台 Mac，{time}",
   "settings.skills.sync.copy_web": "来自网页版，{time}",
   "settings.skills.sync.review_new": "这台 Mac 上没有 {name}。",

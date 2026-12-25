@@ -42,6 +42,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -96,6 +97,8 @@ _SECRET_TEXT = re.compile(
 
 # A review shows at most this many characters of one file.
 _SHOWN_MAX = 262_144
+# And at most this many characters of all files together, as the user sees them.
+_SHOWN_TOTAL = 1_048_576
 # Words and emojis use these four. A run of them, or one after nothing visible, can hide a message.
 _JOINERS = "\u200c\u200d\ufe0e\ufe0f"
 _SPECIAL = re.compile(rf"[{_JOINERS}]+|[^\n\t -~]")
@@ -211,20 +214,6 @@ def _write_json(path: Path, value: Any) -> None:
     Path(tmp).replace(path)
 
 
-def _last_account() -> str | None:
-    """Tell whose kept copies this Mac holds, also while the sync is off.
-
-    Returns:
-        The tag of the account of the last sync, or ``None`` when no sync was on.
-    """
-    if not settings.local_state_dir:
-        return None
-    try:
-        return _account_tag(json.loads((_base() / "state.json").read_text(encoding="utf-8"))["account"])
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return None
-
-
 def _link_stamp(engine: Engine, username: str) -> str | None:
     """Name the current link, so a later link never continues its sync.
 
@@ -233,10 +222,58 @@ def _link_stamp(engine: Engine, username: str) -> str | None:
         username: The local user.
 
     Returns:
-        The time of the link, or ``None`` when the Mac has no linked account.
+        A digest of the user, the time and the account of the link, or ``None`` when the Mac has no linked account.
     """
     link = hosted_link.link_status(engine, username)
-    return None if link is None else link.connected_at.replace(tzinfo=None).isoformat()
+    if link is None:
+        return None
+    # A link over an older one keeps its time, so the account must count too.
+    linked_at = link.connected_at.replace(tzinfo=None).isoformat()
+    return sha256(json.dumps([username, linked_at, link.account_label]).encode()).hexdigest()
+
+
+def _last_link() -> tuple[str, str] | None:
+    """Read whose sync was on last, also while the sync is off.
+
+    Returns:
+        The stamp of the link and the tag of its account, or ``None`` when no link proves an account.
+    """
+    try:
+        state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
+        return str(state["link"]), _account_tag(state["account"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def _holds_copies() -> bool:
+    """Say if this Mac holds a kept copy of any account.
+
+    Returns:
+        True when it does.
+    """
+    return bool(settings.local_state_dir) and any(_copies_folder("*").parent.glob("*/*/copy.json"))
+
+
+def _copies_owner(engine: Engine, username: str) -> str | None:
+    """Find the account whose kept copies the user may reach while the sync is off.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The tag of the account that is linked now, or ``None`` when nothing proves it.
+    """
+    stamp = _link_stamp(engine, username)
+    if stamp is None or not _holds_copies():
+        return None
+    last = _last_link()
+    if last is not None and last[0] == stamp:
+        return last[1]
+    try:
+        return _linked_account(engine, username)[0].account
+    except DomainError:
+        return None
 
 
 def _load(engine: Engine, username: str) -> dict[str, Any] | None:
@@ -515,6 +552,26 @@ def _read_account(engine: Engine, username: str) -> _Account:
         )
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise DomainError("hosted_link.failed", status=502) from exc
+
+
+def _linked_account(engine: Engine, username: str) -> tuple[_Account, str]:
+    """Read the account together with the link that proves it.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+
+    Returns:
+        The state of the account and the stamp of its link.
+
+    Raises:
+        DomainError: When the server gives no answer, or the link changed during it.
+    """
+    stamp = _link_stamp(engine, username)
+    account = _read_account(engine, username)
+    if stamp is None or stamp != _link_stamp(engine, username):
+        raise DomainError("hosted_link.failed", status=503)
+    return account, stamp
 
 
 def decide(
@@ -1177,16 +1234,6 @@ def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
     _check_unchanged(root, local)
 
 
-def _turn_off() -> None:
-    """Turn the sync off. The skills of both sides and the kept copies stay, and the user can still restore one."""
-    with _state_lock:
-        account = _last_account()
-        if account is None:
-            (_base() / "state.json").unlink(missing_ok=True)
-        else:
-            _write_json(_base() / "state.json", {"account": account})
-
-
 def _clear_stages(root: Path, account: str) -> None:
     """Remove the work folders of a run that did not end, for example after a crash.
 
@@ -1224,7 +1271,10 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     """
     account = _read_account(engine, username)
     if account.account != state["account"]:
-        _turn_off()
+        # The link answers for another account now, so it no longer proves whose copies these are.
+        with _state_lock:
+            if (_load(engine, username) or {}).get("key") == state["key"]:
+                _write_json(_base() / "state.json", {})
         return None
     run = _Run(engine, username, state, account)
     pairs: dict[str, Any] = state["pairs"]
@@ -1371,14 +1421,14 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
             return
     if approved:
         raise DomainError("agent.skill.sync_off", status=409)
-    account = _read_account(engine, username)
+    account, link = _linked_account(engine, username)
     with _state_lock:
         _write_json(
             _base() / "state.json",
             {
                 "key": uuid4().hex,
                 "account": account.account,
-                "link": _link_stamp(engine, username),
+                "link": link,
                 "root": str(skills_root()),
                 "pairs": {},
                 "agreed": {"mac": {}, "web": {}},
@@ -1391,10 +1441,19 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
         )
 
 
-def turn_off() -> None:
-    """Turn the sync off. Both sides keep their skills, and the next time starts without pairs."""
-    if settings.local_state_dir:
-        _turn_off()
+def turn_off(engine: Engine, username: str) -> None:
+    """Turn the sync of a user off. The skills of both sides and the kept copies stay.
+
+    Args:
+        engine: The local database.
+        username: The local user. The sync of another user of this Mac goes on.
+    """
+    if not settings.local_state_dir:
+        return
+    with _state_lock:
+        last = _last_link()
+        if last is not None and last[0] == _link_stamp(engine, username):
+            _write_json(_base() / "state.json", {"link": last[0], "account": last[1]})
 
 
 def _held_digest(local: Mapping[str, LocalSkill], name: Any) -> str | None:
@@ -1419,12 +1478,13 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
         username: The local user.
 
     Returns:
-        The switch and the kept copies, and while the sync is on the last sync and the skills that wait or cannot
-        sync. A version that needs an approval has its ``source`` and, in ``replaces``, the answer of
-        :func:`_held_digest` at this moment. Each name is in the form of :func:`_visible`.
+        The switch and the kept copies of the linked account, and while the sync is on the last sync and the skills
+        that wait or cannot sync. While it is off, ``copies_hidden`` says that this Mac holds copies, but that no
+        link proves whose they are. A version that needs an approval has its ``source`` and, in ``replaces``, the
+        answer of :func:`_held_digest` at this moment. Each name is in the form of :func:`_visible`.
     """
     state = _load(engine, username)
-    account = state["account"] if state else _last_account()
+    account = state["account"] if state else _copies_owner(engine, username)
     fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")} if state else {}
     copies = [
         {
@@ -1443,7 +1503,7 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
     for row in (*waiting, *skipped, *copies):
         row["name"] = _visible(str(row["name"]))
     if state is None:
-        return {"on": False, "copies": copies}
+        return {"on": False, "copies": copies, "copies_hidden": account is None and _holds_copies()}
     return {"on": True, "syncing": _run_lock.locked(), "copies": copies, **fields}
 
 
@@ -1468,7 +1528,9 @@ def _show(match: re.Match[str]) -> str:
     Returns:
         The match when the user can see it or its effect, or each character as ``\\u{...}``.
     """
-    found, before, after = match[0], match.string[: match.start()][-1:], match.string[match.end() :][:1]
+    found, start, end = match[0], match.start(), match.end()
+    # Only the neighbors. A slice up to them would copy the text for each match.
+    before, after = match.string[max(start - 1, 0) : start], match.string[end : end + 1]
     if found[0] in _JOINERS:
         plain = len(found) == 1 and before != "" and not before.isspace() and not _hides(before)
         # An emoji such as the heart on fire needs both, between two pictures.
@@ -1492,15 +1554,16 @@ def _visible(text: str) -> str:
     return _SPECIAL.sub(_show, text.replace("\r\n", "\n"))
 
 
-def _shown_text(data: bytes) -> tuple[str | None, bool]:
+def _shown_text(data: bytes, left: int = _SHOWN_TOTAL) -> tuple[str | None, bool]:
     """Return the text of a file for the user.
 
     Args:
         data: The file.
+        left: How many characters the answer may still hold.
 
     Returns:
-        The text, or ``None`` for binary data, and if the text is cut. A shell runs a script that holds a wrong
-        byte, so such a file still shows its text, with the byte as ``\\x..``.
+        The text, or ``None`` for binary data or when nothing fits, and if the text is cut. A shell runs a
+        script that holds a wrong byte, so such a file still shows its text, with the byte as ``\\x..``.
     """
     try:
         text = data.decode("utf-8")
@@ -1509,7 +1572,10 @@ def _shown_text(data: bytes) -> tuple[str | None, bool]:
         if not data.startswith(b"#!") and len(plain.encode()) * 2 <= len(data):
             return None, False
         text = data.decode("utf-8", errors="backslashreplace")
-    return _visible(text[:_SHOWN_MAX]), len(text) > _SHOWN_MAX
+    part = text[: min(_SHOWN_MAX, left)]
+    shown = _visible(part)
+    cut = len(part) < len(text) or len(shown) > left
+    return shown[:left] or (None if cut else ""), cut
 
 
 def version_files(engine: Engine, username: str, version_id: str, digest: str) -> dict[str, Any]:
@@ -1523,14 +1589,14 @@ def version_files(engine: Engine, username: str, version_id: str, digest: str) -
 
     Returns:
         ``replaces`` as in :func:`status`, and ``files`` with each file that is added, changed or removed: its
-        ``path``, its ``change``, its ``text``, ``cut`` when that is not the whole text, and ``runs`` when the file
-        can run on this Mac.
+        ``path``, its ``change``, its ``text``, ``cut`` when that is not the whole text, and ``runs`` when the file can
+        run on this Mac. After the limit of the whole answer a file has no text, but it stays in the list.
 
     Raises:
         DomainError: 404 without the version. 409 when the sync is off, or the files are no longer these.
     """
     state = _load(engine, username)
-    account = state["account"] if state else _last_account()
+    account = state["account"] if state else _copies_owner(engine, username)
     waiting = next(
         (row for row in (state["waiting"] if state else ()) if (row.get("id"), row["digest"]) == (version_id, digest)),
         None,
@@ -1567,11 +1633,13 @@ def version_files(engine: Engine, username: str, version_id: str, digest: str) -
         raise DomainError("agent.skill.changed", status=409) from exc
     new = dict(files)
     rows = []
+    left = _SHOWN_TOTAL
     for path in sorted({*old, *new}):
         data = new.get(path)
         if old.get(path) == data:
             continue
-        text, cut = (None, False) if data is None else _shown_text(data)
+        text, cut = (None, False) if data is None else _shown_text(data, left)
+        left -= len(text or "")
         rows.append(
             {
                 "path": _visible(path),
@@ -1602,7 +1670,7 @@ def restore(engine: Engine, username: str, copy_id: str, approved: str | None = 
     root = skills_root()
     with _run_lock:
         state = _load(engine, username)
-        account = state["account"] if state else _last_account()
+        account = state["account"] if state else _copies_owner(engine, username)
         copy = next((copy for copy in (_copies(account) if account else []) if copy["id"] == copy_id), None)
         if account is None or copy is None:
             raise DomainError("agent.skill.not_found", status=404)

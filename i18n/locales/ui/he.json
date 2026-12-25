@@ -5102,6 +5102,7 @@
   "settings.skills.sync.skip_unreadable": "המיומנות {name} לא סונכרנה: אי אפשר לקרוא את הקבצים שלה.",
   "settings.skills.sync.skip_refused": "המיומנות {name} לא סונכרנה: השם שלה או אחד הקבצים שלה אינו מותר.",
   "settings.skills.sync.copies": "עותקים שמורים",
+  "settings.skills.sync.copies_hidden": "ב־Mac הזה יש עותקים שמורים של מיומנויות. כדי לראות אותם, צריך לחבר את החשבון שיצר אותם ולהתחבר לאינטרנט.",
   "settings.skills.sync.copy_mac": "מה־Mac הזה, {time}",
   "settings.skills.sync.copy_web": "מהאינטרנט, {time}",
   "settings.skills.sync.review_new": "המיומנות {name} לא נמצאת ב־Mac הזה.",

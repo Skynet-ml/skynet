@@ -91,7 +91,7 @@ const iso = (name: string) => `\u2068${name}\u2069`;
 // eslint-disable-next-line no-restricted-syntax -- a skill name is user content, not interface text
 const HEBREW = "פריסה";
 /** The state of a sync that is off. */
-const OFF = { on: false, copies: [] };
+const OFF = { on: false, copies: [], copies_hidden: false };
 let state: Record<string, unknown> = OFF;
 let preview: { status: number; body: unknown } = {
   status: 200,
@@ -366,11 +366,13 @@ void test("a waiting version shows its source, its files and their texts as plai
         "Changed logo.binBinary file, not shown",
         "Removed old.md",
         "Added toolThis file can run and cannot be shown.",
+        "Added late.mdThe file is longer. This is only its start.",
         "Added long.mdstartThe file is longer. This is only its start.",
       ]);
       // A closed row would hide it.
       assert.ok(!row.querySelectorAll("li")[3]!.querySelector("details"));
-      assert.ok(!row.querySelectorAll("li")[4]!.querySelector("details p"));
+      assert.ok(!row.querySelectorAll("li")[4]!.querySelector("details"));
+      assert.ok(!row.querySelectorAll("li")[5]!.querySelector("details p"));
       assert.equal(row.querySelectorAll("img, b").length, 0);
       assert.ok(!row.querySelectorAll("li")[2]!.querySelector("details"));
       // The files belong to the digest that the button approves.
@@ -392,6 +394,7 @@ void test("a waiting version shows its source, its files and their texts as plai
           { path: "logo.bin", change: "changed", text: null },
           { path: "old.md", change: "removed", text: null },
           { path: "tool", change: "added", text: null, cut: true, runs: true },
+          { path: "late.md", change: "added", text: null, cut: true, runs: false },
           { path: "long.md", change: "added", text: "start", cut: true, runs: false },
         ],
       },
@@ -626,3 +629,15 @@ void test("the folder path keeps its direction in the right-to-left languages", 
       locale,
     );
 });
+
+void test("copies of an account that is not connected show no name, only how to reach them", () =>
+  withSync({ ...OFF, copies_hidden: true }, async () => {
+    assert.ok(text().includes(msg("settings.skills.sync.copies")));
+    assert.ok(text().includes(msg("settings.skills.sync.copies_hidden")));
+    // On, and off again with an account that has no kept copy.
+    await click(SWITCH);
+    await click(CONFIRM);
+    await click(SWITCH);
+    assert.equal(checked(), "false");
+    assert.ok(!text().includes(msg("settings.skills.sync.copies_hidden")));
+  }));

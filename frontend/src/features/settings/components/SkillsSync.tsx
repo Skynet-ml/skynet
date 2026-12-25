@@ -155,7 +155,7 @@ function VersionReview({
               </>
             );
             // The user agrees to a program that nobody can read here, so this shows without a click.
-            const hidden = text === null && runs;
+            const hidden = text === null && (runs || cut);
             return (
               <li key={path}>
                 {change === "removed" || hidden ? (
@@ -175,8 +175,8 @@ function VersionReview({
                     )}
                   </details>
                 )}
-                {hidden && <p>{msg("settings.skills.sync.file_runs")}</p>}
-                {text !== null && cut && <p>{msg("settings.skills.sync.file_cut")}</p>}
+                {hidden && runs && <p>{msg("settings.skills.sync.file_runs")}</p>}
+                {cut && !(hidden && runs) && <p>{msg("settings.skills.sync.file_cut")}</p>}
               </li>
             );
           })}
@@ -300,6 +300,14 @@ export function SkillsSync() {
               ))}
             </ul>
           )}
+        </>
+      )}
+      {data && !data.on && data.copies_hidden && (
+        <>
+          <SettingsHeading icon={ArrowCounterClockwise}>
+            {msg("settings.skills.sync.copies")}
+          </SettingsHeading>
+          <p className="text-muted-foreground">{msg("settings.skills.sync.copies_hidden")}</p>
         </>
       )}
       {data && data.copies.length > 0 && (

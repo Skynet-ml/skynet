@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} eşitlenmedi: dosyaları okunamıyor.",
   "settings.skills.sync.skip_refused": "{name} eşitlenmedi: adına veya dosyalarından birine izin verilmiyor.",
   "settings.skills.sync.copies": "Saklanan kopyalar",
+  "settings.skills.sync.copies_hidden": "Bu Mac'te becerilerin saklanan kopyaları var. Görmek için onları oluşturan hesabı bağlayın ve çevrimiçi olun.",
   "settings.skills.sync.copy_mac": "Bu Mac'ten, {time}",
   "settings.skills.sync.copy_web": "Web'den, {time}",
   "settings.skills.sync.review_new": "{name} bu Mac'te yok.",

@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "未同步 {name}：讀唔到佢嘅檔案。",
   "settings.skills.sync.skip_refused": "未同步 {name}：佢嘅名或者其中一個檔案唔准用。",
   "settings.skills.sync.copies": "保留嘅副本",
+  "settings.skills.sync.copies_hidden": "呢部 Mac 有技能嘅保留副本。想睇嘅話，請連接建立佢哋嘅帳戶，並且上網。",
   "settings.skills.sync.copy_mac": "嚟自呢部 Mac，{time}",
   "settings.skills.sync.copy_web": "嚟自網頁版，{time}",
   "settings.skills.sync.review_new": "呢部 Mac 冇 {name}。",

@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} सिंक नहीं हुआ: इसकी फ़ाइलें पढ़ी नहीं जा सकतीं।",
   "settings.skills.sync.skip_refused": "{name} सिंक नहीं हुआ: इसका नाम या इसकी कोई फ़ाइल मान्य नहीं है।",
   "settings.skills.sync.copies": "रखी गई कॉपी",
+  "settings.skills.sync.copies_hidden": "इस Mac पर स्किल की रखी गई कॉपी हैं। उन्हें देखने के लिए, वह खाता कनेक्ट करें जिसने उन्हें बनाया और ऑनलाइन हों।",
   "settings.skills.sync.copy_mac": "इस Mac से, {time}",
   "settings.skills.sync.copy_web": "वेब से, {time}",
   "settings.skills.sync.review_new": "{name} इस Mac पर नहीं है।",

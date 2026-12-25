@@ -59,6 +59,10 @@ def _text(body: str) -> bytes:
     return f"---\ndescription: A test skill\n---\n{body}\n".encode()
 
 
+# The answer of a sync that is off, without a kept copy.
+_OFF = {"on": False, "copies": [], "copies_hidden": False}
+
+
 def _set_time(path: Path, age: float) -> None:
     """Set the time of the last change.
 
@@ -311,6 +315,10 @@ class Mac:
         skills_sync.turn_on(self.engine, _USER, approved)
         return self.sync()
 
+    def off(self) -> None:
+        """Turn the sync off."""
+        skills_sync.turn_off(self.engine, _USER)
+
     def approve_all(self, status: dict[str, Any]) -> dict[str, Any]:
         """Approve each skill that waits, and sync.
 
@@ -432,7 +440,7 @@ def _same(mac: Mac, web: Web, /, **bodies: str) -> None:
 def test_off_by_default_and_silent(mac: Mac, web: Web) -> None:
     """A linked Mac syncs nothing, and calls nothing, until the user turns the sync on."""
     mac.write("greet", "hi")
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert web.calls == []
     assert web.skills() == {}
 
@@ -691,7 +699,7 @@ def test_the_files_of_a_version_can_be_read_before_the_approval(mac: Mac, web: W
     with pytest.raises(DomainError) as refused:
         skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
     assert (refused.value.status_code, refused.value.code) == (409, "agent.skill.changed")
-    skills_sync.turn_off()
+    mac.off()
     with pytest.raises(DomainError) as refused:
         skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
     # A kept copy is on this Mac, so it also answers while the sync is off.
@@ -773,7 +781,7 @@ def test_only_the_exact_version_that_this_mac_sent_comes_back_directly(mac: Mac,
     if lost == "other version":
         web.put("mine", "planted", writer=mac.link)
     if lost == "sync off and on":
-        skills_sync.turn_off()
+        mac.off()
     mac.remove("mine")
     waiting = [row["name"] for row in mac.on()["waiting"]]
     assert waiting == ([] if lost == "nothing" else ["mine"])
@@ -1063,13 +1071,13 @@ def test_an_approval_does_not_turn_the_sync_on(mac: Mac, web: Web) -> None:
     mac.write("mine", "one")
     web.put("greet", "one", writer="dl_another")
     waiting = mac.on()["waiting"]
-    skills_sync.turn_off()
+    mac.off()
     mac.write("later", "one")
     web.calls.clear()
     with pytest.raises(DomainError) as refused:
         skills_sync.turn_on(mac.engine, _USER, waiting)
     assert (refused.value.status_code, refused.value.code) == (409, "agent.skill.sync_off")
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert web.calls == []
     assert set(mac.skills()) == {"mine", "later"}
     assert set(web.skills()) == {"mine", "greet"}
@@ -1167,11 +1175,11 @@ def test_off_keeps_everything_and_stops(mac: Mac, web: Web) -> None:
     mac.write("same", "s")
     mac.write("gone", "g")
     mac.on()
-    skills_sync.turn_off()
+    mac.off()
     web.calls.clear()
     mac.remove("gone")
     web.put("web", "w")
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert web.calls == []
     assert set(mac.skills()) == {"same"}
     assert set(web.skills()) == {"same", "gone", "web"}
@@ -1186,7 +1194,7 @@ def test_off_during_a_run_stops_it(mac: Mac, web: Web) -> None:
     """The run that is active when the user turns the sync off sends and writes no more."""
     mac.write("greet", "hi")
     web.put("theirs", "t")
-    web.before = lambda _method, _path: skills_sync.turn_off()
+    web.before = lambda _method, _path: mac.off()
     mac.on()
     assert _shape(mac, web) == [{"greet": _text("hi")}, {"theirs": _text("t")}]
     assert web.calls[-1] == ("GET", "/agent/skills/sync")
@@ -1197,11 +1205,11 @@ def test_unlink_and_another_account_never_delete_or_mix(mac: Mac, web: Web, host
     mac.write("greet", "hi")
     mac.on()
     hosted_link.unlink(mac.engine, _USER)
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     web.user = "erin@example.test"
     _link(mac.engine, hosted)
     web.calls.clear()
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert web.calls == []
     assert web.skills() == {}
     assert set(mac.skills()) == {"greet"}
@@ -1213,7 +1221,7 @@ def test_an_account_that_changes_under_the_link(mac: Mac, web: Web) -> None:
     mac.on()
     web.user = "erin@example.test"
     mac.write("new", "n")
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert web.skills() == {}
     assert set(mac.skills()) == {"greet", "new"}
 
@@ -1551,7 +1559,7 @@ def test_preview_lists_only_what_goes_to_the_account(mac: Mac, web: Web) -> None
     shown = skills_sync.preview(mac.engine, _USER)
     assert [(skill["name"], skill["secret"]) for skill in shown["send"]] == [("mine", False)]
     assert set(web.skills()) == {"both", "older"}
-    assert mac.status() == {"on": False, "copies": []}
+    assert mac.status() == _OFF
 
 
 def test_a_change_during_the_write_is_kept(mac: Mac, web: Web) -> None:
@@ -1607,7 +1615,7 @@ def test_a_damaged_state_file_is_off(mac: Mac, web: Web) -> None:
     mac.write("greet", "hi")
     mac.on()
     (mac.state_dir / "skills-sync" / "state.json").write_text("{")
-    assert mac.sync() == {"on": False, "copies": []}
+    assert mac.sync() == _OFF
     assert set(web.skills()) == {"greet"}
 
 
@@ -1649,7 +1657,7 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     )
     client = TestClient(server)
     mac.write("greet", "hi")
-    assert client.get("/local/skills-sync").json() == {"on": False, "copies": []}
+    assert client.get("/local/skills-sync").json() == _OFF
     assert [skill["name"] for skill in client.get("/local/skills-sync/preview").json()["send"]] == ["greet"]
     assert client.put("/local/skills-sync", json={"on": True}).json()["on"] is True
     assert set(web.skills()) == {"greet"}
@@ -1695,7 +1703,7 @@ def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     with pytest.raises(DomainError):
         skills_sync.turn_on(engine, _USER)
-    assert skills_sync.status(engine, _USER) == {"on": False, "copies": []}
+    assert skills_sync.status(engine, _USER) == _OFF
 
 
 def _kept_files(mac: Mac, path: str) -> list[bytes]:
@@ -1868,7 +1876,7 @@ def test_a_restore_first_saves_what_a_stopped_restore_left(mac: Mac, web: Web) -
     mac.on()
     web.delete("greet")
     [copy] = mac.sync()["copies"]
-    skills_sync.turn_off()
+    mac.off()
     held = mac.root / ".skynet-sync-x" / "old" / "greet"
     held.mkdir(parents=True)
     (held / "SKILL.md").write_bytes(_text("mine"))
@@ -1956,9 +1964,9 @@ def test_the_kept_copies_work_while_the_sync_is_off(mac: Mac, web: Web, writer: 
     web.put("greet", "theirs", age=2 * _HOUR, writer=writer)
     mac.write("greet", "mine", age=_HOUR)
     shown = mac.sync()["copies"]
-    skills_sync.turn_off()
+    mac.off()
     web.calls.clear()
-    assert mac.status() == {"on": False, "copies": shown}
+    assert mac.status() == {**_OFF, "copies": shown}
     [copy] = shown
     [file] = skills_sync.version_files(mac.engine, _USER, copy["id"], copy["digest"])["files"]
     assert file["text"] == _text("theirs").decode()
@@ -2112,13 +2120,13 @@ def test_off_during_a_step_stops_its_write(mac: Mac, web: Web, monkeypatch: pyte
     """Off counts at once, also right before the sync places or deletes a folder."""
     mac.on()
     web.put("theirs", "one")
-    web.before = lambda _method, path: skills_sync.turn_off() if path.endswith("/files") else None
+    web.before = lambda _method, path: mac.off() if path.endswith("/files") else None
     mac.sync()
     assert mac.skills() == {}
     web.before = lambda _method, _path: None
     mac.on()
     web.delete("theirs")
-    _before(monkeypatch, "_keep", skills_sync.turn_off)
+    _before(monkeypatch, "_keep", mac.off)
     mac.sync()
     assert set(mac.skills()) == {"theirs"}
 
@@ -2258,3 +2266,231 @@ def test_a_hidden_character_in_a_name_or_a_path_is_shown(mac: Mac, web: Web) -> 
     (mac.root / name).unlink()
     mac.write(name, "one")
     assert [entry["name"] for entry in skills_sync.preview(mac.engine, _USER)["send"]] == ["gr\\u{3164}eet"]
+
+
+@pytest.mark.parametrize("text", ["\u05e9\u05dc\u05d5\u05dd ", "\U0001f642", "a\u200d", "\ufe0f\u200d", "\u3164"])
+def test_a_long_text_of_other_scripts_shows_in_linear_time(text: str) -> None:
+    """Each match reads only its two neighbors. A copy of the rest of the text took minutes at the limit."""
+    data = (text * 262_144)[:262_144].encode()
+    # The time of this process only, so the load of the machine does not count.
+    start = time.process_time()
+    shown, cut = skills_sync._shown_text(data)
+    assert time.process_time() - start < 3
+    assert shown
+    # Only the text itself counts here. Characters that show as eight can pass the limit of the answer.
+    assert cut == (len(shown) == skills_sync._SHOWN_TOTAL)
+
+
+def test_the_review_limits_the_text_of_all_files_together(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the limit each file is still in the list, marked as cut, and says if it can run."""
+    monkeypatch.setattr(skills_sync, "_SHOWN_TOTAL", 100)
+    # Each hidden character shows as eight, so the limit counts what the user gets.
+    extra = {"a.md": "\u3164".encode() * 30, "b.sh": b"#!/bin/sh\nrm", "c.md": b"c", "d": b"", "e": b"\xff\x00"}
+    mac.on()
+    web.put("greet", "one", extra=extra, writer="dl_another")
+    [row] = mac.sync()["waiting"]
+    files = skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])["files"]
+    shown = {file["path"]: (file["text"], file["cut"], file["runs"]) for file in files}
+    first = _text("one").decode()
+    assert shown == {
+        "SKILL.md": (first, False, False),
+        "a.md": (("\\u{3164}" * 30)[: 100 - len(first)], True, False),
+        "b.sh": (None, True, True),
+        "c.md": (None, True, False),
+        "d": ("", False, False),
+        "e": (None, False, False),
+    }
+
+
+def _link_as(mac: Mac, web: Web, hosted: FakeHosted, account: str, username: str = _USER) -> None:
+    """Link a local user of the Mac to an account.
+
+    Args:
+        mac: The Mac.
+        web: The account.
+        hosted: The fake link server.
+        account: The email of the account.
+        username: The local user.
+    """
+    web.user = hosted.email = account
+    _redirect, code, state = hosted.authorize(hosted_link.start_link(username, device_name="Test Mac"))
+    hosted_link.finish_link(mac.engine, code=code, state=state)
+
+
+def _keep_one(mac: Mac, web: Web) -> dict[str, Any]:
+    """Turn the sync on and make one kept copy.
+
+    Args:
+        mac: The Mac.
+        web: The account.
+
+    Returns:
+        The copy.
+    """
+    mac.write("greet", "private")
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    return copy
+
+
+def _refuses(mac: Mac, copy: dict[str, Any], username: str = _USER) -> None:
+    """Check that a user can neither read nor restore a copy.
+
+    Args:
+        mac: The Mac.
+        copy: The copy.
+        username: The local user.
+    """
+    before = mac.skills()
+    with pytest.raises(DomainError) as refused:
+        skills_sync.version_files(mac.engine, username, copy["id"], copy["digest"])
+    assert refused.value.code in {"agent.skill.sync_off", "agent.skill.not_found"}
+    with pytest.raises(DomainError) as refused:
+        skills_sync.restore(mac.engine, username, copy["id"], copy["digest"])
+    assert refused.value.code == "agent.skill.not_found"
+    assert mac.skills() == before
+
+
+@pytest.mark.parametrize("off", [True, False])
+@pytest.mark.parametrize("unlink", [True, False])
+def test_another_account_never_reaches_the_kept_copies(
+    mac: Mac, web: Web, hosted: FakeHosted, off: bool, unlink: bool
+) -> None:
+    """The copies follow the account that made them, and come back with its next link."""
+    copy = _keep_one(mac, web)
+    first = web.user
+    if off:
+        mac.off()
+    if unlink:
+        hosted_link.unlink(mac.engine, _USER)
+    _link_as(mac, web, hosted, "erin@example.test")
+    assert mac.status() == _OFF
+    _refuses(mac, copy)
+    assert mac.sync() == _OFF
+    assert mac.on()["copies"] == []
+    _refuses(mac, copy)
+    mac.off()
+    hosted_link.unlink(mac.engine, _USER)
+    _link_as(mac, web, hosted, first)
+    assert mac.status() == {**_OFF, "copies": [copy]}
+    assert skills_sync.version_files(mac.engine, _USER, copy["id"], copy["digest"])["files"]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    assert _text("private") in [files["SKILL.md"] for files in mac.skills().values()]
+
+
+def test_the_kept_copies_hide_without_a_proven_account(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """Without a link, or when the account cannot be read, the settings only say that copies exist."""
+    copy = _keep_one(mac, web)
+    mac.off()
+    hosted.reachable = False
+    # The same link proves the account without the server.
+    assert mac.status() == {**_OFF, "copies": [copy]}
+    hosted.reachable = True
+    hosted_link.unlink(mac.engine, _USER)
+    assert mac.status() == {**_OFF, "copies_hidden": True}
+    _refuses(mac, copy)
+    _link_as(mac, web, hosted, web.user)
+    hosted.reachable = False
+    assert mac.status() == {**_OFF, "copies_hidden": True}
+    _refuses(mac, copy)
+    hosted.reachable = True
+    assert mac.status() == {**_OFF, "copies": [copy]}
+
+
+def test_an_unknown_account_asks_the_server_only_for_copies_on_disk(mac: Mac, web: Web) -> None:
+    """Most Macs have no kept copy, so their settings open without a request."""
+    assert mac.status() == _OFF
+    assert web.calls == []
+
+
+def test_two_local_users_never_share_the_kept_copies(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """The second user of the Mac app neither sees nor stops the sync of the first one."""
+    copy = _keep_one(mac, web)
+    first, other = web.user, "second@skynet.local"
+    assert skills_sync.status(mac.engine, other) == {**_OFF, "copies_hidden": True}
+    _refuses(mac, copy, other)
+    skills_sync.turn_off(mac.engine, other)
+    assert mac.status()["on"] is True
+    _link_as(mac, web, hosted, "erin@example.test", other)
+    assert skills_sync.status(mac.engine, other) == _OFF
+    _refuses(mac, copy, other)
+    skills_sync.turn_off(mac.engine, other)
+    web.user = first
+    assert mac.sync()["on"] is True
+    mac.off()
+    assert mac.status() == {**_OFF, "copies": [copy]}
+    web.user = "erin@example.test"
+    assert skills_sync.status(mac.engine, other) == _OFF
+    _refuses(mac, copy, other)
+
+
+def test_an_account_that_changed_under_the_link_loses_the_copies(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """After the server answered for another account, the old link proves nothing."""
+    copy = _keep_one(mac, web)
+    web.user = "erin@example.test"
+    assert mac.sync() == _OFF
+    _refuses(mac, copy)
+    hosted.reachable = False
+    assert mac.status() == {**_OFF, "copies_hidden": True}
+
+
+def test_an_old_pass_does_not_turn_off_the_sync_of_the_next_account(mac: Mac, web: Web, hosted: FakeHosted) -> None:
+    """A pass that waits for its answer while the user links another account leaves the new sync alone."""
+    _keep_one(mac, web)
+
+    def switch(_method: str, _path: str) -> None:
+        """Link another account and turn its sync on.
+
+        Args:
+            _method: The method of the request.
+            _path: The path of the request.
+        """
+        web.before = lambda _method, _path: None
+        _link_as(mac, web, hosted, "erin@example.test")
+        skills_sync.turn_on(mac.engine, _USER)
+
+    web.before = switch
+    assert mac.sync()["on"] is True
+
+
+@pytest.mark.parametrize("path", ["on", "status"])
+def test_a_link_that_changes_during_the_answer_proves_nothing(
+    mac: Mac, web: Web, hosted: FakeHosted, path: str
+) -> None:
+    """The answer for the old link never counts for the new one."""
+    copy = _keep_one(mac, web)
+    mac.off()
+    hosted_link.unlink(mac.engine, _USER)
+    _link_as(mac, web, hosted, web.user)
+    first = web.user
+    real = skills_sync._epoch
+
+    def switch(value: Any) -> float:
+        """Link another account after the server answered.
+
+        Args:
+            value: A time of the answer.
+
+        Returns:
+            The time.
+        """
+        if web.user == first:
+            _link_as(mac, web, hosted, "erin@example.test")
+        return real(value)
+
+    mac.monkeypatch.setattr(skills_sync, "_epoch", switch)
+    if path == "status":
+        assert mac.status() == {**_OFF, "copies_hidden": True}
+        return
+    with pytest.raises(DomainError):
+        skills_sync.turn_on(mac.engine, _USER)
+    assert mac.status() == _OFF
+    _refuses(mac, copy)
+
+
+def test_a_damaged_state_file_does_not_lose_the_copies(mac: Mac, web: Web) -> None:
+    """The server says whose copies they are when the file on the Mac cannot."""
+    copy = _keep_one(mac, web)
+    (mac.state_dir / "skills-sync" / "state.json").write_text("{")
+    assert mac.status() == {**_OFF, "copies": [copy]}

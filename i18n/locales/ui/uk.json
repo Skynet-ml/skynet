@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "Навичку {name} не синхронізовано: її файли не читаються.",
   "settings.skills.sync.skip_refused": "Навичку {name} не синхронізовано: її назва або один із файлів неприпустимі.",
   "settings.skills.sync.copies": "Збережені копії",
+  "settings.skills.sync.copies_hidden": "На цьому Mac є збережені копії навичок. Щоб побачити їх, підключіть обліковий запис, який їх створив, і вийдіть в мережу.",
   "settings.skills.sync.copy_mac": "З цього Mac, {time}",
   "settings.skills.sync.copy_web": "З вебу, {time}",
   "settings.skills.sync.review_new": "Навички {name} немає на цьому Mac.",

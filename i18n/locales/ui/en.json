@@ -5102,6 +5102,7 @@
   "settings.skills.sync.skip_unreadable": "{name} did not sync: its files cannot be read.",
   "settings.skills.sync.skip_refused": "{name} did not sync: its name or one of its files is not allowed.",
   "settings.skills.sync.copies": "Kept copies",
+  "settings.skills.sync.copies_hidden": "This Mac holds kept copies of skills. To see them, connect the account that made them and go online.",
   "settings.skills.sync.copy_mac": "From this Mac, {time}",
   "settings.skills.sync.copy_web": "From the web, {time}",
   "settings.skills.sync.review_new": "{name} is not on this Mac.",

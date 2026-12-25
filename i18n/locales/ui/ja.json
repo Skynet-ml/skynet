@@ -5094,6 +5094,7 @@
   "settings.skills.sync.skip_unreadable": "{name} は同期していません: ファイルを読み取れません。",
   "settings.skills.sync.skip_refused": "{name} は同期していません: 名前またはファイルの1つが許可されていません。",
   "settings.skills.sync.copies": "保管したコピー",
+  "settings.skills.sync.copies_hidden": "この Mac には、スキルの保管したコピーがあります。表示するには、コピーを作成したアカウントを接続し、オンラインにしてください。",
   "settings.skills.sync.copy_mac": "この Mac の版、{time}",
   "settings.skills.sync.copy_web": "ウェブの版、{time}",
   "settings.skills.sync.review_new": "{name} はこの Mac にありません。",
