@@ -1821,7 +1821,8 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
         return {}
     trimmed = func.rtrim(func.ltrim(AgentMessageModel.content, _WHITESPACE), _WHITESPACE)
     # One LIMIT 1 lookup per chat uses the (conversation_id, created_at) index.
-    # A window function would read the text of every message.
+    # A window function would read the text of every message, and one more sort
+    # column would make PostgreSQL also read the next message.
     preview = (
         select(func.substr(trimmed, 1, 200))
         .where(
@@ -1829,7 +1830,7 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
             AgentMessageModel.role == "user",
             trimmed != "",
         )
-        .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+        .order_by(AgentMessageModel.created_at.asc())
         .limit(1)
         .scalar_subquery()
     )
