@@ -7,6 +7,7 @@ from collections.abc import Iterator
 import pytest
 
 import fast_test_setup
+from auto_workers import pytest_xdist_auto_num_workers  # noqa: F401 - a pytest hook
 from core.local import app_terminal, git_access
 from core.local.tests import real_cli_guard
 from core.service_gateway.agents import local_command_runner
