@@ -49,7 +49,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
-from . import cli_accounts
+from . import cli_accounts, cli_settings
 from .claude_code import search_path
 from .cli_accounts import AccountError, CliAccount
 from .cli_login_folders import (
@@ -59,7 +59,7 @@ from .cli_login_folders import (
     read_with_login,
     uses_login_folder,
 )
-from .cli_probe import CLI_IDS, antigravity_signed_out, cli_env
+from .cli_probe import CLI_IDS, antigravity_signed_out, cli_env, cli_folder_env
 from .codex_cli import codex_env, find_codex
 
 logger = logging.getLogger(__name__)
@@ -270,7 +270,7 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
         return account
     try:
         # Claude Code keeps the file in CLAUDE_CONFIG_DIR when the user set it.
-        folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        folder = Path(cli_folder_env("CLAUDE_CONFIG_DIR").get("CLAUDE_CONFIG_DIR") or Path.home())
         return _parse_claude_account((folder / ".claude.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None
@@ -855,6 +855,9 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
         The quota document; ``reconnect`` when agy asks for a sign-in, and
         ``unavailable`` when agy cannot answer or prints no known row.
     """
+    # The helper reads the limits of the Google sign-in, which say nothing about an API key or a Cloud project.
+    if cli_settings.value_for("antigravity", "signInType") not in (None, "oauth-personal"):
+        return _quota("unavailable")
     result = read_with_login("antigravity", settings, _ANTIGRAVITY_READ, seconds=_TIMEOUT_SECONDS)
     if result is None:
         return _quota("unavailable")
@@ -901,6 +904,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
         return _quota("unavailable")
     env = {
         **cli_env(),
+        **cli_settings.user_env(account.provider_id),
         "PATH": search_path(),
         "DISABLE_AUTOUPDATER": "1",
         **cli_accounts.folder_env(account.provider_id, account.id),

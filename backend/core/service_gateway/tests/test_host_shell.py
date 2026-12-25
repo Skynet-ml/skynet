@@ -466,6 +466,24 @@ def test_a_scratch_runner_cannot_reach_the_home_folder(tmp_path: Path, monkeypat
     assert not (home / ".zprofile").exists()
 
 
+def test_a_scratch_runner_uses_its_own_terminal_and_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scratch command neither reads nor writes another terminal of the user, but can open one of its own."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    runner = HostCommandRunner(tmp_path / "home" / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    keys, terminal = os.openpty()
+    try:
+        path = os.ttyname(terminal)
+        assert "not permitted" in runner.exec_command(f"head -c1 {path}", None, 10000, None)
+        assert "not permitted" in runner.exec_command(f"echo x > {path}", None, 10000, None)
+        own = "/usr/bin/script -q /dev/null /bin/sh -c 'echo made-here > $(tty)'"
+        assert "made-here" in runner.exec_command(own, None, 10000, None)
+    finally:
+        runner.close()
+        os.close(keys)
+        os.close(terminal)
+
+
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
 def test_a_scratch_runner_writes_only_in_its_folder_and_its_own_temp_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

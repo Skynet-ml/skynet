@@ -79,7 +79,13 @@ from .models import (
     UserStorageQuotaOverrideModel,
     progress_event_key,
 )
-from .run_call_store import PROGRAM_EVENT_KEY, PostgresRunCallStore, event_candidate_key
+from .run_call_store import (
+    PROGRAM_EVENT_KEY,
+    PostgresRunCallStore,
+    close_run_candidates,
+    event_candidate_key,
+    reopen_run_candidates,
+)
 from .schema_lock import schema_bootstrap_lock
 from .shard_map import MAIN, ShardMap, UnroutableRunError
 from .tree_purge import delete_run_rows, mark_run_packs, purge_run_shards
@@ -188,7 +194,8 @@ def _end_user_stopped_requeue(
         recovery: The marker the run keeps, from ``_interrupted_recovery``.
         reason: The user's stop reason on the closed budget.
     """
-    paused = reason == "user_paused"
+    status = "paused" if reason == "user_paused" else "cancelled"
+    now = datetime.now(UTC)
     ended = (
         session.query(JobModel)
         .filter(
@@ -198,9 +205,9 @@ def _end_user_stopped_requeue(
         )
         .update(
             {
-                JobModel.status: "paused" if paused else "cancelled",
-                JobModel.message: PAUSE_REASON if paused else CANCELLATION_REASON,
-                JobModel.completed_at: datetime.now(UTC),
+                JobModel.status: status,
+                JobModel.message: PAUSE_REASON if status == "paused" else CANCELLATION_REASON,
+                JobModel.completed_at: now,
                 JobModel.recovery: recovery,
                 JobModel.claimed_by: None,
                 JobModel.claimed_at: None,
@@ -212,6 +219,7 @@ def _end_user_stopped_requeue(
     if not ended:
         _leave_sweep_recovery(session, optimization_id, generation, recovery)
         return
+    close_run_candidates(session, optimization_id, status, now)
     session.commit()
 
 
@@ -1526,6 +1534,9 @@ class RemoteDBJobStore(ImageBuildStore):
             )
             if rows == 0:
                 raise KeyError(f"Job '{optimization_id}' not found")
+            close_run_candidates(
+                session, optimization_id, update_values.get("status", ""), update_values.get("completed_at")
+            )
             session.commit()
         finally:
             session.close()
@@ -1604,6 +1615,10 @@ class RemoteDBJobStore(ImageBuildStore):
                     session.query(JobModel).filter(JobModel.optimization_id == optimization_id).update(
                         {JobModel.recovery: _interrupted_recovery(recovery)}, synchronize_session=False
                     )
+            if rows:
+                close_run_candidates(
+                    session, optimization_id, update_values.get("status", ""), update_values.get("completed_at")
+                )
             session.commit()
             return rows > 0
         finally:
@@ -2317,7 +2332,10 @@ class RemoteDBJobStore(ImageBuildStore):
                             reason="budget_reached",
                             session=session,
                         )
+                    # The rows that the previous end closed get this end's time, so a later resume finds them.
+                    reopen_run_candidates(session, optimization_id, job.completed_at)
                     _mark_resume_budget_stop(job)
+                    close_run_candidates(session, optimization_id, job.status, job.completed_at)
                     ended_generation = int(job.execution_generation or 0)
                     session.commit()
                     if automatic:
@@ -2393,6 +2411,7 @@ class RemoteDBJobStore(ImageBuildStore):
                 },
                 synchronize_session=False,
             )
+            reopen_run_candidates(session, optimization_id, job.completed_at)
             job.status = "pending"  # type: ignore[assignment]
             job.claimed_by = None  # type: ignore[assignment]
             job.claimed_at = None  # type: ignore[assignment]
@@ -2432,6 +2451,7 @@ class RemoteDBJobStore(ImageBuildStore):
                 if not counted:
                     budget_id, username = job.execution_budget_id, job.username
                     session.rollback()
+                    now = datetime.now(UTC)
                     # After the rollback this sweep may not end the run: it can see a
                     # moved generation, or a usage wait that has not expired, and the
                     # run would stay running until the next sweep. End it now with the
@@ -2451,7 +2471,7 @@ class RemoteDBJobStore(ImageBuildStore):
                             {
                                 JobModel.status: "failed",
                                 JobModel.stop_reason: "interrupted",
-                                JobModel.completed_at: datetime.now(UTC),
+                                JobModel.completed_at: now,
                                 JobModel.message: (
                                     f"{ORPHANED_RUN_RECOVERY_FAILED_MESSAGE} "
                                     f"This run reached its limit of {MAX_AUTOMATIC_RESUMES} automatic resumes."
@@ -2481,6 +2501,7 @@ class RemoteDBJobStore(ImageBuildStore):
                     # transaction as the failure, so a run that another sweep
                     # requeued keeps its admission open.
                     budget_service.stop_admission(budget_id, username, reason="job_failed", session=session)
+                    close_run_candidates(session, optimization_id, "failed", now)
                     session.commit()
                     self._note_ended_orphan(optimization_id, held_generation)
                     return None
@@ -3172,6 +3193,8 @@ class RemoteDBJobStore(ImageBuildStore):
                     synchronize_session=False,
                 )
             )
+            if ended:
+                close_run_candidates(session, optimization_id, "failed", now)
             session.commit()
             return ended > 0
         finally:
@@ -3231,6 +3254,8 @@ class RemoteDBJobStore(ImageBuildStore):
                             synchronize_session=False,
                         )
                     )
+                    if ended:
+                        close_run_candidates(session, identifier, "failed", now)
                     session.commit()
                     if ended:
                         self._note_ended_orphan(identifier, generation)

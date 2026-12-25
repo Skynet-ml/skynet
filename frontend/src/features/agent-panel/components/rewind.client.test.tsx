@@ -415,6 +415,22 @@ void test("a new rewind keeps a line comment that the user changed", async () =>
   assert.deepEqual(chat.comments(), ["changed"]);
 });
 
+void test("a line comment that a rewind puts back says that its line is not certain", async () => {
+  // The turns after the message can move the line. Only a changes card sends the line's text.
+  const quoted = { path: "b.ts", line: 41, text: "and this?", quote: "beta" };
+  const chat = await mountChat([user(joinLineComments("first", [why, quoted])), reply]);
+  await chat.rewind(0);
+  let marks: unknown[] = [];
+  await chat.changeComments((all) => {
+    marks = all.map((c) => [c.line, !!c.changed]);
+    return all;
+  });
+  assert.deepEqual(marks, [
+    [3, false],
+    [41, true],
+  ]);
+});
+
 void test("a new rewind brings back a line comment that the user removed", async () => {
   const chat = await mountChat([user(noted), reply]);
   await chat.rewind(0);
