@@ -765,7 +765,10 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
             DomainError: 404 when the dataset is unknown or inaccessible.
         """
         _require(dataset_id, current_user, ShareRole.viewer)
-        visible = job_store.list_jobs_visible_to(current_user.username, limit=_REVERSE_LINK_SCAN_LIMIT)
+        # The response has no counts or summary text, so skip their queries.
+        visible = job_store.list_jobs_visible_to(
+            current_user.username, limit=_REVERSE_LINK_SCAN_LIMIT, with_counts=False
+        )
         refs: list[DatasetOptimizationRef] = []
         for job in visible:
             overview = parse_overview(job)

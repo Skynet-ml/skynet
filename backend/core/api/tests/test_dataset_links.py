@@ -15,7 +15,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -165,6 +165,34 @@ def test_reverse_link_lists_runs_that_used_dataset() -> None:
     assert [r["optimization_id"] for r in refs] == [optimization_id]
     assert refs[0]["name"] == "ref-run"
     assert refs[0]["optimization_type"] == "blackbox"
+
+
+def test_reverse_link_does_not_count_progress_or_logs() -> None:
+    """The reverse link reads no progress or log table, and its answer stays the same."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+    dataset_id = _save(client)
+    optimization_id = _seed_run(store, name="busy-run", source_dataset_id=dataset_id)
+    _seed_run(store, username="bob", name="private-run", source_dataset_id=dataset_id)
+    store.record_progress(optimization_id, "step", {"score": 1})
+    store.append_log(optimization_id, level="INFO", logger_name="run", message="hello")
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+
+    listing = client.get(f"/datasets/library/{dataset_id}/optimizations")
+
+    assert listing.status_code == 200, listing.text
+    (ref,) = listing.json()["optimizations"]
+    assert ref.pop("created_at")
+    assert ref == {
+        "optimization_id": optimization_id,
+        "name": "busy-run",
+        "status": "pending",
+        "optimization_type": "blackbox",
+        "username": "alice",
+    }
+    assert any("FROM jobs" in sql for sql in statements)
+    assert not any("job_progress_events" in sql or "job_logs" in sql for sql in statements)
 
 
 def test_reverse_link_excludes_runs_that_used_other_datasets() -> None:
