@@ -107,10 +107,12 @@ for review until the evidence is there.
   approve the current head commit and its base commit with 0 findings. Do
   not substitute another model silently. Do not add a GPT review or a paid
   review service.
-- The model alias `opus` of a subagent is a newer model, not Opus 5.5. Start
-  the reviewer with `claude -p --model claude-opus-5-5 --effort medium`. If
-  that is not possible, the gate is **not passed**. In the result, name the
-  model that ran and say that the Opus 5.5 review is missing.
+- The model alias `opus` of a subagent can be a newer model. Name the exact
+  model. With Claude Code, start the reviewer in the PR's worktree:
+  `claude -p "<task>" --model claude-opus-5-5 --effort medium --allowedTools
+  Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"`.
+  If Opus 5.5 does not run, or cannot read the repository, the gate is **not
+  passed**. Then name the model that ran and say that the review is missing.
 - The orchestrator starts a fresh reviewer subagent after implementation
   stops. **The implementer never reviews its own work as the final gate.**
 - RevEngine steps: **Review, Verify, Rank.**

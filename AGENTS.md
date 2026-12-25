@@ -21,8 +21,8 @@ Put personal, machine-specific rules in `CLAUDE.local.md` (Claude Code) or
 ## Verification (MANDATORY before every push)
 
 The full gate below is for a **push**. If the task does not push, run only
-the tests of the areas you touched, and lint. Then say that the full gate is
-not run.
+the tests of the areas you touched, and lint (and `just check-i18n` for a
+catalog change). Then say that the full gate is not run.
 
 - While you work, and before a local commit: test only the touched areas.
   After a fix, run only the tests that failed or that cover it.
@@ -72,7 +72,7 @@ just ci                                     # all checks in one session, one lin
 
 ### Run commands safely (MANDATORY)
 
-- **Environment.** Before `uv sync`, `uv run`, `uv pip` or `npm ci`, run
+- **Environment.** Before a `uv` or `npm` command that can install, run
   `ls -ld backend/.venv frontend/node_modules`. A symbolic link is an
   environment that other worktrees share, and these commands change it for
   all of them. Remove the link (not its target), then install in your worktree.
