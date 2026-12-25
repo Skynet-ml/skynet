@@ -40,8 +40,11 @@ Object.defineProperty(dom.window.document, "readyState", { value: "complete" });
 
 // Drawing a dynamic() component starts its download, so a mark in its place shows the download.
 const require = createRequire(import.meta.url);
-require("next/dynamic");
-const dynamic = require.cache[require.resolve("next/dynamic")]!;
+// test-preload.cjs can point this import at its bundle, so patch the file that jiti loads.
+const alias = JSON.parse(process.env.JITI_ALIAS ?? "{}") as Record<string, string>;
+const dynamicFile = require.resolve(alias["next/dynamic"] ?? "next/dynamic");
+require(dynamicFile);
+const dynamic = require.cache[dynamicFile]!;
 dynamic.exports = Object.assign(() => () => <i data-dialog />, { __esModule: true });
 dynamic.exports.default = dynamic.exports;
 
