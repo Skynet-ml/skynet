@@ -14,8 +14,10 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from sqlalchemy.exc import DataError
 from vercel.sandbox import SandboxApiError
 
+from core.api.routers.optimizations.log_stream import LOG_STREAM_LOOKBACK_IDS
 from core.exceptions import ServiceError
 from core.service_gateway.optimization.blackbox import sandbox_log
 from core.service_gateway.optimization.blackbox.runner import EVENT_PREFIX
@@ -450,11 +452,12 @@ def test_a_record_outside_a_chunk_is_written_at_once() -> None:
 
 
 def test_a_large_chunk_is_split_into_bounded_writes() -> None:
-    """One write holds at most 500 rows, and no row is lost or moved."""
+    """One write holds fewer rows than the live stream looks back, and no row is lost or moved."""
     store = _Store()
     with _route("job-1", store):
         _feed("job-1", "".join(f"{i}\n" for i in range(1001)))
-    assert [len(batch) for _, batch in store.batches] == [500, 500, 1]
+    assert max(len(batch) for _, batch in store.batches) < LOG_STREAM_LOOKBACK_IDS
+    assert len(store.batches) == 5
     assert store.messages("job-1") == [f"[sandbox] {i}" for i in range(1001)]
 
 
@@ -561,6 +564,75 @@ def test_a_storage_error_does_not_fail_the_command(monkeypatch: pytest.MonkeyPat
         result = _FakeSession("one\ntwo\n").run("cmd")
     assert result.exit_code == 0
     assert [record.getMessage() for record in failed] == ["[sandbox] two"]
+
+
+def test_an_event_the_database_refuses_loses_only_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL refuses NaN in a JSON field; the other lines of the chunk are stored, in order."""
+    store = _Store()
+    keep = store.append_logs
+    failed: list[logging.LogRecord] = []
+
+    def refuse_nan(optimization_id: str, entries: list[dict[str, Any]]) -> None:
+        """Keep the write, or refuse all of it as PostgreSQL does.
+
+        Args:
+            optimization_id: The job.
+            entries: The entries.
+
+        Raises:
+            DataError: When a field of an entry is NaN.
+        """
+        if any(value != value for entry in entries for value in (entry["fields"] or {}).values()):
+            raise DataError("INSERT", {}, Exception("invalid input syntax for type json"))
+        keep(optimization_id, entries)
+
+    monkeypatch.setattr(store, "append_logs", refuse_nan)
+    monkeypatch.setattr(SandboxLogRouter, "handleError", lambda _self, record: failed.append(record))
+    bad = EVENT_PREFIX + '{"message":"loss","fields":{"loss":NaN}}\n'
+    with _route("job-1", store), sandbox_log.event_scope(source="scorer"):
+        _feed("job-1", "one\ntwo\n" + bad + "three\nfour\n")
+    assert store.messages("job-1") == [f"[sandbox] {word}" for word in ("one", "two", "three", "four")]
+    assert [record.getMessage() for record in failed] == ["loss"]
+
+
+def test_two_boxes_of_one_job_do_not_write_at_the_same_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Writes of one job commit in id order, because the live stream rereads only a few ids."""
+    store = _Store()
+    keep = store.append_logs
+    inside = threading.Semaphore(1)
+    overlaps: list[bool] = []
+
+    def slow_append(optimization_id: str, entries: list[dict[str, Any]]) -> None:
+        """Keep the write, and note when another write is open.
+
+        Args:
+            optimization_id: The job.
+            entries: The entries.
+        """
+        alone = inside.acquire(blocking=False)
+        overlaps.append(not alone)
+        time.sleep(0.05)
+        keep(optimization_id, entries)
+        if alone:
+            inside.release()
+
+    monkeypatch.setattr(store, "append_logs", slow_append)
+    barrier = threading.Barrier(2)
+
+    def feed(box: str) -> None:
+        """Feed three chunks of one box.
+
+        Args:
+            box: Name in each line.
+        """
+        barrier.wait(timeout=10)
+        for chunk in range(3):
+            _feed("job-1", f"{box} {chunk} a\n{box} {chunk} b\n")
+
+    with _route("job-1", store), ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(feed, ("left", "right")))
+    assert overlaps == [False] * 6
+    assert len(store.messages("job-1")) == 12
 
 
 def test_a_forked_child_writes_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:

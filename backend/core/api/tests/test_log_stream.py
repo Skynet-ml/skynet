@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from core.api.routers.optimizations import log_stream
 from core.api.routers.optimizations.log_stream import stream_job_logs
+from core.storage.tests.test_remote_jobstore import SQLiteJobStore
 
 
 class _Store:
@@ -104,6 +106,30 @@ async def test_large_backlog_is_sent_in_batches() -> None:
         1,
     ]
     assert _ids(events) == list(range(1, log_stream.LOG_STREAM_BATCH * 2 + 2))
+
+
+async def test_a_backlog_of_interleaved_batches_is_sent_whole() -> None:
+    """Two boxes that wrote batches over the same seconds lose no row when the stream starts late.
+
+    Each batch has its own block of ids, but the timestamps of the batches interleave.
+    """
+    store = SQLiteJobStore()
+    store.create_job("job")
+    store.update_job("job", status="success")
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    for box in range(2):
+        store.append_logs(
+            "job",
+            [
+                {"message": f"{box} {i}", "timestamp": start + timedelta(milliseconds=2 * i + box)}
+                for i in range(log_stream.LOG_STREAM_BATCH)
+            ],
+        )
+
+    ids = _ids([event async for event in stream_job_logs(store, "job", None)])
+
+    assert len(ids) == 2 * log_stream.LOG_STREAM_BATCH
+    assert len(set(ids)) == len(ids)
 
 
 async def test_missing_run_ends_with_error() -> None:
