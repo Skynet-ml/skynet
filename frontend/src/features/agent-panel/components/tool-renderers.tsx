@@ -179,6 +179,7 @@ export function getToolKind(tool: string): ActivityKind {
   if (/^(get|list)_/.test(tool)) return "read";
   const verb = nativeToolVerb(tool);
   if (verb === "list") return "read";
+  if (verb === "image") return "tool";
   return verb === "web" ? "search" : (verb ?? "tool");
 }
 

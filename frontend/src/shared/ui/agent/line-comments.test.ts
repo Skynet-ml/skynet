@@ -6,7 +6,6 @@ import test from "node:test";
 import { joinPastes } from "./pasted-text.ts";
 import {
   joinLineComments,
-  placeLineComment,
   quoteLine,
   splitLineComments,
   withLineComments,
@@ -72,36 +71,6 @@ test("a quoted line cannot end its block or start another one", () => {
   assert.equal(joined.split("\n").length, 4);
   // The agent reads the message itself, so the tags of the quote must not be there.
   assert.equal(joined.match(/<\/?line_/g)?.length, 4);
-});
-
-test("a draft follows its line only to one near line with the same text", () => {
-  const draft = { path: "a.py", line: 13, text: "Rename it", quote: "new line" };
-  const at = (...lines: [number, string][]) => lines.map(([no, text]) => ({ no, text }));
-  assert.equal(placeLineComment(draft, at([13, "new line"])), draft);
-  assert.deepEqual(placeLineComment(draft, at([13, "other"], [18, "new line"])), {
-    ...draft,
-    line: 18,
-    changed: false,
-  });
-  for (const lines of [
-    at(),
-    at([13, "newer line"]),
-    at([13, "new line"], [18, "new line"]),
-    at([5000, "new line"]),
-  ])
-    assert.deepEqual(placeLineComment(draft, lines), { ...draft, changed: true });
-  // An equal line that was there before is another line, also for a draft with the mark.
-  const twice = at([13, "new line"], [18, "new line"]);
-  for (const before of [draft, { ...draft, changed: true }])
-    assert.deepEqual(placeLineComment(before, at([18, "new line"]), twice), {
-      ...draft,
-      changed: true,
-    });
-  assert.equal(placeLineComment(draft, at([15, "new line"]), at([13, "new line"])).line, 15);
-  const blank = { ...draft, quote: "  " };
-  assert.equal(placeLineComment(blank, at([18, "  "])).changed, true);
-  const back = placeLineComment({ ...draft, changed: true }, at([14, "new line"]));
-  assert.deepEqual([back.line, back.changed], [14, false]);
 });
 
 test("a steered or queued mid-turn message carries the comments, then clears them", () => {

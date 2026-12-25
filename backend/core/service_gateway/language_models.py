@@ -15,6 +15,7 @@ import dspy
 import dspy.clients.lm as dspy_lm
 import httpx
 import litellm
+from pydantic import BaseModel
 
 from ..api.model_catalog import default_effort_for
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
@@ -25,6 +26,7 @@ from ..config import app_env, settings
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local.managed_models import HOSTED_INFERENCE_KEY
 from ..models import ModelConfig
+from ..storage.artifacts import HalfCharacterJoiner, make_well_formed
 
 try:
     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
@@ -389,6 +391,73 @@ def job_usage_snapshot() -> list[dict[str, Any]]:
     return [asdict(usage) for usage in usages]
 
 
+class _WholeCharacterStream:
+    """A DSPy ``send_stream`` whose chunks hold no half character.
+
+    A provider can cut an emoji between two chunks, or send half of one. The
+    relay to Pi, LiteLLM's stream builder and the browser all fail on a half
+    (SM-i-1). DSPy sends the chunk objects that it builds the reply from, so a
+    change in place repairs both the stream and the reply.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        """Wrap ``stream``.
+
+        Args:
+            stream: The caller's ``send_stream``.
+        """
+        self._stream = stream
+        self._joiner = HalfCharacterJoiner()
+
+    async def send(self, item: Any) -> None:
+        """Repair a model chunk, and send the item.
+
+        Args:
+            item: A LiteLLM chunk, or another item of the stream.
+        """
+        for choice in getattr(item, "choices", None) or []:
+            self._repair(getattr(choice, "delta", None), (getattr(choice, "index", 0),))
+        await self._stream.send(item)
+
+    def _repair(self, value: Any, path: tuple[Any, ...]) -> Any:
+        """Repair each string of one delta in place.
+
+        Args:
+            value: The delta, or a value in it.
+            path: The value's place, which is the same in each chunk of one text.
+
+        Returns:
+            The repaired value.
+        """
+        if isinstance(value, str):
+            return self._joiner.join(path, value)
+        if isinstance(value, list):
+            for position, item in enumerate(value):
+                # Each tool call names its place in the reply, because a chunk can hold only the second one.
+                place = item.get("index") if isinstance(item, dict) else getattr(item, "index", None)
+                value[position] = self._repair(item, (*path, position if place is None else place))
+            return value
+        fields = [value] if isinstance(value, dict) else []
+        if isinstance(value, BaseModel):
+            fields = [value.__dict__, value.__pydantic_extra__ or {}]
+        for values in fields:
+            for name, item in values.items():
+                values[name] = self._repair(item, (*path, name))
+        return value
+
+
+def _whole_character_stream() -> contextlib.AbstractContextManager[Any]:
+    """Return a context in which DSPy streams whole characters, when it streams.
+
+    Returns:
+        The context.
+    """
+    stream = dspy.settings.send_stream
+    if stream is None:
+        return contextlib.nullcontext()
+    return dspy.context(send_stream=_WholeCharacterStream(stream))
+
+
 class MeteredLM(dspy.LM):
     """``dspy.LM`` that aggregates usage instead of retaining call history.
 
@@ -454,6 +523,21 @@ class MeteredLM(dspy.LM):
             return {**kwargs, "reasoning_effort": None}
         return kwargs
 
+    def _wire_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Prepare one call's arguments for the provider.
+
+        The provider's client cannot encode half a character, so one in a tool
+        result or in the history would end the turn.
+
+        Args:
+            kwargs: The per-call kwargs for ``dspy.LM.forward``.
+
+        Returns:
+            The kwargs with one effort and well-formed text.
+        """
+        text = {name: make_well_formed(kwargs[name]) for name in ("prompt", "messages", "tools") if name in kwargs}
+        return self._one_wire_effort({**kwargs, **text})
+
     def forward(self, *args: object, **kwargs: object) -> object:
         """Run the LM call, honouring the job-child LM concurrency budget.
 
@@ -464,12 +548,10 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.forward`` result.
         """
-        kwargs = self._one_wire_effort(kwargs)
+        kwargs = self._wire_kwargs(kwargs)
         try:
             gate = _job_lm_gate
-            if gate is None:
-                return super().forward(*args, **kwargs)
-            with gate:
+            with gate or contextlib.nullcontext(), _whole_character_stream():
                 return super().forward(*args, **kwargs)
         except Exception as error:
             route = getattr(self, "budget_route", None)
@@ -485,7 +567,7 @@ class MeteredLM(dspy.LM):
             raise
 
     async def aforward(self, *args: Any, **kwargs: Any) -> object:
-        """Run the async LM call with one reasoning effort on the wire.
+        """Run the async LM call with the same wire arguments and stream as :meth:`forward`.
 
         Args:
             *args: Positional arguments forwarded to ``dspy.LM.aforward``.
@@ -494,7 +576,8 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.aforward`` result.
         """
-        return await super().aforward(*args, **self._one_wire_effort(kwargs))
+        with _whole_character_stream():
+            return await super().aforward(*args, **self._wire_kwargs(kwargs))
 
     def update_history(self, entry: object) -> None:
         """Fold one call's usage into the running totals and discard the entry.

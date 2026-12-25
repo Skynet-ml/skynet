@@ -276,6 +276,9 @@ conflicts = [
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+# Ruff skips an excluded file only in a folder scan. Without this, a format
+# call that names core/i18n_keys.py rewrites it.
+force-exclude = true
 
 [tool.ruff.format]
 # scripts/generate_i18n.py writes i18n_keys.py and its --check compares bytes.

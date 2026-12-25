@@ -485,7 +485,7 @@ function subscriptionHarness(proposer: BlackboxProposer): boolean {
   if (!harness) return false;
   return (
     SUBSCRIPTION_ONLY_HARNESSES.includes(harness) ||
-    (!!cli && harness === SUBSCRIPTION_HARNESSES[cli])
+    SUBSCRIPTION_CLIS.some((known) => known === cli && harness === SUBSCRIPTION_HARNESSES[known])
   );
 }
 

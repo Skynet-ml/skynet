@@ -162,6 +162,23 @@ _FAKE = textwrap.dedent(
             note("item/agentMessage/delta", itemId="m2", delta="Done")
             note("item/completed", item={**retry, "text": "Done"})
             done()
+        elif scenario == "cut":
+            note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
+            for delta in ("ok \\ud83d", "\\ude00"):
+                note("item/agentMessage/delta", itemId="m1", delta=delta)
+            note("item/completed", item={"id": "m1", "type": "agentMessage", "text": "ok \\U0001f600 the rest"})
+            done()
+        elif scenario in ("hook_block", "hook_late", "hook_tool"):
+            if scenario == "hook_late":
+                note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
+                note("item/agentMessage/delta", itemId="m1", delta="ok")
+            name = "preToolUse" if scenario == "hook_tool" else "userPromptSubmit"
+            note("hook/completed", run={"eventName": name, "source": "user", "status": "blocked",
+                 "entries": [{"kind": "feedback", "text": "\\u001b[31mno secrets\\u001b[0m"}]})
+            if scenario == "hook_tool":
+                note("item/started", item={"id": "m1", "type": "agentMessage", "text": ""})
+                note("item/agentMessage/delta", itemId="m1", delta="ok")
+            done()
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
             done("failed")
@@ -670,6 +687,22 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) 
     ]
 
 
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_codex: Path) -> None:
+    """An emoji in two deltas is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00", " the rest"])
+
+
 @pytest.mark.parametrize(
     ("decision", "wire", "asked"),
     [
@@ -1024,6 +1057,43 @@ async def test_item_events(tmp_path: Path, fake_codex: Path) -> None:
         TextDelta("ne", "final"),
         TurnCompleted("thr_1"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        (
+            "hook_block",
+            [TurnCompleted("thr_1", "error", "The userPromptSubmit hook (user) blocked the message: no secrets")],
+        ),
+        (
+            "hook_late",
+            [
+                TextDelta("ok", "final"),
+                Notice("warning", "The userPromptSubmit hook (user) blocked the message: no secrets"),
+                TurnCompleted("thr_1"),
+            ],
+        ),
+        ("hook_tool", [TextDelta("ok", "final"), TurnCompleted("thr_1")]),
+    ],
+)
+async def test_a_blocked_prompt_is_not_an_empty_success(
+    tmp_path: Path, fake_codex: Path, scenario: str, expected: list[Any]
+) -> None:
+    """Codex calls a turn good whose prompt a hook blocked, so the hook's reason ends it; a turn with work stays good.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        scenario: What the hook blocked.
+        expected: The turn's events.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        events = await _run(session, _config(tmp_path, scenario))
+    finally:
+        await session.close()
+    assert events == expected
 
 
 async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) -> None:

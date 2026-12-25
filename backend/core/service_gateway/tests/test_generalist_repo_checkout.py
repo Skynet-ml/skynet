@@ -812,7 +812,7 @@ async def _switch(
         github_token=lambda: "gh-token",
         change_environment=lambda raw: {"workspace": raw},
         # A chat with attached files has the shell also with no repository.
-        file_tools=command_tools(chat.runner),
+        file_tools=command_tools(chat.runner, variables=True),
         command_variables=True,
     )
     return events

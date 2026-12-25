@@ -426,7 +426,7 @@ def test_key_deleted_between_reads_gives_one_clean_message(
         model_router.route_local_byok_model("", job_store=store, username=_USER)
     assert (caught.value.code, caught.value.status_code) == ("billing.byok_missing_connection", 400)
     assert caught.value.detail == (
-        "No saved key for openrouter. Add a connection in Settings → Providers to run with your own key."
+        "No saved key for openrouter. Add a connection in Settings → Bring your own key to run with your own key."
     )
 
 
@@ -700,7 +700,11 @@ def test_generalist_byok_turn_skips_the_managed_gateway_base_url(
     async def first_event() -> dict[str, Any]:
         """Return the turn's first event."""
         stream = generalist.run_generalist_agent(
-            wizard_state=generalist.WizardState(), chat_history=[], user_message="hi", model_config=config_
+            wizard_state=generalist.WizardState(),
+            chat_history=[],
+            user_message="hi",
+            model_config=config_,
+            command_variables=True,
         )
         return await stream.__anext__()
 
