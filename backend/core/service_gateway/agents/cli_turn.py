@@ -3011,7 +3011,7 @@ async def _run_host_cli_turn(
         Args:
             listed: The CLI's list.
         """
-        remember(factory, account_folder(factory.provider_id, env), cwd, clean(listed.rows), stamp)
+        remember(factory, account_folder(factory.provider_id, env), cwd, clean(listed.rows), stamp, listed.full)
 
     async def run_session(config: SessionConfig, text: str) -> tuple[str, TurnCompleted | None]:
         """Send one prompt to the CLI and stream its turn.

@@ -31,7 +31,8 @@ import secrets
 import signal
 import socket
 import tempfile
-from collections.abc import AsyncIterator, Iterable, Mapping
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -68,8 +69,9 @@ from core.local.chat_providers.base import (
 from core.local.chat_providers.kept_clis import record_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
 from core.local.claude_code import find_cli, search_path
-from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
+from core.local.cli_commands import CliCommand, clean, command_word, is_path, resolve_command, split_command
 from core.local.cli_probe import cli_env
+from core.local.project_commands import read_project_commands
 
 PROVIDER_ID = "opencode"
 _HOSTNAME = "127.0.0.1"
@@ -81,10 +83,10 @@ _REQUEST_TIMEOUT_SECONDS = 30.0
 _ABORT_TIMEOUT_SECONDS = 10.0
 # The variant names that are effort levels, lowest first.
 _EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-# OpenCode 2.6.6 still added commands 3.9 s after its start, so a typed name gets this long to appear.
-_LATE_COMMAND_SECONDS = 5.0
 # Both server versions compact by a request, and no command list has it.
 _COMPACT = "compact"
+# The names that OpenCode 2 lists before it loads the user's config, and Skynet's own one.
+_BUILT_IN = frozenset({"init", "review", "goal", _COMPACT})
 _STOP_GRACE_SECONDS = 1.0
 _NOTE_HEAD = "This note from Skynet belongs to the user's next command, "
 _OUTPUT_TAIL = 4000
@@ -606,6 +608,8 @@ class OpenCodeSession:
         self._busy = False
         self._compacting = False
         self._interrupted = False
+        # Wakes a wait inside the turn; ``_interrupted`` alone is only read between two steps.
+        self._stopped = asyncio.Event()
         # The server's own entry of each command.
         self._commands: dict[str, dict[str, Any]] = {}
         # The user's answer to the card of a command, while the turn waits for it.
@@ -628,6 +632,7 @@ class OpenCodeSession:
         if binary is None:
             raise OpenCodeError("the opencode CLI is not installed")
         password = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        started = time.monotonic()
         self._proc = await asyncio.create_subprocess_exec(
             binary,
             "serve",
@@ -661,7 +666,7 @@ class OpenCodeSession:
             info = await self._call("GET", "/api/info")
             if isinstance(info, dict) and info.get("version"):
                 self._client.params = httpx.QueryParams({"location[directory]": str(cwd)})
-                self._v2 = OpenCodeV2(self._call, self._code_mode)
+                self._v2 = OpenCodeV2(self._call, self._code_mode, started)
 
     async def _read_output(self, stream: asyncio.StreamReader | None, ready: asyncio.Future[str] | None) -> None:
         """Keep the output tail and resolve ``ready`` with the server URL.
@@ -913,7 +918,7 @@ class OpenCodeSession:
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
             typed = split_command(prompt.strip())
-            rows, settled = await self._command_rows(prompt.strip()) if typed else ((), False)
+            rows, full = await self._wait_for_command(prompt.strip(), config.cwd) if typed else ((), False)
             text, known = resolve_command(clean(rows), prompt.strip())
             command = split_command(text) if known == "command" else None
             # A command file of the user can have the same name, and then OpenCode runs the file.
@@ -954,8 +959,8 @@ class OpenCodeSession:
             resume_id = None if failed else self._session_id or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
             return
-        if settled:
-            yield CommandsListed(rows)
+        if len(rows) > 1:
+            yield CommandsListed(rows, full)
         if known == "unknown" and not self._interrupted:
             yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
             return
@@ -1090,28 +1095,68 @@ class OpenCodeSession:
         reason = _CARD_REASONS[way]
         return ApprovalRequested(_COMMAND_CARD, "command", "bash", text, details, reason, session_scope=False)
 
-    async def _command_rows(self, prompt: str = "") -> tuple[tuple[dict[str, Any], ...], bool]:
-        """Read the server's commands, and read again for a while when the typed one is not there yet.
+    async def _command_lists(self) -> AsyncIterator[tuple[tuple[dict[str, Any], ...], bool, bool]]:
+        """Read the server's commands until the list is full.
 
-        Args:
-            prompt: The message, or ``""`` for the list alone.
-
-        Returns:
-            The command rows, and whether the list is complete enough to keep for later messages.
+        Yields:
+            The command rows, whether the server loaded the user's config before this read, and whether the list
+            is full. The last list is the only full one.
         """
         if self._v2 is None:
+            # OpenCode 1 answers only when its list is full.
             listed = await asyncio.wait_for(self._call("GET", "/command"), _ABORT_TIMEOUT_SECONDS)
-            return self._take_commands(listed or []), True
-        listed, settled = await self._v2.commands()
-        rows = self._take_commands(listed)
-        clock = asyncio.get_running_loop().time
-        end = clock() + _LATE_COMMAND_SECONDS
-        while settled and clock() < end and not self._interrupted:
-            if resolve_command(clean(rows), prompt)[1] != "unknown":
-                break
-            listed, settled = await self._v2.commands()
-            rows = self._take_commands(listed)
-        return rows, settled
+            yield self._take_commands(listed or []), True, True
+            return
+        async for entries, loaded, full in self._v2.commands():
+            yield self._take_commands(entries), loaded, full
+
+    async def _wait_for_command(self, prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
+        """Read the server's commands until the typed one is there, the list is full or the user stops the turn.
+
+        Args:
+            prompt: The message.
+            cwd: The chat's folder.
+
+        Returns:
+            The command rows, and whether the list is full.
+        """
+        read = asyncio.create_task(self._read_until(prompt, cwd))
+        stopped = asyncio.create_task(self._stopped.wait())
+        try:
+            await asyncio.wait({read, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            return read.result() if read.done() else ((), False)
+        finally:
+            read.cancel()
+            stopped.cancel()
+            await asyncio.gather(read, stopped, return_exceptions=True)
+
+    async def _read_until(self, prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
+        """Read the server's commands until the typed one is there or the list is full.
+
+        Args:
+            prompt: The message.
+            cwd: The chat's folder.
+
+        Returns:
+            The command rows, and whether the list is full.
+        """
+        name = (split_command(prompt) or ("", ""))[0]
+        path = is_path(name)
+        if path:
+            # A message can start with a file path, and it must not wait like a command that is not there yet.
+            files = await asyncio.to_thread(read_project_commands, PROVIDER_ID, cwd)
+            path = name.lower() not in {str(row["name"]).lower() for row in files}
+        rows: tuple[dict[str, Any], ...] = ()
+        before = None
+        async for rows, loaded, full in self._command_lists():
+            known = resolve_command(clean(rows), prompt)[1]
+            # The user's file replaces a built-in command of the same name, and the server lists the built-in first.
+            if known == "command" and (loaded or name.lower() not in _BUILT_IN):
+                return rows, full
+            if path and self._commands and rows == before:
+                return rows, full
+            before = rows
+        return rows, True
 
     def _take_commands(self, listed: list[Any]) -> tuple[dict[str, Any], ...]:
         """Keep the server's commands, and add ``/compact``, which has a request of its own.
@@ -1136,24 +1181,20 @@ class OpenCodeSession:
             {"name": _COMPACT},
         )
 
-    async def list_commands(self, folder: Path) -> list[CliCommand]:
+    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the commands of a folder from a throwaway server; no session opens.
 
         Args:
             folder: The folder.
 
-        Returns:
-            The commands.
-
-        Raises:
-            OpenCodeError: When the list did not settle, so that nobody keeps a part of it.
+        Yields:
+            The commands so far, and whether the list is full.
         """
         try:
             await self._start(folder, {})
-            rows, settled = await self._command_rows()
-            if not settled:
-                raise OpenCodeError("the OpenCode server gave no full command list")
-            return clean(rows)
+            async for rows, _, full in self._command_lists():
+                if self._commands:
+                    yield clean(rows), full
         finally:
             await self.close()
 
@@ -1610,6 +1651,7 @@ class OpenCodeSession:
     async def interrupt(self) -> None:
         """Stop the current turn."""
         self._interrupted = True
+        self._stopped.set()
         self._answer_command(False)
         if self._session_id is None:
             return
@@ -1707,17 +1749,19 @@ class _OpenCodeFactory:
         """
         return await OpenCodeSession().list_models()
 
-    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
-        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+    async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the CLI's slash commands in an empty folder so that no code of a project runs.
 
         Args:
             env: Not used: OpenCode has one account.
 
-        Returns:
-            The commands.
+        Yields:
+            The commands so far, and whether the list is full.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-opencode-") as empty:
-            return await OpenCodeSession().list_commands(Path(empty))
+            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty))) as lists:
+                async for listed in lists:
+                    yield listed
 
     def create(self) -> OpenCodeSession:
         """Return a new session.

@@ -2109,8 +2109,8 @@ async def test_antigravity_keeps_the_commands_of_a_model_listing(
     )
     fake.chmod(0o755)
     monkeypatch.setattr(acp, "find_cli", lambda _name: str(fake))
-    assert await cli_commands.listing(antigravity.PROVIDER, None, {}) == []
+    assert await cli_commands.listing(antigravity.PROVIDER, None, {}) == ([], False)
     assert not (tmp_path / "log.jsonl").exists()
     await antigravity.PROVIDER.list_models()
-    assert [row["name"] for row in await cli_commands.listing(antigravity.PROVIDER, None, {})] == ["goal"]
+    assert [row["name"] for row in (await cli_commands.listing(antigravity.PROVIDER, None, {}))[0]] == ["goal"]
     assert _requests(tmp_path, "session/prompt") == []

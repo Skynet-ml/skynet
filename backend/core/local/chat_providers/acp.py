@@ -29,7 +29,7 @@ import signal
 import sys
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -90,6 +90,8 @@ _EFFORT_PROBE_SECONDS = 8.0
 _MODEL_RESTORE_SECONDS = 3.0
 # An agent sends its command list some time after it opened the session.
 _COMMANDS_SECONDS = 3.0
+# An agent that sends new lists for longer than this counts as ready.
+_LAST_LIST_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
 # The error code of the ACP specification for "sign in first".
 AUTH_REQUIRED = -32000
@@ -2528,21 +2530,22 @@ class AcpChatProvider:
                         await self._apply_model(first)
         return [replace(model, efforts=efforts.get(model.id, ()), modes=modes) for model in models]
 
-    async def list_commands(self, folder: Path) -> list[CliCommand] | None:
-        """Open a throwaway session in a folder and wait for the agent's command list; no prompt goes out.
+    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Open a throwaway session in a folder and read the agent's command lists; no prompt goes out.
 
         Args:
             folder: The folder whose own commands count.
 
-        Returns:
-            The commands, or ``None`` when the agent sent no list in time.
+        Yields:
+            The commands so far, and whether the list is full; nothing when the agent sent no list in time.
         """
         try:
             await self._start(folder, {})
             params = {"cwd": str(folder), "mcpServers": []}
             result = _record(await self._request("session/new", params, self.opening_seconds))
             self._session_id = str(result["sessionId"])
-            return await self._commands.wait(_COMMANDS_SECONDS) or None
+            async for listed in self._commands.follow(_COMMANDS_SECONDS, _LAST_LIST_SECONDS):
+                yield listed
         finally:
             await self.close()
 
@@ -2603,19 +2606,21 @@ class AcpProviderFactory:
         """
         return await self._session_class().list_models()
 
-    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand] | None:
-        """Return the CLI's slash commands, read from a throwaway session in an empty folder.
+    async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the CLI's slash commands, read from a throwaway session in an empty folder.
 
         An agent can load the MCP servers, hooks and extensions of its folder, so no project's folder goes here.
 
         Args:
             env: Not used: these CLIs have one account.
 
-        Returns:
-            The commands, or ``None`` when the CLI gave no list.
+        Yields:
+            The commands so far, and whether the list is full; nothing when the CLI gave no list.
         """
         with tempfile.TemporaryDirectory(prefix=f"skynet-{self.provider_id}-") as empty:
-            return await self._session_class().list_commands(Path(empty))
+            async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
+                async for listed in lists:
+                    yield listed
 
     def create(self) -> AcpChatProvider:
         """Return a new session.

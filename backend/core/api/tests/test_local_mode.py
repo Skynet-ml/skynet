@@ -216,7 +216,7 @@ def test_cli_commands_list_the_chat_folder_commands(
     row = {"name": "deploy", "description": "Ship it", "hint": "target", "aliases": []}
     asked: list[tuple[str, Path | None]] = []
 
-    async def fake_listing(provider: Any, folder: Path | None, _env: Any) -> list[dict[str, Any]]:
+    async def fake_listing(provider: Any, folder: Path | None, _env: Any) -> tuple[list[dict[str, Any]], bool]:
         """Record what the route asks for and return one fixed command.
 
         Args:
@@ -225,10 +225,10 @@ def test_cli_commands_list_the_chat_folder_commands(
             _env: Unused.
 
         Returns:
-            One ``deploy`` command.
+            One ``deploy`` command, and that more can come.
         """
         asked.append((provider.provider_id, folder))
-        return [row]
+        return [row], True
 
     monkeypatch.setattr("core.api.routers.local_runtime.listing", fake_listing)
 
@@ -246,9 +246,9 @@ def test_cli_commands_list_the_chat_folder_commands(
     assert get(provider="kiro").status_code == 404
     monkeypatch.setattr(settings, "local_mode", True)
     assert get(provider="kiro", folder=str(tmp_path / "other")).status_code == 403
-    assert get(provider="gone").json() == {"label": "gone", "commands": []}
-    assert get(provider="claude-code", account="../x").json() == {"label": "Claude Code", "commands": []}
-    assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row]}
+    assert get(provider="gone").json() == {"label": "gone", "commands": [], "more": False}
+    assert get(provider="claude-code", account="../x").json() == {"label": "Claude Code", "commands": [], "more": False}
+    assert get(provider="kiro", folder=str(repo)).json() == {"label": "Kiro", "commands": [row], "more": True}
     assert asked == [("kiro", repo)]
 
 

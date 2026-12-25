@@ -33,7 +33,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -1466,19 +1466,22 @@ class RegistryProviderFactory:
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
 
-    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand] | None:
-        """Return the installed agent's slash commands, read in an empty folder; this never installs the agent.
+    async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the installed agent's slash commands, read in an empty folder; this never installs the agent.
 
         Args:
             env: Not used: an agent has one account.
 
-        Returns:
-            The commands, or ``None`` when the agent is not installed or gave no list.
+        Yields:
+            The commands so far, and whether the list is full; nothing when the agent is not installed or gave no
+            list.
         """
         if not self.installed():
-            return None
+            return
         with tempfile.TemporaryDirectory(prefix="skynet-acp-") as empty:
-            return await self._session_class().list_commands(Path(empty))
+            async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
+                async for listed in lists:
+                    yield listed
 
     def create(self) -> RegistryChatProvider:
         """Return a new session.

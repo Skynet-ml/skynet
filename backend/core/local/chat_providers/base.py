@@ -484,9 +484,11 @@ class CommandsListed:
     """The CLI reported its slash commands: the whole list, in place of an earlier one.
 
     ``rows`` are ``{name, description, hint, aliases}`` as the CLI wrote them, so they are untrusted text.
+    ``full`` is false when the CLI still loads some of its commands.
     """
 
     rows: tuple[dict[str, Any], ...]
+    full: bool = True
     type: Literal["commands_listed"] = "commands_listed"
 
 

@@ -411,7 +411,7 @@ void test("a very long name does not push the description out of the row", async
   assert.match(name.className, /max-w-/);
 });
 
-/** Answers each load with the next step of `answers`; a string is one command, null a failure. */
+/** Answers each load with the next step of `answers`; a string is one command (with `+`, more can come), null a failure. */
 function backend(answers: Array<string | null | Promise<string>>) {
   const asked: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -420,7 +420,8 @@ function backend(answers: Array<string | null | Promise<string>>) {
     asked.push(url.search);
     const name = await answers.shift();
     if (name == null) return new Response("{}", { status: 422 });
-    return Response.json({ label: "Kiro", commands: [row(name)] });
+    const more = name.endsWith("+");
+    return Response.json({ label: "Kiro", commands: [row(name.replace("+", ""))], more });
   }) as typeof fetch;
   return asked;
 }
@@ -451,6 +452,26 @@ void test("the list loads again after a CLI update, a focus and a turn, and a fa
   await settle();
   assert.equal(seen, "four");
   assert.equal(asked[0], "?provider=kiro&account=first&folder=%2Frepo");
+});
+
+void test("a list that is not full loads again until it is, and not after the chat closed", async () => {
+  const wait = () => React.act(async () => new Promise((done) => setTimeout(done, 1100)));
+  const asked = backend(["one+", "two+", "three", "four+", "five"]);
+  const { rerender } = await render(<Commands />);
+  await settle();
+  assert.equal(seen, "one");
+  await wait();
+  assert.equal(seen, "two");
+  await wait();
+  assert.equal(seen, "three");
+  await wait();
+  assert.equal(asked.length, 3);
+  await rerender(<Commands turn={1} />);
+  await settle();
+  assert.equal(seen, "four");
+  for (const unmount of mounted.splice(0)) await unmount();
+  await wait();
+  assert.equal(asked.length, 4);
 });
 
 void test("a late answer from before the update does not replace the new list", async () => {

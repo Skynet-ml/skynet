@@ -458,22 +458,23 @@ async def test_a_stop_before_the_command_leaves_no_note(fake_opencode: Path, tmp
         tmp_path: The test's folder.
     """
     session = opencode.OpenCodeSession(str(fake_opencode))
-    command_rows = session._command_rows
+    wait_for_command = session._wait_for_command
 
-    async def read_then_stop(prompt: str = "") -> tuple[tuple[dict[str, Any], ...], bool]:
+    async def read_then_stop(prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
         """Take the user's Stop while the setup reads the commands.
 
         Args:
             prompt: The message.
+            cwd: The chat's folder.
 
         Returns:
-            The commands, and whether the list settled.
+            The commands, and whether the list is full.
         """
-        rows = await command_rows(prompt)
+        rows = await wait_for_command(prompt, cwd)
         await session.interrupt()
         return rows
 
-    session._command_rows = read_then_stop  # type: ignore[method-assign]
+    session._wait_for_command = read_then_stop  # type: ignore[method-assign]
     try:
         events = await asyncio.wait_for(
             _collect(session, _config(tmp_path, "text", command_note="ask GPT"), "/review main"), 10
@@ -1031,22 +1032,23 @@ async def test_a_stop_before_the_card_shows_no_card(fake_opencode: Path, tmp_pat
         tmp_path: The test's temporary folder.
     """
     session = opencode.OpenCodeSession(str(fake_opencode))
-    command_rows = session._command_rows
+    wait_for_command = session._wait_for_command
 
-    async def read_then_stop(prompt: str = "") -> tuple[tuple[dict[str, Any], ...], bool]:
+    async def read_then_stop(prompt: str, cwd: Path) -> tuple[tuple[dict[str, Any], ...], bool]:
         """Take the user's Stop while the setup reads the commands.
 
         Args:
             prompt: The message.
+            cwd: The chat's folder.
 
         Returns:
-            The commands, and whether the list settled.
+            The commands, and whether the list is full.
         """
-        rows = await command_rows(prompt)
+        rows = await wait_for_command(prompt, cwd)
         await session.interrupt()
         return rows
 
-    session._command_rows = read_then_stop  # type: ignore[method-assign]
+    session._wait_for_command = read_then_stop  # type: ignore[method-assign]
     config = _config(tmp_path, "text")
     config = replace(config, env={**config.env, "FAKE_OC_TEMPLATE": json.dumps(_SHELL)})
     try:
