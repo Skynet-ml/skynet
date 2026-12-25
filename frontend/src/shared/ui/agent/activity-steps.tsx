@@ -341,7 +341,14 @@ function FadeScroll({ children }: { children: React.ReactNode }) {
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight > 1;
     setEdges((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
   }, []);
-  React.useLayoutEffect(measure);
+  React.useLayoutEffect(() => {
+    measure();
+    if (!ref.current || typeof ResizeObserver !== "function") return;
+    // A row that opens or closes changes the height with no draw of this box.
+    const observer = new ResizeObserver(measure);
+    for (const row of ref.current.children) observer.observe(row);
+    return () => observer.disconnect();
+  });
   const mask =
     edges.top || edges.bottom
       ? `linear-gradient(to bottom, ${edges.top ? "transparent" : "#000"}, #000 ${edges.top ? EDGE_FADE : "0px"}, #000 calc(100% - ${edges.bottom ? EDGE_FADE : "0px"}), ${edges.bottom ? "transparent" : "#000"})`

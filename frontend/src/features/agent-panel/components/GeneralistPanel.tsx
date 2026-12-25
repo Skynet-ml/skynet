@@ -2240,9 +2240,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [subagentLister, agent.messages],
   );
   const agentStopAllSubagents = agent.stopAllSubagents;
-  // The row renderers change with every token; the source calls the newest ones through this ref, so it
-  // publishes again only when the subagents, the ones that offer Stop, or the calls that wait for an
-  // approval change.
+  // The row renderers can change often; the source calls the newest ones through this ref. The tab's
+  // finished turns draw again only when the source is new, so it also publishes when data that the
+  // renderers draw changes.
   const subagentRenderers = React.useRef({ renderToolCall, isStepCall, stepLabel });
   React.useEffect(() => {
     subagentRenderers.current = { renderToolCall, isStepCall, stepLabel };
@@ -2516,6 +2516,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     stoppableSubagents,
     waitingSubagents,
     pendingApprovalKey,
+    confirmedUploadCalls,
+    reopenedCards,
+    writeBefore,
+    noticesBefore,
     toolNames,
     stepKind,
     agentStopSubagent,
