@@ -154,8 +154,8 @@ async function mount(answer: (change: number) => Promise<string | void> | string
       });
       await flush();
     },
-    /** Type a value and leave the field. */
-    type: async (label: string, value: string, at = 0) => {
+    /** Type a value, and leave the field unless `stay` is set. */
+    type: async (label: string, value: string, at = 0, stay = false) => {
       const el = named(label, at) as HTMLInputElement;
       const proto = el.tagName === "TEXTAREA" ? dom.window.HTMLTextAreaElement : dom.window.HTMLInputElement;
       await act(async () => {
@@ -163,7 +163,7 @@ async function mount(answer: (change: number) => Promise<string | void> | string
         Object.getOwnPropertyDescriptor(proto.prototype, "value")!.set!.call(el, value);
         el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
       });
-      await act(async () => el.blur());
+      if (!stay) await act(async () => el.blur());
       await flush();
     },
   };
@@ -230,3 +230,28 @@ void test("changes reach the backend one after the other, and the last one shows
   assert.deepEqual(m.sent, [{ values: { chrome: true } }, { values: { chrome: false } }]);
   assert.equal(m.named(CHROME).getAttribute("aria-checked"), "false");
 });
+
+for (const [label, first, second, saved] of [
+  [NUMBER, "60000", "70000", "50000"],
+  [FOLDERS, "/b", "/c", "/a"],
+  ["Value", "3", "4", "1"],
+] as const) {
+  for (const next of [second, saved]) {
+    void test(`${label}: an edit to ${next} during an open save is kept and saved`, async () => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const m = await mount((change) => (change === 1 ? held : undefined));
+      await m.type(label, first);
+      // The new text can still be unsaved when the answer of the first save arrives.
+      await m.type(label, next, 0, next === second);
+      release();
+      await flush();
+      await act(async () => m.named(label).blur());
+      await flush();
+      assert.equal(m.sent.length, 2);
+      assert.ok(JSON.stringify(m.sent[1]).includes(next));
+      const value = (m.named(label) as HTMLInputElement).value;
+      assert.equal(label === NUMBER ? value.replace(/\D/g, "") : value, next);
+    });
+  }
+}

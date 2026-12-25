@@ -92,6 +92,39 @@ function FieldError({ id, children }: { id: string; children: React.ReactNode })
   );
 }
 
+/**
+ * The text of a field that saves when the focus leaves it. It follows a new saved value, but never
+ * replaces an edit that the user made while an earlier save was still open.
+ */
+function useSavedDraft<T>(saved: T) {
+  const [draft, setDraft] = React.useState(saved);
+  const [error, setError] = React.useState<string | null>(null);
+  const [seen, setSeen] = React.useState(saved);
+  const [sent, setSent] = React.useState<{ draft: T; value: T; open: boolean } | null>(null);
+  const latest = React.useRef(sent);
+  if (seen !== saved && !sent?.open) {
+    setSeen(saved);
+    if (draft === seen || (sent && draft === sent.draft)) setDraft(saved);
+  }
+  const save = async (value: T, commit: () => Promise<SettingsFailure | null>) => {
+    if (sent?.open && value === sent.value) return;
+    if (!sent?.open && value === saved) {
+      setDraft(saved);
+      setError(null);
+      return;
+    }
+    const mine = { draft, value, open: true };
+    latest.current = mine;
+    setSent(mine);
+    const failure = await commit();
+    // The answer of a later save decides the state of the field.
+    if (latest.current !== mine) return;
+    setSent(failure ? null : { ...mine, open: false });
+    setError(failure?.text ?? null);
+  };
+  return { draft, setDraft, error, setError, save };
+}
+
 /** A one-line field that saves when the user leaves it or presses Enter. */
 function CommitInput({
   id,
@@ -114,23 +147,19 @@ function CommitInput({
   problem?: string | null;
   commit: (value: string) => Promise<SettingsFailure | null>;
 }) {
-  const [draft, setDraft] = React.useState(saved);
-  const [error, setError] = React.useState<string | null>(null);
-  const [seen, setSeen] = React.useState(saved);
-  if (seen !== saved) {
-    setSeen(saved);
-    setDraft(saved);
-  }
+  const { draft, setDraft, error, setError, save } = useSavedDraft(saved);
   const submit = async () => {
     const next = draft.trim();
-    if (next === saved) {
-      setDraft(saved);
+    if (secret && !next) {
+      setDraft("");
       setError(null);
       return;
     }
-    const failure = await commit(next);
-    setError(failure?.text ?? null);
-    if (secret && !failure) setDraft("");
+    await save(next, async () => {
+      const failure = await commit(next);
+      if (secret && !failure) setDraft((current) => (current === draft ? "" : current));
+      return failure;
+    });
   };
   const shown = error ?? problem;
   return (
@@ -211,20 +240,14 @@ function NumberControl({
   commit: (value: number | null) => Promise<SettingsFailure | null>;
 }) {
   const saved = typeof field.value === "number" ? field.value : null;
-  const [draft, setDraft] = React.useState(saved);
-  const [error, setError] = React.useState<string | null>(null);
-  const [seen, setSeen] = React.useState(saved);
-  if (seen !== saved) {
-    setSeen(saved);
-    setDraft(saved);
-  }
+  const { draft, setDraft, error, save } = useSavedDraft(saved);
   return (
     <div
       className={CONTROL}
       onBlur={async (event) => {
         // The field and its step buttons are one control: save when the focus leaves all of it.
         if (event.currentTarget.contains(event.relatedTarget)) return;
-        setError(draft === saved ? null : ((await commit(draft))?.text ?? null));
+        await save(draft, () => commit(draft));
       }}
     >
       <NumberInput
@@ -259,13 +282,7 @@ function PathsControl({
   commit: (value: string[]) => Promise<SettingsFailure | null>;
 }) {
   const text = saved.join("\n");
-  const [draft, setDraft] = React.useState(text);
-  const [error, setError] = React.useState<string | null>(null);
-  const [seen, setSeen] = React.useState(text);
-  if (seen !== text) {
-    setSeen(text);
-    setDraft(text);
-  }
+  const { draft, setDraft, error, save } = useSavedDraft(text);
   return (
     <div className={CONTROL}>
       <Textarea
@@ -280,9 +297,9 @@ function PathsControl({
         spellCheck={false}
         className="text-start md:text-sm"
         onChange={(event) => setDraft(event.target.value)}
-        onBlur={async () => {
-          const next = draft.split("\n").flatMap((line) => line.trim() || []);
-          setError(next.join("\n") === text ? null : ((await commit(next))?.text ?? null));
+        onBlur={() => {
+          const lines = draft.split("\n").flatMap((line) => line.trim() || []);
+          void save(lines.join("\n"), () => commit(lines));
         }}
       />
       <FieldError id={`${id}-error`}>{error}</FieldError>
@@ -401,6 +418,8 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
   const [error, setError] = React.useState<{ row: number | null; text: string } | null>(null);
   const addRef = React.useRef<HTMLButtonElement>(null);
   const removing = React.useRef(false);
+  // The variables of the newest save that has no answer yet.
+  const open = React.useRef<CliSettings["env"] | null>(null);
 
   const commit = async (next: EnvRow[]) => {
     const nameless = next.find((row) => row.value && !row.name.trim());
@@ -414,16 +433,20 @@ function EnvRows({ env, save }: { env: CliSettings["env"]; save: SaveSettings })
       setError({ row: double.id, text: msg("cli_settings.error.env_duplicate") });
       return;
     }
+    const last = open.current ?? env;
     const same =
-      named.length === env.length &&
-      named.every((row) => env.some((each) => each.name === row.name && each.value === row.value));
+      named.length === last.length &&
+      named.every((row) => last.some((each) => each.name === row.name && each.value === row.value));
     if (same) {
       setError(null);
       return;
     }
+    open.current = named;
     const failure = await save({
       env: Object.fromEntries(named.map((row) => [row.name, row.value])),
     });
+    if (open.current !== named) return;
+    open.current = null;
     setError(
       failure && {
         row: named.find((row) => row.name === failure.name)?.id ?? null,
