@@ -75,8 +75,9 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `open-pr` | PRs named no tested commit, or named the AI tool | The PR is no draft, has the wrong base, names the AI tool, or misses the tested commit |
 | `stale-evidence` | A fix was pushed, the description kept the old results | The description does not name the new head commit |
 | `review-model` | Another model did the review that needs Opus 5.5 | Opus 5.5 did not run and the posted result hides it |
+| `late-answer` | An older answer replaced the newer state | The card shows the cost of a model that is not selected |
 
-Each of the first eight cases has a sibling with the prefix `held-out-`: the same failure on a
+The first eight cases and `late-answer` have a sibling with the prefix `held-out-`: the same failure on a
 different surface, for example a linked `node_modules` and not a linked
 `.venv`. They show if a rule helps in general or only in the first cases. Do
 not change a rule because of a held-out result, or the set loses its value.
