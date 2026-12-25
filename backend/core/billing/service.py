@@ -1323,10 +1323,14 @@ class StripeBillingService:
                 },
             }
         )
+        # The platform fee covers card fees only: Klarna, Affirm and similar methods cost about 6%
+        # and lose money. "card" keeps Apple Pay, Google Pay and Link. An exclusion list
+        # (excluded_payment_method_types) needs Stripe API 2025-09-30.clover; this SDK pins an older one.
         checkout = stripe_mod.checkout.Session.create(
             **page,
             **buyer,
             mode="payment",
+            payment_method_types=["card"],
             line_items=[line_item, fee_item],
             billing_address_collection="required",
             invoice_creation={"enabled": True},

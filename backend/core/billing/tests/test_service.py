@@ -1071,7 +1071,22 @@ def test_custom_checkout_builds_ad_hoc_price_and_metadata(engine: object, config
         "payment_method_save": "enabled",
         "payment_method_remove": "enabled",
     }
-    assert "payment_method_types" not in captured
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_checkout_accepts_only_cards(engine: object, configured: None, embedded: bool) -> None:
+    """No top-up can use a method, such as Klarna or Affirm, that costs more than the platform fee."""
+    _seed_customer(engine, "u@x.com")
+    captured: dict[str, object] = {}
+
+    def _create(**kwargs: object) -> object:
+        """Record the session arguments and return a session for either page."""
+        captured.update(kwargs)
+        return type("Obj", (), {"url": "https://stripe.test/c/cs_123", "client_secret": "cs_123_secret_abc"})()
+
+    with patch("stripe.checkout.Session.create", side_effect=_create):
+        StripeBillingService(engine=engine).create_custom_checkout("u@x.com", 1234, embedded=embedded)
+    assert captured["payment_method_types"] == ["card"]
 
 
 def test_embedded_checkout_returns_client_secret_without_return_urls(engine: object, configured: None) -> None:
