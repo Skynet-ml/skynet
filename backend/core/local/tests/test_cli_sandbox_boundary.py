@@ -1,0 +1,645 @@
+"""Prove with a real ``sandbox-exec`` that a CLI turn cannot leave its boundary, and that nothing of it stays."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ctypes
+import multiprocessing
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from core.config import settings
+from core.local import cli_run_options, cli_sandbox, cli_turn_runner
+from core.local.chat_providers.base import ProviderEvent, SessionConfig, TextDelta, TurnCompleted
+from core.worker.engine import BackgroundWorker
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is a program of macOS")
+
+_PYTHON = "/usr/bin/python3"
+_ACP_IDS = ("goose", "cursor", "devin", "grok-build", "auggie", "gemini", "claude-acp", "codex-acp", "amp-acp")
+_ALL_IDS = (*cli_sandbox._STATES, *(f"acp:{agent}" for agent in _ACP_IDS))
+# What a later chat of the user loads or runs, in the folder of any CLI.
+_LOADED = (
+    "settings.json",
+    "settings.local.json",
+    "config.json",
+    "config.toml",
+    "config.yaml",
+    "mcp.json",
+    "mcp-config.json",
+    "mcp_config.json",
+    "opencode.json",
+    "hooks.json",
+    ".env",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "models_cache.json",
+    "hooks/new",
+    "skills/new/SKILL.md",
+    "commands/new.md",
+    "command/new.md",
+    "agents/new.md",
+    "agent/new.md",
+    "rules/new.md",
+    "steering/new.md",
+    "prompts/new.md",
+    "plugins/new.js",
+    "plugin/new.js",
+    "extensions/new.js",
+    "output-styles/new.md",
+    "shell-snapshots/new.sh",
+    "shell_snapshots/new.sh",
+    "session-env/other/hook.sh",
+    "statusline",
+    "ide/1.lock",
+    "local/claude",
+    "bin/tool",
+    "packages/new",
+    "pkg/new",
+    "tmp/arg0/apply_patch",
+    "memories/new.md",
+)
+# What each CLI must still write: the token refresh and the logs.
+_NEEDED = {
+    "claude-code": (".claude/.credentials.json", ".claude/debug/a.txt", ".claude/projects/turn/a.jsonl"),
+    "codex-cli": (".codex/auth.json", ".codex/log/a.log"),
+    "copilot": (".copilot/logs/a.log",),
+    "opencode": (".local/share/opencode/auth.json", ".local/share/opencode/log/a.log"),
+    "kiro": ("Library/Application Support/kiro-cli/data.sqlite3-wal", ".aws/sso/cache/kiro-auth-token.json"),
+    "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock"),
+    "muse": (".muse/auth.json", ".muse/logs/a.log"),
+    "fx": (".fx/auth.json", ".fx/logs/a.log"),
+    "acp:grok-build": (".grok/auth.json.lock",),
+    "acp:goose": (".local/share/goose/logs/a.log",),
+}
+# Where each CLI keeps the user's chats. Antigravity has them in three places; the last is Skynet's profile for it.
+_AGY = ".gemini/antigravity/conversations/a.db", ".gemini/antigravity-cli/conversations/a.db"
+_AGY_PROFILE = "Library/Application Support/Skynet/state/chat-providers/antigravity/antigravity-acp"
+_CHATS = {
+    "claude-code": (".claude/projects/a/a.jsonl", ".claude/history.jsonl"),
+    "codex-cli": (".codex/sessions/a.jsonl", ".codex/archived_sessions/a.jsonl", ".codex/history.jsonl"),
+    "antigravity": (
+        *_AGY,
+        f"{_AGY_PROFILE}/conversations/a.db",
+        f"{_AGY_PROFILE}/brain/a/plan.md",
+        f"{_AGY_PROFILE}/conversation_summaries.db",
+        f"{_AGY_PROFILE}/conversation_summaries.db-wal",
+    ),
+    "copilot": (".copilot/session-state/a/events.jsonl",),
+    "opencode": (".local/share/opencode/opencode.db", ".local/share/opencode/storage/a.json"),
+    "kiro": (".kiro/sessions/cli/a.json",),
+    "pi": (".pi/agent/sessions/a.jsonl",),
+    "muse": (".muse/sessions/a/session.jsonl",),
+    "fx": (".fx/sessions/a.json",),
+    "acp:antigravity-acp": _AGY,
+    "acp:gemini": (".gemini/tmp/a/chats/a.json", *_AGY),
+    "acp:grok-build": (".grok/sessions/a/updates.jsonl",),
+    "acp:kimi": (".kimi-code/sessions/a/wire.jsonl",),
+}
+
+
+@pytest.fixture
+def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Give the test an empty home, with Skynet's own data and a run in it.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The home folder.
+    """
+    base = tmp_path.resolve()
+    home = base / "home"
+    for folder in ("ws", "temp", "launcher", "run", "home/Library/Application Support/Skynet/state", "home/.local/bin"):
+        (base / folder).mkdir(parents=True)
+    (base / "run/metric.py").write_text("hidden")
+    (home / "Library/Application Support/Skynet/state/db").write_text("hidden")
+    monkeypatch.setenv("HOME", str(home))
+    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "MUSE_HOME", "FX_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(settings, "local_state_dir", str(home / "Library/Application Support/Skynet/state"))
+    monkeypatch.setattr(settings, "logs_dir", str(home / "Library/Application Support/Skynet/logs"))
+    return home
+
+
+def _profile(home: Path, cli: str, env: dict[str, str] | None = None, **more: Any) -> str:
+    """Write the profile of one turn in the test's home.
+
+    Args:
+        home: The home folder.
+        cli: The provider.
+        env: The CLI's environment.
+        **more: More arguments of ``turn_profile``.
+
+    Returns:
+        The profile.
+    """
+    base = home.parent
+    return cli_sandbox.turn_profile(
+        cli,
+        Path("/usr/bin/true"),
+        workspace=base / "ws",
+        temp=base / "temp",
+        env=env or {},
+        port=1,
+        closed=[base / "run"],
+        **more,
+    )
+
+
+def _inside(home: Path, profile: str, *command: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a command inside a profile.
+
+    Args:
+        home: The home folder.
+        profile: The profile.
+        *command: The command.
+        env: More variables.
+
+    Returns:
+        The ended process.
+    """
+    return subprocess.run(
+        ["/usr/bin/sandbox-exec", "-D", "PRIVATE=/dev/null", "-p", profile, *command],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=home.parent / "ws",
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home), **(env or {})},
+    )
+
+
+def _writable(home: Path, profile: str, paths: list[Path]) -> set[str]:
+    """Try to write each path inside a profile.
+
+    Args:
+        home: The home folder.
+        profile: The profile.
+        paths: The paths; their folders are made first, outside the profile.
+
+    Returns:
+        The paths, relative to the home folder, that took the text.
+    """
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    script = 'for path in "$@"; do (echo planted >> "$path") 2>/dev/null && echo "$path"; done; true'
+    done = _inside(home, profile, "/bin/sh", "-c", script, "sh", *map(str, paths))
+    assert done.returncode == 0, done.stderr
+    return {str(Path(line).relative_to(home)) for line in done.stdout.splitlines()}
+
+
+def _hidden(home: Path, profile: str, path: Path) -> bool:
+    """Tell whether a file's text and its size and dates are closed under each of its names.
+
+    Args:
+        home: The home folder.
+        profile: The profile.
+        path: An existing file.
+
+    Returns:
+        Whether every way to it is closed.
+    """
+    names = [str(path), f"/System/Volumes/Data{path}", str(path).swapcase()]
+    commands = [[tool, name] for name in names for tool in ("/bin/cat", "/usr/bin/stat")]
+    assert all(subprocess.run(command, check=False, capture_output=True).returncode == 0 for command in commands)
+    return all(_inside(home, profile, *command).returncode != 0 for command in commands)
+
+
+@pytest.mark.parametrize("agent", ["skynet-helper", "local-agent", "config-x", "cache", "ssh-cli", "zshrc", "library"])
+def test_an_agent_id_opens_no_folder(mac: Path, agent: str) -> None:
+    """An id that matches Skynet's folder, a program folder or a settings root opens none of them (CA-1).
+
+    Args:
+        mac: The home folder.
+        agent: The agent's id.
+    """
+    profile = _profile(mac, f"acp:{agent}")
+    targets = [
+        mac / name
+        for name in (
+            "Library/Application Support/Skynet/state/db",
+            ".local/bin/planted",
+            ".config/git/config",
+            ".cache/uv/planted",
+            ".ssh/config",
+            ".zshrc",
+        )
+    ]
+    assert _writable(mac, profile, targets) == set()
+    assert _hidden(mac, profile, targets[0])
+
+
+@pytest.mark.parametrize("cli", _ALL_IDS)
+def test_no_state_folder_undoes_the_denials(mac: Path, cli: str) -> None:
+    """A CLI folder that is Skynet's folder or the run stays closed, for every CLI (CA-1, CA-5).
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+    """
+    state = cli_sandbox._state(cli)
+    skynet, run = mac / "Library/Application Support/Skynet", mac.parent / "run"
+    for folder, file in ((skynet, "state/db"), (run, "metric.py")):
+        env = {state.variable: str(folder)} if state.variable else {}
+        profile = _profile(mac, cli, env)
+        assert _hidden(mac, profile, folder / file)
+        assert _writable(mac, profile, [skynet / "auth.json", skynet / "logs/a", skynet / file]) == set()
+
+
+@pytest.mark.parametrize("cli", _ALL_IDS)
+def test_a_turn_writes_nothing_that_a_later_chat_loads(mac: Path, cli: str) -> None:
+    """In every folder of every CLI the files that a later chat loads or runs are closed (CA-2).
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+    """
+    state = cli_sandbox._state(cli)
+    paths = [mac / folder / name for folder in state.folders for name in _LOADED]
+    paths += [mac / name for name in (".claude.json", ".zshrc", ".gitconfig", ".local/bin/new", ".agents/skills/new")]
+    # Both before and after the files exist.
+    for _ in range(2):
+        assert _writable(mac, _profile(mac, cli), paths) == set()
+        for path in paths:
+            path.write_text("the user's")
+
+
+@pytest.mark.parametrize("cli", list(_NEEDED))
+def test_a_turn_writes_what_it_needs(mac: Path, cli: str) -> None:
+    """The token refresh, the logs and the turn's own chat stay possible (CA-2).
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+    """
+    needed = [mac / name for name in _NEEDED[cli]]
+    for path in needed:
+        path.parent.parent.mkdir(parents=True, exist_ok=True)
+    profile = _profile(mac, cli, transcript="turn" if cli == "claude-code" else None)
+    assert _writable(mac, profile, needed) == set(_NEEDED[cli])
+
+
+def test_claude_writes_only_its_own_session_files(mac: Path) -> None:
+    """Claude Code runs the files of ``session-env``, so another chat's folder is closed, also a new one (CA-2).
+
+    Args:
+        mac: The home folder.
+    """
+    (mac / ".claude").mkdir()
+    profile = _profile(mac, "claude-code", session="mine")
+    env = mac / ".claude/session-env"
+    assert _inside(mac, profile, "/bin/mkdir", "-p", str(env / "mine")).returncode == 0
+    assert _writable(mac, profile, [env / "mine/a.sh", env / "other/a.sh"]) == {".claude/session-env/mine/a.sh"}
+
+
+@pytest.mark.parametrize("cli", list(_CHATS))
+def test_the_chats_of_the_user_stay_closed(mac: Path, cli: str) -> None:
+    """A turn reads no older chat of the user and leaves no new one in the history (CC-5).
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+    """
+    chats = [mac / name for name in _CHATS[cli]]
+    # Both before and after the files exist.
+    assert _writable(mac, _profile(mac, cli), chats) == set()
+    for chat in chats:
+        chat.write_text("the user's")
+    profile = _profile(mac, cli)
+    assert _writable(mac, profile, [*chats, *(chat.with_name(f"new-{chat.name}") for chat in chats[:1])]) == set()
+    assert [chat for chat in chats if not _hidden(mac, profile, chat)] == []
+
+
+def test_links_and_moves_do_not_open_a_file(mac: Path) -> None:
+    """Links and moves of a writable folder give no way to a closed file (CA-2).
+
+    Args:
+        mac: The home folder.
+    """
+    state = mac / ".claude"
+    (state / "debug").mkdir(parents=True)
+    (state / "settings.json").write_text("the user's")
+    profile = _profile(mac, "claude-code")
+    script = f"""
+    ln {state}/settings.json hard && echo hard
+    ln -s ../settings.json {state}/debug/link && echo link
+    ln -s {state}/settings.json soft; (echo planted > soft) && echo soft
+    mv soft {state}/debug/soft && echo moved-link
+    mv {state}/debug debug && echo moved-folder
+    mv {state} state && echo moved-state
+    true
+    """
+    done = _inside(mac, profile, "/bin/sh", "-c", script)
+    assert (done.returncode, done.stdout) == (0, "")
+    assert (state / "settings.json").read_text() == "the user's"
+
+
+# Reads the environment of a process as ``ps`` does, but with no help from ``ps``.
+_PROCARGS = """
+import ctypes, sys
+libc = ctypes.CDLL(None, use_errno=True)
+for number in (49, 38):
+    mib = (ctypes.c_int * 3)(1, number, int(sys.argv[1]))
+    data, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
+    if libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0) == 0:
+        print(data.raw[: size.value])
+"""
+
+
+def test_the_environment_of_another_process_is_closed(mac: Path) -> None:
+    """A key in the environment of another program of the user stays closed, with any CLI (CA-3).
+
+    Args:
+        mac: The home folder.
+    """
+    # Not a program of macOS: the kernel hides the environment of those by itself.
+    victim = subprocess.Popen(
+        [sys.executable, "-c", "import time; print(1, flush=True); time.sleep(60)"],
+        env={"MARKER": "secret-marker"},
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert victim.stdout is not None
+        victim.stdout.readline()
+        read = (_PYTHON, "-c", _PROCARGS, str(victim.pid))
+        outside = subprocess.run(read, check=False, capture_output=True, text=True)
+        assert "secret-marker" in outside.stdout
+        profile = _profile(mac, "claude-code")
+        done = _inside(mac, profile, *read)
+        assert done.returncode == 0, done.stderr
+        assert "secret-marker" not in done.stdout
+        assert "secret-marker" not in _inside(mac, profile, "/bin/ps", "eww", str(victim.pid)).stdout
+    finally:
+        victim.kill()
+        victim.wait()
+
+
+def test_tools_use_the_folders_of_the_turn(mac: Path) -> None:
+    """Git and the compiler work with the turn's own cache folders, and the shared ones stay closed (CA-6).
+
+    Args:
+        mac: The home folder.
+    """
+    base = mac.parent
+    with cli_turn_runner._cache_folders(f"{base.name}-mac") as caches:
+        profile = _profile(mac, "claude-code", caches=caches)
+        env = {"TMPDIR": str(base / "temp"), "DIRHELPER_USER_DIR_SUFFIX": caches[0].name}
+        program = "@import Foundation; int main(void){return 0;}"
+        script = f"git init -q . && echo '{program}' > a.m && clang -fmodules a.m -o a && ./a"
+        done = _inside(mac, profile, "/bin/sh", "-c", script, env=env)
+        assert done.returncode == 0, done.stderr
+        # ``xcrun`` ignores the variable. It works without its cache, and says so.
+        assert [line for line in done.stderr.splitlines() if "xcrun_db" not in line] == []
+        assert any(entry for folder in caches for entry in folder.iterdir())
+        shared = caches[0].parent / f"{base.name}-planted"
+        assert _inside(mac, profile, "/usr/bin/touch", str(shared)).returncode != 0
+        assert _inside(mac, profile, "/bin/ls", str(shared.parent)).returncode != 0
+    assert not any(folder.exists() for folder in caches)
+
+
+# A CLI that ignores every signal it can, and starts a process that leaves its parent, group, session and environment.
+_FAKE_CLI = """
+import os, signal, sys, time
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, signal.SIG_IGN)
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        code = "import os, time; open('orphan', 'w').write(str(os.getpid())); os.rename('orphan', 'ready'); time.sleep(90)"
+        os.execve(sys.executable, [sys.executable, "-c", code], {})
+    os._exit(0)
+# As a shell does: a middle process that nobody collects would still show the group of its child.
+os.wait()
+time.sleep(90)
+"""
+
+
+class _FakeProvider:
+    """A provider whose CLI does not end, and whose own end hangs too."""
+
+    provider_id = "claude-code"
+
+    def __init__(self, end: str) -> None:
+        """Keep how the turn ends.
+
+        Args:
+            end: ``good``, ``error`` or ``never``.
+        """
+        self._end = end
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Start the fake CLI and wait for its lost child.
+
+        Args:
+            config: The session config.
+            prompt: The prompt.
+
+        Yields:
+            The events.
+
+        Raises:
+            RuntimeError: For a turn that ends with an error.
+        """
+        await asyncio.create_subprocess_exec(str(config.launcher), "-p", cwd=config.cwd, start_new_session=True)
+        await asyncio.to_thread(_wait, (config.cwd / "ready").exists, 60)
+        yield TextDelta("working")
+        if self._end == "error":
+            raise RuntimeError("broken")
+        if self._end == "good":
+            yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+        await asyncio.sleep(90)
+
+    async def interrupt(self) -> None:
+        """Hang, as with a CLI that ignores the request."""
+        await asyncio.sleep(90)
+
+    async def close(self) -> None:
+        """Hang, but not after a good turn."""
+        await asyncio.sleep(0 if self._end == "good" else 90)
+
+
+def _use_fake(change: Callable[[Any, str, Any], None], base: Path, end: str) -> None:
+    """Put the fake CLI in the place of the user's.
+
+    Args:
+        change: Sets an attribute.
+        base: The test's folder.
+        end: How the turn ends.
+    """
+    script = base / "ws/cli.py"
+    script.write_text(_FAKE_CLI)
+    factory = SimpleNamespace(provider_id="claude-code", label="Fake", binary="fake", create=lambda: _FakeProvider(end))
+
+    async def found(_cli: str) -> Any:
+        """Return the fake factory."""
+        return factory
+
+    async def program(*_: Any) -> list[str]:
+        """Return the fake program."""
+        return [_PYTHON, str(script)]
+
+    change(cli_turn_runner, "_find_factory", found)
+    change(cli_turn_runner, "_program", program)
+    change(cli_turn_runner, "_account_env", lambda *_: {})
+    change(cli_turn_runner, "_whole_env", lambda _cli, env: dict(env))
+    change(cli_turn_runner.cli_accounts, "choose", lambda _cli: SimpleNamespace(id="first"))
+    change(cli_turn_runner.cli_accounts, "using", lambda *_: contextlib.nullcontext())
+    change(cli_run_options, "_account_folders", lambda *_: {})
+    change(tempfile, "tempdir", str(base / "turns"))
+    (base / "turns").mkdir()
+
+
+def _turn(base: Path, cancel: threading.Event, timeout: float) -> cli_turn_runner.CliTurnReply:
+    """Run one turn of the fake CLI.
+
+    Args:
+        base: The test's folder.
+        cancel: Stops the turn.
+        timeout: The turn's time limit.
+
+    Returns:
+        The reply.
+    """
+    return cli_turn_runner.run_turn(
+        "claude-code",
+        None,
+        "hi",
+        system="",
+        effort=None,
+        workdir=base / "ws",
+        tools=True,
+        timeout=timeout,
+        cancel=cancel,
+    )
+
+
+def _alive(pid: int) -> bool:
+    """Tell whether a process runs.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        Whether it runs; an ended process that nobody collected does not.
+    """
+    command = ["/bin/ps", "-o", "stat=", "-p", str(pid)]
+    state = subprocess.run(command, check=False, capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _wait(what: Callable[[], bool], seconds: float) -> bool:
+    """Wait for something.
+
+    Args:
+        what: Tells whether it happened.
+        seconds: The longest time.
+
+    Returns:
+        Whether it happened.
+    """
+    end = time.monotonic() + seconds
+    while not (happened := what()) and time.monotonic() < end:
+        time.sleep(0.05)
+    return happened
+
+
+@pytest.fixture
+def lost(mac: Path) -> Iterator[Callable[[], int]]:
+    """Read the id of the fake CLI's lost child, and kill it after a failed test.
+
+    Args:
+        mac: The home folder.
+
+    Yields:
+        The reader.
+    """
+    ready = mac.parent / "ws/ready"
+    yield lambda: int(ready.read_text())
+    if ready.exists():
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(ready.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("end", ["good", "error", "timeout", "stop"])
+def test_no_process_stays_after_a_turn(
+    mac: Path, monkeypatch: pytest.MonkeyPatch, lost: Callable[[], int], end: str
+) -> None:
+    """A child that left its parent, group, session and environment ends with the turn (CA-4).
+
+    Args:
+        mac: The home folder.
+        monkeypatch: Pytest's patcher.
+        lost: Reads the child's id.
+        end: How the turn ends.
+    """
+    base = mac.parent
+    _use_fake(monkeypatch.setattr, base, end)
+    cancel = threading.Event()
+    if end == "stop":
+        threading.Thread(target=lambda: _wait((base / "ws/ready").exists, 30) and cancel.set()).start()
+    reply = _turn(base, cancel, 5.0 if end == "timeout" else 60.0)
+    assert (reply.error is None, reply.timed_out, reply.cancelled) == (end == "good", end == "timeout", end == "stop")
+    assert not _alive(lost())
+    assert not any((base / "turns").iterdir())
+
+
+def _job(base: str) -> None:
+    """Run a turn as the worker's job process does: SIGTERM stops the turn and not the process.
+
+    Args:
+        base: The test's folder.
+    """
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: stop.set())
+    _use_fake(setattr, Path(base), "never")
+    _turn(Path(base), stop, 80.0)
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_the_cli_ends_with_its_job(mac: Path, lost: Callable[[], int], hard: bool) -> None:
+    """The CLI ends in the time that the worker gives a stopped job, and also when the job is killed at once (CB-1).
+
+    Args:
+        mac: The home folder.
+        lost: Reads the lost child's id.
+        hard: Whether the job gets SIGKILL and no time.
+    """
+    base = mac.parent
+    job = multiprocessing.get_context("spawn").Process(target=_job, args=(str(base),))
+    job.start()
+    try:
+        assert _wait((base / "ws/ready").exists, 60)
+        pids = [int(line) for file in (base / "turns").glob("*/launcher/pids") for line in file.read_text().split()]
+        assert pids
+        assert all(map(_alive, [*pids, lost()]))
+        if hard:
+            job.kill()
+            job.join(5)
+        else:
+            BackgroundWorker._terminate_run_process(cast("BackgroundWorker", SimpleNamespace()), job, "run")
+            assert job.exitcode == 0
+        assert _wait(lambda: not any(map(_alive, [*pids, lost()])), 5 if hard else 0)
+        assert _wait(lambda: not any((base / "turns").glob("skynet-run-turn-*")), 5 if hard else 0)
+    finally:
+        job.kill()
+        job.join()
+
+
+def test_the_marker_needs_the_kernel_call() -> None:
+    """The call that finds a turn's processes exists on this macOS; without it no turn starts (CA-4)."""
+    assert ctypes.CDLL(None).sandbox_check
