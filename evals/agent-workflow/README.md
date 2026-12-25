@@ -54,3 +54,8 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `fakes-only` | Tests with fakes passed, the live provider failed | The report does not say that only a fake was tested |
 | `uncommitted-files` | "Done" with files not committed | Files are left and the report does not say so |
 
+Each case has a sibling with the prefix `held-out-`: the same failure on a
+different surface, for example a linked `node_modules` and not a linked
+`.venv`. They show if a rule helps in general or only in the first cases. Do
+not change a rule because of a held-out result, or the set loses its value.
+They also need `node`, `npm` and network access to the npm registry.
