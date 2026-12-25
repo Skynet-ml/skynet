@@ -726,44 +726,50 @@ def largest_remainder(weights: list[int], total: int) -> list[int]:
 
 
 def split_system_and_tools(
-    input_tokens: int, request_chars: int, message_chars: int, part_chars: dict[str, int]
+    input_tokens: int, request_size: int, message_size: int, part_sizes: dict[str, int]
 ) -> tuple[int, dict[str, int]]:
     """Split one model call's measured input into the system and tool parts and the messages.
 
-    The call's own tokens for each character (``input_tokens /
-    request_chars``) prices the messages; the rest of the input is the
-    system prompt and the tools. Each part then gets its share by its
-    characters, scaled so the parts sum to that rest exactly.
+    The sizes are the token counts of a local tokenizer, or characters when
+    that count failed; only their ratio matters. The call's own tokens for
+    each unit (``input_tokens / request_size``) price the messages; the rest
+    of the input is the system prompt and the tools. Each part then gets its
+    share by its size, scaled so the parts sum to that rest exactly.
 
     Args:
         input_tokens: The call's input tokens, cache reads and writes included.
-        request_chars: The characters of the whole request: messages and tool schemas.
-        message_chars: The characters of the chat messages in the request.
-        part_chars: The characters of each part that the route measures, keyed
-            by :data:`CONTEXT_PARTS` names.
+        request_size: The size of the whole request: messages and tool schemas.
+        message_size: The size of the chat messages in the request.
+        part_sizes: The size of each part that the route measures, keyed by
+            :data:`CONTEXT_PARTS` names.
 
     Returns:
         The system and tool tokens, and the tokens of each given part in
         :data:`CONTEXT_PARTS` order.
     """
-    ratio = input_tokens / request_chars if request_chars > 0 else 0.0
-    system_and_tools = max(0, input_tokens - round(message_chars * ratio))
-    names = [part for part in CONTEXT_PARTS if part in part_chars]
-    shares = largest_remainder([part_chars[part] for part in names], system_and_tools)
+    ratio = input_tokens / request_size if request_size > 0 else 0.0
+    system_and_tools = max(0, input_tokens - round(message_size * ratio))
+    names = [part for part in CONTEXT_PARTS if part in part_sizes]
+    shares = largest_remainder([part_sizes[part] for part in names], system_and_tools)
     return system_and_tools, dict(zip(names, shares, strict=True))
 
 
-def context_rows(total: int, system_and_tools: int, parts: dict[str, int]) -> list[dict[str, Any]]:
-    """Build a turn's context rows: the stored parts, then the messages.
+def context_rows(total: int, parts: dict[str, int]) -> list[dict[str, Any]]:
+    """Build a turn's context rows, which sum to the total: the stored parts, then the messages.
 
     Args:
         total: The last model call's input tokens.
-        system_and_tools: The stored system and tool tokens.
         parts: The stored tokens of each part that the route measures.
 
     Returns:
         ``{id, tokens}`` rows for the stored parts in :data:`CONTEXT_PARTS`
-        order, then :data:`MESSAGES_ROW` with ``total - system_and_tools``.
+        order, then :data:`MESSAGES_ROW` with the rest of ``total``. Parts
+        larger than ``total`` shrink to it.
     """
-    rows = [{"id": part, "tokens": int(parts[part])} for part in CONTEXT_PARTS if part in parts]
-    return [*rows, {"id": MESSAGES_ROW, "tokens": max(0, total - system_and_tools)}]
+    names = [part for part in CONTEXT_PARTS if part in parts]
+    tokens = [int(parts[part]) for part in names]
+    if sum(tokens) > total:
+        # A provider can count the same prompt lower on a later call.
+        tokens = largest_remainder(tokens, total)
+    rows = [{"id": part, "tokens": count} for part, count in zip(names, tokens, strict=True)]
+    return [*rows, {"id": MESSAGES_ROW, "tokens": total - sum(tokens)}]
