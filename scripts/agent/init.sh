@@ -123,13 +123,15 @@ process.exit(ok ? 0 : 1);
 JS
 }
 
+# macOS and some Linux file systems copy without using new disk space.
+copy=(cp -a --reflink=auto)
+[ "$(uname)" = Darwin ] && copy=(cp -cRp)
+
 # Copy node_modules from another worktree with the same lockfile. Never link:
 # an edit in one worktree must not change another. The copy gets its real name
 # only when it is complete. Git, tsc and ESLint ignore the temporary folder.
 copy_install() {
   local tree src tmp=frontend/.node_modules.copy
-  local -a copy=(cp -a --reflink=auto)
-  [ "$(uname)" = Darwin ] && copy=(cp -cRp)
   rm -rf "$tmp"
   while IFS= read -r tree; do
     src="$tree/frontend/node_modules"
@@ -141,11 +143,6 @@ copy_install() {
       installed_matches "$src" && [ ! "$src/.package-lock.json" -nt "$tmp" ] &&
       rm -rf "$tmp"/node_modules/{.cache,.vite} frontend/node_modules && mv "$tmp/node_modules" frontend/; then
       rm -rf "$tmp"
-      # tsc checks each file hash in this cache, so an old one is safe.
-      [ -f frontend/tsconfig.tsbuildinfo ] ||
-        cp "$tree/frontend/tsconfig.tsbuildinfo" frontend/ 2>/dev/null
-      copy_lint_cache "$tree/frontend/" "$ROOT/frontend/"
-      copy_build_cache "$tree/frontend/.next" frontend/.next
       copied_from="$tree"
       return 0
     fi
@@ -174,12 +171,26 @@ PY
 # Turbopack checks the content of each input against this cache, so an old one is
 # safe. Next.js holds .next/lock during a build; a cache copied then is partial.
 copy_build_cache() {
-  local cache=cache/turbopack
+  local cache=cache/turbopack tmp="$2/cache/.turbopack.copy"
   [ -d "$1/$cache" ] && [ ! -e "$1/lock" ] && [ ! -e "$2/$cache" ] || return 0
-  mkdir -p "$2/cache"
-  if ! "${copy[@]}" "$1/$cache" "$2/cache/" || [ -e "$1/lock" ]; then
-    rm -rf "${2:?}/$cache"
-  fi
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  "${copy[@]}" "$1/$cache" "$tmp/" && [ ! -e "$1/lock" ] && mv "$tmp/turbopack" "$2/cache/"
+  rm -rf "$tmp"
+}
+
+# Take each cache that this worktree does not have from the first worktree with
+# the same lockfile that has it.
+copy_caches() {
+  local tree
+  while IFS= read -r tree; do
+    cmp -s "$tree/$lock" "$lock" || continue
+    # tsc checks each file hash in this cache, so an old one is safe.
+    [ -f frontend/tsconfig.tsbuildinfo ] ||
+      cp "$tree/frontend/tsconfig.tsbuildinfo" frontend/ 2>/dev/null
+    copy_lint_cache "$tree/frontend/" "$ROOT/frontend/"
+    copy_build_cache "$tree/frontend/.next" frontend/.next
+  done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
 }
 
 copy_start=$SECONDS
@@ -192,6 +203,7 @@ elif copy_install; then
 else
   timed "npm ci" bash -c "cd frontend && npm ci --no-audit --no-fund --loglevel=error"
 fi
+copy_caches
 
 # --- Services ----------------------------------------------------------------
 pg_up=0
