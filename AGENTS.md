@@ -86,11 +86,13 @@ just ci                                     # all checks in one session, one lin
 - **Processes.** After a test run that hangs, stops or hits a time limit,
   look for the processes it left (`ps -eo pid,ppid,etime,args`). Stop only
   those that your run started. Check again before you report.
-- **Output.** Before you print a log or a search result, make it small: 20
-  lines of 200 characters at most (`| cut -c1-200 | head -20`). For a
-  search, first list only the file names, then read the matches in the files
-  you need, not in generated files. For a log, first group the lines without
-  numbers and ids, with the rare lines first:
+- **Searches.** The first search prints only file names: `grep -rl`, or the
+  Grep tool with `output_mode: "files_with_matches"`. Do not start with
+  `content` and a `head_limit`: generated files have lines of thousands of
+  characters. Then print the matches only from the source files you need.
+- **Output.** Before you print a log or the output of a command, make it small:
+  20 lines of 200 characters at most (`| cut -c1-200 | head -20`). For a log,
+  first group the lines without numbers and ids, with the rare lines first:
   `sed -E 's/[0-9a-f]{8,}|[0-9]+/N/g' <log> | cut -c1-200 | sort | uniq -c |
   sort -n | head -20`. Then print only the lines you need. Do not print long
   tails or the lines around a match "to be sure".
