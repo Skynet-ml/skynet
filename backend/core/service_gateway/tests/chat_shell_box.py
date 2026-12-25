@@ -322,7 +322,7 @@ class ShellBox:
         await self._hang(command)
         self.seen.append(command)
         # The box has no Docker unless the test gave it one. With the host's, each new box started a daemon on this
-        # computer and waited a minute for it.
+        # computer and waited half a minute for it.
         own_docker = f"[ -x {self.path.split(':')[0]}/dockerd ]"
         script = command.replace("/proc/", f"{self.proc}/").replace("command -v dockerd", own_docker)
         run = partial(
