@@ -27,10 +27,12 @@ The full gate below is for a **push**. If the task does not push, run only
 the tests of the areas you touched, and lint (and `just check-i18n` for a
 catalog change). Then say that the full gate is not run.
 
-- While you work, and before a local commit: test only the touched areas.
-  After a fix, run only the tests that failed or that cover it.
+- While you work, and before a local commit: test only the touched areas. Name
+  their files or folders in each test command (`pytest <path>`, `vitest run
+  <file>`). Do not start all tests of a package to see the state before your
+  change. After a fix, run only the tests that failed or that cover it.
 - Before each push: run the full gate that the change touches one time, on
-  the final diff.
+  the final diff. For backend code this includes all of `core/ tests/unit/`.
 
 ```bash
 # Backend: tests for the touched areas, and lint.
