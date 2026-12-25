@@ -16,7 +16,9 @@ prompt that reads the log.
 
 - `just setup` copies `frontend/node_modules` from another worktree when that
   install matches this `package-lock.json`. If no worktree matches, it runs
-  `npm ci`. The copy is not a link, so an edit stays in one worktree.
+  `npm ci`. The copy is not a link: a later edit stays in one worktree. The
+  check does not hash each file. If a package is damaged, run
+  `cd frontend && npm ci`.
 - Scripts: `scripts/agent/init.sh`, `scripts/agent/maintain.sh`.
 - Logs: `.claude/logs/init-latest.log`, `.claude/logs/maintain-latest.log`
   (gitignored). Logs never hold secret values.
