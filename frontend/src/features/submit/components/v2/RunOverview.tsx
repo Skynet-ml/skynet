@@ -2,9 +2,9 @@
 
 import type { ReactNode } from "react";
 import {
+  Brain,
   Coins,
   Cpu,
-  Desktop,
   FolderOpen,
   GitBranch,
   Globe,
@@ -20,6 +20,7 @@ import {
   Hash,
   Repeat,
 } from "@/shared/ui/icons";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import {
   SummaryTabs,
   SummaryRow as Row,
@@ -27,10 +28,11 @@ import {
   SummaryModel as ReadOnlyModel,
 } from "@/shared/ui/run-summary";
 import { msg, type MessageKey } from "@/shared/lib/messages";
+import { runCliId, runCliLabel } from "@/shared/lib/cli-providers";
+import { effortLabel } from "@/shared/lib/model-efforts";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { tip } from "@/shared/lib/tooltips";
-import { cn } from "@/shared/lib/utils";
 import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
@@ -81,6 +83,8 @@ export function RunOverview({
   const onCli =
     shell?.runSource !== "hosted" &&
     cliReflects(state.optimizer.proposer, state.optimizer.choice);
+  const { subscription_cli: cli, subscription_model: cliModel, subscription_effort: cliEffort } =
+    state.optimizer.proposer;
   const optimizer = onCli ? runOptimizer(state.optimizer) : state.optimizer;
   // A repository run reads its own files, so it has no data tab.
   const tabs: readonly OverviewTab[] = ["general", "models", "budget"];
@@ -136,7 +140,7 @@ export function RunOverview({
             )}
           </p>
         )}
-        <RunOnChoice />
+        <HostedBlockNotice />
       </header>
       <SummaryTabs
         tabs={tabs.map((id) => ({
@@ -240,6 +244,26 @@ export function RunOverview({
             )}
             {current === "models" && (
               <div className="space-y-3">
+                {onCli && cli && (
+                  <>
+                    <Row
+                      icon={<ProviderLogo slug={runCliId(cli)} size={14} />}
+                      label={msg("subscription.proposer.model_label")}
+                    >
+                      <bdi>{runCliLabel(cli)}</bdi>
+                      {" · "}
+                      <bdi>{cliModel ?? msg("subscription.proposer.model_default")}</bdi>
+                    </Row>
+                    {cliEffort && (
+                      <Row
+                        icon={<Brain className={ICON} aria-hidden />}
+                        label={msg("agent.model_menu.effort_label")}
+                      >
+                        {effortLabel(cliEffort)}
+                      </Row>
+                    )}
+                  </>
+                )}
                 {!onCli && (
                   <ReadOnlyModel
                     role={t("submit.v2.optimizer.models.task.label")}
@@ -320,68 +344,25 @@ export function RunOverview({
   );
 }
 
-/** Mac or Web for a linked Mac app's run; nothing anywhere else. */
-function RunOnChoice() {
+/** Why a Web run cannot start; nothing for a Mac run or a Web run that can start. */
+function HostedBlockNotice() {
   const shell = useWizardV2ShellOptional();
-  // A Web choice stays visible after the link drops, so the user can see why and pick the Mac.
-  if (!shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
-  const { runOn, setRunOn, hostedBlock, submitting, retryHostedCatalog } = shell;
-  const options = [
-    { source: "local", label: "submit.v2.run_on.mac", icon: Desktop },
-    { source: "hosted", label: "submit.v2.run_on.web", icon: Globe },
-  ] as const;
+  if (!shell || shell.runOn !== "hosted") return null;
+  const { hostedBlock, retryHostedCatalog } = shell;
+  if (!hostedBlock || hostedBlock === "submit.v2.run_on.blocked.catalog_loading") return null;
   return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span id="run-on-label" className="text-xs font-medium text-muted-foreground">
-          {msg("submit.v2.run_on.label")}
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="run-on-label"
-          className="inline-flex gap-0.5 rounded-lg bg-secondary/50 p-0.5"
+    <p role="alert" className="flex flex-wrap items-start gap-1.5 text-xs text-destructive">
+      <Warning className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+      {msg(hostedBlock)}
+      {hostedBlock === "submit.v2.run_on.blocked.catalog_failed" && (
+        <button
+          type="button"
+          onClick={retryHostedCatalog}
+          className="font-medium underline underline-offset-2 hover:text-foreground"
         >
-          {options.map(({ source, label, icon: Icon }) => (
-            <button
-              key={source}
-              type="button"
-              role="radio"
-              aria-checked={runOn === source}
-              disabled={submitting}
-              onClick={() => setRunOn(source)}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60",
-                runOn === source
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" aria-hidden />
-              {msg(label)}
-            </button>
-          ))}
-        </div>
-      </div>
-      {runOn === "hosted" &&
-        (hostedBlock && hostedBlock !== "submit.v2.run_on.blocked.catalog_loading" ? (
-          <p role="alert" className="flex flex-wrap items-start gap-1.5 text-xs text-destructive">
-            <Warning className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-            {msg(hostedBlock)}
-            {hostedBlock === "submit.v2.run_on.blocked.catalog_failed" && (
-              <button
-                type="button"
-                onClick={retryHostedCatalog}
-                className="font-medium underline underline-offset-2 hover:text-foreground"
-              >
-                {msg("submit.v2.run_on.retry")}
-              </button>
-            )}
-          </p>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {msg(hostedBlock ?? "submit.v2.run_on.web_hint")}
-          </p>
-        ))}
-    </div>
+          {msg("submit.v2.run_on.retry")}
+        </button>
+      )}
+    </p>
   );
 }

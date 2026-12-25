@@ -12,7 +12,6 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import {
   BracketsCurly,
-  Flag,
   Folder,
   FolderPlus,
   Gauge,
@@ -23,6 +22,7 @@ import {
   Plus,
   SignIn,
   Terminal,
+  TerminalWindow,
   Trash,
   type Icon,
 } from "@/shared/ui/icons";
@@ -63,7 +63,7 @@ const FIELDS: Record<string, { icon: Icon; title: MessageKey; hint?: MessageKey;
     hint: "cli_settings.configFolder.hint",
   },
   launchFlags: {
-    icon: Flag,
+    icon: TerminalWindow,
     title: "cli_settings.launchFlags.title",
     hint: "cli_settings.launchFlags.hint",
   },

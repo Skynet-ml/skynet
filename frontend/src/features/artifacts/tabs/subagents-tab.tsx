@@ -638,7 +638,7 @@ function BackgroundList({
       {section(
         "active",
         active,
-        <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
+        <h3 className="flex items-center justify-between gap-2 px-2 text-xs! font-medium! text-muted-foreground">
           {formatMsg("agent.background.running_count", { count: active.length })}
           {active.length > 0 && (
             <TooltipButton tooltip={msg("agent.background.stop_all")}>

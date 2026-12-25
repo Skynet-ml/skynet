@@ -58,6 +58,7 @@ from ....constants import (
 )
 from ....exceptions import InfrastructureInterruptionError, ServiceError
 from ....models.blackbox import (
+    BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_REPO_ENGINES,
     BLACKBOX_STRATEGY_AUTO,
     BLACKBOX_TARGET_REPO,
@@ -1398,6 +1399,15 @@ def _run_job(
         counts.selection_split,
         counts.report_split,
     )
+    # One Best-of-N attempt scores every train case. A smaller limit starts no attempt, and the run then ends
+    # as a success that changed nothing.
+    run_cap = job.budget.max_scorer_runs
+    best_of_n = job.strategy.mode == "single" and job.strategy.engine == BLACKBOX_ENGINE_BEST_OF_N
+    if best_of_n and run_cap is not None and run_cap < counts.train:
+        raise ServiceError(
+            f"Best-of-N needs at least {counts.train} scorer runs for one attempt, and the limit is {run_cap}. "
+            "Raise the scorer run limit, then start the run again."
+        )
     # A run stored before SKY-750 has no direction in its snapshot, so it maximizes.
     outcome_rules = (repo_snapshot or {}).get("outcome") or {}
     direction = outcome_rules.get("direction") or MAXIMIZE

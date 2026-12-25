@@ -117,7 +117,7 @@ import {
   claimWizardView,
   readSessionValue,
 } from "../lib/session-state";
-import { scorerCallsModel } from "../lib/scorer-dependencies";
+import { scorerCallsModel, withScorerImports } from "../lib/scorer-dependencies";
 import { withAgentDraftPrefs, type LockView } from "../lib/setup-draft-sync";
 import { computeStepIssue, runBlockedReason as blockedReason } from "../lib/step-issue";
 import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
@@ -157,6 +157,7 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
+import { useRepoSetupFiles } from "./use-repo-setup-files";
 import { loadStagedRows, tableRows } from "./use-inputs-data";
 import {
   useModelCallHolds,
@@ -780,7 +781,10 @@ export function WizardV2Provider({
   // A contract whose [metric] entry is a command needs no metric.py, and one
   // whose [proposer] entry names a command offers it in the agent picker. The
   // server's parser names both; the wizard parses no TOML (SKY-770, SKY-771).
-  const repoContract = useWizardStateOptional()?.repoBase?.get(ASCENT_TOML);
+  // The editors report the repository's text on /chat; /submit has no editors, so the wizard reads it.
+  const repoSetup = useRepoSetupFiles(state.task.repo);
+  const repoContract =
+    useWizardStateOptional()?.repoBase?.get(ASCENT_TOML) ?? repoSetup?.contract;
   const contract = state.task.repo
     ? contractText(state.workspace.files[ASCENT_TOML], repoContract)
     : "";
@@ -805,6 +809,18 @@ export function WizardV2Provider({
     contract.trim() && checkedContract?.text === contract ? checkedContract.proposer : null;
   // The check of the current text has not answered yet: a launch waits for it.
   const contractPending = Boolean(contract.trim()) && checkedContract?.text !== contract;
+  // A repository that already has a metric.py starts with it: the run request
+  // must carry the metric's text. It fills an empty metric once for each
+  // repository, so a metric that the user or the agent wrote, or cleared, stays.
+  const loadedMetricRef = useRef<{ key: string; text: string } | null>(null);
+  const currentMetric = state.workspace.metricCode;
+  useEffect(() => {
+    if (!repoSetup || contractPending || loadedMetricRef.current?.key === repoSetup.key) return;
+    const untouched = !currentMetric.trim() || currentMetric === loadedMetricRef.current?.text;
+    const text = metricCommand ? "" : withScorerImports(repoSetup.metric);
+    loadedMetricRef.current = { key: repoSetup.key, text };
+    if (untouched && text !== currentMetric) patchWorkspace({ metricCode: text });
+  }, [repoSetup, contractPending, metricCommand, currentMetric, patchWorkspace]);
   // The app's last finished check that Skynet can reach the hosted
   // repository; the task step and Run hold until it verifies the current one.
   const [repoCheck, setRepoCheck] = useState<RepoCheck | null>(null);

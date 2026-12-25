@@ -6,7 +6,8 @@ import { ServerLogo } from "@/features/connectors";
 import { listLocalMcpServers } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Disclosure } from "@/shared/ui/disclosure";
-import { FileText, Lightning, Plug, Sparkle } from "@/shared/ui/icons";
+import { HookIcon } from "@/shared/ui/hook-icon";
+import { BookOpenText, PencilSimple, Plug } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -22,9 +23,9 @@ import {
 } from "../../lib/run-cli";
 
 const PART_ICONS: Record<CliSetupPart, React.ComponentType<{ className?: string }>> = {
-  instructions: FileText,
-  skills: Sparkle,
-  hooks: Lightning,
+  instructions: PencilSimple,
+  skills: BookOpenText,
+  hooks: HookIcon,
   mcp_servers: Plug,
 };
 

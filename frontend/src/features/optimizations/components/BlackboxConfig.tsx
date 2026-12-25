@@ -27,7 +27,6 @@ import {
   Target,
   Terminal,
   Timer,
-  Wrench,
   Stack,
   Wallet,
 } from "@/shared/ui/icons";
@@ -491,7 +490,7 @@ export function BlackboxConfigCard({
       optimizationRows.push({
         label: msg("submit.v2.run_cli.setup.title"),
         value: cliSetupText(proposer.cli_setup),
-        icon: <Wrench />,
+        icon: <Gear />,
       });
     }
     if (typeof proposer.ralph === "boolean") {

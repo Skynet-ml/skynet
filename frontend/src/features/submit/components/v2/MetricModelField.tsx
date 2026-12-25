@@ -14,7 +14,7 @@ import { RunCliModelSelect, RunCliSelect } from "./RunCliSelect";
 import { runCliId } from "@/shared/lib/cli-providers";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
-import { Cpu, FileText, Plug } from "@/shared/ui/icons";
+import { Code, Cpu, Plug } from "@/shared/ui/icons";
 import { ModelChip } from "@/shared/ui/model-chip";
 
 const DEFAULT = "same";
@@ -64,7 +64,7 @@ export function MetricModelField() {
                 : {
                     value: DEFAULT,
                     label: msg("submit.v2.run_cli.metric.from_code"),
-                    icon: FileText,
+                    icon: Code,
                   },
             ]}
             after={

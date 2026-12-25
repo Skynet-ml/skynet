@@ -14,6 +14,10 @@ export interface RunClis {
   reload: () => void;
 }
 
+// The server asks every CLI, so a read takes seconds. A screen that opens again
+// shows the last list at once while a new read runs.
+let lastRows: RunCliRow[] | null = null;
+
 /** One listed CLI, or null when the entry names none. */
 function toRow(value: Partial<RunCliRow> | null): RunCliRow | null {
   if (!value?.id) return null;
@@ -38,10 +42,9 @@ function toRow(value: Partial<RunCliRow> | null): RunCliRow | null {
 export function useRunClis(active: boolean): RunClis {
   const enabled = active && isLocalMode();
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<Pick<RunClis, "status" | "rows">>({
-    status: "loading",
-    rows: [],
-  });
+  const [loaded, setLoaded] = useState<Pick<RunClis, "status" | "rows">>(() =>
+    lastRows ? { status: "ready", rows: lastRows } : { status: "loading", rows: [] },
+  );
   const reload = useCallback(() => setAttempt((count) => count + 1), []);
 
   useEffect(() => {
@@ -55,6 +58,7 @@ export function useRunClis(active: boolean): RunClis {
         if (!res.ok) return finish({ status: "error", rows: [] });
         const body = (await res.json()) as { clis?: Array<Partial<RunCliRow>> };
         const rows = (body.clis ?? []).map(toRow).filter((row) => row !== null);
+        lastRows = rows;
         finish({ status: "ready", rows });
       })
       .catch(() => finish({ status: "error", rows: [] }));

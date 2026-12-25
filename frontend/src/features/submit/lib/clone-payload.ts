@@ -8,6 +8,7 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
+import { withLocalFolder } from "./wizard-v2";
 import { normalizedSplit } from "./inputs-mode";
 import { metricModelIsOpen, type MetricCli } from "./run-cli";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
@@ -154,13 +155,16 @@ function legacyRepo(target: unknown): RepoDraft | null {
   const repository = text(repo.repository);
   if (!repository) return null;
   const paths = strings(repo.editable_paths);
-  return {
+  const draft: RepoDraft = {
+    ...(repo.provider === "gitlab" && { provider: "gitlab" as const }),
     repository,
     branch: text(repo.branch) ?? "",
     commit: text(repo.commit) ?? "",
     editablePaths: paths.length > 0 ? paths : ["."],
     setupCommand: text(target.setup_command) ?? "",
   };
+  // A folder run stores a made-up "local/<name>" repository that no host has.
+  return repo.provider === "local" ? withLocalFolder(draft, text(repo.path) ?? "") : draft;
 }
 
 /** The setup draft's repository files a run wrote over its commit, or null when it had none. */
