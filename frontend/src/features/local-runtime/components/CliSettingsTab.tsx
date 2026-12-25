@@ -76,8 +76,8 @@ export function CliSettingsTab() {
   const { providers, error, reload } = list;
   const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
   const [adding, setAdding] = React.useState(false);
-  // The ids from before the Add dialog opened, to show the agent that it adds.
-  const before = React.useRef<ReadonlySet<string> | null>(null);
+  // The agent that the Add dialog added, until the list with it loads.
+  const [added, setAdded] = React.useState<string | null>(null);
   React.useEffect(() => {
     void loadLoginFolders();
     void loadUpdates();
@@ -91,11 +91,10 @@ export function CliSettingsTab() {
     return [...firstClass, ...found, ...available];
   }, [providers]);
   React.useEffect(() => {
-    const added = before.current && rows?.find((row) => !before.current?.has(row.id));
-    if (!added) return;
-    before.current = null;
-    setPicked(added.id);
-  }, [rows]);
+    if (!added || !rows?.some((row) => row.id === added)) return;
+    setAdded(null);
+    setPicked(added);
+  }, [rows, added]);
   // The first signed-in CLI is only the start: a sign-in or sign-out must not change what shows.
   const start = known
     ? (rows?.find((row) => {
@@ -141,15 +140,12 @@ export function CliSettingsTab() {
                 state: stateText(row, setups),
               }))}
               onChange={setPicked}
-              onAdd={() => {
-                before.current = new Set(rows.map((row) => row.id));
-                setAdding(true);
-              }}
+              onAdd={() => setAdding(true)}
             />
           }
         />
       )}
-      <AddProviderDialog open={adding} onOpenChange={setAdding} />
+      <AddProviderDialog open={adding} onOpenChange={setAdding} onAdded={setAdded} />
     </div>
   );
 }
@@ -164,7 +160,7 @@ function IconAction({
   icon: typeof SignOut;
   label: string;
   disabled?: boolean;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
 }) {
   return (
     <TooltipButton tooltip={label} side="top">
@@ -220,8 +216,30 @@ function CliDetails({
     }
   };
 
+  const signOutHere = async (button: HTMLElement) => {
+    await signOut.signOut();
+    // The button goes away with its focus, which then falls to the page or to the dialog around the row.
+    if (button.isConnected || !row.current || !document.activeElement?.contains(row.current)) return;
+    row.current.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+  };
+
+  // A sign-in or an install that runs shows its own state, also while the check of the CLI runs again.
+  const unchecked = cli !== null && !missing && setups[cli].step === "idle" ? setups[cli].folder : undefined;
   let signIn: React.ReactNode = null;
-  if (missing || (cli ? !signedIn : signingIn)) {
+  if (cli && unchecked === null) {
+    signIn = <RowsSkeleton rows={1} rowClassName="py-3" icon={16} end={64} />;
+  } else if (cli && unchecked === "error") {
+    signIn = (
+      <InlineErrorRow
+        message={msg("localUsage.setup.error.check", { cli: name })}
+        action={
+          <Button variant="ghost" size="xs" onClick={() => void loadLoginFolders(true, [cli])}>
+            {msg("local_providers.retry")}
+          </Button>
+        }
+      />
+    );
+  } else if (missing || (cli ? !signedIn : signingIn)) {
     signIn = <ProviderSignIn id={provider.id} onReady={() => setSigningIn(false)} />;
   } else if (provider.id === "antigravity") {
     signIn = <SignInFields provider={provider} />;
@@ -252,7 +270,7 @@ function CliDetails({
                 icon={SignOut}
                 label={msg("localUsage.signOut")}
                 disabled={signOut.pending}
-                onClick={() => void signOut.signOut()}
+                onClick={(event) => void signOutHere(event.currentTarget)}
               />
             )}
             {provider.kind === "acp" && (

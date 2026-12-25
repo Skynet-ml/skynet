@@ -138,7 +138,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     act(async () => {
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     });
-  await act(async () => root.render(<CliAccountsSection />));
+  await act(async () => root.render(<CliAccountsSection providerId="claude-code" />));
   await flush();
   const find = (selector: string, name: string) =>
     [...document.querySelectorAll<HTMLElement>(selector)].find(

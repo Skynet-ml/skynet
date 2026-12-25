@@ -144,7 +144,8 @@ export function AddProviderWizard({
   providers: readonly HostCliProvider[];
   initial?: HostCliProvider;
   save: SaveChoice;
-  onDone: () => void;
+  /** Gets the id of the provider that was saved. */
+  onDone: (id: string) => void;
   onCancel: () => void;
 }) {
   const [selected, setSelected] = React.useState<HostCliProvider | null>(initial ?? null);
@@ -224,7 +225,7 @@ export function AddProviderWizard({
         name: providerName(selected),
       }),
     );
-    onDone();
+    onDone(selected.id);
   };
 
   // One radio takes Tab (the chosen one, else the first); the arrows move
@@ -702,9 +703,12 @@ function RegistrySearch({
 export function AddProviderDialog({
   open,
   onOpenChange,
+  onAdded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Gets the id of the added provider; a dialog that closes without one does not call it. */
+  onAdded?: (id: string) => void;
 }) {
   const { providers, error, reload, save } = useHostCliProviders();
   React.useEffect(preloadRegistryAgents, []);
@@ -722,7 +726,10 @@ export function AddProviderDialog({
             <AddProviderWizard
               providers={rows}
               save={save}
-              onDone={() => onOpenChange(false)}
+              onDone={(id) => {
+                onAdded?.(id);
+                onOpenChange(false);
+              }}
               onCancel={() => onOpenChange(false)}
             />
           )}
