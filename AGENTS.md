@@ -28,9 +28,10 @@ the tests of the areas you touched, and lint (and `just check-i18n` for a
 catalog change). Then say that the full gate is not run.
 
 - While you work, and before a local commit: test only the touched areas. Name
-  their files or folders in each test command (`pytest <path>`, `vitest run
-  <file>`). Do not start all tests of a package to see the state before your
-  change. After a fix, run only the tests that failed or that cover it.
+  their files or folders in each test command (`pytest <path>`; in `frontend/`:
+  the `test:unit` command of `package.json` with your files and not its globs).
+  Do not start all tests of a package to see the state before your change.
+  After a fix, run only the tests that failed or that cover it.
 - Before each push: run the full gate that the change touches one time, on
   the final diff. For backend code this includes all of `core/ tests/unit/`.
 
@@ -144,10 +145,9 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   sibling file (another CLI, provider or route) or on the other side of the
   API. Search `backend/` and `frontend/` for the same code, name and value.
   Fix each copy that the task needs. Name every other copy in the report.
-- **Late answers.** While a request is open, the user can type, pick something
-  else or ask again. After each `await`, check that the answer still belongs to
-  the state of now. If not, keep the newer state. Test two answers in the wrong
-  order.
+- **Late answers.** The state can change while a request is open. After each
+  `await`, check that the answer still belongs to the state of now. If not,
+  keep the newer state. Test two answers in the wrong order.
 - **Migrations.** Before you write a migration, run `git fetch origin staging`
   and merge `origin/staging` into your branch. Set `down_revision` to the head
   that is there now, also for a migration that your branch already has. With
