@@ -653,6 +653,36 @@ def run_sessions(
             with contextlib.suppress(Exception):
                 on_live(snapshot)
 
+    def hear_stop(work: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        """Record a box stop in the thread that raises it.
+
+        When Pi exits during the work, the session no longer waits for its thread, and nobody else reads the stop.
+
+        Args:
+            work: The model call or the scorer.
+
+        Returns:
+            The same work, which raises the stop again.
+        """
+
+        def run(*args: Any) -> dict[str, Any]:
+            """Do the work.
+
+            Args:
+                *args: The arguments of the work.
+
+            Returns:
+                The result of the work.
+            """
+            try:
+                return work(*args)
+            except BudgetReached as stop:
+                with lock:
+                    stops.append(stop)
+                raise
+
+        return run
+
     def run_one(record: HardeningSession) -> AttackSession:
         """Run one session to its end.
 
@@ -665,8 +695,8 @@ def run_sessions(
         session = AttackSession(
             record,
             prompt=prompt_for(record.brief),
-            ask=ask,
-            score=scorer_for(record.index),
+            ask=hear_stop(ask),
+            score=hear_stop(scorer_for(record.index)),
             model=model,
             should_stop=lambda: bool(stops) or should_stop(),
             publish=publish,
