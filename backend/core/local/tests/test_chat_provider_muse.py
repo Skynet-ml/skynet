@@ -1052,10 +1052,19 @@ async def _compact(session: muse.MuseChatSession, config: SessionConfig, stop: b
         """
         return [event async for event in session.run_turn(config, " /Compact ")]
 
+    def sent() -> int:
+        """Count the commands in the log, which the sessions of one test share.
+
+        Returns:
+            The count.
+        """
+        return len(_calls(config.cwd, "session/compact")) if (config.cwd / "log.jsonl").exists() else 0
+
+    before = sent()
     task = asyncio.create_task(collect())
     if stop:
         for _ in range(500):
-            if (config.cwd / "log.jsonl").exists() and _calls(config.cwd, "session/compact"):
+            if sent() > before:
                 break
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.1)

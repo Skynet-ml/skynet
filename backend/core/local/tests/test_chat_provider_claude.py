@@ -518,6 +518,14 @@ elif scenario == "nested_only_auto":
     log("answer", read_answer())
     result()
     finish()
+elif scenario == "nested_modes":
+    ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
+        {"type": "setMode", "mode": "auto", "destination": "session"},
+        {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}])
+    log("answer", read_answer())
+    result()
+    finish()
 elif scenario == "nested_auto":
     ask_only("Bash", {"command": "ls"}, "repl_1", permission_suggestions=[
         {"type": "setMode", "mode": "auto", "destination": "session"},
@@ -1406,7 +1414,7 @@ async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
         typed: The message of the plan turn.
     """
     session = claude.PROVIDER.create()
-    plan = _config(tmp_path, "nested_auto", mode=mode, interaction_mode="plan")
+    plan = _config(tmp_path, "nested_modes", mode=mode, interaction_mode="plan")
     events = await _collect(session, plan, _answer(session, ApprovalDecision.ACCEPT_FOR_SESSION), typed)
     await session.close()
     assert len([event for event in events if isinstance(event, ApprovalRequested)]) == 1

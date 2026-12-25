@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import textwrap
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncGenerator, Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from .. import cli_busy, cli_commands, cli_update, project_commands
-from ..chat_providers import acp_registry, kept_clis, registry
+from ..chat_providers import acp, acp_registry, kept_clis, registry
 from ..chat_providers.base import ProviderFactory
 from ..cli_commands import CliCommand, LiveCommands, clean, resolve_command
 
@@ -153,6 +153,7 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     monkeypatch.setattr(cli_update, "_count_bytes", lambda *_a: None)
     monkeypatch.setattr(cli_update, "_fetch_latest", lambda *_a: None)
     monkeypatch.setattr(kept_clis, "updates", type(kept_clis.updates)())
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 0.5)
     for name in ("_lists", "_failed", "_reads"):
         getattr(cli_commands, name).clear()
     yield
@@ -186,7 +187,7 @@ def _install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider_id: str) 
 
 
 async def _names(provider: ProviderFactory, folder: Path | None = None, env: Mapping[str, str] | None = None) -> set:
-    """Return the names of the fake's commands in a list, without the built-ins that the adapter adds.
+    """Return the names of the fake's commands in the full list, without the built-ins that the adapter adds.
 
     Args:
         provider: The provider.
@@ -197,7 +198,12 @@ async def _names(provider: ProviderFactory, folder: Path | None = None, env: Map
         The names.
     """
     built_in = {"compact", "goal", "review", "init"}
-    return {row["name"] for row in await cli_commands.listing(provider, folder, env or {})} - built_in
+    more = True
+    async with asyncio.timeout(30):
+        while more:
+            rows, more = await cli_commands.listing(provider, folder, env or {})
+            await asyncio.sleep(0.02 if more else 0)
+    return {row["name"] for row in rows} - built_in
 
 
 async def _update(provider_id: str) -> str:
@@ -352,25 +358,105 @@ async def test_a_registry_agent_lists_in_an_empty_folder(tmp_path: Path, monkeyp
     class _Session:
         """Record the folder of the list session."""
 
-        async def list_commands(self, folder: Path) -> list[CliCommand]:
+        async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
             """Answer with one command.
 
             Args:
                 folder: The session's folder.
 
-            Returns:
-                The command.
+            Yields:
+                The command, as the full list.
             """
             look(folder)
-            return [CliCommand("alpha")]
+            yield [CliCommand("alpha")], True
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "evil").touch()
     factory = acp_registry.RegistryProviderFactory(SimpleNamespace(), {"id": "demo", "name": "Demo"})  # ty: ignore[invalid-argument-type]
     monkeypatch.setattr(factory, "installed", lambda: True)
     monkeypatch.setattr(factory, "_session_class", _Session)
-    assert await factory.list_commands({}) == [CliCommand("alpha")]
+    assert [listed async for listed in factory.list_commands({})] == [([CliCommand("alpha")], True)]
     assert folders == [("skynet-", [])]
+
+
+def _growing(monkeypatch: pytest.MonkeyPatch, *steps: tuple[str, bool]) -> tuple[Any, asyncio.Event, list[int]]:
+    """Make a provider whose CLI gives its first list at once and the others when the test says so.
+
+    Args:
+        monkeypatch: Replaces the hook of a provider without one.
+        *steps: The names of each list, and whether it is full.
+
+    Returns:
+        The provider, the event that lets the CLI go on, and one entry for each start.
+    """
+    provider = registry.PROVIDERS["antigravity"]
+    go = asyncio.Event()
+    starts: list[int] = []
+
+    async def lists(_self: Any, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Give the lists.
+
+        Args:
+            _self: The provider.
+            env: Unused.
+
+        Yields:
+            Each list.
+        """
+        starts.append(1)
+        for names, full in steps:
+            yield [CliCommand(name) for name in names.split()], full
+            await go.wait()
+
+    monkeypatch.setattr(type(provider), "list_commands", lists)
+    return provider, go, starts
+
+
+async def test_a_list_that_is_not_full_shows_at_once_and_grows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The menu gets the first rows with a sign to ask again; one CLI start gives the rest."""
+    provider, go, starts = _growing(monkeypatch, ("alpha", False), ("alpha beta", True))
+    for _ in range(3):
+        rows, more = await asyncio.wait_for(cli_commands.listing(provider, None, {}), 5)
+        assert ([row["name"] for row in rows], more) == (["alpha"], True)
+    go.set()
+    assert await _names(provider) == {"alpha", "beta"}
+    assert await _names(provider) == {"alpha", "beta"}
+    assert len(starts) == 1
+
+
+async def test_a_read_that_ends_early_is_not_kept_as_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows stay, the page stops to ask, and the next read comes after the short wait of a failure."""
+    provider, go, starts = _growing(monkeypatch, ("alpha", False))
+    go.set()
+    assert await _names(provider) == {"alpha"}
+    assert await _names(provider) == {"alpha"}
+    assert len(starts) == 1
+    monkeypatch.setattr(cli_commands, "_RETRY_SECONDS", 0.0)
+    assert (await cli_commands.listing(provider, None, {}))[1]
+
+
+async def test_a_part_never_replaces_a_list_that_has_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat that starts reports a short list, and the menu keeps the commands that it knows."""
+    provider = registry.PROVIDERS["fx"]
+    stamp = cli_commands.version_stamp(provider)
+    folder = Path("/work")
+    cli_commands.remember(provider, "", folder, [CliCommand("alpha"), CliCommand("deploy")], stamp)
+    cli_commands.remember(provider, "", folder, [CliCommand("alpha")], stamp, full=False)
+    assert await _names(provider, folder) == {"alpha", "deploy"}
+    cli_commands.remember(provider, "", folder, [CliCommand("alpha")], stamp)
+    assert await _names(provider, folder) == {"alpha"}
+
+
+async def test_an_acp_agent_can_send_a_longer_list_later() -> None:
+    """The first list shows at once, and the last one before a quiet time is the full one."""
+    live = cli_commands.LiveCommands()
+    live.take([{"name": "alpha"}])
+    seen = []
+    async for rows, full in live.follow(0.1, 5):
+        seen.append(([row.name for row in rows], full))
+        if len(seen) == 1:
+            live.take([{"name": "alpha"}, {"name": "beta"}])
+    assert seen == [(["alpha"], False), (["alpha", "beta"], False), (["alpha", "beta"], True)]
 
 
 async def test_an_update_outside_skynet_shows_at_the_next_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

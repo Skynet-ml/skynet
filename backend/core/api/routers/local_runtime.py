@@ -175,7 +175,8 @@ def create_local_runtime_router() -> APIRouter:
             account: The chat's account of that CLI.
 
         Returns:
-            ``{label, commands: [{name, description, hint, aliases}, ...]}``, where ``label`` is the CLI's name.
+            ``{label, commands: [{name, description, hint, aliases}, ...], more}``, where ``label`` is the CLI's
+            name. ``more`` says that the CLI still loads some of its commands, so the client asks again soon.
             No commands for an unknown provider, for an account that cannot be used, and while nothing is known. The
             texts come from the CLI and from files of the folder, so a client shows them as text only. No CLI starts
             in the folder for this list.
@@ -187,15 +188,16 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.folder_not_picked", status=403)
         factory = registry.PROVIDERS.get(provider)
         if factory is None:
-            return {"label": provider, "commands": []}
+            return {"label": provider, "commands": [], "more": False}
         try:
             if account != FIRST:
                 # The id comes from the request, so only a listed account becomes a folder.
                 await asyncio.to_thread(find, provider, account)
             env = folder_env(provider, account)
         except AccountError:
-            return {"label": factory.label, "commands": []}
-        return {"label": factory.label, "commands": await listing(factory, Path(folder) if folder else None, env)}
+            return {"label": factory.label, "commands": [], "more": False}
+        commands, more = await listing(factory, Path(folder) if folder else None, env)
+        return {"label": factory.label, "commands": commands, "more": more}
 
     @router.get("/local/host-cli/hooks", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_hooks(

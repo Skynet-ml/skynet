@@ -20,7 +20,7 @@ import os
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -43,6 +43,8 @@ _MAX_ALIASES = 8
 _FRESH_SECONDS = 300.0
 _RETRY_SECONDS = 60.0
 _READ_TIMEOUT_SECONDS = 20.0
+# A CLI that loads its commands bit by bit gives them as it goes, so nobody waits for this.
+_LONG_READ_SECONDS = 60.0
 _MAX_LISTS = 64
 
 Stamp = tuple[Any, ...]
@@ -88,16 +90,18 @@ class CliHook:
 
 @dataclass
 class _Listed:
-    """The last good list of one key, and when the CLI gave it."""
+    """The last good list of one key, when the CLI gave it, and whether it had all its commands by then."""
 
     commands: tuple[CliCommand, ...]
     stamp: Stamp
     read_at: float
+    full: bool
 
 
 _lists: OrderedDict[_Key, _Listed] = OrderedDict()
 _failed: dict[_Key, tuple[Stamp, float]] = {}
-_reads: dict[_Key, asyncio.Task[None]] = {}
+# Each read that runs, with the event of its first rows or its end.
+_reads: dict[_Key, tuple[asyncio.Task[None], asyncio.Event]] = {}
 
 
 def _text(value: object, limit: int) -> str:
@@ -341,6 +345,30 @@ class LiveCommands:
                     await self._changed.wait()
         return self.rows
 
+    async def follow(self, quiet: float, longest: float) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Give each list of the agent, because it can send a longer one when its MCP servers connect.
+
+        ACP has no sign that a list is full, so a quiet time stands for it.
+
+        Args:
+            quiet: The longest wait for the first list, and for another one after each list.
+            longest: The longest time after the first list.
+
+        Yields:
+            The commands so far, and whether the list counts as full.
+        """
+        clock = asyncio.get_running_loop().time
+        await self.wait(quiet)
+        end = clock() + longest
+        while self.rows:
+            self._changed.clear()
+            yield self.rows, False
+            try:
+                await asyncio.wait_for(self._changed.wait(), max(0.0, min(quiet, end - clock())))
+            except TimeoutError:
+                yield self.rows, True
+                return
+
     async def resolve(self, prompt: str, seconds: float) -> tuple[str, Known | Literal["unlisted"]]:
         """Check a message that can start with a command against the agent's own list.
 
@@ -399,15 +427,20 @@ def _key(provider_id: str, account: str, folder: Path | None) -> _Key:
     return provider_id, account, os.path.realpath(folder) if folder else ""
 
 
-def _store(key: _Key, commands: Iterable[CliCommand], stamp: Stamp) -> None:
+def _store(key: _Key, commands: Iterable[CliCommand], stamp: Stamp, full: bool = True) -> None:
     """Keep a list as the last good one and forget the oldest above the limit.
 
     Args:
         key: The list's key.
         commands: The commands.
         stamp: The version that gave them.
+        full: Whether the CLI loaded all its commands. A part never replaces a list that has more.
     """
-    _lists[key] = _Listed(tuple(commands), stamp, time.monotonic())
+    rows = tuple(commands)
+    old = _lists.get(key)
+    if not full and old is not None and not {row.name for row in old.commands} <= {row.name for row in rows}:
+        return
+    _lists[key] = _Listed(rows, stamp, time.monotonic(), full)
     _lists.move_to_end(key)
     _failed.pop(key, None)
     while len(_lists) > _MAX_LISTS:
@@ -415,7 +448,12 @@ def _store(key: _Key, commands: Iterable[CliCommand], stamp: Stamp) -> None:
 
 
 def remember(
-    provider: ProviderFactory, account: str, folder: Path | None, commands: Iterable[CliCommand], stamp: Stamp
+    provider: ProviderFactory,
+    account: str,
+    folder: Path | None,
+    commands: Iterable[CliCommand],
+    stamp: Stamp,
+    full: bool = True,
 ) -> None:
     """Keep the list that a chat's running CLI reported.
 
@@ -425,33 +463,83 @@ def remember(
         folder: The CLI's folder, or ``None`` for a neutral one.
         commands: The commands.
         stamp: :func:`version_stamp` from before the CLI's start.
+        full: Whether the CLI loaded all its commands.
     """
     if stamp == version_stamp(provider, account):
-        _store(_key(provider.provider_id, account, folder), commands, stamp)
+        _store(_key(provider.provider_id, account, folder), commands, stamp, full)
 
 
-async def _read(provider: ProviderFactory, key: _Key, env: Mapping[str, str]) -> None:
-    """Ask a throwaway CLI for its commands and keep a good answer.
+async def _answers(provider: ProviderFactory, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+    """Start a throwaway CLI and give its command lists.
+
+    Args:
+        provider: A provider with the ``list_commands`` hook, which returns one list or a stream of growing ones.
+        env: The account's folder variable.
+
+    Yields:
+        The commands so far, and whether the list is full.
+    """
+    answer = provider.list_commands(env)  # ty: ignore[missing-attribute]
+    if not isinstance(answer, AsyncGenerator):
+        commands = await asyncio.wait_for(answer, _READ_TIMEOUT_SECONDS)
+        if commands is not None:
+            yield commands, True
+        return
+    # The end of the stream stops the CLI, also after a timeout.
+    async with asyncio.timeout(_LONG_READ_SECONDS), contextlib.aclosing(answer):
+        async for listed in answer:
+            yield listed
+
+
+async def _read(provider: ProviderFactory, key: _Key, env: Mapping[str, str], known: asyncio.Event) -> None:
+    """Ask a throwaway CLI for its commands and keep each good answer.
 
     Args:
         provider: A provider with the ``list_commands`` hook.
         key: The key of the list that every folder has.
         env: The account's folder variable.
+        known: Set after the first rows.
     """
     stamp = await asyncio.to_thread(version_stamp, provider, key[1])
+    full = False
     try:
-        commands = await asyncio.wait_for(provider.list_commands(env), _READ_TIMEOUT_SECONDS)  # ty: ignore[missing-attribute]
+        async with contextlib.aclosing(_answers(provider, env)) as answers:
+            async for commands, whole in answers:
+                # An update during the read can answer with either version, so that answer does not count.
+                if stamp != await asyncio.to_thread(version_stamp, provider, key[1]):
+                    full = False
+                    break
+                _store(key, commands, stamp, whole)
+                full = whole
+                known.set()
     except Exception:
         logger.warning("The %s command list failed", provider.provider_id, exc_info=True)
-        commands = None
-    # An update during the read can answer with either version, so that answer does not count.
-    if commands is None or stamp != await asyncio.to_thread(version_stamp, provider, key[1]):
+    if not full:
         _failed[key] = (stamp, time.monotonic())
-        return
-    _store(key, commands, stamp)
 
 
-async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[str, str]) -> list[dict[str, Any]]:
+def _is_fresh(key: _Key, stamp: Stamp) -> bool:
+    """Tell whether a list needs no new read.
+
+    Args:
+        key: The list's key.
+        stamp: The present version.
+
+    Returns:
+        Whether the present version gave the full list a short time ago.
+    """
+    listed = _lists.get(key)
+    return (
+        listed is not None
+        and listed.full
+        and listed.stamp == stamp
+        and time.monotonic() - listed.read_at < _FRESH_SECONDS
+    )
+
+
+async def listing(
+    provider: ProviderFactory, folder: Path | None, env: Mapping[str, str]
+) -> tuple[list[dict[str, Any]], bool]:
     """Return a CLI's commands for a chat, and start no model turn for them.
 
     Args:
@@ -463,27 +551,39 @@ async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[s
         ``{name, description, hint, aliases}`` rows: what the CLI reported in this folder, then what it has in
         every folder, then the project's files. After a failed read, and while the CLI updates, the CLI's part is
         the last good one. A provider without ``list_commands`` has only what a chat's CLI reported.
+        Then whether a read still runs that can bring more rows, so the caller asks again soon.
     """
     account = kept_clis.account_folder(provider.provider_id, env)
     key = _key(provider.provider_id, account, None)
     stamp = await asyncio.to_thread(version_stamp, provider, account)
     if getattr(provider, "list_commands", None) is not None and not cli_busy.is_updating(provider.provider_id):
-        now = time.monotonic()
-        neutral = _lists.get(key)
         failed = _failed.get(key)
-        fresh = neutral is not None and neutral.stamp == stamp and now - neutral.read_at < _FRESH_SECONDS
-        waits = failed is not None and failed[0] == stamp and now - failed[1] < _RETRY_SECONDS
-        if not fresh and not waits:
-            task = _reads.get(key)
-            if task is None:
-                task = _reads[key] = asyncio.create_task(_read(provider, key, env))
-                task.add_done_callback(lambda _: _reads.pop(key, None))
-            # The page can drop its request; the next one still gets the answer.
-            await asyncio.shield(task)
+        waits = failed is not None and failed[0] == stamp and time.monotonic() - failed[1] < _RETRY_SECONDS
+        if not _is_fresh(key, stamp) and not waits:
+            if key not in _reads:
+                known = asyncio.Event()
+                task = asyncio.create_task(_read(provider, key, env, known))
+                _reads[key] = task, known
+
+                def end(_task: asyncio.Task[None]) -> None:
+                    """Forget the read, and wake who still waits for rows.
+
+                    Args:
+                        _task: The read.
+                    """
+                    _reads.pop(key, None)
+                    known.set()
+
+                task.add_done_callback(end)
+            listed = _lists.get(key)
+            if listed is None or listed.stamp != stamp:
+                # The page can drop its request; the read goes on, and the next request gets the answer.
+                await _reads[key][1].wait()
+    more = key in _reads and not _is_fresh(key, stamp)
     keys = [_key(provider.provider_id, account, folder), key] if folder else [key]
-    known = [_lists[one] for one in keys if one in _lists]
+    found = [_lists[one] for one in keys if one in _lists]
     # A list of the old version counts only while the new version gave none.
-    current = [listed for listed in known if listed.stamp == stamp] or known[:1]
+    current = [listed for listed in found if listed.stamp == stamp] or found[:1]
     rows = [{**asdict(command), "aliases": list(command.aliases)} for listed in current for command in listed.commands]
     if folder:
         try:
@@ -491,7 +591,7 @@ async def listing(provider: ProviderFactory, folder: Path | None, env: Mapping[s
         except Exception:
             # Whatever a project holds, the CLI's own commands stay.
             logger.warning("The project's %s commands cannot be read", provider.provider_id, exc_info=True)
-    return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)]
+    return [{**asdict(command), "aliases": list(command.aliases)} for command in clean(rows)], more
 
 
 async def hook_listing(provider: ProviderFactory, folder: Path, env: Mapping[str, str]) -> list[dict[str, Any]] | None:

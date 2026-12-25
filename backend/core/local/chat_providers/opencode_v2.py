@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from core.local.chat_providers.base import BackgroundEnded, BackgroundOutcome
@@ -23,6 +23,12 @@ EVENTS_PATH = "/api/event"
 _POLL_SECONDS = 0.3
 _POLL_TRIES = 30
 _READ_TIMEOUT_SECONDS = 10.0
+# The age at which a server that does not list its plugins counts as loaded.
+_LOADED_SECONDS = 8.0
+# A server that connected can still take a moment to list its commands.
+_QUIET_SECONDS = 1.5
+# The age at which a list counts as full, whatever the server still loads.
+_LAST_READ_SECONDS = 30.0
 # The most messages that the server gives in one page.
 _PAGE_SIZE = 200
 # Marks Skynet's note for a command in the stored messages; the model does not see it.
@@ -41,15 +47,18 @@ Call = Callable[..., Awaitable[Any]]
 class OpenCodeV2:
     """The routes and the event translation of one OpenCode 2 server."""
 
-    def __init__(self, call: Call, code_mode: bool = False) -> None:
+    def __init__(self, call: Call, code_mode: bool = False, started: float | None = None) -> None:
         """Prepare the state of one turn.
 
         Args:
             call: Sends one request: ``call(method, path, body=None, *, query=None)``.
             code_mode: Whether Skynet's code mode switch is on; only then a moved script is background work.
+            started: The ``time.monotonic()`` of the server's start, or ``None`` for now.
         """
         self._call = call
         self._code_mode = code_mode
+        self._started = time.monotonic() if started is None else started
+        self._loaded = False
         self._session_id = ""
         self._admitted_at = 0.0
         self._ended = False
@@ -63,25 +72,55 @@ class OpenCodeV2:
         # The session and its subagents.
         self._family: set[str] = set()
 
-    async def models(self) -> list[dict[str, Any]]:
+    def _is_last_read(self) -> bool:
+        """Tell whether the server is so old that a list counts as full.
+
+        Returns:
+            Whether the limit passed.
+        """
+        return time.monotonic() - self._started >= _LAST_READ_SECONDS
+
+    async def _has_loaded(self) -> bool:
+        """Tell whether the server loaded the user's config.
+
+        Until then it answers every route, with built-in entries only. Its list of plugins stays empty for that
+        time, and then holds all of them.
+
+        Returns:
+            Whether the config is loaded.
+        """
+        if not self._loaded:
+            try:
+                listed = await asyncio.wait_for(self._call("GET", "/api/plugin"), _READ_TIMEOUT_SECONDS)
+                self._loaded = bool(listed["data"])
+            except TimeoutError:
+                return False
+            except RuntimeError:
+                # An ``OpenCodeError``: a server without this route.
+                self._loaded = time.monotonic() - self._started >= _LOADED_SECONDS
+        return self._loaded
+
+    async def models(self, wanted: str = "") -> list[dict[str, Any]]:
         """Read the usable chat models.
 
-        The first answers of a new server can be empty or partial, because its
-        plugins still load, so this reads until two answers agree.
+        A new server first gives no models, then for a moment every model that it knows, and only then the ones
+        that the user's config allows. So this reads until the config is loaded and two answers agree.
+
+        Args:
+            wanted: A ``providerID/modelID`` that ends the read as soon as it is there.
 
         Returns:
             The model entries.
         """
-        before: list[str] = []
-        entries: list[dict[str, Any]] = []
-        for _ in range(_POLL_TRIES):
+        before: list[str] | None = None
+        while True:
+            loaded = await self._has_loaded()
             entries = [entry for entry in (await self._call("GET", "/api/model"))["data"] if entry.get("enabled")]
             ids = [f"{entry['providerID']}/{entry['id']}" for entry in entries]
-            if ids and ids == before:
-                break
-            before = ids
+            if wanted in ids or (loaded and ids == before) or self._is_last_read():
+                return entries
+            before = ids if loaded else None
             await asyncio.sleep(_POLL_SECONDS)
-        return entries
 
     async def catalog_model(self, model: dict[str, str]) -> dict[str, Any] | None:
         """Read one model in the shape of the OpenCode 1 catalog.
@@ -92,7 +131,7 @@ class OpenCodeV2:
         Returns:
             The entry with its ``limit`` and ``variants``, or ``None``.
         """
-        for entry in await self.models():
+        for entry in await self.models(f"{model['providerID']}/{model['modelID']}"):
             if (entry["providerID"], entry["id"]) == (model["providerID"], model["modelID"]):
                 return {**entry, "variants": {variant["id"]: {} for variant in entry.get("variants") or []}}
         return None
@@ -234,23 +273,49 @@ class OpenCodeV2:
         body = {"text": text, "metadata": {_NOTE_KEY: True}, "resume": False}
         await self._call("POST", f"/api/session/{self._session_id}/synthetic", body)
 
-    async def commands(self) -> tuple[list[dict[str, Any]], bool]:
-        """Read the slash commands until two answers agree, because a new server still loads its plugins.
+    async def _has_mcp_ready(self) -> bool:
+        """Tell whether no MCP server still connects, because each one adds its commands when it connects.
 
         Returns:
-            The commands, and whether the list settled. An empty list never counts as settled.
+            Whether every server connected or failed.
         """
-        before: set[Any] = set()
-        entries: list[dict[str, Any]] = []
-        for _ in range(_POLL_TRIES):
+        try:
+            servers = (await asyncio.wait_for(self._call("GET", "/api/mcp"), _READ_TIMEOUT_SECONDS))["data"]
+        except TimeoutError:
+            return False
+        except RuntimeError:
+            # An ``OpenCodeError``: a server without this route.
+            return True
+        return all(server["status"]["status"] != "pending" for server in servers)
+
+    async def commands(self) -> AsyncIterator[tuple[list[dict[str, Any]], bool, bool]]:
+        """Read the slash commands again and again until the list is full.
+
+        A new server repeats a short list for seconds while it loads its config and its MCP servers. So the list
+        is full only when no MCP server still connects and the reads after that agree for a moment, or at a
+        fixed age.
+
+        Yields:
+            The commands, whether the server loaded the user's config before this read, and whether the list is
+            full. The last list is the only full one.
+        """
+        before: set[str] | None = None
+        same_since = 0.0
+        while True:
+            last = self._is_last_read()
+            loaded = last or await self._has_loaded()
+            ready = last or (loaded and await self._has_mcp_ready())
             listed = await asyncio.wait_for(self._call("GET", "/api/command"), _READ_TIMEOUT_SECONDS)
             entries = [entry for entry in listed["data"] if isinstance(entry, dict)]
             names = {str(entry.get("name")) for entry in entries}
-            if names and names == before:
-                return entries, True
-            before = names
+            now = time.monotonic()
+            if not ready or names != before:
+                before, same_since = names if ready else None, now
+            full = last or (bool(names) and now - same_since >= _QUIET_SECONDS)
+            yield entries, loaded, full
+            if full:
+                return
             await asyncio.sleep(_POLL_SECONDS)
-        return entries, False
 
     async def command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
         """Run a slash command.
