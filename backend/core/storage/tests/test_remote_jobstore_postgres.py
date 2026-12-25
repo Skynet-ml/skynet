@@ -1028,3 +1028,72 @@ def test_progress_with_text_that_postgres_refuses_is_stored(
     [stored] = store.get_progress_events(running_job)
     assert stored["metrics"]["feedback"] == _CLEAN_TEXT
     assert store.get_job(running_job)["latest_metrics"]["feedback"] == _CLEAN_TEXT
+
+
+def test_resumable_check_leaves_the_payload_and_the_state_in_the_database(
+    store: RemoteDBJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL hashes the payload and the state, and a payload loads one time for each content.
+
+    Args:
+        store: Live PostgreSQL job store.
+        monkeypatch: Pytest fixture that isolates the memo of configuration hashes.
+    """
+    monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES", {})
+    identifier = f"resumable-{uuid.uuid4().hex[:20]}"
+    payload: dict[str, Any] = {
+        "username": "alice",
+        "strategy": {"mode": "single", "engine": "gepa"},
+        # Unicode, key order and number forms that JSONB may store in another way.
+        "dataset": [{"z": "\u05e9\u05dc\u05d5\u05dd \U0001f600 \\n", "a": 1.50, "n": None, "big": 1e20, "small": 1e-7}],
+    }
+    state = GEPAState({"predict": "seed"}, ValsetEvaluation({0: "answer"}, {0: 0.5}))
+    data = pickle.dumps(state.__dict__)
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, execution_budget_id="b")
+        job = store.get_job(identifier)
+        manifest = checkpoint_manifest(data, job["payload"] or {}, job["code_version"])
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        sent: list[str] = []
+
+        def record(_c: Any, _cur: Any, sql: str, *_rest: Any) -> None:
+            """Record one statement.
+
+            Args:
+                sql: The statement about to run.
+            """
+            sent.append(sql)
+
+        event.listen(store.engine, "before_cursor_execute", record)
+        try:
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 2
+            sent.clear()
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 1
+            assert "jobs.payload AS jobs_payload" not in sent[0]
+            assert "gepa_checkpoints.data AS" not in sent[0]
+        finally:
+            event.remove(store.engine, "before_cursor_execute", record)
+
+        # A new funding generation is not part of the task; a new task is.
+        store.update_job(identifier, payload={**payload, "execution_budget_generation": 1})
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        store.update_job(identifier, payload={**payload, "dataset": []})
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.update_job(identifier, payload=payload)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        store.save_gepa_checkpoint(identifier, b"damaged", 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES_MAX", 1)
+        remote_mod._CONFIGURATION_HASHES.clear()
+        remote_mod._CONFIGURATION_HASHES["other"] = "x"
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        assert "other" not in remote_mod._CONFIGURATION_HASHES
+    finally:
+        store.delete_job(identifier)

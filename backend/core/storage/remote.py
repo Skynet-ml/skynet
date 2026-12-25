@@ -6,6 +6,8 @@ Provides RemoteDBJobStore for persisting job state to a PostgreSQL database.
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
 import logging
 import threading
 from collections import defaultdict
@@ -15,7 +17,8 @@ from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Engine, TextClause, and_, case, create_engine, exists, func, or_, text, true
+from sqlalchemy import ColumnElement, Engine, Text, TextClause, and_, case, create_engine, func, null, or_, text, true
+from sqlalchemy import cast as cast_column
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
@@ -46,7 +49,14 @@ from ..constants import (
 )
 from ..i18n import CANCELLATION_REASON, PAUSE_REASON
 from ..sandbox.pool import CLAIMABLE_TRIAL_STATUSES, TrialClaim, TrialFingerprintError, TrialStatus
-from ..worker.checkpoint_compat import CheckpointCompatibilityError, validate_checkpoint
+from ..worker.checkpoint_compat import (
+    CheckpointCompatibilityError,
+    configuration_hash,
+    supports_checkpoint,
+    validate_checkpoint,
+    validate_checkpoint_hashes,
+    worker_runtime,
+)
 from .agent_run_store import PostgresAgentRunStore
 from .artifacts import make_storable
 from .base import JobRecord, LogEntryRecord, ProgressEventRecord
@@ -98,6 +108,11 @@ from .usage import (
     imported_job_extra_bytes,
     json_byte_size,
 )
+
+# configuration_hash of a stored payload, by the SHA-256 that PostgreSQL computes of the payload text.
+# The key names the exact content, so an entry is never stale and holds no account data.
+_CONFIGURATION_HASHES: dict[str, str | None] = {}
+_CONFIGURATION_HASHES_MAX = 4096
 
 
 def _mark_resume_budget_stop(job: JobModel) -> None:
@@ -2044,54 +2059,69 @@ class RemoteDBJobStore(ImageBuildStore):
         """
         if not optimization_ids:
             return set()
-        gates = (
-            JobModel.execution_budget_id.is_not(None),
-            # A run pinned to a sandbox image resumes on any worker version: its
-            # optimizer, code included, lives in that image, not in the worker.
-            or_(JobModel.sandbox_image.is_not(None), JobModel.code_version == self._current_code_version),
-        )
+        # PostgreSQL hashes the multi-MB columns itself, so only the hashes travel. SQLite has no sha256.
+        hashes = self._engine.dialect.name == "postgresql"
+        payload_key = func.encode(func.sha256(func.convert_to(cast_column(JobModel.payload, Text), "UTF8")), "hex")
+        state_hash = func.encode(func.sha256(GepaCheckpointModel.data), "hex")
         session = self._get_session()
         try:
-            # The payload and the state blobs are multi-MB, so reject on the small columns first.
-            survivors = [
-                row.optimization_id
-                for row in session.query(JobModel.optimization_id).filter(
-                    JobModel.optimization_id.in_(optimization_ids),
-                    *gates,
-                    exists().where(GepaCheckpointModel.optimization_id == JobModel.optimization_id),
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    JobModel.code_version,
+                    JobModel.sandbox_image,
+                    (payload_key if hashes else null()).label("payload_key"),
+                    GepaCheckpointModel.manifest,
+                    (state_hash if hashes else GepaCheckpointModel.data).label("state"),
                 )
-            ]
-        finally:
-            session.close()
-        compatible: set[str] = set()
-        for identifier in survivors:
-            session = self._get_session()
-            try:
-                # The gates run again: another worker can claim the job after the batch query.
-                job = (
-                    session.query(JobModel.payload, JobModel.code_version, JobModel.sandbox_image)
-                    .filter(JobModel.optimization_id == identifier, *gates)
+                .join(GepaCheckpointModel, GepaCheckpointModel.optimization_id == JobModel.optimization_id)
+                .filter(
+                    JobModel.optimization_id.in_(optimization_ids),
+                    JobModel.execution_budget_id.is_not(None),
+                    # A run pinned to a sandbox image resumes on any worker version: its
+                    # optimizer, code included, lives in that image, not in the worker.
+                    or_(JobModel.sandbox_image.is_not(None), JobModel.code_version == self._current_code_version),
+                )
+                .all()
+            )
+            configurations: dict[str, str | None] = {}
+            for row in rows:
+                identifier = row.optimization_id
+                if identifier in configurations:
+                    continue
+                # One lookup with a default: another thread can clear the memo between a test and a read.
+                known = _CONFIGURATION_HASHES.get(row.payload_key, "")
+                if known != "":
+                    configurations[identifier] = known
+                    continue
+                # The key comes with the payload it names, because the row can change after the first query.
+                loaded = (
+                    session.query(JobModel.payload, (payload_key if hashes else null()).label("payload_key"))
+                    .filter(JobModel.optimization_id == identifier)
                     .first()
                 )
-            finally:
-                session.close()
-            if job is None:
-                continue
-            checkpoints = self._checkpoints.list_for_optimization(identifier)
-            if not checkpoints:
-                continue
+                payload = (loaded.payload if loaded is not None else None) or {}
+                configurations[identifier] = configuration_hash(payload) if supports_checkpoint(payload) else None
+                if loaded is not None and loaded.payload_key is not None:
+                    if len(_CONFIGURATION_HASHES) >= _CONFIGURATION_HASHES_MAX:
+                        _CONFIGURATION_HASHES.clear()
+                    _CONFIGURATION_HASHES[loaded.payload_key] = configurations[identifier]
+        finally:
+            session.close()
+        runtime = functools.cache(worker_runtime)
+        compatible = set(configurations)
+        for row in rows:
             try:
-                for checkpoint in checkpoints:
-                    validate_checkpoint(
-                        checkpoint.data,
-                        checkpoint.manifest,
-                        job.payload or {},
-                        job.code_version,
-                        sandbox_image=job.sandbox_image,
-                    )
-            except (KeyError, CheckpointCompatibilityError):
-                continue
-            compatible.add(identifier)
+                validate_checkpoint_hashes(
+                    row.state if hashes else hashlib.sha256(row.state).hexdigest(),
+                    row.manifest,
+                    configurations[row.optimization_id],
+                    row.code_version,
+                    sandbox_image=row.sandbox_image,
+                    runtime=runtime,
+                )
+            except CheckpointCompatibilityError:
+                compatible.discard(row.optimization_id)
         return compatible
 
     def requeue_for_resume(
