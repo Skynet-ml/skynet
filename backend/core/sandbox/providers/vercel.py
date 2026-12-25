@@ -63,7 +63,7 @@ from core.billing.budgets import BudgetError
 from core.billing.model_mailbox import root_empty_command
 from core.billing.operation_pricing import json_fingerprint
 from core.billing.runtime import UsagePendingError
-from core.billing.signals import BudgetReached
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.billing.vercel_reconciliation import SessionNotFoundError, VercelSessionUsageClient, VercelUsageReconciler
 from core.billing.vercel_usage import (
     SANDBOX_NETWORK_BYTES_CAP,
@@ -1488,7 +1488,11 @@ class VercelEnvironment(SandboxEnvironment):
             # Also with a closed network: a connection from before the close stays open.
             await self._measure(session)
         logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._measured_bytes())
-        self._budget_stop = BudgetReached(UNMEASURED_STOP if self._unmeasured else TRANSFER_STOP)
+        self._budget_stop = (
+            BudgetReached(UNMEASURED_STOP, TRAFFIC_UNMEASURED)
+            if self._unmeasured
+            else BudgetReached(TRANSFER_STOP, TRAFFIC_USED)
+        )
         self._halted = True
         if self._renewer is not None:
             # A billing call that runs is shielded, so it ends by itself and the teardown waits for it.
@@ -1723,11 +1727,11 @@ class VercelEnvironment(SandboxEnvironment):
         """
         if self._box is None or self._session is None or self._stop_task is not None or self._halted:
             if self._halted and self._budget_stop is not None and self._stop_task is None:
-                raise BudgetReached(str(self._budget_stop))
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox is not running.")
         if self._funded_until is not None and self._clock.monotonic() >= self._funded_until:
             if self._budget_stop is not None:
-                raise BudgetReached(str(self._budget_stop))
+                raise BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
             raise SandboxInfraError("The Vercel sandbox has no funded lifetime left.")
         return self._session
 
@@ -1744,7 +1748,7 @@ class VercelEnvironment(SandboxEnvironment):
         """
         self._halted = True
         if self._budget_stop is not None:
-            return BudgetReached(str(self._budget_stop))
+            return BudgetReached(str(self._budget_stop), self._budget_stop.stop_cause)
         return SandboxInfraError(f"The Vercel sandbox session stopped: {type(error).__name__}")
 
     @contextlib.contextmanager

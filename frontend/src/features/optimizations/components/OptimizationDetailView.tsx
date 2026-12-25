@@ -86,7 +86,7 @@ import { ConfigTab } from "./ConfigTab";
 import { CodeTab } from "./CodeTab";
 import { OverviewTab } from "./OverviewTab";
 import { RunLifecycleNotice } from "./RunLifecycleNotice";
-import { isBudgetPause } from "../lib/run-lifecycle";
+import { isBudgetPause, trafficStop } from "../lib/run-lifecycle";
 import { RunCostChip } from "./RunCostChip";
 import { BestVersionTab, hasLocalDrafts } from "./BestVersionTab";
 import { UsageTab } from "./UsageTab";
@@ -930,7 +930,10 @@ export function OptimizationDetailView({
             <div className="space-y-2 min-w-0 sm:flex-1">
               <div className="flex flex-col items-start gap-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <StatusBadge status={job.status} />
+                  <StatusBadge
+                    status={job.status}
+                    label={trafficStop(job) ? msg("artifacts.job.status.stopped") : undefined}
+                  />
                 </div>
                 {job.name && (
                   <h2 className="text-lg sm:text-xl font-bold tracking-tight" dir="auto">

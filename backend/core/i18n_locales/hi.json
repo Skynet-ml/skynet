@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions एक ऑब्जेक्ट होना चाहिए जिसमें train/val/test कुंजियाँ हों।",
     "wizard.split_fractions_sum": "split_fractions का योग 1.0 होना चाहिए, मिला {total}",
     "notifier.body.stuck": "रन के मूल्यांकन बजट के पिछले {percent}% में कोई सुधार नहीं हुआ।",
+    "notifier.body.traffic_used": "सैंडबॉक्स रुक गया: उसने अपने लिए आरक्षित 2 GB नेटवर्क ट्रैफ़िक इस्तेमाल कर लिया।",
+    "notifier.body.traffic_unmeasured": "सैंडबॉक्स रुक गया: Skynet उसका नेटवर्क ट्रैफ़िक माप नहीं सका।",
     "notifier.label.best": "सर्वश्रेष्ठ स्कोर",
     "notifier.label.spent": "खर्च",
     "notifier.label.stage": "चरण",

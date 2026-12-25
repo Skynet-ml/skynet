@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions deve ser um objeto com as chaves train/val/test.",
     "wizard.split_fractions_sum": "split_fractions deve somar 1.0, obteve-se {total}",
     "notifier.body.stuck": "Sem melhoria nos últimos {percent}% do orçamento de avaliação da execução.",
+    "notifier.body.traffic_used": "O sandbox parou: usou os 2 GB de tráfego de rede reservados para ele.",
+    "notifier.body.traffic_unmeasured": "O sandbox parou: o Skynet não conseguiu medir o tráfego de rede dele.",
     "notifier.label.best": "melhor pontuação",
     "notifier.label.spent": "gasto",
     "notifier.label.stage": "fase",

@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "يجب أن يكون split_fractions كائنًا يحوي المفاتيح train/val/test.",
     "wizard.split_fractions_sum": "يجب أن يكون مجموع split_fractions مساويًا 1.0، وكان {total}",
     "notifier.body.stuck": "لا يوجد تحسن خلال آخر {percent}% من ميزانية التقييم للتشغيل.",
+    "notifier.body.traffic_used": "توقفت البيئة المعزولة: استهلكت ‎2 GB من حركة الشبكة المحجوزة لها.",
+    "notifier.body.traffic_unmeasured": "توقفت البيئة المعزولة: لم يتمكن Skynet من قياس حركة الشبكة الخاصة بها.",
     "notifier.label.best": "أفضل نتيجة",
     "notifier.label.spent": "المنفق",
     "notifier.label.stage": "المرحلة",

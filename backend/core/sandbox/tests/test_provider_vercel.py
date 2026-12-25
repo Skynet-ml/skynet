@@ -4633,16 +4633,25 @@ def _task(task: asyncio.Task[None] | None) -> asyncio.Task[None]:
 
 
 @pytest.mark.parametrize(
-    ("counters", "reason"),
+    ("counters", "reason", "cause"),
     [
-        ([_counters(5), _counters(vercel.SANDBOX_NETWORK_BYTES_CAP)], "used its 2 GB of reserved network traffic"),
-        ([_counters(5), _counters(4)], "could not measure"),
+        (
+            [_counters(5), _counters(vercel.SANDBOX_NETWORK_BYTES_CAP)],
+            "used its 2 GB of reserved network traffic",
+            "sandbox_traffic",
+        ),
+        ([_counters(5), _counters(4)], "could not measure", "sandbox_traffic_unmeasured"),
     ],
 )
 async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
-    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch, counters: list[str | Exception], reason: str
+    client: FakeClient,
+    log: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    counters: list[str | Exception],
+    reason: str,
+    cause: str,
 ) -> None:
-    """The running command and later work end as a budget stop, and the hold settles once."""
+    """The running command and later work end as a budget stop with its true cause, and the hold settles once."""
     monkeypatch.setattr(vercel, "TRANSFER_POLL", 0.01)
     client.readback = readback("custom", ("pypi.org",))
     env = make_env(client, log, allowed_hosts=("pypi.org",), clock=SYSTEM_CLOCK)
@@ -4669,8 +4678,9 @@ async def test_a_run_box_stops_at_its_reserved_transfer_as_a_budget_stop(
 
     monkeypatch.setattr(FakeProcess, "wait", wait_for_stop)
     for _ in range(2):
-        with pytest.raises(BudgetReached, match=reason):
+        with pytest.raises(BudgetReached, match=reason) as stopped:
             await asyncio.wait_for(env.exec("pip install big"), 5)
+        assert stopped.value.evidence == {"stop_cause": cause}
     assert (session.counter_reads, session.stops) == (1 + 2, 1)
     await env.stop()
     assert log.count("settle") == 1
@@ -4823,6 +4833,34 @@ async def test_the_cap_during_a_billing_call_gives_no_extension(
     assert session.extensions == []
     assert log.count("settle") == 1
     assert log.index("fund:1200000") < log.index("settle")
+
+
+async def test_a_box_halted_during_a_billing_call_gets_no_extension(
+    client: FakeClient, log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The renewer looks again after the billing call: a session that ended meanwhile gets no more time."""
+    monkeypatch.setattr(vercel, "RENEW_LEAD", 600.0)
+    env = make_env(client, log, lifetime=1500, clock=SYSTEM_CLOCK)
+    real = FakeUsage.extend
+
+    def extend(usage: FakeUsage, lifetime_ms: int, *, deadline: float) -> None:
+        """Fund the slice while the session ends.
+
+        Args:
+            usage: The reservation.
+            lifetime_ms: The new funded lifetime.
+            deadline: The latest time of the call.
+        """
+        real(usage, lifetime_ms, deadline=deadline)
+        env._halted = True
+
+    monkeypatch.setattr(FakeUsage, "extend", extend)
+    await env.start()
+    session = client.boxes[env.name].current_session
+    await asyncio.wait_for(_task(env._renewer), 5)
+    assert "fund:1200000" in log
+    assert session.extensions == []
+    await env.stop()
 
 
 async def test_an_unconfirmed_extension_also_repeats_the_stop(

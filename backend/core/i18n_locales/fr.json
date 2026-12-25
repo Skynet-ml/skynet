@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions doit être un objet avec les clés train/val/test.",
     "wizard.split_fractions_sum": "split_fractions doit totaliser 1.0, obtenu {total}",
     "notifier.body.stuck": "Aucune amélioration sur les derniers {percent} % du budget d'évaluation de l'exécution.",
+    "notifier.body.traffic_used": "Le bac à sable s’est arrêté : il a utilisé les 2 Go de trafic réseau qui lui étaient réservés.",
+    "notifier.body.traffic_unmeasured": "Le bac à sable s’est arrêté : Skynet n’a pas pu mesurer son trafic réseau.",
     "notifier.label.best": "meilleur score",
     "notifier.label.spent": "dépensé",
     "notifier.label.stage": "étape",

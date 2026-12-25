@@ -122,6 +122,19 @@ def test_the_reserve_ends_during_a_model_call(chat: RepoChat) -> None:
     assert "ran.txt" not in chat.run("ls repo")
 
 
+def test_a_new_message_is_not_refused_for_the_traffic_of_the_turn_before(chat: RepoChat) -> None:
+    """The box fills its reserve after the new message came, but no command of that message used it."""
+    chat.runner.start_turn()
+    box = _use_reserve(chat)
+    assert box.stopped
+
+    assert "first" in chat.run("cat repo/kept.txt")
+    assert len(chat.boxes) == 2
+    _use_reserve(chat)
+    assert "did not run" in chat.run("true")
+    assert len(chat.boxes) == 2
+
+
 @pytest.mark.parametrize("first", ["user", "reserve", "both"])
 def test_a_user_stop_at_the_same_moment(chat: RepoChat, first: str) -> None:
     """In each order there is one stop, one payment and the same files."""

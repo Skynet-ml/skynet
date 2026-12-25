@@ -3433,3 +3433,15 @@ def test_pin_sandbox_image_keeps_the_first_image(store: SQLiteJobStore) -> None:
     assert store.get_job("pin1")["sandbox_image"] == "img@sha256:first"
     assert store.requeue_for_rerun("pin1")
     assert store.get_job("pin1")["sandbox_image"] is None
+
+
+def test_a_resume_with_no_budget_does_not_show_the_traffic_of_the_stop_before() -> None:
+    """The run stops for its budget now, so the cause of the earlier traffic stop goes (SKY-1408)."""
+    job = JobModel(terminal_evidence={"stop_cause": "sandbox_traffic", "execution_budget": {"id": "b"}})
+    remote_mod._mark_resume_budget_stop(job)
+    assert job.terminal_evidence == {
+        "execution_budget": {"id": "b"},
+        "candidate_origin": None,
+        "final_evaluation_completed": False,
+        "final_evaluation_reason": "budget_reached",
+    }

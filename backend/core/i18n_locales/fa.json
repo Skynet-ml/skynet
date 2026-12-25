@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions باید شیئی با کلیدهای train/val/test باشد.",
     "wizard.split_fractions_sum": "split_fractions باید جمعاً برابر 1.0 شود، {total} دریافت شد.",
     "notifier.body.stuck": "در {percent}% پایانی بودجه ارزیابی اجرا هیچ بهبودی دیده نشد.",
+    "notifier.body.traffic_used": "سندباکس متوقف شد: ‎2 GB ترافیک شبکه‌ای را که برایش رزرو شده بود مصرف کرد.",
+    "notifier.body.traffic_unmeasured": "سندباکس متوقف شد: Skynet نتوانست ترافیک شبکهٔ آن را اندازه بگیرد.",
     "notifier.label.best": "بهترین امتیاز",
     "notifier.label.spent": "هزینه‌شده",
     "notifier.label.stage": "مرحله",

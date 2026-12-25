@@ -90,6 +90,22 @@ def test_a_stopped_run_with_no_final_score_is_not_marked_no_score(sent: _Recorde
     assert sent.calls[0]["facts"] == {"score": None, "duration": 125}
 
 
+@pytest.mark.parametrize("cause", ["sandbox_traffic", "sandbox_traffic_unmeasured"])
+def test_a_traffic_stop_records_its_cause(sent: _Recorder, cause: str) -> None:
+    """The cause is a fact, so each channel can write it in its own language (SKY-1408)."""
+    notify_job_completed("run1", "alice", "stopped", stop_cause=cause)
+
+    assert sent.calls[0]["facts"] == {"score": None, "duration": 125, "stop_cause": cause}
+
+
+@pytest.mark.parametrize(("status", "cause"), [("stopped", "other"), ("stopped", None), ("success", "sandbox_traffic")])
+def test_only_a_known_traffic_stop_names_a_cause(sent: _Recorder, status: str, cause: str | None) -> None:
+    """Each other run keeps its present message."""
+    notify_job_completed("run1", "alice", status, optimized_score=1.0, stop_cause=cause)
+
+    assert sent.calls[0]["facts"] == {"score": 1.0, "duration": 125}
+
+
 def test_failed_emits_failed_with_a_truncated_error(sent: _Recorder) -> None:
     """A failed run emits ``failed`` carrying the error as its detail."""
     notify_job_completed("run1", "alice", "failed", message="x" * 400)

@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions должен быть объектом с ключами train/val/test.",
     "wizard.split_fractions_sum": "Сумма split_fractions должна быть равна 1.0, получено {total}",
     "notifier.body.stuck": "Нет улучшений за последние {percent}% бюджета оценок запуска.",
+    "notifier.body.traffic_used": "Песочница остановлена: она израсходовала 2 ГБ сетевого трафика, зарезервированные для неё.",
+    "notifier.body.traffic_unmeasured": "Песочница остановлена: Skynet не удалось измерить её сетевой трафик.",
     "notifier.label.best": "лучшая оценка",
     "notifier.label.spent": "потрачено",
     "notifier.label.stage": "этап",

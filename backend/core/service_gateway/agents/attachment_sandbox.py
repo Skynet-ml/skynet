@@ -614,6 +614,8 @@ class SandboxCommandRunner(SessionTable):
         self._spent_why = _TRAFFIC_TEXT
         self._turn = 0
         self._spent_turn = -1
+        # The turn of the last started command: a new message does not answer for the traffic of the turn before.
+        self._command_turn = -1
         # The failed tries to give the open box its network settings.
         self._network_failures = 0
         # Each set of rules whose connections can still be open in the box.
@@ -862,6 +864,7 @@ class SandboxCommandRunner(SessionTable):
             if copy is not None:
                 command = tag_command(command, command_id)
             self._active = self._clock()
+            self._command_turn = self._turn
             future = sync_bridge.submit(
                 partial(env.exec, command, timeout_sec=COMMAND_TIMEOUT_SECONDS, on_output=output.chunk),
             )
@@ -1618,7 +1621,7 @@ class SandboxCommandRunner(SessionTable):
             What stops the box, or None while its files are not saved and its paid time lasts.
         """
         if self._spent is not env:
-            self._spent, self._spent_turn, self._cut_failures = env, self._turn, 0
+            self._spent, self._spent_turn, self._cut_failures = env, self._command_turn, 0
             self._spent_why = _UNMEASURED_TEXT if hold.unmeasured() else _TRAFFIC_TEXT
             tell_traffic_stop(self._step_listener, measured=not hold.unmeasured())
         for future in list(self._futures.values()):

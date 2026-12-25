@@ -92,7 +92,7 @@ from .protected_credentials import (
 from .provider_routing import provider_body
 from .remote_evaluator import RemoteEvaluatorBroker, RemoteEvaluatorTransportError
 from .runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
-from .signals import BudgetReached
+from .signals import STOP_CAUSE, BudgetReached
 from .usage_tags import LANE_KEY, USAGE_TAGS_HEADERS, header_tags, usage_scope
 
 if TYPE_CHECKING:
@@ -216,6 +216,26 @@ def _sandbox_failure_kind(error: BaseException) -> str:
             if isinstance(nested, BaseException)
         )
     return DETERMINISTIC_FAILURE
+
+
+def _sandbox_error_frame(error: BaseException) -> dict[str, Any]:
+    """Build the error frame that the sandbox child reads.
+
+    Args:
+        error: Exception raised by the parent-owned sandbox implementation.
+
+    Returns:
+        The frame. A budget stop with another true cause also names that cause.
+    """
+    frame = {
+        "type": "error",
+        "error_type": type(error).__name__,
+        "failure_kind": _sandbox_failure_kind(error),
+        "message": str(error),
+    }
+    if isinstance(error, BudgetReached) and error.stop_cause:
+        frame[STOP_CAUSE] = error.stop_cause
+    return frame
 
 
 def _model_attempt_key(headers: Mapping[str, str]) -> str | None:
@@ -811,12 +831,7 @@ class ModelGateway:
                         value = gateway._sandbox.handle(action, payload)
                         self._reply(ModelHTTPResult(200, "application/json", json.dumps(value).encode()))
                 except BaseException as error:
-                    value = {
-                        "type": "error",
-                        "error_type": type(error).__name__,
-                        "failure_kind": _sandbox_failure_kind(error),
-                        "message": str(error),
-                    }
+                    value = _sandbox_error_frame(error)
                     if streaming:
                         frame(value)
                     else:

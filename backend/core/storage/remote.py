@@ -30,6 +30,7 @@ from ..billing.budgets import (
     BudgetInFlightError,
     BudgetService,
 )
+from ..billing.signals import STOP_CAUSE
 from ..config import settings
 from ..constants import (
     PAYLOAD_OVERVIEW_DATASET_ROWS,
@@ -101,7 +102,8 @@ def _mark_resume_budget_stop(job: JobModel) -> None:
     job.stop_reason = "budget_reached"
     job.result_availability = "none"
     job.terminal_evidence = {
-        **(job.terminal_evidence or {}),
+        # The budget stops the run now, so the cause of an earlier traffic stop is no longer true.
+        **{key: value for key, value in (job.terminal_evidence or {}).items() if key != STOP_CAUSE},
         "candidate_origin": None,
         "final_evaluation_completed": False,
         "final_evaluation_reason": "budget_reached",

@@ -53,6 +53,7 @@ from ..billing.protected_credentials import (
 )
 from ..billing.protected_execution import bind_protected_sandbox, protected_image
 from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.signals import STOP_CAUSE
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import settings
 from ..constants import (
@@ -1367,6 +1368,7 @@ class BackgroundWorker:
                             baseline_score=_baseline,
                             optimized_score=_optimized,
                             direction=result_dict.get("direction") if isinstance(result_dict, dict) else None,
+                            stop_cause=terminal.evidence.get(STOP_CAUSE) if terminal is not None else None,
                         )
                         self._record_run_outcome(
                             optimization_id,

@@ -282,6 +282,19 @@ def test_email_channel_renders_and_sends(monkeypatch: pytest.MonkeyPatch, fake_m
     assert call["text"]
 
 
+def test_email_names_the_reason_of_a_traffic_stop_in_english(
+    monkeypatch: pytest.MonkeyPatch, fake_mail: FakeMail
+) -> None:
+    """Emails are English, so the reason is English too (SKY-1408)."""
+    monkeypatch.setattr(channels_module, "send_mail", fake_mail.send_mail)
+    monkeypatch.setattr(channels_module, "resolve_email", lambda username: username)
+
+    facts = {"score": None, "stop_cause": "sandbox_traffic"}
+    EmailChannel().send(Delivery("n1", _USER, "finished", "run1", "Bot", "/optimizations/run1", facts))
+
+    assert "it used the 2 GB of network traffic" in fake_mail.last()["text"]
+
+
 def test_email_channel_reports_unavailable_without_an_address(monkeypatch: pytest.MonkeyPatch) -> None:
     """An identity with no email address is ``unavailable``, not a failure."""
     monkeypatch.setattr(channels_module, "resolve_email", lambda username: None)

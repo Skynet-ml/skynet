@@ -318,6 +318,8 @@ class I18nKey(StrEnum):
     NOTIFICATIONS_SLACK_RECONNECT = 'notifications.slack_reconnect'
     NOTIFICATIONS_SLACK_STATE_INVALID = 'notifications.slack_state_invalid'
     NOTIFIER_BODY_STUCK = 'notifier.body.stuck'
+    NOTIFIER_BODY_TRAFFIC_UNMEASURED = 'notifier.body.traffic_unmeasured'
+    NOTIFIER_BODY_TRAFFIC_USED = 'notifier.body.traffic_used'
     NOTIFIER_EMAIL_FOOTER = 'notifier.email.footer'
     NOTIFIER_EMAIL_REF = 'notifier.email.ref'
     NOTIFIER_LABEL_BEST = 'notifier.label.best'

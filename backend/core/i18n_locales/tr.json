@@ -357,6 +357,8 @@
     "wizard.split_fractions_not_object": "split_fractions, train/val/test anahtarları olan bir nesne olmalıdır.",
     "wizard.split_fractions_sum": "split_fractions toplamı 1.0 olmalıdır, {total} alındı.",
     "notifier.body.stuck": "Çalıştırmanın değerlendirme bütçesinin son %{percent} kısmında iyileşme yok.",
+    "notifier.body.traffic_used": "Sandbox durdu: kendisi için ayrılan 2 GB ağ trafiğini kullandı.",
+    "notifier.body.traffic_unmeasured": "Sandbox durdu: Skynet ağ trafiğini ölçemedi.",
     "notifier.label.best": "en iyi puan",
     "notifier.label.spent": "harcanan",
     "notifier.label.stage": "aşama",
