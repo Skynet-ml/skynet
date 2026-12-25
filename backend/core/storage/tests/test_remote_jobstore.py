@@ -1413,6 +1413,24 @@ def test_list_jobs_rows_carry_the_repository_target_without_the_payload(store: S
     assert rows["plain"]["repo"] is None
 
 
+def test_list_rows_leave_out_the_parts_the_caller_skips(store: SQLiteJobStore) -> None:
+    """A skipped ``result`` reads as ``None``, and a skipped ``repo`` or count has no key.
+
+    Args:
+        store: Disposable job store.
+    """
+    store.create_job("skip", username="alice")
+    store.update_job("skip", payload={"target": {"kind": "repo", "repo": {}}}, result={"best_score": 1})
+
+    [full] = store.list_jobs()
+    [bare] = store.list_jobs(with_counts=False, with_result=False, with_repo=False)
+
+    assert full["result"] == {"best_score": 1.0}
+    assert full["repo"] == {"provider": None, "repository": None, "path": None}
+    skipped = {"repo", "progress_count", "log_count", "summary_text"}
+    assert bare == {key: value for key, value in full.items() if key not in skipped} | {"result": None}
+
+
 def test_list_jobs_includes_progress_and_log_counts(store: SQLiteJobStore) -> None:
     """List jobs includes progress and log counts.
 

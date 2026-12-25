@@ -24,8 +24,10 @@ from sqlalchemy import (
     TextClause,
     and_,
     case,
+    column,
     create_engine,
     func,
+    literal,
     null,
     or_,
     select,
@@ -33,11 +35,12 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy import cast as cast_column
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, defer, load_only, sessionmaker
+from sqlalchemy.orm import Query, Session, aliased, defer, load_only, sessionmaker
 
 from .. import run_log
 from ..billing.budgets import (
@@ -529,57 +532,102 @@ def _json_float(value: Any) -> float | None:
         return None
 
 
-def _result_summary_columns() -> tuple[Any, ...]:
-    """SELECT expressions extracting the ``result`` scalars list rows carry.
-
-    These are the only ``result`` members any list surface reads — dashboard
-    cards (``build_summary``), the KPI rollups and the sidebar. Everything
-    else in the blob (per-example outputs, program artifacts, demos — the
-    multi-MB part) is only ever read off a single-job fetch, so the list
-    SELECTs project just these and leave the blob in the database. Positional
-    order is the contract with :func:`_assemble_result_summary`. Uses
-    SQLAlchemy's dialect-portable JSON operators so the same projection runs
-    on PostgreSQL (``->>``) and the SQLite test harness (``json_extract``).
-
-    Returns:
-        A ``result IS NULL`` flag followed by the extracted scalars.
-    """
-    result = JobModel.result
-    return (
-        result.is_(None),
-        result["baseline_test_metric"].as_string(),
-        result["optimized_test_metric"].as_string(),
-        result["runtime_seconds"].as_string(),
-        result["baseline_score"].as_string(),
-        result["best_score"].as_string(),
-        result["direction"].as_string(),
-    )
+# The only ``result`` members any list surface reads: dashboard cards
+# (``build_summary``) and the KPI rollups. Everything else in the blob
+# (per-example outputs, program artifacts, demos — the multi-MB part) is only
+# ever read off a single-job fetch.
+_RESULT_SUMMARY_KEYS = (
+    "baseline_test_metric",
+    "optimized_test_metric",
+    "runtime_seconds",
+    "baseline_score",
+    "best_score",
+    "direction",
+)
 
 
-def _repo_target_columns() -> tuple[Any, ...]:
-    """SELECT expressions extracting the ``payload.target`` repository fields list rows carry.
+def _join_record(query: Query, name: str, document: Any, columns: Sequence[Any]) -> tuple[Query, Any]:
+    """Join the members of one JSONB object to its row, read from the object once.
 
-    The sidebar groups runs by their repository or folder, and ``payload`` is
-    deferred on the list SELECTs, so only these scalars leave the database.
-    Positional order is the contract with :func:`_assemble_repo_target`.
+    PostgreSQL only. Each JSON path expression reads the whole out-of-line
+    value again, so several paths into a multi-MB blob multiply its reads.
+    ``jsonb_to_record`` reads it once, and gives the same text as ``->>``.
+
+    Args:
+        query: The query to join to.
+        name: Alias of the joined record.
+        document: The JSONB object expression, or SQL NULL.
+        columns: The typed members to return.
 
     Returns:
-        The target kind, then the repository's provider, ``owner/name`` and folder path.
+        The joined query and the record's columns.
     """
-    payload = JobModel.payload
-    return (
-        payload[("target", "kind")].as_string(),
-        payload[("target", "repo", "provider")].as_string(),
-        payload[("target", "repo", "repository")].as_string(),
-        payload[("target", "repo", "path")].as_string(),
+    record = (
+        func.jsonb_to_record(document)
+        .table_valued(*columns, name=name)
+        .render_derived(name=name, with_types=True)
+        .lateral(name)
     )
+    return query.outerjoin(record, true()), record.c
+
+
+def _with_result_summary(query: Query, job: Any, *, postgres: bool) -> tuple[Query, tuple[Any, ...]]:
+    """Add the ``result`` scalars that list rows carry to a page query.
+
+    The blob stays in the database. Positional order of the expressions is
+    the contract with :func:`_assemble_result_summary`.
+
+    Args:
+        query: The page query from :meth:`RemoteDBJobStore._newest_page`.
+        job: The page's job entity.
+        postgres: Whether the store runs on PostgreSQL, not SQLite.
+
+    Returns:
+        The query, and a ``result IS NULL`` flag followed by the extracted scalars.
+    """
+    if not postgres:
+        return query, (job.result.is_(None), *(job.result[key].as_string() for key in _RESULT_SUMMARY_KEYS))
+    # jsonb_to_record raises on an array or a scalar, where ``->>`` gives NULL.
+    # A jsonb_typeof guard would read the whole blob a second time.
+    document = func.jsonb_path_query_first(job.result, literal('strict $ ? (@.type() == "object")', JSONPATH))
+    query, members = _join_record(
+        query, "result_summary", document, [column(key, Text) for key in _RESULT_SUMMARY_KEYS]
+    )
+    return query, (job.result.is_(None), *(members[key] for key in _RESULT_SUMMARY_KEYS))
+
+
+def _with_repo_target(query: Query, job: Any, *, postgres: bool) -> tuple[Query, tuple[Any, ...]]:
+    """Add the ``payload.target`` repository fields that sidebar rows carry to a page query.
+
+    The sidebar groups runs by their repository or folder. The rest of
+    ``target`` can hold the draft files, so only these scalars leave the
+    database. Positional order of the expressions is the contract with
+    :func:`_assemble_repo_target`.
+
+    Args:
+        query: The page query from :meth:`RemoteDBJobStore._newest_page`.
+        job: The page's job entity.
+        postgres: Whether the store runs on PostgreSQL, not SQLite.
+
+    Returns:
+        The query, and the target kind followed by the repository's provider,
+        ``owner/name`` and folder path.
+    """
+    if postgres:
+        document = func.jsonb_build_object("target", job.payload["target"])
+        query, members = _join_record(query, "repo_target", document, [column("target", JSONB)])
+        target, prefix = members["target"], ()
+    else:
+        target, prefix = job.payload, ("target",)
+    paths = (("kind",), ("repo", "provider"), ("repo", "repository"), ("repo", "path"))
+    return query, tuple(target[(*prefix, *path)].as_string() for path in paths)
 
 
 def _assemble_repo_target(values: Any) -> dict[str, Any] | None:
-    """Rebuild a pruned ``target.repo`` dict from :func:`_repo_target_columns` scalars.
+    """Rebuild a pruned ``target.repo`` dict from :func:`_with_repo_target` scalars.
 
     Args:
-        values: The positional scalars, in :func:`_repo_target_columns` order.
+        values: The positional scalars, in :func:`_with_repo_target` order.
 
     Returns:
         The repository's ``provider``, ``repository`` and ``path``, or ``None``
@@ -592,14 +640,14 @@ def _assemble_repo_target(values: Any) -> dict[str, Any] | None:
 
 
 def _assemble_result_summary(values: Any) -> dict[str, Any] | None:
-    """Rebuild a pruned ``result`` dict from :func:`_result_summary_columns` scalars.
+    """Rebuild a pruned ``result`` dict from :func:`_with_result_summary` scalars.
 
     Keeps the shapes the readers rely on: a NULL ``result`` stays ``None``
     (the ``if not result_data`` guards), and absent or non-scalar keys stay
     absent (``.get`` → ``None``, as on the full blob).
 
     Args:
-        values: The positional scalars, in :func:`_result_summary_columns` order.
+        values: The positional scalars, in :func:`_with_result_summary` order.
 
     Returns:
         The pruned ``result`` dict, or ``None`` for a result-less row.
@@ -1223,7 +1271,7 @@ class RemoteDBJobStore(ImageBuildStore):
             include_payload: When ``False``, the (potentially multi-MB) ``payload``
                 JSONB is reported as ``None`` instead of being read off the row.
                 List/SSE paths pass ``False`` so the column is never materialized;
-                callers that defer it on the query (see :meth:`_list_query`)
+                callers that defer it on the query (see :meth:`_list_page`)
                 avoid the DB read entirely.
             include_result: When ``False``, ``result`` is likewise reported as
                 ``None`` instead of being read; the list paths defer the column
@@ -4357,9 +4405,7 @@ class RemoteDBJobStore(ImageBuildStore):
         ``payload_overview`` and ``result`` dicts. The pruning happens in the
         SELECT itself — the full ``result`` blob (per-example outputs,
         often multi-MB) never leaves the database, which is what
-        keeps a 10k-row scan from spiking the API process. JSON paths are
-        extracted with SQLAlchemy's dialect-portable operators, so the same
-        query runs on PostgreSQL and the SQLite test harness.
+        keeps a 10k-row scan from spiking the API process.
 
         Args:
             status: Restrict to jobs with this status when set.
@@ -4369,63 +4415,106 @@ class RemoteDBJobStore(ImageBuildStore):
         Returns:
             Skinny job rows in newest-first order.
         """
-        overview = JobModel.payload_overview
         session = self._get_session()
         try:
-            q = session.query(
-                JobModel.optimization_id,
-                JobModel.status,
-                overview[PAYLOAD_OVERVIEW_OPTIMIZER_NAME].as_string(),
-                overview[PAYLOAD_OVERVIEW_MODEL_NAME].as_string(),
-                overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
-                overview[PAYLOAD_OVERVIEW_DATASET_ROWS].as_string(),
-                *_result_summary_columns(),
-            ).order_by(JobModel.created_at.desc())
+            q = session.query(JobModel)
             if status:
                 q = q.filter(JobModel.status == status)
             if username:
                 q = q.filter(JobModel.username == username)
-            rows = q.limit(limit).all()
+            job, page = self._newest_page(session, q, limit=limit)
+            page, result_summary = _with_result_summary(page, job, postgres=self._is_postgres)
+            overview = job.payload_overview
+            rows = page.with_entities(
+                job.optimization_id,
+                job.status,
+                overview[PAYLOAD_OVERVIEW_OPTIMIZER_NAME].as_string(),
+                overview[PAYLOAD_OVERVIEW_MODEL_NAME].as_string(),
+                overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
+                overview[PAYLOAD_OVERVIEW_DATASET_ROWS].as_string(),
+                *result_summary,
+            ).all()
         finally:
             session.close()
         return [_assemble_analytics_row(row) for row in rows]
 
-    def _list_query(self, session: Session):
-        """Base SELECT shared by the list surfaces.
+    @property
+    def _is_postgres(self) -> bool:
+        """Return whether the store runs on PostgreSQL, not SQLite."""
+        return self._engine.dialect.name == "postgresql"
 
-        Every ``jobs`` column except the two JSON blobs, plus the ``result``
-        scalars from :func:`_result_summary_columns` and the repository
-        scalars from :func:`_repo_target_columns`. ``payload`` (the
-        training set) and ``result`` (per-example outputs, program artifacts)
-        are the multi-MB members of a row and no list reader looks past the
-        summary scalars, so neither leaves the database.
+    def _newest_page(self, session: Session, query: Query, *, limit: int, offset: int = 0) -> tuple[Any, Query]:
+        """Cut a filtered jobs query to one page, newest first, before any JSON is read.
+
+        PostgreSQL computes the SELECT expressions of every matching row before
+        a sort, so JSON reads next to the LIMIT cover far more rows than the
+        page. A subquery cuts the page first. SQLite keeps the plain query.
 
         Args:
             session: The open session to build the query on.
+            query: The filtered ``JobModel`` query.
+            limit: Maximum number of rows to return.
+            offset: Number of rows to skip from the start.
 
         Returns:
-            A query yielding ``(JobModel, *result scalars, *repository scalars)`` rows.
+            The job entity to select from, and the page query on it.
         """
-        return session.query(JobModel, *_result_summary_columns(), *_repo_target_columns()).options(
-            defer(JobModel.payload), defer(JobModel.result)
-        )
+        page = query.order_by(JobModel.created_at.desc()).offset(offset).limit(limit)
+        if not self._is_postgres:
+            return JobModel, page
+        job = aliased(JobModel, page.subquery("page"))
+        return job, session.query(job).order_by(job.created_at.desc())
 
-    def _list_row_to_dict(self, row: Any) -> JobRecord:
-        """Convert one :meth:`_list_query` row to a ``JobRecord`` carrying the pruned ``result``.
+    def _list_page(
+        self,
+        session: Session,
+        query: Query,
+        *,
+        limit: int,
+        offset: int,
+        with_counts: bool,
+        with_result: bool,
+        with_repo: bool,
+    ) -> list[JobRecord]:
+        """Load one page of list rows; shared by every list surface.
+
+        A row carries every ``jobs`` column except the two JSON blobs, which
+        never leave the database.
 
         Args:
-            row: A ``(JobModel, *result scalars, *repository scalars)`` row.
+            session: The open session ``query`` was built on.
+            query: The filtered ``JobModel`` query.
+            limit: Maximum number of rows to return.
+            offset: Number of rows to skip from the start.
+            with_counts: Fold in the counts and summary text (see :meth:`_rows_with_counts`).
+            with_result: Read the ``result`` scalars; ``result`` is ``None`` without them.
+            with_repo: Read the repository target; the row has no ``repo`` key without it.
 
         Returns:
-            The ``JobRecord`` with ``payload`` omitted, ``result`` summarized and
-            ``repo`` set from the run's repository target.
+            The page's rows, newest first.
         """
-        job, *scalars = row
-        split = len(scalars) - len(_repo_target_columns())
-        record = self._job_to_dict(job, include_payload=False, include_result=False)
-        record["result"] = _assemble_result_summary(scalars[:split])
-        record["repo"] = _assemble_repo_target(scalars[split:])
-        return record
+        job, page = self._newest_page(session, query, limit=limit, offset=offset)
+        result_summary: tuple[Any, ...] = ()
+        repo_target: tuple[Any, ...] = ()
+        if with_result:
+            page, result_summary = _with_result_summary(page, job, postgres=self._is_postgres)
+        if with_repo:
+            page, repo_target = _with_repo_target(page, job, postgres=self._is_postgres)
+        rows = (
+            page.with_entities(job, *result_summary, *repo_target)
+            .only_return_tuples(True)
+            .options(defer(job.payload), defer(job.result))
+            .all()
+        )
+        records: list[JobRecord] = []
+        for model, *scalars in rows:
+            record = self._job_to_dict(model, include_payload=False, include_result=False)
+            if with_result:
+                record["result"] = _assemble_result_summary(scalars[: len(result_summary)])
+            if with_repo:
+                record["repo"] = _assemble_repo_target(scalars[len(result_summary) :])
+            records.append(record)
+        return self._rows_with_counts(session, records) if with_counts else records
 
     def list_jobs(
         self,
@@ -4436,6 +4525,8 @@ class RemoteDBJobStore(ImageBuildStore):
         limit: int = 50,
         offset: int = 0,
         with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs with optional filtering and pagination, newest first.
 
@@ -4453,6 +4544,10 @@ class RemoteDBJobStore(ImageBuildStore):
                 aggregate folding entirely — analytics rollups scan up to 10k
                 rows and never read those fields, so the aggregates would run
                 a 10k-element ``IN (...)`` scan for nothing.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order, with
@@ -4463,17 +4558,22 @@ class RemoteDBJobStore(ImageBuildStore):
         """
         session = self._get_session()
         try:
-            q = self._list_query(session).order_by(JobModel.created_at.desc())
+            q = session.query(JobModel)
             if status:
                 q = q.filter(JobModel.status == status)
             if username:
                 q = q.filter(JobModel.username == username)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            records = [self._list_row_to_dict(row) for row in q.offset(offset).limit(limit).all()]
-            if not with_counts:
-                return records
-            return self._rows_with_counts(session, records)
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
         finally:
             session.close()
 
@@ -4488,7 +4588,7 @@ class RemoteDBJobStore(ImageBuildStore):
 
         Args:
             session: The open session the ``records`` were loaded on.
-            records: The page of :meth:`_list_row_to_dict` rows to enrich in place.
+            records: The page of :meth:`_list_page` rows to enrich in place.
 
         Returns:
             The same rows with the folded counts.
@@ -4539,7 +4639,16 @@ class RemoteDBJobStore(ImageBuildStore):
             record["summary_text"] = summary_texts.get(oid)
         return records
 
-    def list_jobs_shared_with(self, username: str, *, limit: int = 50, offset: int = 0) -> list[JobRecord]:
+    def list_jobs_shared_with(
+        self,
+        username: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
+    ) -> list[JobRecord]:
         """List jobs shared with ``username`` via a member grant, newest first.
 
         Joins ``optimization_share_grants`` on ``grantee_username`` so a member
@@ -4553,6 +4662,12 @@ class RemoteDBJobStore(ImageBuildStore):
             username: Grantee username (compared case-insensitively).
             limit: Maximum number of rows to return.
             offset: Number of rows to skip from the start.
+            with_counts: When ``False``, skip the progress/log/summary
+                aggregate folding, as in :meth:`list_jobs`.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order, with ``result``
@@ -4561,20 +4676,24 @@ class RemoteDBJobStore(ImageBuildStore):
         normalized = username.strip().lower()
         session = self._get_session()
         try:
-            rows = (
-                self._list_query(session)
+            q = (
+                session.query(JobModel)
                 .join(
                     OptimizationShareGrantModel,
                     OptimizationShareGrantModel.optimization_id == JobModel.optimization_id,
                 )
                 .filter(OptimizationShareGrantModel.grantee_username == normalized)
                 .filter(OptimizationShareGrantModel.hidden_at.is_(None))
-                .order_by(JobModel.created_at.desc())
-                .offset(offset)
-                .limit(limit)
-                .all()
             )
-            return self._rows_with_counts(session, [self._list_row_to_dict(row) for row in rows])
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
         finally:
             session.close()
 
@@ -4613,6 +4732,8 @@ class RemoteDBJobStore(ImageBuildStore):
         limit: int = 50,
         offset: int = 0,
         with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs the caller owns or was granted access to, newest first.
 
@@ -4632,6 +4753,10 @@ class RemoteDBJobStore(ImageBuildStore):
             with_counts: When ``False``, skip the progress/log/summary
                 aggregate folding, as in :meth:`list_jobs` — the dashboard
                 analytics scan never reads those fields.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order with
@@ -4646,18 +4771,22 @@ class RemoteDBJobStore(ImageBuildStore):
                 OptimizationShareGrantModel.grantee_username == normalized,
                 OptimizationShareGrantModel.hidden_at.is_(None),
             )
-            q = self._list_query(session).filter(
+            q = session.query(JobModel).filter(
                 or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids))
             )
             if status:
                 q = q.filter(JobModel.status == status)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            rows = q.order_by(JobModel.created_at.desc()).offset(offset).limit(limit).all()
-            records = [self._list_row_to_dict(row) for row in rows]
-            if not with_counts:
-                return records
-            return self._rows_with_counts(session, records)
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
         finally:
             session.close()
 

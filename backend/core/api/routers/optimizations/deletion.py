@@ -164,7 +164,10 @@ def _forget_unused_packs(job_store, commits: set[str]) -> None:
     try:
         # One read sees every run at once; pages could skip a row that a parallel delete moves.
         limit = job_store.count_jobs() + 1
-        while len(rows := job_store.list_jobs(limit=limit, with_counts=False)) >= limit:
+        while (
+            len(rows := job_store.list_jobs(limit=limit, with_counts=False, with_result=False, with_repo=False))
+            >= limit
+        ):
             limit *= 2
         by_id = {row["optimization_id"]: row for row in rows}
         in_use: set[str] = set()

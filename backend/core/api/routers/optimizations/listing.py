@@ -244,6 +244,7 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
                 optimization_type=optimization_type,
                 limit=resolved_limit,
                 offset=offset,
+                with_repo=False,
             )
         else:
             scoped_username = _scope_username(current_user, username)
@@ -254,6 +255,7 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
                 optimization_type=optimization_type,
                 limit=resolved_limit,
                 offset=offset,
+                with_repo=False,
             )
         items = [build_summary(job_data) for job_data in rows]
         resumable_ids = resumable_id_flags(job_store, rows)
@@ -395,7 +397,9 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
         """
         scoped_username = _scope_username(current_user, username)
         total = job_store.count_jobs(username=scoped_username)
-        rows = job_store.list_jobs(username=scoped_username, limit=limit, offset=offset)
+        rows = job_store.list_jobs(
+            username=scoped_username, limit=limit, offset=offset, with_counts=False, with_result=False
+        )
         resumable_ids = resumable_id_flags(job_store, rows)
         pausable_ids = pausable_id_flags(job_store, rows)
         row_ids = [row["optimization_id"] for row in rows]
@@ -445,7 +449,9 @@ def register_listing_routes(router: APIRouter, *, job_store) -> None:
         if not hasattr(job_store, "list_jobs_shared_with"):
             return SidebarJobsResponse(items=[], total=0)
         total = job_store.count_jobs_shared_with(username)
-        rows = job_store.list_jobs_shared_with(username, limit=limit, offset=offset)
+        rows = job_store.list_jobs_shared_with(
+            username, limit=limit, offset=offset, with_counts=False, with_result=False
+        )
         roles = grant_roles_for(job_store, [row["optimization_id"] for row in rows], username)
         resumable_ids = resumable_id_flags(job_store, rows)
         pausable_ids = pausable_id_flags(job_store, rows)
