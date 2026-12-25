@@ -12,16 +12,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import secrets
 import shutil
-import signal
 import socket
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import AsyncGenerator, Generator, Mapping, Sequence
+import uuid
+from collections.abc import AsyncGenerator, Awaitable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import CodeType
@@ -37,8 +36,7 @@ from starlette.types import Receive, Scope, Send
 from ..config import settings
 from ..models.blackbox import CliSetup
 from ..sandbox import sync_bridge
-from ..service_gateway.agents.command_groups import _process_table, end_session, started_groups
-from . import cli_accounts, cli_run_options, cli_sandbox, cli_settings
+from . import cli_accounts, cli_reaper, cli_run_options, cli_sandbox, cli_settings
 from .chat_providers import acp_registry, base, pi, registry
 from .chat_providers.base import (
     ApprovalDecision,
@@ -69,11 +67,12 @@ logger = logging.getLogger(__name__)
 _MCP_NAME = "skynet"
 _NO_USER = "No user is present. Decide yourself."
 _POLL_SECONDS = 0.2
-# How often the turn looks for new process groups. A child whose parent ended is found only if a look saw it before.
-_GROUPS_SECONDS = 2.0
-# How long the CLI gets to end by itself after an interrupt.
-_INTERRUPT_SECONDS = 3.0
+# How long the CLI gets to end by itself after a good turn, when it still writes its files.
 _CLOSE_SECONDS = 15.0
+# How long each step may take when a turn ends early. The worker kills a job three seconds after its stop, so the CLI
+# must be dead after the first two steps.
+_HURRY_SECONDS = 0.4
+_SWEEP_SECONDS = 1.0
 # These and the ``acp:`` agents take the word ``default`` for the CLI's own default model; the others an empty id.
 _DEFAULT_WORD = frozenset({"pi", "muse", "fx", "antigravity"})
 # These cannot start a turn with no model id, so Skynet asks the CLI which model is its default.
@@ -184,13 +183,12 @@ class _Outcome:
         return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Processes:
-    """The processes that the launcher of one turn started."""
+    """The processes of one turn: the CLI and everything that it started."""
 
-    pids_file: Path
-    # Each process group, with the last time that it was seen.
-    seen: dict[int, float] = field(default_factory=dict)
+    launcher_folder: Path
+    marker: str
 
     def pids(self) -> list[int]:
         """Read the process ids that the launcher wrote.
@@ -199,33 +197,20 @@ class _Processes:
             The ids; none when the launcher never ran.
         """
         try:
-            return [int(line) for line in self.pids_file.read_text(encoding="utf-8").split()]
+            text = (self.launcher_folder / cli_sandbox.PIDS_FILE).read_text(encoding="utf-8")
+            return [int(line) for line in text.split()]
         except (OSError, ValueError):
             return []
 
-    def look(self) -> None:
-        """Remember the process groups of everything that the turn started and that still has its parents."""
-        for pid in self.pids():
-            groups = started_groups(pid)
-            with contextlib.suppress(OSError):
-                groups.add(os.getpgid(pid))
-            now = time.time()
-            self.seen.update(dict.fromkeys(groups - {os.getpgrp()}, now))
+    def kill(self) -> bool:
+        """Kill what is left of the turn, and let its launcher start no other CLI.
 
-    def kill(self) -> None:
-        """Kill what is left of the turn, and nothing else."""
-        self.look()
-        table = _process_table() or []
-        started = {pid: at for pid, group, at in table if pid == group}
-        # A copy: a look of the watch can still run in its thread.
-        for group, seen in list(self.seen.items()):
-            # A leader that is younger than the last look took a free id, so the group is not the turn's.
-            if table and started.get(group, 0.0) <= seen:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(group, signal.SIGKILL)
-        for pid in self.pids():
-            # A provider that starts the CLI in no session of its own leaves nothing to find here.
-            end_session(pid, leader_reaped=True)
+        Returns:
+            Whether no process is left.
+        """
+        # With no profile file ``sandbox-exec`` starts nothing.
+        (self.launcher_folder / cli_sandbox.PROFILE_FILE).unlink(missing_ok=True)
+        return cli_reaper.sweep(self.marker, _SWEEP_SECONDS)
 
 
 async def _no_tools() -> list[types.Tool]:
@@ -549,45 +534,52 @@ async def _consume(
             await provider.respond_input(event.request_id, answers)
 
 
-async def _watch(processes: _Processes) -> None:
-    """Look for new process groups of the turn until the task is cancelled.
+async def _within(work: Awaitable[None], seconds: float, what: str) -> None:
+    """Give one step of a turn's end a limited time, also when the step ignores its cancellation.
 
     Args:
-        processes: The turn's processes.
+        work: The step.
+        seconds: The longest time.
+        what: The step's name for the log.
     """
-    while True:
-        await asyncio.to_thread(processes.look)
-        await asyncio.sleep(_GROUPS_SECONDS)
+    task = asyncio.ensure_future(work)
+    try:
+        await asyncio.wait({task}, timeout=seconds)
+    finally:
+        if not task.done():
+            task.cancel()
+    if task.done() and not task.cancelled() and (failure := task.exception()) is not None:
+        logger.info("The %s of a CLI turn failed: %s", what, type(failure).__name__)
 
 
-async def _end(provider: ChatProvider, turn: asyncio.Task[None], processes: _Processes) -> None:
-    """Interrupt and close the CLI, then kill what is left of the turn.
+async def _end(provider: ChatProvider, turn: asyncio.Task[None], processes: _Processes, *, hurry: bool) -> bool:
+    """Close the CLI and kill what is left of the turn.
 
     Args:
         provider: The provider.
         turn: The task of :func:`_consume`.
         processes: The turn's processes.
+        hurry: Whether the turn ends early: after a stop, its time limit or an error. Then the CLI is killed first.
+
+    Returns:
+        Whether no process is left.
     """
+    clean = False
     try:
-        # Before the CLI ends: a child is found through its parent.
-        await asyncio.to_thread(processes.look)
-        try:
-            await asyncio.wait_for(provider.interrupt(), _INTERRUPT_SECONDS)
-            await asyncio.wait({turn}, timeout=_INTERRUPT_SECONDS)
-        except Exception as exc:
-            logger.info("The interrupt of a CLI turn failed: %s", type(exc).__name__)
+        if hurry:
+            await _within(provider.interrupt(), _HURRY_SECONDS, "interrupt")
+            await asyncio.wait({turn}, timeout=_HURRY_SECONDS)
+            processes.kill()
         turn.cancel()
-        await asyncio.wait({turn}, timeout=_INTERRUPT_SECONDS)
-        try:
-            await asyncio.wait_for(provider.close(), _CLOSE_SECONDS)
-        except Exception as exc:
-            logger.warning("The close of a CLI turn failed: %s", type(exc).__name__)
+        await asyncio.wait({turn}, timeout=_HURRY_SECONDS)
+        await _within(provider.close(), _HURRY_SECONDS if hurry else _CLOSE_SECONDS, "close")
     finally:
-        processes.kill()
+        clean = processes.kill()
+    return clean
 
 
 @contextlib.contextmanager
-def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[str | None]:
+def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[tuple[str | None, list[Path]]]:
     """Name the folder that Claude Code makes for the turn's folder, and delete it after the turn.
 
     Args:
@@ -596,18 +588,18 @@ def _transcript(cli: str, env: Mapping[str, str], workdir: Path) -> Generator[st
         workdir: The turn's folder.
 
     Yields:
-        The folder's name under ``projects``, or ``None`` for another CLI.
+        The folder's name under ``projects``, or ``None`` for another CLI, and the folder if it ends with the turn.
     """
-    state = cli_sandbox.state_folder(cli, env) if "claude" in cli else None
+    state = cli_sandbox.state_folder(cli, env) if cli_sandbox.keeps_projects(cli) else None
     if state is None:
-        yield None
+        yield None, []
         return
     name = project_folder_name(workdir)
     folder = state / "projects" / name
     # A folder from before this turn can hold the user's own chats.
     fresh = not folder.exists()
     try:
-        yield name
+        yield name, [folder] if fresh else []
     finally:
         if fresh:
             shutil.rmtree(folder, ignore_errors=True)
@@ -667,7 +659,11 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
     except ValueError as exc:
         # The CLI cannot leave out a part of the setup that the user turned off.
         raise _TurnError(f"{exc}.") from exc
-    processes = _Processes(launcher_folder / cli_sandbox.PIDS_FILE)
+    marker = f"skynet.turn.{secrets.token_hex(16)}"
+    processes = _Processes(launcher_folder, marker)
+    # Claude Code runs the files of ``session-env/<session>``, so the turn gets the folder of its own session only.
+    session = str(uuid.uuid4()) if cli == "claude-code" else None
+    args = (*options.args, *(["--session-id", session] if session else []))
     with cli_accounts.using(cli, account.id):
         env = {
             **await asyncio.to_thread(_account_env, factory, account.id),
@@ -677,7 +673,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
         }
         whole = _whole_env(cli, env)
         async with _empty_mcp() as (mcp, port):
-            with _transcript(cli, whole, request.workdir) as transcript:
+            with _transcript(cli, whole, request.workdir) as (transcript, leftovers):
                 profile = cli_sandbox.turn_profile(
                     cli,
                     # The last word is the CLI; one before it is an interpreter.
@@ -687,10 +683,12 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     env=whole,
                     port=port,
                     transcript=transcript,
+                    session=session,
                     closed=request.closed,
+                    marker=marker,
                 )
                 launcher = cli_sandbox.write_launcher(
-                    launcher_folder, command, profile, turn_word=options.turn_word, extra=options.args
+                    launcher_folder, command, profile, turn_word=options.turn_word, extra=args
                 )
                 config = SessionConfig(
                     model=model,
@@ -704,23 +702,31 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     launcher=launcher,
                     tools=request.tools,
                 )
-                turn = asyncio.create_task(
-                    _consume(
-                        provider,
-                        config,
-                        request.prompt,
-                        tools=request.tools,
-                        outcome=outcome,
-                        processes=processes,
-                    )
-                )
-                watch = asyncio.create_task(_watch(processes))
                 try:
-                    # Shielded: a stop interrupts the CLI first, and only then ends the task.
-                    await asyncio.shield(turn)
+                    guard = cli_reaper.Guard(marker, [root, *leftovers])
+                except OSError as exc:
+                    raise cli_sandbox.CliSandboxError("Skynet cannot guard the processes of the CLI.") from exc
+                clean = False
+                try:
+                    turn = asyncio.create_task(
+                        _consume(
+                            provider,
+                            config,
+                            request.prompt,
+                            tools=request.tools,
+                            outcome=outcome,
+                            processes=processes,
+                        )
+                    )
+                    good = False
+                    try:
+                        # Shielded: a stop interrupts the CLI first, and only then ends the task.
+                        await asyncio.shield(turn)
+                        good = True
+                    finally:
+                        clean = await _end(provider, turn, processes, hurry=not good)
                 finally:
-                    watch.cancel()
-                    await _end(provider, turn, processes)
+                    guard.release(clean=clean)
     return factory.label
 
 
