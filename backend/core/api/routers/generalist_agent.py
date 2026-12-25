@@ -49,7 +49,8 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import ColumnElement, Engine, and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, Engine, and_, delete, exists, literal, null, or_, select, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -2040,6 +2041,26 @@ def _persist_user_turn(
         return message.id
 
 
+def _may_have_helpers(session: Session, conversation_id: str) -> bool:
+    """Tell whether a chat can hold a subagent call, without a read of the chat's calls.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+
+    Returns:
+        ``False`` only when no row has one. Always ``True`` on SQLite, which has no such JSON operators.
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        return True
+    # A turn with no reply yet, or that a crash ended, has its calls on its user row.
+    found = or_(
+        type_coerce(AgentMessageModel.tool_calls, JSONB).contains([{"tool": SUBAGENT_TOOL}]),
+        type_coerce(AgentMessageModel.router_metadata, JSONB).has_key("helpers"),
+    )
+    return bool(session.scalar(select(exists().where(AgentMessageModel.conversation_id == conversation_id, found))))
+
+
 def _chat_helpers(
     engine: Engine | None, conversation_id: str, username: str, *, away: bool = False
 ) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
@@ -2062,6 +2083,8 @@ def _chat_helpers(
     live = open_late_calls(conversation_id)
     try:
         with Session(engine) as session:
+            if not _may_have_helpers(session, conversation_id):
+                return (), ()
             rows = chat_rows(session, conversation_id)
             chat = session.get(AgentConversationModel, conversation_id)
             writers = chat_writers(session, chat) if chat is not None else set()
@@ -4466,7 +4489,17 @@ def _last_todos(engine: Engine, conversation_id: str, username: str) -> dict[str
         The latest ``{explanation, steps}``, or ``None``.
     """
     with Session(engine) as session:
-        rows = chat_rows(session, conversation_id)
+        # The whole metadata: for :func:`own_rows` an empty author is not the same as no author.
+        rows = session.execute(
+            select(
+                AgentMessageModel.role,
+                literal("").label("content"),
+                null().label("tool_calls"),
+                AgentMessageModel.router_metadata,
+            )
+            .where(AgentMessageModel.conversation_id == conversation_id)
+            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+        ).all()
     for own in reversed(own_rows(rows, username)):
         todos = own.router_metadata.get("todos") if own is not None and own.router_metadata else None
         if isinstance(todos, dict):
