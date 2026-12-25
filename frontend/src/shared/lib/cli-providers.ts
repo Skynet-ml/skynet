@@ -12,17 +12,6 @@ export type SubscriptionCli = "antigravity" | "claude" | "codex";
 /** Every CLI subscription a run can use; the backend's `subscription_cli` values. */
 export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity", "claude", "codex"];
 
-/**
- * The most proposer sessions a run opens at once on each CLI subscription
- * (SKY-1248). The server refuses a higher `max_parallel_proposals`; keep these
- * in step with `SUBSCRIPTION_MAX_PARALLEL_SESSIONS` in backend/core/models/blackbox.py.
- */
-export const SUBSCRIPTION_MAX_PARALLEL_SESSIONS: Readonly<Record<SubscriptionCli, number>> = {
-  antigravity: 2,
-  claude: 2,
-  codex: 1,
-};
-
 // Radix Select needs one string per item, so a subscription item in the
 // subscription menu carries this prefix.
 const SUBSCRIPTION_PICK_PREFIX = "subscription:";
@@ -45,6 +34,24 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   muse: "Muse",
   fx: "fx",
 };
+
+// Older drafts and runs name three CLIs by a short id.
+const OLD_CLI_IDS: Readonly<Record<string, string>> = {
+  claude: "claude-code",
+  codex: "codex-cli",
+  opencode_v2: "opencode",
+};
+
+/** The CLI list's id for a stored CLI id. */
+export function runCliId(cli: string): string {
+  return OLD_CLI_IDS[cli] ?? cli;
+}
+
+/** The name of a run's CLI. An ACP agent that this app does not know shows its own id. */
+export function runCliLabel(cli: string): string {
+  const id = runCliId(cli);
+  return HOST_CLI_PROVIDERS[id] ?? id.replace(/^acp:/, "");
+}
 
 /** The subscription menu value of a subscription item. */
 export function subscriptionPick(cli: SubscriptionCli): string {

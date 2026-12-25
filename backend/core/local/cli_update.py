@@ -43,10 +43,10 @@ from typing import Any
 import httpx
 
 from ..async_tasks import log_failure
-from . import cli_busy
+from . import cli_busy, cli_settings
 from .chat_providers import acp_registry, kept_clis, registry
 from .claude_code import find_cli, search_path
-from .cli_probe import cli_env
+from .cli_probe import cli_env, cli_folder_env
 
 _CLAUDE_DOWNLOADS = "https://downloads.claude.ai/claude-code-releases"
 _CODEX_RELEASES = "https://github.com/openai/codex/releases/download"
@@ -218,10 +218,11 @@ def _claude_channel() -> str:
     """Return the Claude Code release channel that ``claude update`` follows.
 
     Returns:
-        ``stable`` when ``~/.claude/settings.json`` asks for it, else ``latest``.
+        ``stable`` when the ``settings.json`` of Claude Code's config folder asks for it, else ``latest``.
     """
+    folder = Path(cli_folder_env("CLAUDE_CONFIG_DIR").get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     try:
-        document = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        document = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "latest"
     channel = document.get("autoUpdatesChannel") if isinstance(document, dict) else None
@@ -395,17 +396,23 @@ def _cached_latest(source: str, key: str | None) -> str | None:
     return latest
 
 
-def _child_env(path: str, extra: dict[str, str]) -> dict[str, str]:
+def _child_env(provider_id: str, path: str, extra: dict[str, str]) -> dict[str, str]:
     """Build the environment of a version read or an update, with no provider key in it.
 
     Args:
+        provider_id: The provider.
         path: The command; its folder comes first on PATH, so npm finds its own Node.
         extra: More variables.
 
     Returns:
         The environment.
     """
-    return {**cli_env(), "PATH": os.pathsep.join([str(Path(path).parent), search_path()]), **extra}
+    return {
+        **cli_env(),
+        **cli_settings.user_env(provider_id),
+        "PATH": os.pathsep.join([str(Path(path).parent), search_path()]),
+        **extra,
+    }
 
 
 def _installed_version(provider_id: str, path: str) -> str | None:
@@ -429,7 +436,7 @@ def _installed_version(provider_id: str, path: str) -> str | None:
             text=True,
             errors="replace",
             timeout=_VERSION_SECONDS,
-            env=_child_env(path, _VERSION_ENV),
+            env=_child_env(provider_id, path, _VERSION_ENV),
             stdin=subprocess.DEVNULL,
             check=False,
         )
@@ -802,7 +809,7 @@ async def _run_command(
             stdout=output,
             stderr=subprocess.STDOUT,
             cwd=tempfile.gettempdir(),
-            env=_child_env(argv[0], plan.env),
+            env=_child_env(provider_id, argv[0], plan.env),
             start_new_session=True,
         )
         _groups.add(process.pid)

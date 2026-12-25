@@ -84,7 +84,7 @@ export function SessionStatsCard({ stats, onClose }: { stats: SessionStats; onCl
     >
       <div className="mb-2 flex items-center gap-2">
         <ChartBar aria-hidden className="size-4 text-muted-foreground" />
-        <h3 className="flex-1 font-medium text-foreground">{msg("agent.session.title")}</h3>
+        <h3 className="flex-1 text-sm! font-medium! text-foreground">{msg("agent.session.title")}</h3>
         <Button
           variant="ghost"
           size="icon-xs"

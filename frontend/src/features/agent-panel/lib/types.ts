@@ -145,6 +145,16 @@ export interface FileChange {
   oldPath?: string;
 }
 
+/** One image of a tool call: a stored file, or why there is none. */
+export interface ToolMedia {
+  id?: string;
+  name?: string;
+  kind: "image";
+  width?: number;
+  height?: number;
+  problem?: string;
+}
+
 export interface ToolEndPayload {
   id: string;
   tool: string;
@@ -154,6 +164,8 @@ export interface ToolEndPayload {
   changes?: FileChange[];
   /** The exit code of a local CLI command. */
   exitCode?: number;
+  /** The images the call made, viewed or returned, as the chat's stored files. */
+  media?: ToolMedia[];
   /** The call started work that goes on after it ends, such as a background subagent. */
   background?: boolean;
   /** How a script ended and what it printed, for its row. */
@@ -177,6 +189,14 @@ export interface UserInputQuestion {
   header: string;
   options: UserInputOption[];
   multiSelect: boolean;
+  /** The question can stay empty. */
+  optional?: boolean;
+  /** An MCP server asks, so the card has a button that declines its form. */
+  skippable?: boolean;
+  /** The question takes only accept or decline. */
+  confirm?: boolean;
+  /** The web page that the user opens before a `confirm` answer. */
+  link?: string;
 }
 
 /** A local CLI waits for the user's answers to these questions. */

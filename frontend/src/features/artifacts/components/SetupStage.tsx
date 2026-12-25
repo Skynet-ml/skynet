@@ -56,7 +56,7 @@ export function SetupStage({ setup, onConfirmed }: { setup: ArtifactSetup; onCon
       aria-label={msg("artifacts.setup.title")}
       className="flex h-full flex-col gap-3 overflow-y-auto p-4 text-sm"
     >
-      <h3 className="flex items-center gap-2 font-medium text-foreground">
+      <h3 className="flex items-center gap-2 text-sm! font-medium! text-foreground">
         <Shield className="size-4 shrink-0" aria-hidden />
         {msg("artifacts.setup.title")}
       </h3>

@@ -23,7 +23,7 @@ export function BalanceChip({ className }: { className?: string }) {
   const hostedAvailable = useHostedFeaturesAvailable();
 
   // An unlinked Mac app has no wallet, so the header shows no chip.
-  if (!hostedAvailable) return null;
+  if (!hostedAvailable || linkNeeded) return null;
 
   if (loading) {
     return (
@@ -38,7 +38,7 @@ export function BalanceChip({ className }: { className?: string }) {
 
   const empty = available && status === "empty";
   const label = !available
-    ? msg(linkNeeded ? "billing.local.link_chip" : "billing.chip.unavailable")
+    ? msg("billing.chip.unavailable")
     : empty
       ? msg("billing.chip.empty")
       : formatCentsUsd(totalCents, locale);

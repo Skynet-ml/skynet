@@ -779,8 +779,10 @@ def _load(path: str) -> bytes:
             return b""
         raise _unreadable(path, error) from error
     except OSError as error:
-        # macOS opens no socket.
-        if error.errno in (*_MISSING, errno.EOPNOTSUPP):
+        if error.errno in _MISSING:
+            return b""
+        # No socket can be opened: macOS says EOPNOTSUPP, Linux says ENXIO. A file on a lost disk can say ENXIO too.
+        if error.errno in (errno.EOPNOTSUPP, errno.ENXIO) and not _may_be(stat.S_ISREG, path):
             return b""
         raise
     try:

@@ -44,7 +44,8 @@ export {
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
 export { AddProviderDialog, ProviderSetupList, ProviderSignIn } from "./components/ProviderSetup";
-export { CliAccountsSection } from "./components/CliAccounts";
+export { CliPicker } from "./components/CliPicker";
+export { CliSettingsTab } from "./components/CliSettingsTab";
 export {
   cliAccountName,
   cliAccountSignedIn,

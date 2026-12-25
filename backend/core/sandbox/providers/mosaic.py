@@ -45,6 +45,7 @@ import dataclasses
 import functools
 import logging
 import math
+import posixpath
 import re
 import shlex
 import uuid
@@ -118,6 +119,10 @@ _IN_FLIGHT_CODES = frozenset({"idempotency_key_in_flight", "reattach_in_flight"}
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # The provider contract reports a timeout as exit code 124, like GNU timeout.
 _TIMEOUT_EXIT_CODE = 124
+# Skynet's own model proxy runs as root and keeps its files in this folder. A
+# file that the box user owns there would let it change what root runs. Keep it
+# equal to ROOT_MAILBOX_PREFIX in core/billing/model_mailbox.py.
+_ROOT_MODEL_PREFIX = "/tmp/.app-root-model-"
 
 MOSAIC_CAPABILITIES = EnvironmentCapabilities(name="mosaic", billable=True, network_modes=frozenset(NetworkMode))
 # The shape a protected box sends when the spec names none: Mosaic's default
@@ -702,8 +707,9 @@ class MosaicEnvironment(SandboxEnvironment):
             if not made.ok:
                 raise SandboxInfraError("Mosaic could not make the upload directories.")
         for path, text in files.items():
+            owner = "root" if posixpath.normpath(path).startswith(_ROOT_MODEL_PREFIX) else None
             with _mapped("write a file"):
-                await box.files.write(path, text, create_parents=True)
+                await box.files.write(path, text, create_parents=True, user=owner)
 
     async def download_file(self, path: str) -> str | None:
         """Read one UTF-8 text file from the sandbox.
