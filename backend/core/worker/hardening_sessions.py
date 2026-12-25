@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..billing.signals import BudgetReached
 from ..models.hardening import HardeningSession
-from ..service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, run_pi_turn
+from ..service_gateway.agents.pi_bridge import PiBridgeError, PiEventTranslator, ToolOutcome, pi_available, run_pi_turn
 from ..service_gateway.agents.pi_react import output_chunk, stop_chunk
 from ..service_gateway.optimization.blackbox.hardening import Candidate
 
@@ -48,6 +48,7 @@ MAX_FEEDBACK_CHARS = 4_000
 MAX_TRANSCRIPT_CHARS = 4_000
 MAX_BRIEF_CHARS = 2_000
 MAX_REASON_CHARS = 200
+NO_PI = "The attacker sessions need the Pi CLI, and it is not installed on this computer."
 SESSION_ANSWER_TOKENS = 8_000
 BRIEF_ANSWER_TOKENS = 2_000
 # The page polls the job; a write for every transcript entry of K sessions
@@ -771,7 +772,8 @@ def run_sessions(
                             call.update(status="error", endedAt=_now_ms())
         except Exception as exc:
             # The type only: a provider error text may echo request details.
-            status, error = "failed", type(exc).__name__[:MAX_REASON_CHARS]
+            no_pi = isinstance(exc, PiBridgeError) and not pi_available(pi_binary)
+            status, error = "failed", NO_PI if no_pi else type(exc).__name__[:MAX_REASON_CHARS]
         with lock:
             record.status = status
             record.error = error
