@@ -149,7 +149,8 @@ export function useInbox({
         // Once the user scrolled past the first page, keep the deeper cursor.
         if (!headLoaded.current) setCursor(page.next_cursor);
         headLoaded.current = true;
-        headDue.current = false;
+        // A newer read may have failed: only the newest answer ends the retry.
+        headDue.current = read !== listReads.current;
         setStatus("ready");
       })
       .catch(() => {
