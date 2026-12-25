@@ -39,7 +39,8 @@ function problems(html) {
   if (tags.length !== 1) return [`${tags.length} catalog scripts`];
   const catalog = html.indexOf(tags[0]);
   const retry = html.indexOf("<script>window.__APP_MESSAGES__||");
-  const start = html.search(/<script src="[^"]*" id="_R_"/);
+  // Turbopack puts the id on an inline start script, webpack on one with a src.
+  const start = html.search(/<script (?:src="[^"]*" )?id="_R_"/);
   const data = html.indexOf("self.__next_f");
   const found = [];
   if (/ (async|defer)\b/.test(tags[0])) found.push("the catalog script does not stop the parser");
