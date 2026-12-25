@@ -15,6 +15,7 @@ here with a clear reason:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import pickle
 import time
@@ -32,6 +33,7 @@ from sqlalchemy.pool import StaticPool
 
 import core.api.observability as observability_mod
 import core.storage.remote as remote_mod
+from core.api.routers.optimizations._local import stream_dashboard_snapshots
 from core.billing.budgets import BudgetService
 from core.constants import (
     PROGRESS_BASELINE,
@@ -1424,6 +1426,58 @@ def test_list_jobs_includes_progress_and_log_counts(store: SQLiteJobStore) -> No
     job = next(j for j in jobs if j["optimization_id"] == "lj-counts")
     assert job["log_count"] == 1
     assert job["progress_count"] == 1
+
+
+def test_dashboard_stream_sends_the_active_runs_from_one_read(store: SQLiteJobStore) -> None:
+    """One statement for each tick gives the runs, the order and the cap of one list for each status.
+
+    Args:
+        store: Disposable job store.
+    """
+    statuses = ("pending", "validating", "running")
+    with Session(store.engine) as session:
+        for index in range(12):
+            session.add(
+                JobModel(
+                    optimization_id=f"run-{index}",
+                    status=(*statuses, "success")[index % 4],
+                    username="bob" if index == 9 else "alice",
+                    created_at=datetime(2026, 1, 1, minute=index * 7 % 12, tzinfo=UTC),
+                    payload_overview={"name": f"Run {index}"},
+                    latest_metrics={"score": index},
+                )
+            )
+        session.commit()
+    store.append_log("run-2", level="INFO", logger_name="t", message="m")
+    store.record_progress("run-2", "step", {})
+    keys = ("optimization_id", "status", "payload_overview", "latest_metrics", "progress_count", "log_count")
+
+    for username in (None, "alice", "nobody"):
+        for limit in (100, 2):
+            listed = [
+                row for status in statuses for row in store.list_jobs(status=status, username=username, limit=limit)
+            ]
+            expected = [{key: row[key] for key in keys} for row in listed]
+            assert store.list_jobs_by_status(statuses, username=username, limit_per_status=limit) == expected
+
+    async def first_event() -> dict[str, Any]:
+        """Read one tick of the stream.
+
+        Returns:
+            The first event.
+        """
+        return await anext(stream_dashboard_snapshots(store, owner_filter="alice"))
+
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+    data = asyncio.run(first_event())["data"]
+
+    assert len(statements) == 1
+    assert "jobs.payload," not in statements[0]
+    assert "jobs.result" not in statements[0]
+    assert data["active_count"] == len(data["active_jobs"]) == 8
+    [counted] = [job for job in data["active_jobs"] if job["log_count"]]
+    assert (counted["optimization_id"], counted["name"], counted["progress_count"]) == ("run-2", "Run 2", 1)
 
 
 def test_list_jobs_prunes_result_to_summary_scalars(store: SQLiteJobStore) -> None:

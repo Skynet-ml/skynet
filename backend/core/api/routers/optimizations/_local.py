@@ -45,25 +45,19 @@ async def stream_dashboard_snapshots(
     """
     loop = asyncio.get_running_loop()
 
-    def _fetch(status: str) -> list[dict]:
-        """List up to 100 jobs in the given status from ``job_store``.
-
-        Args:
-            status: The job-store status bucket to enumerate.
+    def _fetch() -> list[dict[str, Any]]:
+        """List up to 100 active jobs of each status from ``job_store``.
 
         Returns:
-            Raw ``job_store`` rows for the requested status (capped at 100).
+            The rows, by status and then newest first.
         """
-        return job_store.list_jobs(status=status, limit=100, username=owner_filter)
+        return job_store.list_jobs_by_status(
+            ("pending", "validating", "running"), username=owner_filter, limit_per_status=100
+        )
 
     while True:
-        active_rows: list[dict] = []
-        for s in ("pending", "validating", "running"):
-            rows = await loop.run_in_executor(None, _fetch, s)
-            active_rows.extend(rows)
-
         summaries = []
-        for row in active_rows:
+        for row in await loop.run_in_executor(None, _fetch):
             overview = parse_overview(row)
             summaries.append(
                 {
@@ -71,10 +65,6 @@ async def stream_dashboard_snapshots(
                     "status": row.get("status", "pending"),
                     "name": overview.get(PAYLOAD_OVERVIEW_NAME),
                     "latest_metrics": row.get("latest_metrics", {}),
-                    # list_jobs already folds these in via two aggregate queries
-                    # (see RemoteDBJobStore._rows_with_counts), so the previous
-                    # per-row COUNT round trips (2 per active job, every tick)
-                    # were pure redundancy.
                     "log_count": row.get("log_count", 0),
                     "progress_count": row.get("progress_count", 0),
                 }
