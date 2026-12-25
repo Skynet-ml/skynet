@@ -943,7 +943,8 @@ class ImageBuildStore:
                 session.add(row)
             row.image = image
             row.size_bytes = size_bytes
-            row.log = log
+            # A build prints any bytes, and PostgreSQL refuses a NUL and half a character.
+            row.log = make_storable(log)
             # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
             if image is not None:
                 row.codebuild_id = None
@@ -3516,21 +3517,23 @@ class RemoteDBJobStore(ImageBuildStore):
             optimization_id: ID of the job to update.
             overview: Summary fields to persist.
         """
+        # A name can hold a NUL or half a character, which PostgreSQL refuses.
+        overview = make_storable(overview or {})
         session = self._get_session()
         try:
             job = session.query(JobModel).filter(JobModel.optimization_id == optimization_id).first()
             if job:
-                job.payload_overview = overview or {}  # type: ignore[assignment]
-                if "username" in (overview or {}):
-                    job.username = (overview or {}).get("username")  # type: ignore[assignment]
-                if "optimization_type" in (overview or {}):
-                    job.optimization_type = (overview or {}).get("optimization_type")  # type: ignore[assignment]
-                if "composition" in (overview or {}):
-                    job.composition = (overview or {}).get("composition")  # type: ignore[assignment]
+                job.payload_overview = overview  # type: ignore[assignment]
+                if "username" in overview:
+                    job.username = overview.get("username")  # type: ignore[assignment]
+                if "optimization_type" in overview:
+                    job.optimization_type = overview.get("optimization_type")  # type: ignore[assignment]
+                if "composition" in overview:
+                    job.composition = overview.get("composition")  # type: ignore[assignment]
                 job.stored_bytes = (  # type: ignore[assignment]
                     json_byte_size(job.payload)
                     + json_byte_size(job.result)
-                    + json_byte_size(overview or {})
+                    + json_byte_size(overview)
                     + imported_job_extra_bytes(overview, job.latest_metrics, job.terminal_evidence)
                 )
                 session.commit()
@@ -4634,8 +4637,9 @@ class RemoteDBJobStore(ImageBuildStore):
                 AgentStagedDatasetModel(
                     id=staged_id,
                     username=username,
-                    dataset_filename=dataset_filename,
-                    rows=rows,
+                    # PostgreSQL refuses a NUL and half a character.
+                    dataset_filename=make_storable(dataset_filename),
+                    rows=make_storable(rows),
                     row_count=len(rows),
                 )
             )

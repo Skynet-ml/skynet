@@ -46,6 +46,7 @@ from ...constants import (
     TOKEN_SOURCE_MANAGED,
 )
 from ...models.results import result_scores
+from ...storage.artifacts import make_storable
 from ...storage.models import JobEmbeddingModel
 from ..run_sync import IMPORTED_FROM_DESKTOP, IMPORTED_FROM_KEY
 from .embeddings import get_embedder
@@ -330,7 +331,8 @@ def _embed_finished_job_once(optimization_id: str, *, job_store: Any) -> bool:
                 "is_private": is_private,
                 "baseline_metric": baseline,
                 "optimized_metric": optimized,
-                "summary_text": summary_text or None,
+                # The model's text can hold a NUL or half a character, which PostgreSQL refuses.
+                "summary_text": make_storable(summary_text) or None,
                 "task_name": display["task_name"],
                 "module_name": display["module_name"],
                 "optimizer_name": display["optimizer_name"],
@@ -437,7 +439,8 @@ def set_embedding_task_name(job_store: Any, optimization_id: str, task_name: str
     with Session(job_store.engine) as session:
         session.query(JobEmbeddingModel).filter(JobEmbeddingModel.optimization_id == optimization_id).update(
             {
-                JobEmbeddingModel.task_name: task_name,
+                # PostgreSQL refuses a NUL and half a character.
+                JobEmbeddingModel.task_name: make_storable(task_name),
                 JobEmbeddingModel.updated_at: datetime.now(UTC),
             }
         )

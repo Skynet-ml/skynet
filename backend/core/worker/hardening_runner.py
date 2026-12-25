@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from sqlalchemy import Engine, or_, select, update
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
@@ -101,9 +102,9 @@ CLAIM_SCAN_LIMIT = 20
 # most this often, so a broken ledger does not turn every poll into writes.
 HOLD_SWEEP_SECONDS = 60.0
 HOLD_SWEEP_LIMIT = 20
-# A short database fault must not lose a paid result; the waits stay far below the claim's lease.
-SAVE_TRIES = 3
-SAVE_RETRY_SECONDS = 1.0
+# A database restart must not lose a paid result, so a failed save waits and tries again this long.
+SAVE_SECONDS = 30.0
+SAVE_WAIT_SECONDS = 5.0
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
 # The attacker reads the stripped tree as text; past this the prompt would
@@ -1410,12 +1411,18 @@ def process_next_hardening_job(
             # error. Running out of money is a clean end, not a failure.
             result = result.model_copy(update={"status": "budget_stop", "error": None})
         result = _pin_commit(result, state["commit"])
-    _save_result(engine, job, result, claim=claim, operation_id=state["operation"])
+    _save_result(engine, job, result, claim=claim, operation_id=state["operation"], lease_seconds=lease_seconds)
     return True
 
 
 def _save_result(
-    engine: Engine, job: HardeningJob, result: HardeningJob, *, claim: str, operation_id: str | None
+    engine: Engine,
+    job: HardeningJob,
+    result: HardeningJob,
+    *,
+    claim: str,
+    operation_id: str | None,
+    lease_seconds: float,
 ) -> None:
     """Store a pass's result, or end the job as failed when the result cannot be stored.
 
@@ -1428,16 +1435,24 @@ def _save_result(
         result: The job after the pass.
         claim: The claim token.
         operation_id: The job's budget hold, if any.
+        lease_seconds: The claim's lease window.
     """
-    for attempt in range(SAVE_TRIES):
-        if attempt:
-            time.sleep(SAVE_RETRY_SECONDS)
+    # The last good renewal is up to a third of the window old, so half of the window is still held.
+    # After missed renewals another worker can hold the job, and the store then drops this result.
+    deadline = time.monotonic() + min(SAVE_SECONDS, lease_seconds / 2)
+    wait = 1.0
+    while True:
         try:
             store_hardening_result(engine, job.id, result, claim=claim, operation_id=operation_id)
             return
         except Exception as exc:
             # Only the type: a database error's text holds the whole result.
             logger.warning("Hardening job %s: the result was not stored (%s).", job.id, type(exc).__name__)
+            # The database refuses the same value each time.
+            if isinstance(exc, (DataError, ValueError)) or time.monotonic() + wait > deadline:
+                break
+        time.sleep(wait)
+        wait = min(wait * 2, SAVE_WAIT_SECONDS)
     # The claimed job came from this row, so the row accepts it.
     failed = _ended(job, "hardening.runner_failed")
     if math.isfinite(result.spent_usd):

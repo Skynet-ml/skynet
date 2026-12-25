@@ -2624,12 +2624,35 @@ def test_live_sessions_with_text_that_postgres_refuses_are_stored(postgres: Engi
     assert stored["transcript"][0]["content"] == "שלום 😀 ?"
 
 
+def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Give the runner a clock that only its own waits move.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        A list whose one item is the time in seconds.
+    """
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        """Move the clock.
+
+        Args:
+            seconds: The wait.
+        """
+        now[0] += seconds
+
+    monkeypatch.setattr(hardening_runner, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    return now
+
+
 @needs_postgres
 def test_a_result_that_can_never_be_stored_ends_the_job_after_one_paid_pass(
     postgres: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A result that PostgreSQL refuses for another reason (a NaN) fails the job, with its spend, and closes the hold."""
-    monkeypatch.setattr(hardening_runner, "SAVE_RETRY_SECONDS", 0, raising=False)
+    clock = _fake_clock(monkeypatch)
     budget_id = _budget(postgres)
     job = _seed(postgres, binding_id=budget_id)
 
@@ -2640,18 +2663,51 @@ def test_a_result_that_can_never_be_stored_ends_the_job_after_one_paid_pass(
     assert row.job["spent_usd"] == 0.02
     assert (row.claimed_by, row.budget_operation_id) == (None, None)
     assert BudgetService(engine=postgres).get(budget_id, _USER).reserved_cents == 0
+    # The database refuses the same value each time, so no wait helps.
+    assert clock == [0.0]
 
 
-def test_a_short_save_failure_keeps_the_result(
-    engine: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A save that fails and then works stores the paid result, with no second pass."""
-    monkeypatch.setattr(hardening_runner, "SAVE_RETRY_SECONDS", 0, raising=False)
+@needs_postgres
+def test_a_spend_that_is_no_number_ends_the_job_with_its_last_spend(postgres: Engine, holds: list[str]) -> None:
+    """A NaN spend is refused too, so the failed job keeps the spend it had at the claim."""
+    budget_id = _budget(postgres)
+    job = _seed(postgres, binding_id=budget_id)
+
+    def spend_nan(job: HardeningJob) -> HardeningJob:
+        """Give a found exploit with a spend that is no number.
+
+        Args:
+            job: The claimed job.
+
+        Returns:
+            A changed copy.
+        """
+        return _found(job, "w").model_copy(update={"spent_usd": math.nan})
+
+    paid = _poll(postgres, job, holds, spend_nan)
+
+    row = _row(postgres, job.id)
+    assert (paid, row.status, row.job["error"]) == (1, "failed", "hardening.runner_failed")
+    assert row.job["spent_usd"] == job.spent_usd
+    assert (row.claimed_by, row.budget_operation_id) == (None, None)
+    assert BudgetService(engine=postgres).get(budget_id, _USER).reserved_cents == 0
+
+
+def _database_down(monkeypatch: pytest.MonkeyPatch, until: float) -> list[float]:
+    """Refuse each save until the fake clock reaches a time.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        until: When the database is back, in seconds.
+
+    Returns:
+        A list whose one item is the time in seconds.
+    """
+    clock = _fake_clock(monkeypatch)
     save = hardening_runner.store_hardening_result
-    tries: list[str] = []
 
     def flaky(*args: Any, **kwargs: Any) -> bool:
-        """Fail the first save, then save as the worker does.
+        """Save as the worker does, when the database is back.
 
         Args:
             *args: The save's arguments.
@@ -2661,16 +2717,71 @@ def test_a_short_save_failure_keeps_the_result(
             Whether the result was written.
 
         Raises:
-            ConnectionError: On the first call.
+            ConnectionError: While the database is down.
         """
-        tries.append("save")
-        if len(tries) == 1:
+        if clock[0] < until:
             raise ConnectionError("database restart")
         return save(*args, **kwargs)
 
     monkeypatch.setattr(hardening_runner, "store_hardening_result", flaky)
+    return clock
+
+
+@pytest.mark.parametrize("down_seconds", [1, 25])
+def test_a_save_failure_that_ends_keeps_the_result(
+    engine: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch, down_seconds: int
+) -> None:
+    """A database that is back after some seconds stores the paid result, with no second pass."""
+    _database_down(monkeypatch, until=down_seconds)
     job = _seed(engine, binding_id=_budget(engine))
 
     assert _poll(engine, job, holds, lambda job: _found(job, "w")) == 1
     row = _row(engine, job.id)
     assert (row.status, row.job["rounds_detail"][0]["exploits"][0]["why_md"]) == ("waiting_review", "w")
+
+
+@pytest.mark.parametrize(("lease_seconds", "longest"), [(60, 30), (20, 10)])
+def test_the_save_waits_end_while_the_lease_is_held(
+    engine: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch, lease_seconds: int, longest: int
+) -> None:
+    """With no database, the waits end before another worker can claim the job."""
+    clock = _database_down(monkeypatch, until=math.inf)
+    _seed(engine, binding_id=_budget(engine))
+
+    with pytest.raises(ConnectionError):
+        process_next_hardening_job(
+            engine,
+            pod="pod-a",
+            lease_seconds=lease_seconds,
+            local_mode=False,
+            settings=_KEYED,
+            run=lambda job, **_: _found(job, "w"),
+        )
+    assert longest / 2 < clock[0] <= longest
+
+
+def test_a_lost_claim_stops_the_save_at_once(engine: Engine, holds: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the database is back and another worker holds the job, the late result is dropped."""
+    clock = _database_down(monkeypatch, until=1)
+    job = _seed(engine, binding_id=_budget(engine))
+
+    def run(job: HardeningJob, **_: Any) -> HardeningJob:
+        """Lose the claim during the pass.
+
+        Args:
+            job: The claimed job.
+            **_: The driver's other arguments.
+
+        Returns:
+            The result.
+        """
+        with Session(engine) as session:
+            row = session.get(HardeningJobModel, job.id)
+            assert row is not None
+            row.claimed_by = "other"
+            session.commit()
+        return _found(job, "w")
+
+    assert _process(engine, run)
+    row = _row(engine, job.id)
+    assert (clock[0], row.claimed_by, row.job["rounds_detail"]) == (1.0, "other", [])

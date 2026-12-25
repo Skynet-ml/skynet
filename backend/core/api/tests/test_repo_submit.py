@@ -93,6 +93,20 @@ def test_repo_run_is_stored_with_its_target(client_and_store: tuple[Any, _FakeJo
     assert body["module_name"] == BLACKBOX_MODULE_NAME
 
 
+def test_a_run_name_with_half_a_character_gets_an_answer(client_and_store: tuple[Any, _FakeJobStore]) -> None:
+    """The answer is UTF-8, so half a character in the name must not break it after the run is stored."""
+    client, _ = client_and_store
+
+    resp = client.post(
+        "/blackbox/run",
+        content=json.dumps(repo_payload(name="שלום\x00 😀\ud83d")),
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert resp.status_code == 201
+    assert resp.json()["name"] == "שלום 😀?"
+
+
 def test_repo_run_keeps_its_hardening_job_id(client_and_store: tuple[Any, _FakeJobStore]) -> None:
     """The setup's hardening job id reaches the stored payload, where the publish reads it (SKY-373)."""
     client, store = client_and_store

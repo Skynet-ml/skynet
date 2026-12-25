@@ -76,6 +76,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
     parse_constraints,
 )
 from ..service_gateway.optimization.blackbox.service import engine_catalog, validate_job
+from ..storage.artifacts import make_storable
 from ..storage.models import McpRunDraftModel
 from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
@@ -1498,7 +1499,8 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
             if part is None:
                 spec.pop(step, None)
             else:
-                spec[step] = part
+                # The part can hold a NUL, which PostgreSQL refuses.
+                spec[step] = make_storable(part)
             row.spec = spec
             row.updated_at = _now()
             session.commit()
@@ -1523,7 +1525,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         """
         user = _user(SCOPE_WRITE)
         cutoff = _now() - _DRAFT_MAX_AGE
-        spec = {"objective": objective.strip(), "name": name, "description": description}
+        spec = make_storable({"objective": objective.strip(), "name": name, "description": description})
         with Session(job_store.engine) as session:
             session.execute(
                 delete(McpRunDraftModel).where(
