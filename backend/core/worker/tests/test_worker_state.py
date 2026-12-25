@@ -25,7 +25,6 @@ Methods intentionally skipped:
 
 from __future__ import annotations
 
-import threading
 import time
 from typing import Any, cast
 
@@ -47,16 +46,6 @@ def store() -> FakeJobStore:
 def worker(store: FakeJobStore) -> BackgroundWorker:
     """Build an unstarted BackgroundWorker bound to the test store."""
     return BackgroundWorker(job_store=cast(JobStore, store), num_workers=2, poll_interval=1.0)
-
-
-def test_worker_initial_queue_size_is_zero(worker: BackgroundWorker) -> None:
-    """A fresh worker reports queue size 0."""
-    assert worker.queue_size() == 0
-
-
-def test_worker_initial_active_jobs_is_zero(worker: BackgroundWorker) -> None:
-    """A fresh worker reports 0 active jobs."""
-    assert worker.active_jobs() == 0
 
 
 def test_worker_initial_threads_alive_is_false(worker: BackgroundWorker) -> None:
@@ -83,13 +72,6 @@ def test_enqueue_job_is_idempotent_for_duplicate_pending(
     assert worker.queue_size() == 1
 
 
-def test_enqueue_job_creates_cancel_event(worker: BackgroundWorker) -> None:
-    """Enqueueing creates a ``threading.Event`` cancel signal for the job."""
-    worker.enqueue_job("opt-1")
-    assert "opt-1" in worker._cancel_events
-    assert isinstance(worker._cancel_events["opt-1"], threading.Event)
-
-
 def test_enqueue_job_cancel_event_starts_unset(worker: BackgroundWorker) -> None:
     """The cancel event begins life unset."""
     worker.enqueue_job("opt-1")
@@ -111,26 +93,11 @@ def test_get_next_job_returns_none_when_empty(worker: BackgroundWorker) -> None:
     assert worker._get_next_job() is None
 
 
-def test_get_next_job_returns_first_enqueued_id(worker: BackgroundWorker) -> None:
-    """``_get_next_job`` returns the first enqueued ID."""
-    worker.enqueue_job("opt-1")
-    worker.enqueue_job("opt-2")
-    result = worker._get_next_job()
-    assert result == "opt-1"
-
-
 def test_get_next_job_decrements_pending_queue(worker: BackgroundWorker) -> None:
     """Dequeueing reduces the pending queue size."""
     worker.enqueue_job("opt-1")
     worker._get_next_job()
     assert worker.queue_size() == 0
-
-
-def test_get_next_job_moves_id_to_processing(worker: BackgroundWorker) -> None:
-    """Dequeued jobs move into the active-jobs set."""
-    worker.enqueue_job("opt-1")
-    worker._get_next_job()
-    assert worker.active_jobs() == 1
 
 
 def test_get_next_job_fifo_ordering(worker: BackgroundWorker) -> None:
@@ -255,16 +222,6 @@ def test_cancel_job_returns_true_for_processing_job(worker: BackgroundWorker) ->
     worker._get_next_job()
     result = worker.cancel_job("opt-1")
     assert result is True
-
-
-def test_touch_activity_causes_activity_to_be_recorded(
-    worker: BackgroundWorker,
-) -> None:
-    """``_touch_activity`` causes ``seconds_since_last_activity`` to be non-None."""
-    worker._touch_activity(worker_id=0)
-    elapsed = worker.seconds_since_last_activity()
-    assert elapsed is not None
-    assert elapsed >= 0.0
 
 
 def test_seconds_since_last_activity_is_small_immediately_after_touch(

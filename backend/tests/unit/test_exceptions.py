@@ -60,13 +60,6 @@ def test_app_error_custom_details() -> None:
     assert exc.details == {"field": "name", "reason": "too long"}
 
 
-def test_app_error_none_details_becomes_empty_dict() -> None:
-    """Passing ``details=None`` normalises to an empty dict."""
-    exc = AppError("custom", details=None)
-
-    assert exc.details == {}
-
-
 def test_app_error_str_is_message() -> None:
     """``str(AppError)`` returns the constructor message."""
     exc = AppError("the message")

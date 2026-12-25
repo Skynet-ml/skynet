@@ -130,19 +130,18 @@ def test_throttle_disabled_lets_duplicates_through(captured_posts, monkeypatch):
     assert len(captured_posts) == 2
 
 
-def test_delivery_swallows_post_failure(monkeypatch):
-    """A failing POST is swallowed on the sender thread, never re-raised."""
-    monkeypatch.setattr(settings, "alert_webhook_url", "http://hook.test/webhook")
-    monkeypatch.setattr(settings, "alert_throttle_seconds", 0.0)
+def test_a_failed_post_still_sends_the_email(monkeypatch):
+    """A failing POST is not re-raised, and it does not stop the email."""
+    sent: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(alerts, "send_email", lambda *args: sent.append(args))
 
     def _boom(*args):
         raise OSError("network down")
 
     monkeypatch.setattr(alerts, "_post", _boom)
-    thread = alerts.send_alert("will fail")
-    assert thread is not None
-    thread.join(timeout=5.0)
-    assert not thread.is_alive()
+    # A direct call: an error on the sender thread would not fail the test.
+    alerts._deliver("http://hook.test/webhook", "ops@example.com", "subject", "text")
+    assert sent == [("ops@example.com", "subject", "text")]
 
 
 def test_log_handler_passes_message_and_level(monkeypatch):
@@ -274,14 +273,15 @@ def test_capped_email_still_posts_webhook(captured_emails, captured_posts, monke
     assert captured_emails == []
 
 
-def test_email_failure_is_swallowed(captured_emails, monkeypatch):
-    """A failing SMTP send is swallowed on the sender thread."""
+def test_email_failure_is_swallowed(monkeypatch):
+    """A failing SMTP send is not re-raised."""
 
     def _boom(*args):
         raise OSError("smtp down")
 
     monkeypatch.setattr(alerts, "send_email", _boom)
-    _join(alerts.send_alert("will fail", now=1.0))
+    # A direct call: an error on the sender thread would not fail the test.
+    alerts._deliver("", "ops@example.com", "subject", "text")
 
 
 def test_install_with_email_only(captured_emails):

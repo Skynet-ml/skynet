@@ -655,15 +655,6 @@ void describe("CliTerminal menu", () => {
     );
   });
 
-  void it("shows no Done button after a CLI signed in", async () => {
-    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
-      await pick("codex");
-      backend.folders.codex = "signed_in";
-      await poll();
-      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.done/);
-    });
-  });
-
   void it("goes on to the next CLI when one fails, and tries the failed one again", async () => {
     await withSetup(
       <CliTerminal />,

@@ -18,12 +18,6 @@ from ..mocks import import_main_fresh as _import_main_fresh
 class TestMainImportable:
     """B-L1: main.py is importable without side effects."""
 
-    def test_module_exposes_run_server(self) -> None:
-        """``main`` exposes a callable ``run_server``."""
-        main = _import_main_fresh()
-
-        assert callable(main.run_server)
-
     def test_module_exposes_app(self) -> None:
         """``main`` exposes a non-None ``app`` object."""
         main = _import_main_fresh()

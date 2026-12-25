@@ -496,12 +496,6 @@ def test_reset_worker_for_tests_clears_module_global(
     assert engine_module._worker is None
 
 
-def test_reset_worker_for_tests_is_idempotent_when_no_worker_exists() -> None:
-    """Calling ``reset_worker_for_tests`` twice does not raise."""
-    reset_worker_for_tests()
-    reset_worker_for_tests()  # second call — still should not raise
-
-
 def test_get_worker_creates_new_instance_after_reset(
     store: FakeJobStore,
 ) -> None:

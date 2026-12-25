@@ -1093,8 +1093,8 @@ def test_progress_silently_ignored_for_deleted_job(store: SQLiteJobStore) -> Non
     """
     store.create_job("p-del")
     store.delete_job("p-del")
-    # Logging / progress for a deleted job must not raise
     store.record_progress("p-del", "after delete", {})
+    assert store.get_progress_events("p-del") == []
 
 
 def test_append_log_makes_entry_retrievable(store: SQLiteJobStore) -> None:

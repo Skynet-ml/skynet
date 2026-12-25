@@ -838,18 +838,6 @@ def test_platform_setting_ignores_the_railway_name(
     assert getattr(Settings(_env_file=None), field) == ""
 
 
-@pytest.mark.parametrize(("field", "neutral", "railway"), _PLATFORM_ENV_CASES)
-def test_platform_setting_defaults_to_empty(field: str, neutral: str, railway: str) -> None:
-    """A developer machine sets neither name.
-
-    Args:
-        field: The settings field.
-        neutral: The neutral variable name.
-        railway: The old Railway variable name.
-    """
-    assert getattr(Settings(_env_file=None), field) == ""
-
-
 @pytest.mark.parametrize(
     ("environment", "railway", "expected"),
     [

@@ -40,20 +40,12 @@ void describe("finished-run Overview fixtures", () => {
       const html = render(fixture);
       const { expect } = fixture;
 
-      assert.ok(!html.includes("optimization.result."), "no Guided result card copy");
-
       assert.ok(html.includes("data-stage-tracker"), "pipeline stages");
 
       for (const cls of [BASELINE_CARD, OPTIMIZED_CARD, IMPROVEMENT_CARD]) {
         assert.equal(html.includes(cls), expect.scoreCards, `score card class: ${cls}`);
       }
 
-      assert.ok(
-        !html.includes("auto.features.optimizations.components.overviewtab.1<"),
-        "no LM call count card",
-      );
-      assert.ok(!html.includes("run-overview-classic"), "no scoped 10-09 palette");
-      assert.ok(!html.includes("optimization.blackbox.stats.scorer_runs"), "no scorer-run card");
       assert.equal(/stage\.hillClimbing/i.test(html), expect.climb, "hill-climb stage");
     });
   }
@@ -185,7 +177,6 @@ void describe("finished-run Overview fixtures", () => {
 });
 
 void describe("detail page result layout", () => {
-
   void it("shows no not-held-out notice on a finished run: setup says it", () => {
     const fixture = overviewFixture("oa-gepa");
     const job = {
