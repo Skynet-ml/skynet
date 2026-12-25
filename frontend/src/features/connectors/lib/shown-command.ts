@@ -104,7 +104,7 @@ function shownWord(word: string): Shown {
 }
 
 /**
- * A local command as the screen shows it, for the import list and the server list.
+ * A local command as the screen shows it, for the server list.
  *
  * Each argument has a clear border and no invisible character. A value that can
  * be a secret is hidden in its place: every value after a flag that is not in

@@ -1,6 +1,3 @@
-// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { shownCommand, shownUrl } from "./shown-command.ts";
-
 /** The backend's rule for a connector name. */
 export const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -71,63 +68,4 @@ export function nameFromUrl(raw: string, taken: ReadonlySet<string>): string {
   let next = 2;
   while (taken.has(`${base}-${next}`)) next += 1;
   return `${base}-${next}`;
-}
-
-/** One server of a pasted configuration. No field holds a header value or an environment value. */
-export type ImportedServer = { name: string; label: string } & (
-  | { kind: "url"; url: string }
-  | { kind: "command"; command: string; args: string[]; env: string[] }
-  /** Its address or command can hold a secret, so only the shown text stays and the user adds it by hand. */
-  | { kind: "secret"; shown: string }
-  | { kind: "unsupported" }
-);
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-function readServer(label: string, entry: Record<string, unknown>): ImportedServer {
-  const base = { name: slug(label), label };
-  if (!base.name) return { ...base, kind: "unsupported" };
-  const url = [entry.url, entry.serverUrl, entry.httpUrl].find((v) => typeof v === "string");
-  if (typeof url === "string") {
-    if (!isValidLocalUrl(url)) return { ...base, kind: "unsupported" };
-    const { text, hidden } = shownUrl(url);
-    return hidden ? { ...base, kind: "secret", shown: text } : { ...base, kind: "url", url };
-  }
-  const args = entry.args ?? [];
-  if (
-    typeof entry.command !== "string" ||
-    !entry.command.trim() ||
-    !Array.isArray(args) ||
-    !args.every((arg): arg is string => typeof arg === "string")
-  )
-    return { ...base, kind: "unsupported" };
-  const { text, hidden } = shownCommand(entry.command, args);
-  if (hidden) return { ...base, kind: "secret", shown: text };
-  const env = isObject(entry.env) ? Object.keys(entry.env).filter((n) => ENV_NAME_RE.test(n)) : [];
-  return { ...base, kind: "command", command: entry.command, args, env };
-}
-
-/**
- * Read the servers of a pasted MCP configuration: an ``mcpServers`` or
- * ``servers`` object, or the object inside it. Header and environment values
- * are dropped here, so they never reach the screen or a request.
- *
- * Returns null when the text is not such a configuration.
- */
-export function parseMcpConfig(text: string): ImportedServer[] | null {
-  let root: unknown;
-  try {
-    root = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isObject(root)) return null;
-  const map = root.mcpServers ?? root.servers ?? root;
-  if (!isObject(map)) return null;
-  const entries = Object.entries(map).filter((e): e is [string, Record<string, unknown>] =>
-    isObject(e[1]),
-  );
-  const servers = entries.map(([label, entry]) => readServer(label, entry));
-  return servers.some((server) => server.kind !== "unsupported") ? servers : null;
 }

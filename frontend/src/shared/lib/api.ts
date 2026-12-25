@@ -3966,11 +3966,13 @@ export function getMcpDirectory(source?: ApiSource) {
 /**
  * Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in.
  * An access key in ``credentials`` connects at once, with no sign-in.
+ * ``tool_approvals`` gives a new connection its first tool modes; ``*`` is the mode of every other tool.
  */
 export function addMcpConnection(
-  body:
+  body: (
     | { preset: string; client: McpClientApp }
-    | { name: string; url: string; client: McpClientApp; credentials?: { token: string } },
+    | { name: string; url: string; client: McpClientApp; credentials?: { token: string } }
+  ) & { tool_approvals?: Record<string, McpToolApproval> },
   source?: ApiSource,
 ) {
   return request<McpConnectionStart>(
@@ -4038,6 +4040,19 @@ export interface LocalMcpServer {
   env: string[];
   url: string | null;
   enabled: boolean;
+  /** The CLI on this Mac that the server came from, or null for one the user added. */
+  source?: string | null;
+  /** The variables or headers whose values the Keychain holds. */
+  secret_names?: string[];
+  bearer_token_env_var?: string | null;
+  headers?: Record<string, string>;
+  headers_helper?: string | null;
+  scopes?: string[] | null;
+  oauth_resource?: string | null;
+  oauth?: { client_id: string | null } | null;
+  /** The only tools that a run can use, or null for all. */
+  enabled_tools?: string[] | null;
+  disabled_tools?: string[];
   tool_approvals: Record<string, McpToolApproval>;
   /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
   status: string | null;

@@ -91,6 +91,7 @@ import { CursorText as CursorTextBase } from "@phosphor-icons/react/dist/ssr/Cur
 import { Database as DatabaseBase } from "@phosphor-icons/react/dist/ssr/Database";
 import { Cloud as CloudBase } from "@phosphor-icons/react/dist/ssr/Cloud";
 import { CloudArrowDown as CloudArrowDownBase } from "@phosphor-icons/react/dist/ssr/CloudArrowDown";
+import { CloudArrowUp as CloudArrowUpBase } from "@phosphor-icons/react/dist/ssr/CloudArrowUp";
 import { Desktop as DesktopBase } from "@phosphor-icons/react/dist/ssr/Desktop";
 import { DeviceMobile as DeviceMobileBase } from "@phosphor-icons/react/dist/ssr/DeviceMobile";
 import { Devices as DevicesBase } from "@phosphor-icons/react/dist/ssr/Devices";
@@ -384,6 +385,7 @@ export const CursorText = /* @__PURE__ */ bold(CursorTextBase);
 export const Database = /* @__PURE__ */ bold(DatabaseBase);
 export const Cloud = /* @__PURE__ */ bold(CloudBase);
 export const CloudArrowDown = /* @__PURE__ */ bold(CloudArrowDownBase);
+export const CloudArrowUp = /* @__PURE__ */ bold(CloudArrowUpBase);
 export const Desktop = /* @__PURE__ */ bold(DesktopBase);
 export const DeviceMobile = /* @__PURE__ */ bold(DeviceMobileBase);
 export const Devices = /* @__PURE__ */ bold(DevicesBase);
