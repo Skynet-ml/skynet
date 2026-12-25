@@ -53,7 +53,9 @@ def main() -> int:
         "base", nargs="?", default="origin/staging", help="compare with the merge base of HEAD and this ref"
     )
     base = parser.parse_args().base
-    merge_base = subprocess.run(["git", "merge-base", "HEAD", base], cwd=BACKEND, text=True, stdout=subprocess.PIPE)
+    merge_base = subprocess.run(
+        ["git", "merge-base", "HEAD", base], cwd=BACKEND, text=True, stdout=subprocess.PIPE, check=False
+    )
     if merge_base.returncode:
         print(f"no merge base with {base!r}", file=sys.stderr)
         return 2
