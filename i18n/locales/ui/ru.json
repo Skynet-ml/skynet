@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "Добавить на этот Mac",
   "settings.skills.sync.add_aria": "Добавить {name} на этот Mac",
   "settings.skills.sync.file_runs": "Этот файл может запускаться, но его нельзя показать.",
+  "settings.skills.sync.file_hidden": "Этот файл нельзя показать здесь.",
   "settings.skills.sync.file_cut": "Файл длиннее. Это только его начало.",
   "settings.skills.sync.skip_off": "Навык {name} выключен в веб-чате, поэтому он не добавлен на этот Mac.",
   "settings.skills.sync.web_off": "Навык {name} выключен только в веб-чате. На этом Mac он по-прежнему активен.",

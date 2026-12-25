@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "افزودن به این Mac",
   "settings.skills.sync.add_aria": "افزودن {name} به این Mac",
   "settings.skills.sync.file_runs": "این فایل قابل اجراست و نمی‌توان آن را نمایش داد.",
+  "settings.skills.sync.file_hidden": "نمی‌توان این فایل را اینجا نمایش داد.",
   "settings.skills.sync.file_cut": "فایل طولانی‌تر است. این فقط ابتدای آن است.",
   "settings.skills.sync.skip_off": "{name} در گفت‌وگوی وب خاموش است، بنابراین به این Mac اضافه نشد.",
   "settings.skills.sync.web_off": "{name} فقط در گفت‌وگوی وب خاموش است. در این Mac همچنان فعال است.",

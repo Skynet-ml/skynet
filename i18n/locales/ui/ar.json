@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "إضافة إلى جهاز Mac هذا",
   "settings.skills.sync.add_aria": "إضافة {name} إلى جهاز Mac هذا",
   "settings.skills.sync.file_runs": "يمكن تشغيل هذا الملف ولا يمكن عرضه.",
+  "settings.skills.sync.file_hidden": "لا يمكن عرض هذا الملف هنا.",
   "settings.skills.sync.file_cut": "الملف أطول من ذلك. هذه بدايته فقط.",
   "settings.skills.sync.skip_off": "{name} متوقفة في محادثة الويب، لذلك لم تُضَف إلى جهاز Mac هذا.",
   "settings.skills.sync.web_off": "{name} متوقفة في محادثة الويب فقط. لا تزال نشطة على جهاز Mac هذا.",

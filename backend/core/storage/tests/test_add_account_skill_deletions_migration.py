@@ -1,7 +1,8 @@
 """Run the SKY-1407 migrations in a real PostgreSQL database.
 
-The migrated schema must equal the ORM's: each test drops what a revision adds,
-runs it, and compares the table. It needs a disposable database in
+Each test drops what a revision adds, runs it, and compares the table with the
+shape of that revision. The models can hold more, because later revisions change
+the tables. It needs a disposable database in
 ``APP_BUDGET_TEST_DB_URL`` and skips without one. It works in its own schema and
 drops it afterwards. Never point the URL at staging or production.
 """
@@ -30,6 +31,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 _VERSIONS = Path(__file__).resolve().parents[3] / "alembic" / "versions"
+
+# The table as its revision makes it. Never add what a later revision changes.
+_SHAPE = {
+    "columns": [
+        ("deleted_at", "TIMESTAMP", False),
+        ("skill_id", "VARCHAR(36)", False),
+        ("username", "VARCHAR(255)", False),
+    ],
+    "indexes": [("ix_account_skill_deletions_username", ("username",))],
+    "unique": [],
+}
 
 
 def _load(name: str) -> ModuleType:
@@ -95,22 +107,21 @@ def _shape(connection: Connection) -> dict[str, Any] | None:
     }
 
 
-def test_the_migration_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
-    """Downgrade removes the table; upgrade gives back the ORM's shape."""
-    wanted = _shape(conn)
+def test_the_migration_makes_its_table_and_goes_back(conn: Connection) -> None:
+    """Downgrade removes the table; upgrade makes it in the shape of this revision."""
     migration = _load("d8f1a6c3b9e2_add_account_skill_deletions")
 
     with Operations.context(MigrationContext.configure(conn)):
         migration.downgrade()
         assert _shape(conn) is None
         migration.upgrade()
+        assert _shape(conn) == _SHAPE
+        migration.downgrade()
+        assert _shape(conn) is None
 
-    assert wanted is not None
-    assert _shape(conn) == wanted
 
-
-def test_the_writer_column_gives_the_schema_of_the_models_and_goes_back(conn: Connection) -> None:
-    """Downgrade removes the column; upgrade gives it back, and an older row has no known writer."""
+def test_the_writer_column_comes_and_goes_with_the_rows_kept(conn: Connection) -> None:
+    """Upgrade adds the column to the table of its time, and an older row has no known writer."""
 
     def writer() -> list[tuple[str, bool]]:
         """Reflect the column.
@@ -126,17 +137,20 @@ def test_the_writer_column_gives_the_schema_of_the_models_and_goes_back(conn: Co
         " archive, digest, byte_size, file_count, created_at, updated_at)"
         " VALUES ('{0}', 'a', 'n{0}', 'n{0}', '', true, true, '', '', '', 0, 0, now(), now())"
     )
-    wanted = writer()
+    table = _load("c5b8e2d7a4f3_add_account_skills")
     migration = _load("e6b2d9f4a7c1_add_account_skill_writer")
 
     with Operations.context(MigrationContext.configure(conn)):
-        migration.downgrade()
+        # The table of the models can have columns that no server of that time knew.
+        table.downgrade()
+        table.upgrade()
         assert writer() == []
         conn.execute(text(old_insert.format("1")))
         migration.upgrade()
+        assert writer() == [("VARCHAR(40)", True)]
         # A server of the version before runs during a deploy, and it does not know the column.
         conn.execute(text(old_insert.format("2")))
-
-    assert wanted == [("VARCHAR(40)", True)]
-    assert writer() == wanted
-    assert conn.execute(text("SELECT written_by FROM account_skills")).all() == [(None,), (None,)]
+        assert conn.execute(text("SELECT written_by FROM account_skills")).all() == [(None,), (None,)]
+        migration.downgrade()
+        assert writer() == []
+        assert conn.execute(text("SELECT count(*) FROM account_skills")).scalar() == 2

@@ -5118,6 +5118,7 @@
   "settings.skills.sync.add": "Add to this Mac",
   "settings.skills.sync.add_aria": "Add {name} to this Mac",
   "settings.skills.sync.file_runs": "This file can run and cannot be shown.",
+  "settings.skills.sync.file_hidden": "This file cannot be shown here.",
   "settings.skills.sync.file_cut": "The file is longer. This is only its start.",
   "settings.skills.sync.skip_off": "{name} is off in the web chat, so it was not added to this Mac.",
   "settings.skills.sync.web_off": "{name} is off only in the web chat. It is still active on this Mac.",

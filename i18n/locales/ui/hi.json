@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "इस Mac में जोड़ें",
   "settings.skills.sync.add_aria": "{name} को इस Mac में जोड़ें",
   "settings.skills.sync.file_runs": "यह फ़ाइल चल सकती है और इसे दिखाया नहीं जा सकता।",
+  "settings.skills.sync.file_hidden": "यह फ़ाइल यहाँ दिखाई नहीं जा सकती।",
   "settings.skills.sync.file_cut": "फ़ाइल इससे लंबी है। यह केवल उसकी शुरुआत है।",
   "settings.skills.sync.skip_off": "{name} वेब चैट में बंद है, इसलिए इसे इस Mac में नहीं जोड़ा गया।",
   "settings.skills.sync.web_off": "{name} केवल वेब चैट में बंद है। इस Mac पर यह अब भी सक्रिय है।",

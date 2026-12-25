@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -1337,6 +1338,298 @@ def test_a_missing_folder_is_not_a_deletion(mac: Mac, web: Web) -> None:
     assert set(web.skills()) == {"greet"}
 
 
+@pytest.mark.parametrize("by", ["restore", "user", "user between two passes", "emptied restore", "emptied user"])
+def test_a_new_folder_in_the_place_of_a_lost_one_deletes_nothing(
+    mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """The skills that a new or an emptied folder does not hold stay in the account, also for a second Mac."""
+    for name in ("a", "b", "c"):
+        mac.write(name, "old")
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    mac.write("a", "new", age=2 * _HOUR)
+    web.put("a", "newest", age=_HOUR)
+    [copy] = mac.sync()["copies"]
+    second = Mac(tmp_path / "second", hosted, monkeypatch)
+    second.approve_all(second.on())
+    everything = {"a": "newest", "b": "old", "c": "old"}
+    _same(second, web, **everything)
+    mac.use()
+    if by.startswith("emptied"):
+        for name in everything:
+            mac.remove(name)
+    else:
+        mac.root.rename(mac.config / "away")
+    if by in {"restore", "user"}:
+        assert mac.sync()["error"] == "folder"
+        # The error stays while the folder is missing.
+        assert mac.sync()["error"] == "folder"
+        assert not mac.root.exists()
+    if by.endswith("restore"):
+        skills_sync.restore(mac.engine, _USER, copy["id"])
+        everything["a"] = "new"
+    else:
+        mac.write("d", "one")
+        everything["d"] = "one"
+    assert mac.sync()["error"] is None
+    _same(mac, web, **everything)
+    second.approve_all(second.sync())
+    _same(second, web, **everything)
+    # From here a deletion is one again.
+    mac.use()
+    mac.remove("b")
+    mac.sync()
+    del everything["b"]
+    _same(mac, web, **everything)
+
+
+def test_the_last_skills_can_be_deleted_one_by_one(mac: Mac, web: Web) -> None:
+    """Only the loss of all skills at once is a doubt. Each deletion on its own goes to the account."""
+    for name in ("a", "b", "c"):
+        mac.write(name, name)
+    mac.on()
+    for name in ("a", "b", "c"):
+        mac.remove(name)
+        assert mac.sync()["error"] is None
+        assert name not in web.skills()
+    _same(mac, web)
+
+
+def test_the_skills_of_an_emptied_folder_come_back_with_the_same_trust(mac: Mac, web: Web) -> None:
+    """What this Mac sent comes back at once, and a version of another device asks again."""
+    mac.write("mine", "m")
+    web.put("theirs", "t", writer="dl_another")
+    web.put("gone", "g")
+    mac.approve_all(mac.on())
+    _same(mac, web, mine="m", theirs="t", gone="g")
+    for name in ("mine", "theirs", "gone"):
+        mac.remove(name)
+    web.delete("gone")
+    status = mac.sync()
+    assert set(mac.skills()) == {"mine"}
+    assert [row["name"] for row in status["waiting"]] == ["theirs"]
+    assert set(web.skills()) == {"mine", "theirs"}
+    mac.approve_all(status)
+    _same(mac, web, mine="m", theirs="t")
+    # Two skills are enough for the doubt.
+    mac.remove("mine")
+    mac.remove("theirs")
+    mac.sync()
+    assert set(web.skills()) == {"mine", "theirs"}
+
+
+def test_the_same_folder_number_on_another_disk_is_another_folder(mac: Mac, web: Web) -> None:
+    """The top folders of two disks have the same number, so the disk counts too."""
+    mac.write("a", "a")
+    mac.write("b", "b")
+    mac.on()
+    disk = mac.root.stat().st_dev
+    with mac.edit_state() as state:
+        state["folder"] = [disk + 1 if number == disk else number for number in state["folder"]]
+    mac.remove("a")
+    mac.sync()
+    _same(mac, web, a="a", b="b")
+
+
+def test_a_deletion_of_the_web_does_not_reach_another_folder(mac: Mac, web: Web) -> None:
+    """The skills of a folder that came back from a backup are the user's work, so none is deleted."""
+    mac.write("a", "a")
+    mac.write("b", "b")
+    mac.on()
+    skills_sync.shutil.copytree(mac.root, mac.config / "backup")
+    skills_sync.shutil.rmtree(mac.root)
+    (mac.config / "backup").rename(mac.root)
+    web.delete("a")
+    mac.sync()
+    _same(mac, web, a="a", b="b")
+
+
+@pytest.mark.parametrize("lost", ["folder", "skills"])
+def test_a_crash_at_each_step_of_the_return_deletes_nothing(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    """The process can end before each write and each request. The next sync still has all skills on both sides."""
+    everything = {"a": "a", "b": "b", "c": "c"}
+    for name, body in everything.items():
+        mac.write(name, body)
+    mac.on()
+
+    class Cut(BaseException):
+        """A process that ends."""
+
+    steps = 0
+
+    def cut_at(last: int, real: Callable[..., Any]) -> Callable[..., Any]:
+        """Wrap one kind of step.
+
+        Args:
+            last: The step before which the process ends.
+            real: The step.
+
+        Returns:
+            The step, which counts itself.
+        """
+
+        def step(*args: Any, **kwargs: Any) -> Any:
+            """Do the step, or end the process.
+
+            Args:
+                *args: The arguments of the step.
+                **kwargs: The named arguments of the step.
+
+            Returns:
+                The answer of the step.
+
+            Raises:
+                Cut: At the chosen step.
+            """
+            nonlocal steps
+            steps += 1
+            if steps > last:
+                raise Cut
+            return real(*args, **kwargs)
+
+        return step
+
+    for last in range(100):
+        steps = 0
+        if lost == "folder":
+            skills_sync.shutil.rmtree(mac.root)
+            mac.root.mkdir()
+        else:
+            for name in everything:
+                mac.remove(name)
+        with monkeypatch.context() as patch:
+            for module, name in ((os, "rename"), (os, "replace"), (hosted_link, "hosted_request")):
+                patch.setattr(module, name, cut_at(last, getattr(module, name)))
+            patch.setattr(skills_sync.shutil, "rmtree", lambda *_args, **_kwargs: None)
+            try:
+                mac.sync()
+            except Cut:
+                pass
+            else:
+                break
+        assert set(web.skills()) == set(everything)
+        assert mac.sync()["error"] is None
+        _same(mac, web, **everything)
+        assert _leftovers(mac) == []
+    assert last > 10
+    # The run without an end kept its work folders, because this test stopped their removal.
+    mac.sync()
+    _same(mac, web, **everything)
+
+
+@pytest.mark.parametrize("by", ["sync", "restore"])
+def test_the_files_of_a_stopped_process_go_away(
+    mac: Mac, web: Web, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """A process that ended during a write leaves its work file and folder. The next run removes only those."""
+    copy = _keep_one(mac, web)
+    mac.write("greet", "again")
+    mac.sync()
+    web.delete("greet")
+
+    class Cut(BaseException):
+        """A process that ends."""
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skills_sync.shutil, "rmtree", lambda *_args, **_kwargs: None)
+        real = os.replace
+
+        def replace(source: Any, target: Any) -> None:
+            """End the process while it writes the data of a copy.
+
+            Args:
+                source: The work file.
+                target: The file.
+
+            Raises:
+                Cut: For the data of a copy.
+            """
+            if Path(target).name == "copy.json":
+                raise Cut
+            real(source, target)
+
+        patch.setattr(os, "replace", replace)
+        with pytest.raises(Cut):
+            mac.sync()
+        patch.setattr(os, "replace", MagicMock(side_effect=Cut))
+        with pytest.raises(Cut):
+            skills_sync.turn_on(mac.engine, _USER)
+    assert len(_leftovers(mac)) == 2
+    base = mac.state_dir / "skills-sync"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.md").write_text("x")
+    others = [base / ".state-notes", base / ".state-abcd1234", next(base.glob("copies/*")) / ".new-abcd1234"]
+    others[0].write_text("x")
+    others[1].mkdir()
+    others[2].symlink_to(outside)
+    if by == "sync":
+        mac.sync()
+    else:
+        skills_sync.restore(mac.engine, _USER, copy["id"])
+    assert _leftovers(mac) == sorted(others)
+    assert (outside / "keep.md").exists()
+
+
+def test_the_cleanup_waits_for_a_running_write(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings can write the state during a run, and its work file must stay until it is in place."""
+    mac.on()
+    real = os.replace
+    cleanup = threading.Thread(target=skills_sync._clear_leftovers)
+
+    def replace(source: Any, target: Any) -> None:
+        """Start the cleanup between the write and the rename.
+
+        Args:
+            source: The work file.
+            target: The file.
+        """
+        cleanup.start()
+        cleanup.join(0.3)
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        skills_sync.turn_on(mac.engine, _USER)
+    cleanup.join(10)
+    assert not cleanup.is_alive()
+    assert mac.status()["on"]
+
+
+def test_a_folder_that_changes_while_it_is_read_deletes_nothing(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list of a folder counts only for that folder."""
+    mac.write("greet", "hi")
+    mac.on()
+
+    def swap() -> None:
+        """Put an empty folder in the place of the skills folder."""
+        if not (mac.config / "away").exists():
+            mac.root.rename(mac.config / "away")
+            mac.root.mkdir()
+
+    _before(monkeypatch, "local_skills", swap)
+    assert mac.sync()["error"] == "folder"
+    assert set(web.skills()) == {"greet"}
+    mac.sync()
+    _same(mac, web, greet="hi")
+
+
+def test_a_deletion_right_after_the_first_sync_into_no_folder_counts(mac: Mac, web: Web) -> None:
+    """A Mac without a skills folder gets one, and that folder is the known one."""
+    mac.root.rmdir()
+    web.put("greet", "hi")
+    web.put("other", "hi")
+    mac.on()
+    _same(mac, web, greet="hi", other="hi")
+    mac.remove("greet")
+    mac.sync()
+    _same(mac, web, other="hi")
+
+
 def test_what_is_not_the_users_own_skill_stays_out(mac: Mac, web: Web, tmp_path: Path) -> None:
     """Links, plugin and downloaded skills, hidden folders and loose files never go to the account."""
     outside = tmp_path / "outside"
@@ -1549,6 +1842,70 @@ def test_plain_text_about_secrets_does_not_wait(text: bytes) -> None:
     assert not skills_sync._looks_secret([("SKILL.md", text)])
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token=",
+        "token:abc,",
+        "token='",
+        'token="',
+        "token ",
+        "eyJ-",
+        "a.eyJ",
+        "Bearer ",
+        "Bearer a",
+        "://a:",
+        "://a:b",
+        "SG.",
+        "SG.-",
+        "sk_",
+        "npm_",
+        "AKIA",
+        "hooks.slack.com/services/",
+        "-----BEGIN ",
+        "-----BEGIN PRIVATE ",
+        " ",
+        "a",
+    ],
+)
+def test_the_search_for_secrets_takes_linear_time(text: str) -> None:
+    """One long run without a secret must not stop the app. Before, 80 KB took six seconds."""
+    data = (text * 1_048_576)[:1_048_576].encode()
+    # The time of this process only, so the load of the machine does not count.
+    start = time.process_time()
+    skills_sync._looks_secret([("data.txt", data)])
+    assert time.process_time() - start < 10
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "password=" + "a1" * 5_000,
+        "token: '" + "ab" * 5_000 + "'",
+        'api_key="' + "ab" * 5_000 + '"',
+        "Bearer " + "ab" * 5_000 + "1",
+        "x.eyJ" + "zdWIi" * 2_000 + "." + "c2ln" * 90,
+        "sk-" + "a1" * 5_000,
+        "npm" + "_" + "a1" * 18,
+        "SG" + "." + "a1" * 11 + "." + "b2" * 5_000,
+        "postgres://dana:" + "ab" * 5_000 + "@db",
+    ],
+)
+@pytest.mark.parametrize("before", ["token:abc,", "eyJ-", "word "])
+def test_a_long_secret_at_the_end_of_a_long_line_counts(before: str, secret: str) -> None:
+    """The limits that make the search fast do not hide a secret."""
+    line = before * 20_000
+    assert not skills_sync._looks_secret([("data.txt", line.encode())])
+    assert skills_sync._looks_secret([("data.txt", f"{line},{secret}".encode())])
+
+
+def test_a_web_token_counts_as_a_secret() -> None:
+    """The three parts of a signed web token are one."""
+    token = "eyJ" + "hbGci" * 80 + ".eyJ" + "zdWIi" * 300 + "." + "c2ln" * 90
+    for text in (token, f"?jwt={token}", f"'{token}'", f"key-{token}"):
+        assert skills_sync._looks_secret([("SKILL.md", text.encode())])
+
+
 def test_preview_lists_only_what_goes_to_the_account(mac: Mac, web: Web) -> None:
     """The first dialog shows the skills that the first sync sends, and sends nothing itself."""
     mac.write("mine", "m")
@@ -1704,6 +2061,19 @@ def test_turning_on_needs_a_link(web: Web, tmp_path: Path, monkeypatch: pytest.M
     with pytest.raises(DomainError):
         skills_sync.turn_on(engine, _USER)
     assert skills_sync.status(engine, _USER) == _OFF
+
+
+def _leftovers(mac: Mac) -> list[Path]:
+    """List the work files of the sync in its own folder.
+
+    Args:
+        mac: The Mac.
+
+    Returns:
+        The hidden entries next to the state and next to the kept copies.
+    """
+    base = mac.state_dir / "skills-sync"
+    return sorted([*base.glob(".*"), *base.glob("copies/*/.*")])
 
 
 def _kept_files(mac: Mac, path: str) -> list[bytes]:
@@ -1943,16 +2313,108 @@ def test_a_failed_restore_does_not_undo_a_deletion(mac: Mac, web: Web, monkeypat
     _same(mac, web)
 
 
-def test_a_restored_program_can_run(mac: Mac, web: Web) -> None:
+@pytest.mark.parametrize("tool", ["tool", "cafe\u0301"])
+def test_a_restored_program_can_run(mac: Mac, web: Web, tool: str) -> None:
     """The copy holds the mode of a program without a ``#!`` line, and the restore gives it back."""
-    mac.write("greet", "one", extra={"tool": b"program", "notes.md": b"n"})
-    (mac.root / "greet" / "tool").chmod(0o755)
+    mac.write("greet", "one", extra={tool: b"program", "notes.md": b"n"})
+    (mac.root / "greet" / tool).chmod(0o755)
+    mac.on()
+    web.delete("greet")
+    [copy] = mac.sync()["copies"]
+    files = skills_sync.version_files(mac.engine, _USER, copy["id"], copy["digest"])["files"]
+    assert [file["runs"] for file in files] == [file["path"].startswith(tool[:3]) for file in files]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    modes = {name: (mac.root / "greet" / name).stat().st_mode & 0o777 for name in (tool, "notes.md")}
+    assert modes == {tool: 0o755, "notes.md": 0o644}
+
+
+def test_a_socket_of_git_does_not_stop_the_copy(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git makes a socket in its folder for its file monitor. A copy has everything but that."""
+    mac.write("greet", "one", extra={".git/HEAD": b"ref"})
+    mac.on()
+    # The path of a socket must be short.
+    monkeypatch.chdir(mac.root / "greet" / ".git")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("fsmonitor--daemon.ipc")
+        os.mkfifo("pipe")
+        web.delete("greet")
+        status = mac.sync()
+    monkeypatch.undo()
+    mac.use()
+    assert (mac.skills(), status["skipped"]) == ({}, [])
+    assert _kept_files(mac, ".git/HEAD") == [b"ref"]
+    assert _kept_files(mac, ".git/pipe") == []
+
+
+def test_a_history_that_cannot_move_becomes_a_copy(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the disk fails after the new files are in place, the Git history of the old ones is not lost."""
+    mac.write("greet", "one", extra={".git/HEAD": b"ref"})
+    mac.on()
+    web.put("greet", "two")
+    real = os.rename
+
+    def rename(source: Any, target: Any) -> None:
+        """Fail for the history.
+
+        Args:
+            source: The old path.
+            target: The new path.
+
+        Raises:
+            OSError: For the ``.git`` folder.
+        """
+        if Path(source).name == ".git":
+            raise OSError("disk")
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", rename)
+        assert mac.sync()["skipped"] == [{"name": "greet", "reason": "unreadable"}]
+    mac.sync()
+    _same(mac, web, greet="two")
+    assert _kept_files(mac, ".git/HEAD") == [b"ref"]
+
+
+def test_a_copy_with_another_mode_is_another_copy(mac: Mac, web: Web) -> None:
+    """The digest does not cover the mode, so an older copy without it does not stand for a program."""
+    mac.write("greet", "one", extra={"tool": b"program"})
     mac.on()
     web.delete("greet")
     [copy] = mac.sync()["copies"]
     skills_sync.restore(mac.engine, _USER, copy["id"])
-    modes = {name: (mac.root / "greet" / name).stat().st_mode & 0o777 for name in ("tool", "notes.md")}
-    assert modes == {"tool": 0o755, "notes.md": 0o644}
+    (mac.root / "greet" / "tool").chmod(0o755)
+    # Only the mode differs from the copy.
+    for file in (mac.state_dir / "skills-sync" / "copies").glob("*/*/files/*"):
+        moment = file.stat().st_mtime_ns
+        os.utime(mac.root / "greet" / file.name, ns=(moment, moment))
+    mac.sync()
+    web.delete("greet")
+    assert len(mac.sync()["copies"]) == 2
+    kept = (mac.state_dir / "skills-sync" / "copies").glob("*/*/files/tool")
+    assert sorted(path.stat().st_mode & 0o777 for path in kept) == [0o644, 0o755]
+
+
+def test_both_forms_of_an_accent_are_one_file(mac: Mac, web: Web) -> None:
+    """A Mac can hold a decomposed name. The review and the mode treat it as the composed one of the account."""
+    composed, decomposed = "caf\u00e9", "cafe\u0301"
+    mac.write("greet", "one", extra={decomposed: b"program", f"{decomposed}.md": b"n"})
+    (mac.root / "greet" / decomposed).chmod(0o755)
+    mac.on()
+    web.put("greet", "two", extra={composed: b"program 2", f"{composed}.md": b"n"}, writer="dl_another")
+    status = mac.sync()
+    [row] = status["waiting"]
+    files = skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])["files"]
+    assert [(file["path"], file["change"], file["runs"]) for file in files] == [
+        ("SKILL.md", "changed", False),
+        (composed, "changed", True),
+    ]
+    mac.approve_all(status)
+    assert (mac.root / "greet" / composed).read_bytes() == b"program 2"
+    assert (mac.root / "greet" / composed).stat().st_mode & 0o777 == 0o755
+    web.delete("greet")
+    [copy, *_] = mac.sync()["copies"]
+    skills_sync.restore(mac.engine, _USER, copy["id"])
+    assert (mac.root / "greet" / composed).stat().st_mode & 0o777 == 0o755
 
 
 @pytest.mark.parametrize("writer", ["web", "dl_another"])
@@ -2285,7 +2747,13 @@ def test_the_review_limits_the_text_of_all_files_together(mac: Mac, web: Web, mo
     """After the limit each file is still in the list, marked as cut, and says if it can run."""
     monkeypatch.setattr(skills_sync, "_SHOWN_TOTAL", 100)
     # Each hidden character shows as eight, so the limit counts what the user gets.
-    extra = {"a.md": "\u3164".encode() * 30, "b.sh": b"#!/bin/sh\nrm", "c.md": b"c", "d": b"", "e": b"\xff\x00"}
+    extra = {
+        "a.md": "\u3164".encode() * 30,
+        "b.sh": b"#!/bin/sh\n" + "\u3164".encode() * 30,
+        "c.md": b"c" * 100,
+        "d": b"",
+        "e": b"\xff\x00",
+    }
     mac.on()
     web.put("greet", "one", extra=extra, writer="dl_another")
     [row] = mac.sync()["waiting"]
@@ -2294,12 +2762,26 @@ def test_the_review_limits_the_text_of_all_files_together(mac: Mac, web: Web, mo
     first = _text("one").decode()
     assert shown == {
         "SKILL.md": (first, False, False),
-        "a.md": (("\\u{3164}" * 30)[: 100 - len(first)], True, False),
-        "b.sh": (None, True, True),
+        "a.md": (None, True, False),
+        "b.sh": (("#!/bin/sh\n" + "\\u{3164}" * 30)[: 100 - len(first)], True, True),
         "c.md": (None, True, False),
         "d": ("", False, False),
         "e": (None, False, False),
     }
+
+
+def test_the_review_shows_what_matters_before_big_data(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Big files that come first by name do not use the limit up before the instructions and the programs."""
+    monkeypatch.setattr(skills_sync, "_SHOWN_TOTAL", 200)
+    big = b"x" * 150
+    extra = {"A.txt": big, "B.txt": big, "m.txt": b"m" * 90, "run.py": b"import os", "z.sh": b"#!" + b"y" * 98}
+    mac.on()
+    web.put("greet", "one", extra=extra, writer="dl_another")
+    [row] = mac.sync()["waiting"]
+    files = skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])["files"]
+    assert [file["path"] for file in files] == ["A.txt", "B.txt", "SKILL.md", "m.txt", "run.py", "z.sh"]
+    whole = {file["path"]: file["text"] for file in files if not file["cut"]}
+    assert whole == {"SKILL.md": _text("one").decode(), "run.py": "import os", "z.sh": "#!" + "y" * 98}
 
 
 def _link_as(mac: Mac, web: Web, hosted: FakeHosted, account: str, username: str = _USER) -> None:

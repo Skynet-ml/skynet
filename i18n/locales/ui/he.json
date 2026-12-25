@@ -5118,6 +5118,7 @@
   "settings.skills.sync.add": "הוספה ל־Mac הזה",
   "settings.skills.sync.add_aria": "הוספת {name} ל־Mac הזה",
   "settings.skills.sync.file_runs": "הקובץ הזה יכול לרוץ, ואי אפשר להציג אותו.",
+  "settings.skills.sync.file_hidden": "אי אפשר להציג כאן את הקובץ הזה.",
   "settings.skills.sync.file_cut": "הקובץ ארוך יותר. זו רק ההתחלה שלו.",
   "settings.skills.sync.skip_off": "המיומנות {name} כבויה בצ'אט באינטרנט, ולכן היא לא נוספה ל־Mac הזה.",
   "settings.skills.sync.web_off": "המיומנות {name} כבויה רק בצ'אט באינטרנט. היא עדיין פעילה ב־Mac הזה.",

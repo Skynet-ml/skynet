@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "Ajouter à ce Mac",
   "settings.skills.sync.add_aria": "Ajouter {name} à ce Mac",
   "settings.skills.sync.file_runs": "Ce fichier peut être exécuté et ne peut pas être affiché.",
+  "settings.skills.sync.file_hidden": "Ce fichier ne peut pas être affiché ici.",
   "settings.skills.sync.file_cut": "Le fichier est plus long. Ceci n’est que son début.",
   "settings.skills.sync.skip_off": "{name} est désactivée dans le chat web, donc elle n'a pas été ajoutée à ce Mac.",
   "settings.skills.sync.web_off": "{name} est désactivée seulement dans le chat web. Elle reste active sur ce Mac.",

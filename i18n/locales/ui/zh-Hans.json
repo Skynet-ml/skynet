@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "添加到这台 Mac",
   "settings.skills.sync.add_aria": "将 {name} 添加到这台 Mac",
   "settings.skills.sync.file_runs": "此文件可以运行，但无法显示。",
+  "settings.skills.sync.file_hidden": "此文件无法在此处显示。",
   "settings.skills.sync.file_cut": "文件还有更多内容。这里只是开头。",
   "settings.skills.sync.skip_off": "{name} 在网页聊天中已关闭，因此没有添加到这台 Mac。",
   "settings.skills.sync.web_off": "{name} 只在网页聊天中关闭。它在这台 Mac 上仍然有效。",

@@ -175,8 +175,14 @@ function VersionReview({
                     )}
                   </details>
                 )}
-                {hidden && runs && <p>{msg("settings.skills.sync.file_runs")}</p>}
-                {cut && !(hidden && runs) && <p>{msg("settings.skills.sync.file_cut")}</p>}
+                {hidden && (
+                  <p>
+                    {runs
+                      ? msg("settings.skills.sync.file_runs")
+                      : msg("settings.skills.sync.file_hidden")}
+                  </p>
+                )}
+                {cut && !hidden && <p>{msg("settings.skills.sync.file_cut")}</p>}
               </li>
             );
           })}

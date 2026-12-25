@@ -298,6 +298,24 @@ def test_the_limits_of_an_account(app: SimpleNamespace, monkeypatch: pytest.Monk
     _add(app, "a")
 
 
+def test_a_full_account_can_still_change_a_skill(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new version takes the place of the old one, so neither the count nor the total refuses it."""
+    path = f"{_PATH}/{_add(app)['id']}"
+    digest = app.client.get(f"{path}/files").json()["digest"]
+    text = _TEXT + b"More.\n"
+    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
+    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", len(text))
+
+    changed = app.client.put(
+        path,
+        params={"digest": digest},
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", text))],
+    )
+    assert changed.status_code == 200
+    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.limit"
+
+
 @pytest.mark.parametrize("name", ["greet", "GREET"])
 def test_a_second_skill_of_one_name_is_refused(app: SimpleNamespace, name: str) -> None:
     """Names compare without case, so a Mac can hold both skills later."""

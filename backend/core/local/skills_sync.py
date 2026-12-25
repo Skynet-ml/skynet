@@ -10,6 +10,10 @@ digest of its files. A side whose skill still has that digest did not change,
 so the other side's change or deletion goes to it. When both sides changed,
 the later action wins. The sync keeps a copy before it replaces or deletes a
 version that the user did not replace himself, and the user can restore it.
+The pairs belong to one skills folder: with another folder in its place, both
+sides join as in a first sync. They also join when two or more skills had a
+pair and all of them are gone from the Mac at once. Then a missing skill comes
+back, because no deletion is certain.
 
 A version that a Mac's token wrote waits until the user approves these exact
 files on this Mac, because a stolen token could plant a script here. That is
@@ -81,18 +85,19 @@ _SECRET_FILE = re.compile(
     r"(?i)^(?:\.env(?!\.(?:example|sample|template)$)(?:\..+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)"
     r"|credentials(?:\.json)?|.+\.(?:pem|key|p12|pfx|keychain-db))$"
 )
+# Each repeat ends soon, or no second match can start inside of it, so a long run without a space costs linear time.
 _SECRET_TEXT = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\b(?:skyd|skyl|skym|github_pat|sk|rk|pk|ghp|gho|ghs|ghu|glpat|xox[abeprs]|AIza|hf)[-_]?[A-Za-z0-9_-]{16,}"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
     r"|\bnpm_[A-Za-z0-9]{36}\b|\bSG\.[\w-]{16,}\.[\w-]{16,}"
     r"|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{8,}"
-    r"|\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|[A-Za-z0-9_-]\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
     r"|(?i:bearer)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}"
     r"|://[^\s/:@]+:[^\s/@<>{}$]{3,}@"
     # A name such as DB_PASSWORD with a value that is quoted, or that holds a digit.
     r"|(?i:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[:=]\s*"
-    r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]*\d)[^\s\"'<>{}$()\[\]]{8,})"
+    r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]{0,200}\d)[^\s\"'<>{}$()\[\]]{8,})"
 )
 
 # A review shows at most this many characters of one file.
@@ -183,6 +188,36 @@ def skills_root() -> Path:
     """
     config = os.environ.get("CLAUDE_CONFIG_DIR")
     return (Path(config) if config else Path.home() / ".claude") / "skills"
+
+
+def _folder_id(folder: Path) -> list[int] | None:
+    """Tell one folder from another one that comes in its place later.
+
+    Args:
+        folder: The folder.
+
+    Returns:
+        The numbers of its disk and of the folder, or ``None`` when it is missing or unreadable.
+    """
+    try:
+        info = folder.stat()
+    except OSError:
+        return None
+    # The top folder of each disk can have the same number.
+    return [info.st_dev, info.st_ino]
+
+
+def _lost_all(pairs: Mapping[str, Any], local: Mapping[str, LocalSkill]) -> bool:
+    """Say if the Mac lost all its paired skills at once, for example with an emptied folder.
+
+    Args:
+        pairs: The pairs of the last sync.
+        local: The skills on the Mac.
+
+    Returns:
+        True for two or more pairs without one skill. The deletion of a last single skill is a normal one.
+    """
+    return len(pairs) > 1 and not pairs.keys() & local.keys()
 
 
 def _base() -> Path:
@@ -937,7 +972,7 @@ def _write_files(folder: Path, files: Sequence[tuple[str, bytes]], executable: f
     Args:
         folder: The folder, which does not exist yet.
         files: The relative paths with their bytes, already checked.
-        executable: The files that the user made executable before.
+        executable: The answer of :func:`_executable` for the files that the user made executable before.
     """
     folder.mkdir()
     for name, data in files:
@@ -946,7 +981,7 @@ def _write_files(folder: Path, files: Sequence[tuple[str, bytes]], executable: f
         with path.open("xb") as file:
             file.write(data)
         # The account keeps no modes. A script has the same mode as in the web chat.
-        path.chmod(0o755 if data.startswith(b"#!") or name in executable else 0o644)
+        path.chmod(0o755 if data.startswith(b"#!") or _composed(name) in executable else 0o644)
 
 
 @contextmanager
@@ -996,6 +1031,18 @@ def _holds_git(folder: Path) -> bool:
     return any(path.parent != folder for path in folder.rglob(".git"))
 
 
+def _composed(path: str) -> str:
+    """Return a path in the form that the account stores. A Mac can hold the same name in another form.
+
+    Args:
+        path: The relative path of a file.
+
+    Returns:
+        The path with composed accents.
+    """
+    return unicodedata.normalize("NFC", path)
+
+
 def _executable(files: Sequence[tuple[str, str, os.stat_result]]) -> frozenset[str]:
     """Name the files that the user can run.
 
@@ -1003,9 +1050,9 @@ def _executable(files: Sequence[tuple[str, str, os.stat_result]]) -> frozenset[s
         files: The answer of :func:`_walk`.
 
     Returns:
-        The relative paths.
+        The relative paths in the form of :func:`_composed`.
     """
-    return frozenset(name for name, _path, info in files if info.st_mode & stat.S_IXUSR)
+    return frozenset(_composed(name) for name, _path, info in files if info.st_mode & stat.S_IXUSR)
 
 
 def _take(account: str, root: Path, local: LocalSkill, stage: Path, *, keep: bool) -> Path:
@@ -1193,6 +1240,31 @@ def _same_copies(account: str, name: str, digest: str) -> list[Path]:
     ]
 
 
+def _is_special(path: Path) -> bool:
+    """Say if an entry is a socket or a pipe, which holds no work and cannot be copied. Git makes one for itself.
+
+    Args:
+        path: The entry.
+
+    Returns:
+        False for a file, a folder and a link.
+    """
+    mode = path.lstat().st_mode
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+
+
+def _copy_tree(source: Path, folder: Path) -> None:
+    """Copy a skill with its file modes and its Git history.
+
+    Args:
+        source: The skill.
+        folder: The new folder.
+    """
+    shutil.copytree(
+        source, folder, symlinks=True, ignore=lambda at, names: {name for name in names if _is_special(Path(at, name))}
+    )
+
+
 def _tree(folder: Path) -> set[tuple[str, int, int, int]]:
     """Describe everything in a folder, with the file modes and the Git history.
 
@@ -1200,10 +1272,12 @@ def _tree(folder: Path) -> set[tuple[str, int, int, int]]:
         folder: The folder.
 
     Returns:
-        The path, the mode, the size and the time of each entry. The time of a folder does not count.
+        The path, the mode, the size and the time of each entry that a copy holds. The time of a folder does not count.
     """
     found = set()
     for path in folder.rglob("*"):
+        if _is_special(path):
+            continue
         info = path.lstat()
         size, changed = (0, 0) if stat.S_ISDIR(info.st_mode) else (info.st_size, info.st_mtime_ns)
         found.add((str(path.relative_to(folder)), info.st_mode, size, changed))
@@ -1226,12 +1300,26 @@ def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
             local.name,
             local.digest,
             "mac",
-            lambda folder: shutil.copytree(source, folder, symlinks=True),
+            lambda folder: _copy_tree(source, folder),
             trusted=True,
             source="this_mac",
         )
     # The copy must be the version that the run read, or it would hide a newer change.
     _check_unchanged(root, local)
+
+
+def _clear_leftovers() -> None:
+    """Remove the work files that a stopped process left in the sync's own folder. The caller holds the run lock."""
+    base = _base()
+    # The settings write the state without the run lock.
+    with _state_lock:
+        for path in base.glob(".state-????????"):
+            if path.is_file() and not path.is_symlink():
+                path.unlink(missing_ok=True)
+    # A copy gets its final name only when it is complete, so its original is still in place.
+    for path in base.glob("copies/*/.new-????????"):
+        # This refuses a link.
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _clear_stages(root: Path, account: str) -> None:
@@ -1269,6 +1357,7 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
         DomainError: When the link or the server fails.
         _RefusedError: When the skills folder is missing.
     """
+    _clear_leftovers()
     account = _read_account(engine, username)
     if account.account != state["account"]:
         # The link answers for another account now, so it no longer proves whose copies these are.
@@ -1278,13 +1367,21 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
         return None
     run = _Run(engine, username, state, account)
     pairs: dict[str, Any] = state["pairs"]
+    if account.skills and not pairs and not os.path.lexists(run.root):
+        run.root.mkdir(parents=True)
+    folder = _folder_id(run.root)
     local = local_skills()
     run.drop_outdated(local or {})
-    if local is None:
-        # A folder that is gone or not readable is not "the user deleted every skill".
-        if pairs or os.path.lexists(run.root):
-            raise _RefusedError("folder")
-        local = {}
+    # A folder that is gone or not readable is not "the user deleted every skill".
+    if (local is None and (pairs or os.path.lexists(run.root))) or _folder_id(run.root) != folder:
+        raise _RefusedError("folder")
+    local = local or {}
+    if state.get("folder") != folder or _lost_all(pairs, local):
+        # Another folder is in its place, for example an empty disk or the one that a restore made, or
+        # something emptied it. That is no safe sign of a deletion, so both sides join as in a first sync.
+        pairs = {}
+        with run.state() as current:
+            current.update(folder=folder, pairs=pairs)
     _clear_stages(run.root, account.account)
     steps = []
     for key in sorted({*local, *account.skills, *pairs}):
@@ -1625,29 +1722,33 @@ def version_files(engine: Engine, username: str, version_id: str, digest: str) -
         held = (local_skills() or {}).get(_name_key(version["name"]))
         readable = held is not None and held.refusal is None
         listed = _walk(skills_root() / held.name)[0] if held is not None and readable else []
-        old = dict(_read(listed))
+        old = {_composed(path): data for path, data in _read(listed)}
         runs |= _executable(listed)
     except _StoppedError as exc:
         raise DomainError("agent.skill.sync_off", status=409) from exc
     except (_MovedError, _RefusedError, OSError) as exc:
         raise DomainError("agent.skill.changed", status=409) from exc
-    new = dict(files)
-    rows = []
+    new = {_composed(path): data for path, data in files}
+    # The same rule as for the files that the sync writes.
+    runs |= {path for path, data in new.items() if data.startswith(b"#!")}
+    changed = {path: data for path, data in new.items() if old.get(path) != data}
+    shown: dict[str, tuple[str | None, bool]] = {}
     left = _SHOWN_TOTAL
-    for path in sorted({*old, *new}):
-        data = new.get(path)
-        if old.get(path) == data:
-            continue
-        text, cut = (None, False) if data is None else _shown_text(data, left)
-        left -= len(text or "")
+    # Big data must not use the limit up before the instructions and the programs.
+    for path in sorted(changed, key=lambda path: (path != SKILL_FILE, path not in runs, len(changed[path]), path)):
+        shown[path] = _shown_text(changed[path], left)
+        left -= len(shown[path][0] or "")
+    rows = []
+    for path in sorted({*changed, *(old.keys() - new.keys())}):
+        data = changed.get(path)
+        text, cut = shown.get(path, (None, False))
         rows.append(
             {
                 "path": _visible(path),
                 "change": "removed" if data is None else "changed" if path in old else "added",
                 "text": text,
                 "cut": cut,
-                # The same rule as for the files that the sync writes.
-                "runs": data is not None and (data.startswith(b"#!") or path in runs),
+                "runs": data is not None and path in runs,
             }
         )
     return {"replaces": "" if held is None else held.digest if readable else None, "files": rows}
@@ -1685,18 +1786,23 @@ def restore(engine: Engine, username: str, copy_id: str, approved: str | None = 
             return _state(engine, username, state["key"]) if state else nullcontext({"pairs": {}})
 
         try:
+            _clear_leftovers()
             _clear_stages(root, account)
             listed = _walk(_copies_folder(account) / copy_id / "files")[0]
             files = _read(listed)
             if copy.get("trusted") is not True and approved != _checked(copy["name"], files).digest:
                 raise _MovedError
-            local = (local_skills() or {}).get(key)
+            held = local_skills() or {}
+            local = held.get(key)
             if local is not None:
                 if local.refusal is not None:
                     raise DomainError("agent.skill.folder_blocked", status=409, name=_visible(local.name))
                 _keep_local(account, root, local)
             # Without the pair, a stop between the two renames does not read as a deletion.
             with pairs() as current:
+                # The restored skill must not make the loss of all skills look like single deletions.
+                if _lost_all(current["pairs"], held):
+                    current["pairs"].clear()
                 pair = current["pairs"].pop(key, None)
             try:
                 with pairs() as current:

@@ -366,9 +366,16 @@ void test("a waiting version shows its source, its files and their texts as plai
         "Changed logo.binBinary file, not shown",
         "Removed old.md",
         "Added toolThis file can run and cannot be shown.",
-        "Added late.mdThe file is longer. This is only its start.",
+        "Added late.mdThis file cannot be shown here.",
         "Added long.mdstartThe file is longer. This is only its start.",
+        "Added empty.md",
+        "Added binaryThis file can run and cannot be shown.",
       ]);
+      // Another device chose the path, so its letters cannot turn it around.
+      for (const path of row.querySelectorAll("li bdi"))
+        assert.equal(path.getAttribute("dir"), "ltr");
+      for (const file of row.querySelectorAll("li pre"))
+        assert.equal(file.getAttribute("dir"), "auto");
       // A closed row would hide it.
       assert.ok(!row.querySelectorAll("li")[3]!.querySelector("details"));
       assert.ok(!row.querySelectorAll("li")[4]!.querySelector("details"));
@@ -396,6 +403,8 @@ void test("a waiting version shows its source, its files and their texts as plai
           { path: "tool", change: "added", text: null, cut: true, runs: true },
           { path: "late.md", change: "added", text: null, cut: true, runs: false },
           { path: "long.md", change: "added", text: "start", cut: true, runs: false },
+          { path: "empty.md", change: "added", text: "", cut: false, runs: false },
+          { path: "binary", change: "added", text: null, cut: false, runs: true },
         ],
       },
     },
@@ -493,6 +502,33 @@ void test("each source and each state of this Mac has its own true text", () =>
       });
     },
   ));
+
+void test("a new version under an open view shows its own files before it can be approved", () => {
+  const waiting = (digest: string) =>
+    running({ waiting: [{ ...version("v-next", "deploy", { digest }), side: "web" }] });
+  return withSync(
+    waiting("d1"),
+    async () => {
+      assert.ok(text().includes("first text"));
+      files["v-next"] = added("second text");
+      state = waiting("d2");
+      await poll();
+      assert.ok(text().includes("second text") && !text().includes("first text"));
+      const reads = requests.filter(({ call }) => call.includes("/files/v-next"));
+      assert.deepEqual(
+        reads.map(({ call }) => call),
+        ["d1", "d2"].map((digest) => `GET /local/skills-sync/files/v-next?digest=${digest}`),
+      );
+      await click("Add deploy to this Mac");
+      assert.deepEqual(changes().at(-1)!.body, {
+        on: true,
+        approved: [{ name: "deploy", digest: "d2", side: "web" }],
+      });
+    },
+    200,
+    { "v-next": added("first text") },
+  );
+});
 
 void test("an approval after an off in another window shows that the sync is off", () =>
   withSync(running({ waiting: [{ name: "deploy", digest: "d1", side: "mac" }] }), async () => {

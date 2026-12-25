@@ -5110,6 +5110,7 @@
   "settings.skills.sync.add": "Додати на цей Mac",
   "settings.skills.sync.add_aria": "Додати {name} на цей Mac",
   "settings.skills.sync.file_runs": "Цей файл може запускатися, але його не можна показати.",
+  "settings.skills.sync.file_hidden": "Цей файл не можна показати тут.",
   "settings.skills.sync.file_cut": "Файл довший. Це лише його початок.",
   "settings.skills.sync.skip_off": "Навичку {name} вимкнено у вебчаті, тому її не додано на цей Mac.",
   "settings.skills.sync.web_off": "Навичку {name} вимкнено лише у вебчаті. На цьому Mac вона й далі активна.",
