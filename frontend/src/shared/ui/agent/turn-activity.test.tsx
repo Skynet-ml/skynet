@@ -1703,3 +1703,39 @@ void it("opens finished reasoning when Settings says so, and a click still close
     host.remove();
   }
 });
+
+// A finished turn does not draw again, so the box must see a row that opens by itself.
+void it("fades the end of an open group when a row in it grows past the box", async () => {
+  let grow = () => {};
+  const observed: Element[] = [];
+  const real = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback: () => void) {
+      grow = callback;
+    }
+    observe(element: Element) {
+      observed.push(element);
+    }
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  const { host, unmount } = await mount([
+    { call: call("read-a"), isRetry: false, index: 0 },
+    { call: call("read-b"), isRetry: false, index: 1 },
+  ]);
+  try {
+    const row = await openTurn(host);
+    const group = [...host.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')];
+    assert.ok(group[0] && group[0] !== row);
+    await act(async () => group[0]!.click());
+    const box = host.querySelector<HTMLElement>(".max-h-56")!;
+    assert.equal(box.style.maskImage, "");
+    assert.ok(observed.some((element) => element.parentElement === box), "the rows are watched");
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 400 });
+    await act(async () => grow());
+    assert.match(box.style.maskImage, /linear-gradient/);
+  } finally {
+    globalThis.ResizeObserver = real;
+    await unmount();
+  }
+});
