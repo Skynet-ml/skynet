@@ -5903,7 +5903,8 @@ def create_generalist_agent_router(
                 earlier, ended = await asyncio.to_thread(
                     _chat_helpers, engine, conversation_id, current_user.username, away=away
                 )
-                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended)
+                # A turn marks the results that it reads, and those of the owner wait for the owner's next turn.
+                subagents = dataclasses.replace(subagents, earlier=earlier, notices=ended if follow_up is None else ())
             if cli_turn and conversation_id and not req.conversation_id and settings.local_mode:
                 # The kept CLI can begin a turn of its own while this first turn still ends, so the wake turn waits here.
                 order = _turn_order_lock(conversation_id)

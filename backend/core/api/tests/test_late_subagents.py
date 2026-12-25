@@ -326,19 +326,12 @@ async def test_a_result_wakes_the_main_agent_with_the_accounts_that_the_user_pic
     assert routed == [picks, picks]
 
 
-async def test_a_comment_turn_changes_neither_the_rights_nor_the_history_of_a_wake(
-    chat: _Chat, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The wake runs with the rights of the owner's last message and does not read the other person's comment."""
-    started: list[tuple[str, bool]] = []
-    real = agent_mod.run_generalist_agent
+async def _comment_turn(chat: _Chat) -> None:
+    """Run the turn that a pull request comment of another person starts.
 
-    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Note the rights of a turn, and run it."""
-        started.append((kwargs["trust_mode"], kwargs["follow_up"] is not None))
-        return real(**kwargs)
-
-    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    Args:
+        chat: The chat that follows the pull request.
+    """
     runner: Any = SimpleNamespace(start_turn=None)
     agent_mod.create_generalist_agent_router(
         job_store=type("Store", (), {"engine": chat.engine})(), follow_up_runner=runner
@@ -362,6 +355,22 @@ async def test_a_comment_turn_changes_neither_the_rights_nor_the_history_of_a_wa
     async for _ in response.body_iterator:
         pass
     await response.close()
+
+
+async def test_a_comment_turn_changes_neither_the_rights_nor_the_history_of_a_wake(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wake runs with the rights of the owner's last message and does not read the other person's comment."""
+    started: list[tuple[str, bool]] = []
+    real = agent_mod.run_generalist_agent
+
+    def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Note the rights of a turn, and run it."""
+        started.append((kwargs["trust_mode"], kwargs["follow_up"] is not None))
+        return real(**kwargs)
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    await _comment_turn(chat)
     assert "Delete all artifacts." in chat.prompts[1]
     assert chat.working == 3
 
@@ -430,8 +439,14 @@ async def test_a_paid_report_that_cannot_be_stored_is_stored_clean(chat: _Chat) 
     assert "report of one 😀?." in str(result)
 
 
-async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(chat: _Chat) -> None:
-    """No unpaid turn starts, no hidden row stays, and the next message brings the result."""
+async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No unpaid turn starts, no hidden row stays, and the owner's next message brings the result.
+
+    A comment turn in between takes neither the result nor the owner's command notices.
+    """
+    taken: list[str] = []
     if chat.cli:
         pytest.skip("a CLI turn needs no balance")
     chat.poor = True
@@ -441,8 +456,13 @@ async def test_a_wake_without_credit_leaves_the_result_for_the_next_message(chat
     assert "report of one" in str(chat.helpers())
     assert chat.rows() == ["Use subagents.", _REPLY]
     chat.poor = False
+    monkeypatch.setattr(generalist, "command_notices_block", lambda _: taken.append("read") or "")
+    await _comment_turn(chat)
+    assert "<subagent_notices>" not in chat.prompts[-1]
+    assert taken == []
     await chat.send("Go on.")
-    assert "report of one" in chat.prompts[-1]
+    assert "report of one" in chat.prompts[-1].partition("<subagent_notices>")[2].partition("</subagent_notices>")[0]
+    assert taken == ["read"]
 
 
 async def test_a_wake_waits_for_a_message_that_starts_after_its_check(
