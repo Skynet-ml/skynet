@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import time
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from core.service_gateway.agents.skills import (
+    _PROSE_LIMIT,
     LISTING_HEADER,
     Skill,
     discover_skills,
@@ -334,6 +337,39 @@ def test_a_mention_is_read_only_near_the_start_of_a_huge_message() -> None:
         deploy,
         review,
     ]
+
+
+def test_open_comments_in_nested_images_take_bounded_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each open comment reads the rest of its paragraph, and an image label would be parsed once per level."""
+    read = 0
+
+    def search(text: str) -> None:
+        """Count the characters that one search for an HTML tag can read.
+
+        Args:
+            text: The rest of the paragraph.
+        """
+        nonlocal read
+        read += len(text)
+
+    rule = importlib.import_module("markdown_it.rules_inline.html_inline")
+    monkeypatch.setattr(rule, "HTML_TAG_RE", SimpleNamespace(search=search))
+    skill = Skill(name="deploy", description="", path=Path("SKILL.md"), body="x")
+    message = "$deploy " + "![" * 18 + "<!--" * 2_000 + "](b)" * 18
+    assert mentioned_skills(message, [skill]) == [skill]
+    assert mentioned_skills("$deploy " + "<!--" * 10_000, [skill]) == [skill]
+    assert 0 < read < 50_000_000
+
+
+@pytest.mark.parametrize("tail", ["$deploy-prod", "$deployment", "$deploy版"])
+def test_a_name_at_the_cut_of_a_huge_message_loads_no_shorter_skill(tail: str) -> None:
+    """A name that the cut shortens is not the skill that the user named."""
+    names = ("review", "deploy", "deploy-prod", "deploy版")
+    skills = [Skill(name=name, description="", path=Path("SKILL.md"), body="x") for name in names]
+    head = "line\n$review "
+    message = head + "x" * (_PROSE_LIMIT - len(head) - len(" $deploy")) + f" {tail} and more"
+    assert message[:_PROSE_LIMIT].endswith(" $deploy")
+    assert mentioned_skills(message, skills) == [skills[0]]
 
 
 @pytest.mark.parametrize("message", ["&#36;deploy", "| a | b |\n| - | - |\n| `x|$deploy` |"], ids=["entity", "table"])

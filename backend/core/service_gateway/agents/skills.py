@@ -60,10 +60,15 @@ _UNSTORABLE_RE = re.compile(r"[\x00\ud800-\udfff]")
 # The chat shows these parts of a message as cards, not as text.
 _CARDS = ("pasted_text", "attached_file", "line_comment")
 _CARD_TAG_RE = re.compile(rf"<({'|'.join(_CARDS)})\b[^<>]*>|</({'|'.join(_CARDS)})>")
-# These two rules join text pieces two at a time, which takes quadratic memory or time. `_prose` joins them once.
-_MARKDOWN = MarkdownIt("commonmark").enable(["table", "strikethrough"]).disable(["fragments_join", "text_join"])
-# The API sets no length limit on a message, and the parse of hostile text takes quadratic time.
-_PROSE_LIMIT = 100_000
+# The two join rules join text pieces two at a time, which takes quadratic memory or time. `_prose` joins them once.
+# The image rule parses a label again at each level of nested images. Without it an image reads as a link, and a
+# mention counts in neither.
+_MARKDOWN = (
+    MarkdownIt("commonmark").enable(["table", "strikethrough"]).disable(["fragments_join", "text_join", "image"])
+)
+# The API sets no length limit on a message, and the parse of hostile text takes quadratic time: 100,000
+# characters of `<!--` take 25 seconds.
+_PROSE_LIMIT = 10_000
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -828,8 +833,12 @@ def _prose(message: str) -> list[str]:
         The pieces in order, from the first ``_PROSE_LIMIT`` characters outside cards. The chat shows HTML as
         text, so it counts.
     """
+    text = _without_cards(message)
+    if len(text) > _PROSE_LIMIT:
+        # The letter keeps a name that the cut shortens from matching a shorter name.
+        text = f"{text[:_PROSE_LIMIT]}a"
     pieces = []
-    for block in _MARKDOWN.parse(_without_cards(message)[:_PROSE_LIMIT]):
+    for block in _MARKDOWN.parse(text):
         if block.type == "html_block":
             pieces.append(block.content)
         in_link = False
