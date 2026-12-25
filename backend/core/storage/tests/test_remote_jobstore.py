@@ -980,6 +980,8 @@ def test_record_progress_for_generation_selects_its_jobs_in_key_order(store: SQL
 
     assert len(selects) == 1
     assert selects[0].rstrip().endswith("ORDER BY jobs.optimization_id")
+    assert "jobs.payload" not in selects[0]
+    assert "jobs.result" not in selects[0]
 
 
 def test_get_progress_events_chronological_order(store: SQLiteJobStore) -> None:

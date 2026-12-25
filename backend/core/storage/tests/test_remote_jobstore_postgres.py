@@ -502,6 +502,60 @@ def test_record_progress_for_generation_replayed_keyed_event_adds_no_row(store: 
         store.delete_jobs([optimization_id])
 
 
+def test_concurrent_progress_events_keep_each_others_metrics(store: RemoteDBJobStore, running_job: str) -> None:
+    """Two writers of one run merge into the latest metrics and lose no key."""
+    barrier = threading.Barrier(2)
+
+    def publish(writer: str) -> None:
+        """Publish 25 events, each with its own metric key.
+
+        Args:
+            writer: Prefix of the writer's keys.
+        """
+        barrier.wait(timeout=10)
+        for index in range(25):
+            assert store.record_progress_for_generation(
+                running_job, "tick", {f"{writer}{index}": index}, source_optimization_id=running_job, generation=1
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(publish, ("a", "b")))
+
+    expected = {f"{writer}{index}": index for writer in ("a", "b") for index in range(25)}
+    assert store.get_job(running_job)["latest_metrics"] == expected
+
+
+def test_progress_event_that_waited_for_the_lock_sees_the_new_generation(
+    store: RemoteDBJobStore, running_job: str
+) -> None:
+    """An event that waits while another worker takes the run is refused and stores nothing."""
+    with ThreadPoolExecutor(max_workers=1) as pool, store.engine.connect() as owner:
+        owner.execute(text("UPDATE jobs SET execution_generation = 2 WHERE optimization_id = :id"), {"id": running_job})
+        owner_pid = owner.execute(text("SELECT pg_backend_pid()")).scalar()
+        published = pool.submit(
+            store.record_progress_for_generation,
+            running_job,
+            "tick",
+            {"score": 1},
+            source_optimization_id=running_job,
+            generation=1,
+        )
+        deadline = time.monotonic() + 10
+        waiting = 0
+        with store.engine.connect() as watcher:
+            while not waiting and time.monotonic() < deadline:
+                waiting = watcher.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"),
+                    {"pid": owner_pid},
+                ).scalar()
+        owner.commit()
+        assert waiting == 1
+        assert published.result(timeout=10) is False
+
+    assert store.get_progress_count(running_job) == 0
+    assert store.get_job(running_job)["latest_metrics"] == {}
+
+
 def test_over_long_progress_event_key_counts_as_no_key(store: RemoteDBJobStore) -> None:
     """An over-long key adds a row each time; the index predicate and the code agree on the limit."""
     optimization_id = f"progress-key-long-{uuid.uuid4().hex[:8]}"
