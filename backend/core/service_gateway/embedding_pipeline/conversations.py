@@ -7,7 +7,8 @@ dispatch in :mod:`agent_history` can reuse the contract verbatim:
    ``embed_conversation(conversation_id, engine=…)`` on a daemon thread.
 2. That task: pulls the conversation's user + assistant turns, concatenates
    a capped haystack, runs it through the shared embedder, and upserts the
-   vector + ``summary_text`` into ``conversation_embeddings``.
+   vector + ``summary_text`` into ``conversation_embeddings``. When the stored
+   vector already covers the same haystack, it only refreshes ``embedded_at``.
 3. On backend startup, ``backfill_missing_conversation_embeddings`` scans
    for rows whose conversation gained turns after the last embed (or were
    never embedded) and drains them sequentially on a daemon thread.
@@ -25,7 +26,7 @@ import threading
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -117,7 +118,8 @@ def embed_conversation(conversation_id: str, *, engine: Engine) -> bool:
         engine: SQLAlchemy engine the agent-history tables are bound to.
 
     Returns:
-        True when a row was written; False when the pipeline skipped the
+        True when a row was written, or its unchanged text only needed a new
+        ``embedded_at``; False when the pipeline skipped the
         conversation (disabled, embedder unavailable, conversation missing,
         no usable text, DB error).
     """
@@ -133,6 +135,23 @@ def embed_conversation(conversation_id: str, *, engine: Engine) -> bool:
             username, haystack = _load_conversation_text(session, conversation_id)
             if not username or not haystack:
                 return False
+            row_id = ConversationEmbeddingModel.conversation_id
+            unchanged = session.scalar(
+                select(row_id).where(
+                    row_id == conversation_id,
+                    ConversationEmbeddingModel.summary_text == haystack,
+                    ConversationEmbeddingModel.embedding_summary.is_not(None),
+                )
+            )
+            if unchanged:
+                # The startup scan compares ``embedded_at`` with the chat's ``updated_at``, so it must still move.
+                session.execute(
+                    update(ConversationEmbeddingModel)
+                    .where(row_id == conversation_id)
+                    .values(username=username, embedded_at=datetime.now(UTC))
+                )
+                session.commit()
+                return True
             vector = embedder.encode(haystack, task="retrieval.passage", user=username)
             if vector is None:
                 return False
