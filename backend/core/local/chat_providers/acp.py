@@ -2085,7 +2085,8 @@ class AcpChatProvider:
             await self._request("session/set_model", {"sessionId": self._session_id, "modelId": model})
             self._models["currentModelId"] = model
         current = (self._models.get("currentModelId"), (option or {}).get("currentValue"))
-        if self._launcher and model not in available and model not in current:
+        # The word "default" means that the user chose no model.
+        if self._launcher and model != "default" and model not in available and model not in current:
             # An optimization run must not work with another model than the user chose. A chat shows its model.
             raise AcpError(f"this agent does not offer the model {model}. Choose another model for this run.")
 

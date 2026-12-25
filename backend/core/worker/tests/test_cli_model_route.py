@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -147,6 +148,19 @@ def test_a_schema_that_takes_too_long_to_check_does_not_hold_the_server() -> Non
     status, document = _ask(_route(turn), {**_ASK, "response_format": shape})
     assert status == 422
     assert "too long to check" in document["error"]["message"]
+
+
+def test_a_schema_that_is_itself_slow_to_check_is_refused_before_a_turn() -> None:
+    """The check that a schema is valid compares each ``type`` entry with all others (CY1-2)."""
+    schema = {"type": [{"a": n} for n in range(20_000)]}
+    turn = _Turn(CliTurnReply(text="{}"))
+    started = time.monotonic()
+    shape = {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}}
+    status, document = _ask(_route(turn), {**_ASK, "response_format": shape})
+    assert status == 400
+    assert "too long to check" in document["error"]["message"]
+    assert time.monotonic() - started < 35
+    assert turn.prompts == []
 
 
 def test_a_turn_with_no_answer_is_an_error_and_not_an_empty_answer() -> None:

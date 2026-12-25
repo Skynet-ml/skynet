@@ -864,14 +864,12 @@ def read_login_file(cli: CliProvider, settings: Settings, relative: str) -> str 
         return None
 
 
-async def _install(cli: CliProvider, settings: Settings, *, only_missing: bool = False) -> dict[str, str]:
+async def _install(cli: CliProvider, settings: Settings) -> dict[str, str]:
     """Install the CLI into its master folder; see ``install_cli``.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
-        only_missing: Install nothing when the CLI is there. Several boxes of one run can ask
-            at the same time, and only the first one must install.
 
     Returns:
         ``{status}``.
@@ -879,8 +877,6 @@ async def _install(cli: CliProvider, settings: Settings, *, only_missing: bool =
     vendor = VENDORS[cli]
     async with _lock(cli):
         home = master_dir(cli, settings)
-        if only_missing and is_installed(cli, settings):
-            return {"status": "installed"}
         command = f"{vendor.install} >/dev/null 2>&1"
         ok = await _run_once(cli, settings, home, vendor.install_hosts, command, _INSTALL_SECONDS)
         installed = ok and is_installed(cli, settings)

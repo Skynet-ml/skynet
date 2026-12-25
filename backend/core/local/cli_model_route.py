@@ -31,8 +31,6 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -397,9 +395,11 @@ def _json_format(value: object, param: str) -> dict[str, Any] | bool | None:
         raise RefusedError(param, f"'{param}' has no JSON schema.", "invalid_value")
     try:
         _check_patterns(schema, param)
-        Draft202012Validator.check_schema(schema)
-    except (SchemaError, RecursionError) as error:
-        raise RefusedError(param, f"The JSON schema of '{param}' is not valid.", "invalid_value") from error
+        wrong = cli_schema_check.schema_problem(schema)
+    except RecursionError:
+        wrong = "The JSON schema is too deep."
+    if wrong:
+        raise RefusedError(param, f"'{param}': {wrong}", "invalid_value")
     return schema
 
 

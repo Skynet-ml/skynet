@@ -329,14 +329,22 @@ class PostgresRunCallStore:
             The locked candidate row, read fresh from the database.
         """
         postgres = self._engine.dialect.name == "postgresql"
-        job_status = select(JobModel.status).where(JobModel.optimization_id == optimization_id)
+        job = select(JobModel.status, JobModel.completed_at).where(JobModel.optimization_id == optimization_id)
         if postgres:
-            job_status = job_status.with_for_update(read=True, key_share=True)
-        state = END_STATES.get(session.execute(job_status).scalar_one_or_none() or "", "running")
+            job = job.with_for_update(read=True, key_share=True)
+        status, ended_at = session.execute(job).one_or_none() or ("", None)
+        state = END_STATES.get(status or "", "running")
         insert = postgres_insert if postgres else sqlite_insert
         session.execute(
             insert(RunCandidateModel)
-            .values(optimization_id=optimization_id, candidate_id=candidate_id, role=role, state=state)
+            .values(
+                optimization_id=optimization_id,
+                candidate_id=candidate_id,
+                role=role,
+                state=state,
+                # A row that starts closed keeps the run's end time, so a resume reopens it.
+                updated_at=(ended_at if state != "running" else None) or datetime.now(UTC),
+            )
             .on_conflict_do_nothing(index_elements=["optimization_id", "candidate_id"])
         )
         return session.scalars(
