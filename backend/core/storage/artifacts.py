@@ -612,7 +612,12 @@ class ArtifactStore:
         """
         now = datetime.now(UTC)
         row.updated_at = now
-        latest = session.get(ArtifactVersionModel, (row.id, row.latest_version)) if message_id is not None else None
+        latest = None
+        if message_id is not None:
+            # Only the message id is compared, and the code can be 1 MiB, so do not read it.
+            latest = session.get(
+                ArtifactVersionModel, (row.id, row.latest_version), options=[defer(ArtifactVersionModel.content)]
+            )
         if latest is not None and latest.message_id == message_id:
             latest.content = content
             session.commit()
@@ -750,6 +755,22 @@ class ArtifactStore:
             content = current.replace(old_string, new_string, 1)
             _check_size(content)
             return self._append(session, row, content, message_id)
+
+    def bound_dataset(self, username: str, artifact_id: str) -> str | None:
+        """Read which dataset an artifact is bound to, without its content.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The dataset's id, or None when no dataset is bound.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            return self._owned(session, username, artifact_id).dataset_id
 
     def get(self, username: str, artifact_id: str) -> ArtifactRecord:
         """Read an artifact with its newest content.

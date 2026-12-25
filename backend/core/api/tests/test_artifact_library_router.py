@@ -11,6 +11,7 @@ the 404 for another account's rows.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -21,7 +22,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...storage.artifacts import MAX_SHARES_PER_HOUR
+from ...storage.artifacts import MAX_SHARES_PER_HOUR, ArtifactRecord, ArtifactStore
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, ArtifactModel, Base, UserModel
 from ...storage.remote import RemoteDBJobStore
@@ -196,6 +197,78 @@ def test_save_names_an_entry_and_a_later_save_adds_a_version(harness: _Harness) 
     assert (updated["entry"]["latest_version"], updated["entry"]["columns"]) == (5, ["text"])
     [listed] = harness.client.get("/artifact-library").json()
     assert listed["id"] == entry["id"]
+
+
+@pytest.mark.parametrize("dataset", [None, "alice"])
+def test_the_automatic_save_reads_the_code_only_for_a_bound_dataset(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, dataset: str | None
+) -> None:
+    """Without a dataset there is no column to look for, so the save does not load the artifact with its code.
+
+    Args:
+        harness: The app.
+        monkeypatch: Counts the loads.
+        dataset: The bound dataset, if any.
+    """
+    loads: list[str] = []
+    real = ArtifactStore.get
+
+    def get(store: ArtifactStore, username: str, artifact_id: str) -> ArtifactRecord:
+        """Count one load.
+
+        Args:
+            store: The store.
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The artifact.
+        """
+        loads.append(artifact_id)
+        return real(store, username, artifact_id)
+
+    monkeypatch.setattr(ArtifactStore, "get", get)
+    artifact_id = harness.artifact(dataset=dataset)
+    harness.client.post(f"/artifacts/{artifact_id}/rewrite", json={"content": "<p>'text'</p>"})
+    assert loads == ([artifact_id] * 2 if dataset else [])
+    [entry] = harness.client.get("/artifact-library").json()
+    assert (entry["latest_version"], entry["columns"]) == (2, ["text"] if dataset else [])
+
+
+def test_the_last_automatic_save_has_the_columns_of_the_newest_code(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second write can commit and save before the first write saves. The entry keeps the second one's columns.
+
+    Args:
+        harness: The app.
+        monkeypatch: Runs the second write between the first write and its save.
+    """
+    artifact_id = harness.artifact()
+    path = f"/artifacts/{artifact_id}/rewrite"
+    real = ArtifactStore.rewrite
+
+    def rewrite(store: ArtifactStore, *args: Any, **kwargs: Any) -> ArtifactRecord:
+        """Write, then let the second write run to its end.
+
+        Args:
+            store: The store.
+            *args: The write's arguments.
+            **kwargs: The write's keyword arguments.
+
+        Returns:
+            The first write's own result.
+        """
+        record = real(store, *args, **kwargs)
+        monkeypatch.setattr(ArtifactStore, "rewrite", real)
+        second = harness.client.post(path, json={"content": "<p>'label'</p>", "message_id": "turn"})
+        assert second.status_code == 200
+        return record
+
+    monkeypatch.setattr(ArtifactStore, "rewrite", rewrite)
+    assert harness.client.post(path, json={"content": "<p>'text'</p>", "message_id": "turn"}).status_code == 200
+    [entry] = harness.client.get("/artifact-library").json()
+    assert (entry["latest_version"], entry["columns"]) == (2, ["label"])
 
 
 def test_a_version_of_another_kind_is_404(harness: _Harness) -> None:
