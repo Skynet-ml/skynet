@@ -94,6 +94,9 @@ _AGY = (
     ".gemini/antigravity/brain/a/plan.md",
     ".gemini/antigravity-cli/conversation_summaries.db-wal",
     ".gemini/antigravity-ide/annotations/a.pbtxt",
+    ".gemini/antigravity-cli/log/a.log",
+    ".gemini/antigravity-cli/crashes/a.txt",
+    ".gemini/antigravity-cli/media_cas/a",
     ".gemini/history/a/a.txt",
     ".gemini/tmp/a/chats/a.json",
 )
@@ -112,6 +115,10 @@ _CHATS = {
         ".codex/history.jsonl",
         ".codex/worktrees/a/metric.py",
         ".codex/attachments/a.txt",
+        ".codex/turn-diff-snapshots/a/objects/b",
+        ".codex/visualizations/a.html",
+        ".codex/process_manager/a.json",
+        ".codex/transcription-history.jsonl",
         ".codex/state_5.sqlite",
         ".codex/logs_1.sqlite-wal",
     ),
@@ -129,7 +136,6 @@ _CHATS = {
         ".local/share/opencode/opencode-dev.db-wal",
         ".local/share/opencode/snapshot/a/objects/b",
         ".local/share/opencode/worktree/a/metric.py",
-        ".local/share/opencode/tool-output/a",
     ),
     "kiro": (".kiro/sessions/cli/a.json",),
     "pi": (".pi/agent/sessions/a.jsonl",),
@@ -347,9 +353,8 @@ def test_the_chats_of_the_user_stay_closed(mac: Path, cli: str) -> None:
         cli: The provider.
     """
     chats = [mac / name for name in _CHATS[cli]]
-    # Both before and after the files exist. Only OpenCode makes new files here, for the output of its commands.
-    drops = {name for name in _CHATS[cli] if "/opencode/tool-output/" in name}
-    assert _writable(mac, _profile(mac, cli), chats) == drops
+    # Both before and after the files exist.
+    assert _writable(mac, _profile(mac, cli), chats) == set()
     for chat in chats:
         chat.write_text("the user's")
     profile = _profile(mac, cli)
@@ -431,8 +436,8 @@ def test_a_cli_can_check_that_a_closed_folder_exists(mac: Path) -> None:
     assert _writable(mac, profile, [repos / "b"]) == set()
 
 
-def test_opencode_writes_the_output_of_its_commands_and_reads_no_older_one(mac: Path) -> None:
-    """OpenCode runs no command when it cannot write the output file, but no older output is open to it.
+def test_opencode_writes_the_output_of_its_commands_and_finds_no_older_one(mac: Path) -> None:
+    """OpenCode starts with many old output files and writes new ones, but it cannot find the name of an older one.
 
     Args:
         mac: The home folder.
@@ -441,6 +446,8 @@ def test_opencode_writes_the_output_of_its_commands_and_reads_no_older_one(mac: 
     old = data / "shell/project/sh_old.out"
     old.parent.mkdir(parents=True)
     old.write_text("the user's")
+    for number in range(1500):
+        (old.parent / f"sh_{number:026x}.out").touch()
     profile = _profile(mac, "opencode")
     for new in (old.parent / "sh_new.out", data / "shell/other/sh_new.out", data / "tool-output/tool_new"):
         made = _inside(
@@ -457,8 +464,6 @@ def test_opencode_writes_the_output_of_its_commands_and_reads_no_older_one(mac: 
         assert _inside(mac, profile, "/bin/ls", str(folder)).returncode != 0
         assert _inside(mac, profile, "/bin/mv", str(folder), str(mac.parent / "ws/taken")).returncode != 0
         assert _inside(mac, profile, "/bin/ln", "-s", str(mac), str(folder / "link")).returncode != 0
-    assert _hidden(mac, profile, old)
-    assert old.read_text() == "the user's"
 
 
 def test_a_link_of_a_chat_folder_opens_nothing(mac: Path) -> None:

@@ -106,7 +106,7 @@ class _State:
     # Never read or written here. A ``*`` stands for any part of a file name.
     private: tuple[str, ...] = ()
     # Closed folders in which the CLI makes files with random names. A turn uses a file there by its exact name, and it
-    # cannot list the folder or open a file that was there before it.
+    # cannot list the folder.
     drops: tuple[str, ...] = ()
     # The files in the first folder that name the user's own hook commands.
     hooks: tuple[str, ...] = ()
@@ -136,6 +136,9 @@ _GEMINI_CHATS = (
             "playground",
             "scratch",
             "cli.log",
+            "log",
+            "crashes",
+            "media_cas",
         )
     ),
     "antigravity-ide",
@@ -182,7 +185,11 @@ _STATES: dict[str, _State] = {
             "attachments",
             "generated_images",
             "shell_snapshots",
+            "turn-diff-snapshots",
+            "visualizations",
+            "process_manager",
             "dictation-history",
+            "transcription-history.jsonl",
             "ambient-suggestions",
             "automations",
             "backups",
@@ -503,8 +510,8 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
                 "literal", [folder / name for folder in folders for name in state.private if "*" not in name]
             )
         ),
-        # The files that are there already stay closed. The names of later files of the user's chats are random, and a
-        # turn can neither list these folders nor move one away to list it elsewhere.
+        # The names of the files of the user's chats are random, and a turn can neither list these folders nor move one
+        # away to list it elsewhere. One rule for each old file would make the profile too large for ``sandbox-exec``.
         *(
             rule
             for one in _each("subpath", drops)
@@ -513,7 +520,6 @@ def _state_rules(state: _State, folders: Sequence[Path], extra: Sequence[Path] =
                 f"(allow file-read-metadata file-write-create (require-all (vnode-type DIRECTORY) {one}))",
             )
         ),
-        _rule("deny", _ALL, _filters("literal", [file for top in drops for file in top.rglob("*") if file.is_file()])),
         _rule("allow", f"{_READ} file-read-metadata {_WRITE}", _filters("subpath", extra)),
         # The CLI makes the folders around its own when they are missing.
         _rule("allow", "file-read-metadata file-write-create", _filters("literal", [path.parent for path in extra])),
