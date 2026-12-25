@@ -776,6 +776,7 @@ function CommentDraft({
           <CommentHead />
           <textarea
             ref={box}
+            data-comment-draft={canSave ? "unsaved" : ""}
             autoFocus
             dir="auto"
             rows={2}

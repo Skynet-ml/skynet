@@ -530,8 +530,14 @@ function WorkspaceChangesCard({
       >
         <DialogContent
           aria-describedby={undefined}
-          // With an open comment box, Escape is for the box.
-          onEscapeKeyDown={(event) => boxes.current && event.preventDefault()}
+          // In a comment box, Escape is for the box. From elsewhere it does not drop unsaved words.
+          onEscapeKeyDown={(event) => {
+            if (
+              (event.target as Element).closest("[data-comment-draft]") ||
+              body.current?.querySelector('[data-comment-draft="unsaved"]')
+            )
+              event.preventDefault();
+          }}
           className="flex h-[85dvh] flex-col gap-0 overflow-hidden bg-card p-0 max-sm:h-dvh max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:max-w-[min(72rem,92vw)]"
         >
           <CodeAppearanceStyle />

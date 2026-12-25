@@ -273,8 +273,8 @@ function typeWords(text: string) {
 }
 
 /** Press a key in the comment box that is open: Enter saves the words, Escape closes an empty box. */
-async function press(key: "Enter" | "Escape") {
-  const area = dialog()?.querySelector("textarea");
+async function press(key: "Enter" | "Escape", from = "textarea") {
+  const area = dialog()?.querySelector(from);
   assert.ok(area);
   React.act(() => {
     area.dispatchEvent(
@@ -1122,6 +1122,14 @@ void test("another line or Escape does not drop the words in an open comment box
   await press("Escape");
   assert.ok(dialog(), "Escape closes the empty box, not the dialog");
   assert.equal(typed(), undefined);
+
+  await click(button(dialog(), "Comment on line 41"));
+  typeWords("About beta");
+  await press("Escape", "button");
+  assert.equal(typed(), "About beta");
+  typeWords("");
+  await press("Escape", "button");
+  assert.ok(!dialog(), "Escape outside an empty box closes the dialog");
 });
 
 /** A line of the model knows the record that it belongs to. */
