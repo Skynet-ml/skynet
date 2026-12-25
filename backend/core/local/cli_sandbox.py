@@ -100,6 +100,8 @@ class _State:
     private: tuple[str, ...] = ()
 
 
+# The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``.
+_ANTIGRAVITY_CHATS = ("antigravity/conversations", "antigravity-cli/conversations")
 _STATES: dict[str, _State] = {
     "claude-code": _State(
         variable="CLAUDE_CONFIG_DIR",
@@ -115,7 +117,7 @@ _STATES: dict[str, _State] = {
         private=("sessions", "archived_sessions", "history.jsonl"),
     ),
     # agy itself works in the private profile of ``_ANTIGRAVITY_PROFILE``, which links to this folder.
-    "antigravity": _State(folders=(".gemini",)),
+    "antigravity": _State(folders=(".gemini",), private=_ANTIGRAVITY_CHATS),
     "copilot": _State(
         variable="COPILOT_HOME",
         folders=(".copilot", "Library/Caches/copilot"),
@@ -161,19 +163,32 @@ _STATES: dict[str, _State] = {
 # The private profile that Skynet makes for agy. The user's chats in Skynet use it too.
 _ANTIGRAVITY_PROFILE = _State(
     writes=tuple(f"antigravity-acp/{name}" for name in ("antigravity-oauth-token", "log/", "crashes/", "media_cas/")),
+    private=tuple(
+        f"antigravity-acp/{name}"
+        for name in (
+            "conversations",
+            "implicit",
+            "brain",
+            "annotations",
+            "conversation_summaries.db",
+            "conversation_summaries.db-wal",
+            "conversation_summaries.db-shm",
+        )
+    ),
 )
 
 
-def _agent(*folders: str) -> _State:
+def _agent(*folders: str, variable: str | None = None) -> _State:
     """Return the state of an ACP agent for which Skynet knows only the folders.
 
     Args:
         *folders: The folders.
+        variable: The variable that moves the first folder.
 
     Returns:
-        The state: a turn writes the sign-in and logs.
+        The state: a turn writes the sign-in and logs. Chats in ``sessions`` are closed.
     """
-    return _State(folders=folders, writes=(*_TOKENS, "log/", "logs/"))
+    return _State(variable=variable, folders=folders, writes=(*_TOKENS, "log/", "logs/"), private=("sessions",))
 
 
 def _xdg(name: str) -> _State:
@@ -195,7 +210,9 @@ _ACP_STATES: dict[str, _State] = {
     "claude-code-acp": _STATES["claude-code"],
     "codex-acp": _STATES["codex-cli"],
     "antigravity-acp": _STATES["antigravity"],
-    "gemini": _State(folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json")),
+    "gemini": _State(
+        folders=(".gemini",), writes=("oauth_creds.json", "google_accounts.json"), private=("tmp", *_ANTIGRAVITY_CHATS)
+    ),
     "github-copilot-cli": _STATES["copilot"],
     "opencode": _STATES["opencode"],
     "kiro": _STATES["kiro"],
@@ -209,10 +226,10 @@ _ACP_STATES: dict[str, _State] = {
     "devin": _xdg("devin"),
     "factory-droid": _agent(".factory"),
     "goose": _xdg("goose"),
-    "grok-build": _agent(".grok"),
+    "grok-build": _agent(".grok", variable="GROK_HOME"),
     "junie": _agent(".junie"),
     "kilo": _xdg("kilo"),
-    "kimi": _agent(".kimi"),
+    "kimi": _agent(".kimi-code", variable="KIMI_CODE_HOME"),
     "mistral-vibe": _agent(".vibe"),
     "qoder": _agent(".qoder"),
     "qwen-code": _agent(".qwen"),
