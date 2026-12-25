@@ -1,0 +1,116 @@
+"""Tests for the start options that leave parts of the user's setup out of one run."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from core.local.cli_run_options import RunOptions, run_options
+from core.models.blackbox import CliSetup
+
+_ALL_OFF = CliSetup(instructions=False, skills=False, hooks=False, mcp_servers=False)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Give the CLIs an empty home folder.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Moves the home folder.
+
+    Returns:
+        The home folder.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return tmp_path
+
+
+def _options(cli: str, home: Path, setup: CliSetup | None = None, *, tools: bool = True) -> RunOptions:
+    """Build the options of one turn.
+
+    Args:
+        cli: The CLI.
+        home: Holds the turn's folders.
+        setup: The run's setup.
+        tools: Whether the turn may use tools.
+
+    Returns:
+        The options.
+    """
+    return run_options(cli, setup=setup, tools=tools, workdir=home / "work", temp=home / "temp")
+
+
+@pytest.mark.parametrize("setup", [None, CliSetup(), _ALL_OFF])
+def test_a_turn_keeps_no_history_in_any_setup(home: Path, setup: CliSetup | None) -> None:
+    """The turn does not show up in the user's own chats.
+
+    Args:
+        home: The home folder.
+        setup: The run's setup.
+    """
+    assert "--no-session-persistence" in _options("claude-code", home, setup).args
+    assert 'history.persistence="none"' in _options("codex-cli", home, setup).args
+    assert "--no-session-log" in _options("muse", home, setup).args
+
+
+def test_the_whole_setup_is_the_default(home: Path) -> None:
+    """With no choice of the user, nothing of the setup is off.
+
+    Args:
+        home: The home folder.
+    """
+    claude = _options("claude-code", home)
+    assert not {"--disable-slash-commands", "--strict-mcp-config"} & set(claude.args)
+    assert not {"claudeMdExcludes", "disableAllHooks", "deniedMcpServers"} & set(json.loads(claude.args[-1]))
+    assert claude.env == {}
+    assert not any("features" in arg or "mcp_servers" in arg for arg in _options("codex-cli", home).args)
+    assert not [arg for arg in _options("pi", home).args if arg.startswith("--no-")]
+
+
+def test_each_part_that_is_off_has_its_switch(home: Path) -> None:
+    """A part that the user turned off reaches the CLI as its own switch.
+
+    Args:
+        home: The home folder.
+    """
+    claude = _options("claude-code", home, _ALL_OFF)
+    assert {"--disable-slash-commands", "--strict-mcp-config"} <= set(claude.args)
+    chosen = json.loads(claude.args[-1])
+    assert chosen["disableAllHooks"] is True
+    assert any(path.endswith("CLAUDE.md") for path in chosen["claudeMdExcludes"])
+    assert claude.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    codex = _options("codex-cli", home, CliSetup(skills=False, hooks=False)).args
+    assert {"features.hooks=false", "skills.include_instructions=false"} <= set(codex)
+    pi = _options("pi", home, _ALL_OFF).args
+    assert {"--no-context-files", "--no-skills", "--no-extensions", "--no-mcp"} <= set(pi)
+
+
+def test_mcp_servers_can_be_left_out_one_by_one(home: Path) -> None:
+    """Only the servers that the user turned off are left out.
+
+    Args:
+        home: The home folder.
+    """
+    (home / ".codex").mkdir()
+    (home / ".codex/config.toml").write_text('[mcp_servers.docs]\ncommand = "a"\n[mcp_servers.mail]\ncommand = "b"\n')
+    setup = CliSetup(mcp_servers_off=["docs"])
+    codex = " ".join(_options("codex-cli", home, setup).args)
+    assert '"docs"={enabled=false}' in codex
+    assert "mail" not in codex
+    chosen = json.loads(_options("claude-code", home, setup).args[-1])
+    assert chosen["deniedMcpServers"] == [{"serverName": "docs"}]
+
+
+def test_a_server_that_claude_code_cannot_leave_out_is_refused(home: Path) -> None:
+    """A name that Claude Code's deny list cannot hold stops the turn; the server never stays on in silence.
+
+    Args:
+        home: The home folder.
+    """
+    with pytest.raises(ValueError, match="cannot leave out the MCP server 'my docs'"):
+        _options("claude-code", home, CliSetup(mcp_servers_off=["my docs"]))

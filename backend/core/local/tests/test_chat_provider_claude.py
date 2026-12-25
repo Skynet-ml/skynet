@@ -927,7 +927,7 @@ async def test_a_background_subagent_gets_its_full_access_answer_between_turns(
             {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": []}},
             {"behavior": "deny", "message": USER_AWAY},
         ),
-        ({"subtype": "elicitation"}, {"action": "decline"}),
+        ({"subtype": "elicitation"}, {"action": "cancel"}),
         ({"subtype": "other"}, None),
     ],
 )

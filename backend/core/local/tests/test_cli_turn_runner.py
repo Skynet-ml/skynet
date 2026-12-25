@@ -1,0 +1,230 @@
+"""Tests for one unattended CLI turn, with a fake Claude Code inside the real ``sandbox-exec`` profile."""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from core.config import settings
+from core.local import cli_turn_runner
+from core.local.chat_providers import claude
+from core.local.cli_turn_runner import CliTurnReply, run_turn
+from core.models.blackbox import CliSetup
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="the turn needs sandbox-exec of macOS")
+
+# Speaks the stream-json protocol. The prompt says what to do. Perl, because the profile closes the test's Python.
+_FAKE_CLAUDE = r"""#!/usr/bin/perl
+use strict; use warnings; use JSON::PP; use POSIX ();
+$| = 1;
+sub say_json { print encode_json($_[0]), "\n"; }
+sub put { my ($path, $text) = @_; open(my $file, '>', $path) or return 0; print $file $text; close $file; return 1; }
+sub result { say_json({type => 'result', subtype => 'success', session_id => 's1', is_error => JSON::PP::false,
+    result => 'done', usage => {input_tokens => 7, output_tokens => 3}, @_}); }
+if (grep { $_ eq '--version' } @ARGV) { print "9.9.9 (Claude Code)\n"; exit 0; }
+while (my $line = <STDIN>) {
+    my $message = decode_json($line);
+    if ($message->{type} eq 'control_request') {
+        say_json({type => 'control_response', response => {subtype => 'success',
+            request_id => $message->{request_id}, response => {}}});
+        next;
+    }
+    next unless $message->{type} eq 'user';
+    (my $name = POSIX::getcwd()) =~ s/[^A-Za-z0-9]/-/g;
+    my $chats = "$ENV{HOME}/.claude/projects";
+    mkdir "$chats/$name";
+    put('transcript', put("$chats/$name/s1.jsonl", 'chat') ? 'written' : 'refused');
+    say_json({type => 'system', subtype => 'init', session_id => 's1', model => 'fake-model'});
+    if ($line =~ /start a child/) {
+        my $child = fork();
+        # Its own session and output, as a CLI starts its shell commands.
+        if (!$child) { POSIX::setsid(); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null'); exec('/bin/sleep', '300'); }
+        put('child', $child);
+        sleep 2;
+    }
+    if ($line =~ /and hang/) { put('ready', 'yes'); sleep 300; }
+    if ($line =~ /and die/) { exit 3; }
+    if ($line =~ /and fail/) { result(subtype => 'error_during_execution', is_error => JSON::PP::true, result => 'the model is overloaded'); next; }
+    say_json({type => 'stream_event', event => {type => 'content_block_delta', index => 0,
+        delta => {type => 'text_delta', text => 'Hello from the fake.'}}});
+    result();
+}
+"""
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a fake Claude Code and one chat of the user in a temporary home folder.
+
+    Args:
+        tmp_path: The test's folder.
+        monkeypatch: Leads the turn to the fake.
+
+    Returns:
+        The turn's working folder.
+    """
+    root = tmp_path.resolve()
+    home, workdir = root / "home", root / "work"
+    program = home / "tools/claude/claude"
+    program.parent.mkdir(parents=True)
+    program.write_text(_FAKE_CLAUDE)
+    program.chmod(0o755)
+    mine = home / ".claude/projects/-mine/chat.jsonl"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("mine")
+    workdir.mkdir()
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(settings, "local_state_dir", str(root / "skynet"))
+    monkeypatch.setattr(settings, "logs_dir", str(root / "logs"))
+    monkeypatch.setattr(cli_turn_runner, "find_cli", lambda _name: str(program))
+    monkeypatch.setattr(cli_turn_runner, "cli_env", lambda: dict(env))
+    monkeypatch.setattr(cli_turn_runner, "mac_signed_in", lambda: True)
+    monkeypatch.setattr(cli_turn_runner, "claude_login_token", lambda _settings: None)
+    # The turn finds a child through its parent, so it must look while the fake still works.
+    monkeypatch.setattr(cli_turn_runner, "_GROUPS_SECONDS", 0.2)
+    monkeypatch.setattr(claude, "claude_env", lambda: dict(env))
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", root / "no-managed-settings")
+    return workdir
+
+
+def _turn(
+    work: Path,
+    prompt: str,
+    *,
+    timeout: float = 60,
+    cancel: threading.Event | None = None,
+    setup: CliSetup | None = None,
+    cli: str = "claude-code",
+) -> CliTurnReply:
+    """Run a turn on the fake.
+
+    Args:
+        work: The working folder.
+        prompt: Says what the fake does.
+        timeout: The longest time.
+        cancel: Stops the turn when it is set.
+        setup: The run's setup.
+        cli: The CLI.
+
+    Returns:
+        The reply.
+    """
+    return run_turn(cli, "fake-model", prompt, workdir=work, tools=True, setup=setup, timeout=timeout, cancel=cancel)
+
+
+def _assert_nothing_stays(work: Path) -> None:
+    """Check that the turn's processes ended and that the user's chats are as before.
+
+    Args:
+        work: The working folder.
+    """
+    child = int((work / "child").read_text())
+    # The kernel needs a moment to remove a killed process.
+    with pytest.raises(ProcessLookupError):
+        for _ in range(100):
+            os.kill(child, 0)
+            time.sleep(0.05)
+    # The CLI did write a chat, so its absence is Skynet's work.
+    assert (work / "transcript").read_text() == "written"
+    projects = Path(os.environ["HOME"]) / ".claude/projects"
+    assert [path.name for path in projects.iterdir()] == ["-mine"]
+    assert (projects / "-mine/chat.jsonl").read_text() == "mine"
+
+
+def test_a_turn_gives_the_reply_and_leaves_nothing(work: Path) -> None:
+    """The answer and the token use come back, and no process or chat stays.
+
+    Args:
+        work: The working folder.
+    """
+    reply = _turn(work, "start a child")
+    assert (reply.error, reply.text) == (None, "Hello from the fake.")
+    assert reply.usage
+    _assert_nothing_stays(work)
+
+
+@pytest.mark.parametrize(
+    ("end", "error"),
+    [("and fail", "the model is overloaded"), ("and die", "Claude Code could not finish the turn")],
+)
+def test_a_failed_turn_says_why_and_leaves_nothing(work: Path, end: str, error: str) -> None:
+    """An error of the CLI, or its sudden end, is an error reply and no exception.
+
+    Args:
+        work: The working folder.
+        end: How the fake fails.
+        error: A part of the message.
+    """
+    reply = _turn(work, f"start a child {end}")
+    assert error in (reply.error or "")
+    assert not reply.timed_out
+    assert not reply.cancelled
+    _assert_nothing_stays(work)
+
+
+def test_a_turn_over_its_time_is_stopped(work: Path) -> None:
+    """A CLI that hangs ends at the limit with all that it started.
+
+    Args:
+        work: The working folder.
+    """
+    reply = _turn(work, "start a child and hang", timeout=15)
+    assert reply.timed_out
+    assert reply.error == "The turn took longer than 15 seconds."
+    _assert_nothing_stays(work)
+
+
+def test_stop_ends_the_turn(work: Path) -> None:
+    """Stop ends a CLI that hangs long before the time limit.
+
+    Args:
+        work: The working folder.
+    """
+    cancel = threading.Event()
+
+    def stop() -> None:
+        """Press Stop as soon as the CLI works."""
+        deadline = time.monotonic() + 60
+        while not (work / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        cancel.set()
+
+    presser = threading.Thread(target=stop)
+    presser.start()
+    reply = _turn(work, "start a child and hang", timeout=120, cancel=cancel)
+    presser.join()
+    assert reply.cancelled
+    assert not reply.timed_out
+    assert reply.error == "The run stopped the turn."
+    _assert_nothing_stays(work)
+
+
+def test_a_part_that_the_cli_cannot_turn_off_stops_the_turn(work: Path) -> None:
+    """The turn does not start with a part on that the user turned off, also when no check ran before it.
+
+    Args:
+        work: The working folder.
+    """
+    reply = _turn(work, "hello", setup=CliSetup(hooks=False), cli="opencode")
+    assert reply.error is not None
+    assert reply.error.endswith("cannot turn off hooks for one run.")
+
+
+def test_no_sandbox_means_no_cli(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without ``sandbox-exec`` the turn fails and the CLI never starts.
+
+    Args:
+        work: The working folder.
+        monkeypatch: Takes the program away.
+    """
+    monkeypatch.setattr(cli_turn_runner.cli_sandbox, "SANDBOX_EXEC", work / "missing")
+    reply = _turn(work, "hello")
+    assert "no sandbox-exec" in (reply.error or "")
+    assert list(work.iterdir()) == []

@@ -235,6 +235,8 @@ _FAKE = textwrap.dedent(
                     return self.answer({"message": "not found"}, 404)
                 loaded = at_age("plugin") if at_age("plugin") is not None else ["core"]
                 return self.answer({"data": [{"id": name} for name in loaded]})
+            if path == "/api/model/default":
+                return self.answer({"data": {"providerID": "opencode", "id": "ant"}})
             if path == "/api/model":
                 state["models"] += 1
                 entry = {"providerID": "opencode", "enabled": True, "limit": {"context": 200000}}
@@ -936,7 +938,7 @@ async def test_list_models_waits_for_the_first_full_list(session: opencode.OpenC
         session: The session on the fake OpenCode 2.
     """
     assert await session.list_models() == [
-        ProviderModel("opencode/ant", "Ant"),
+        ProviderModel("opencode/ant", "Ant", default=True),
         ProviderModel("opencode/big-pickle", "Big Pickle", ("high",)),
     ]
 

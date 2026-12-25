@@ -82,7 +82,7 @@ class _PlainChatProvider(AcpChatProvider):
 _PLAIN = AcpProviderFactory(_PlainChatProvider, "Plain ACP")
 
 _FAKE_AGENT = r"""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, threading, time
 
 log = open(os.environ["FAKE_LOG"], "a")
 log.write(json.dumps({"argv": sys.argv[1:]}) + "\n")
@@ -107,6 +107,14 @@ def update(payload, meta=None):
     if meta:
         params["_meta"] = meta
     send({"method": "session/update", "params": params})
+
+
+def end_later():
+    # The open command of "open-tool" ends when the test writes the file.
+    while not os.path.exists(os.environ["FAKE_LOG"] + ".next"):
+        time.sleep(0.02)
+    update({"sessionUpdate": "tool_call_update", "toolCallId": "o1", "status": "completed",
+            "rawOutput": {"exitCode": 0}})
 
 
 def chunk(kind, text):
@@ -218,6 +226,8 @@ for line in sys.stdin:
             chunk("agent_message_chunk", "working")
             if text != "open-tool-hang":
                 send({"id": rpc_id, "result": {"stopReason": "end_turn"}})
+            if text == "open-tool":
+                threading.Thread(target=end_later, daemon=True).start()
         elif text == "hang":
             child = subprocess.Popen(["sleep", "60"])
             log.write(json.dumps({"child": child.pid}) + "\n")
@@ -1385,7 +1395,7 @@ async def test_binary_install_rejects_unsafe_archive(tmp_path: Path) -> None:
 
 
 async def test_registry_agent_installs_and_chats(agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A registry agent installs from its verified archive on first use, then chats over ACP with the full env.
+    """A registry agent installs from its verified archive on first use, then chats over ACP without the API keys of the environment.
 
     Args:
         agent: The fake ACP agent executable.
@@ -1410,7 +1420,7 @@ async def test_registry_agent_installs_and_chats(agent: Path, tmp_path: Path, mo
     assert _log(tmp_path)[0] == {"argv": ["--acp"]}
     assert _requests(tmp_path, "initialize")[0]["clientCapabilities"]["plan"] == {}
     env = provider.launch_env()
-    assert env["SOME_AGENT_API_KEY"] == "k"
+    assert "SOME_AGENT_API_KEY" not in env
     assert env["AGENT_FLAG"] == "1"
     assert catalog.installed(entry)
     assert fetched[-1] == "https://example.test/goose.tar.gz"
