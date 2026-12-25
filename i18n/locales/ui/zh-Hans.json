@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "无法安装 {cli}。请重试。",
   "localUsage.setup.error.sign_in": "{cli} 登录未完成。请重试。",
   "localUsage.setup.error.timeout": "{cli} 登录超时。请重试，并在登录页面上完成登录。",
-  "localUsage.signInForRuns": "登录以运行优化",
   "localUsage.signOut": "退出登录",
   "localUsage.signOutFailed": "无法退出登录。请在终端中运行 {command}。",
   "localUsage.signOutFailedTui": "无法退出登录。请在终端中打开 {command}，然后在那里退出 {cli}。",

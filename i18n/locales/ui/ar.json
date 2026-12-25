@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "تعذّر تثبيت {cli}. حاول مرة أخرى.",
   "localUsage.setup.error.sign_in": "لم يكتمل تسجيل الدخول إلى {cli}. حاول مرة أخرى.",
   "localUsage.setup.error.timeout": "انتهت مهلة تسجيل الدخول إلى {cli}. حاول مرة أخرى، وأكمله في صفحة تسجيل الدخول.",
-  "localUsage.signInForRuns": "تسجيل الدخول لعمليات التحسين",
   "localUsage.signOut": "تسجيل الخروج",
   "localUsage.signOutFailed": "تعذّر تسجيل الخروج. شغّل {command} في الطرفية.",
   "localUsage.signOutFailedTui": "تعذّر تسجيل الخروج. افتح {command} في الطرفية وسجّل الخروج من {cli} هناك.",

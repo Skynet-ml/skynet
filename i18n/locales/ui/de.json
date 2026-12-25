@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "{cli} konnte nicht installiert werden. Versuche es erneut.",
   "localUsage.setup.error.sign_in": "Die Anmeldung bei {cli} wurde nicht abgeschlossen. Versuche es erneut.",
   "localUsage.setup.error.timeout": "Die Zeit für die Anmeldung bei {cli} ist abgelaufen. Versuche es erneut und schließe sie auf der Anmeldeseite ab.",
-  "localUsage.signInForRuns": "Für Optimierungsläufe anmelden",
   "localUsage.signOut": "Abmelden",
   "localUsage.signOutFailed": "Abmelden nicht möglich. Führe {command} im Terminal aus.",
   "localUsage.signOutFailedTui": "Abmelden nicht möglich. Öffne {command} in einem Terminal und melde dich dort von {cli} ab.",

@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "{cli} kurulamadı. Tekrar deneyin.",
   "localUsage.setup.error.sign_in": "{cli} oturum açma işlemi tamamlanmadı. Tekrar deneyin.",
   "localUsage.setup.error.timeout": "{cli} oturum açma süresi doldu. Tekrar deneyin ve oturum açma sayfasında tamamlayın.",
-  "localUsage.signInForRuns": "Optimizasyon çalıştırmaları için oturum aç",
   "localUsage.signOut": "Oturumu kapat",
   "localUsage.signOutFailed": "Oturum kapatılamadı. Terminalde {command} komutunu çalıştırın.",
   "localUsage.signOutFailedTui": "Oturum kapatılamadı. Bir terminalde {command} komutunu açın ve {cli} oturumunu orada kapatın.",

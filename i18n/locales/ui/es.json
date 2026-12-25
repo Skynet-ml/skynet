@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "No se pudo instalar {cli}. Inténtalo de nuevo.",
   "localUsage.setup.error.sign_in": "El inicio de sesión en {cli} no terminó. Inténtalo de nuevo.",
   "localUsage.setup.error.timeout": "Se agotó el tiempo para iniciar sesión en {cli}. Inténtalo de nuevo y termínalo en la página de inicio de sesión.",
-  "localUsage.signInForRuns": "Iniciar sesión para ejecuciones de optimización",
   "localUsage.signOut": "Cerrar sesión",
   "localUsage.signOutFailed": "No se pudo cerrar la sesión. Ejecuta {command} en una terminal.",
   "localUsage.signOutFailedTui": "No se pudo cerrar la sesión. Abre {command} en una terminal y cierra la sesión de {cli} allí.",

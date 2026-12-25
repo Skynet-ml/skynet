@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "Не вдалося встановити {cli}. Спробуйте ще раз.",
   "localUsage.setup.error.sign_in": "Вхід у {cli} не завершено. Спробуйте ще раз.",
   "localUsage.setup.error.timeout": "Час входу в {cli} минув. Спробуйте ще раз і завершіть вхід на сторінці входу.",
-  "localUsage.signInForRuns": "Увійти для запусків оптимізації",
   "localUsage.signOut": "Вийти",
   "localUsage.signOutFailed": "Не вдалося вийти. Виконайте {command} у терміналі.",
   "localUsage.signOutFailedTui": "Не вдалося вийти. Відкрийте {command} у терміналі та вийдіть із {cli} там.",

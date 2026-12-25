@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "Impossible d'installer {cli}. Réessayez.",
   "localUsage.setup.error.sign_in": "La connexion à {cli} n'est pas allée au bout. Réessayez.",
   "localUsage.setup.error.timeout": "Le délai de connexion à {cli} a expiré. Réessayez et terminez sur la page de connexion.",
-  "localUsage.signInForRuns": "Se connecter pour les optimisations",
   "localUsage.signOut": "Se déconnecter",
   "localUsage.signOutFailed": "Déconnexion impossible. Exécutez {command} dans un terminal.",
   "localUsage.signOutFailedTui": "Impossible de se déconnecter. Ouvrez {command} dans un terminal et déconnectez-vous de {cli} à partir de là.",

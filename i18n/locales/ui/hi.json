@@ -4036,7 +4036,6 @@
   "localUsage.setup.error.install": "{cli} इंस्टॉल नहीं हो सका। फिर से कोशिश करें।",
   "localUsage.setup.error.sign_in": "{cli} में साइन-इन पूरा नहीं हुआ। फिर से कोशिश करें।",
   "localUsage.setup.error.timeout": "{cli} में साइन-इन का समय खत्म हो गया। फिर से कोशिश करें, और साइन-इन पेज पर इसे पूरा करें।",
-  "localUsage.signInForRuns": "ऑप्टिमाइज़ेशन रन के लिए साइन इन करें",
   "localUsage.signOut": "साइन आउट",
   "localUsage.signOutFailed": "साइन आउट नहीं हो सका। टर्मिनल में {command} चलाएँ।",
   "localUsage.signOutFailedTui": "साइन आउट नहीं हो सका। टर्मिनल में {command} खोलें और वहीं {cli} से साइन आउट करें।",
