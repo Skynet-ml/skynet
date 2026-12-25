@@ -105,11 +105,18 @@ export function runMetricModel(
   return storedMetricModel(workspace.metricModel, workspace.metricCode);
 }
 
-/** Whether the user's CLI answers the metric's model calls, so they use no API model. */
-export function metricOnCli(workspace: MetricFields, proposer: BlackboxProposer): boolean {
-  if (!proposer.subscription_cli) return false;
+/**
+ * Whether the user's CLI answers the metric's model calls, so they use no API
+ * model. Keep it in step with `cli_metric_model` in the backend: a model that
+ * the metric names goes to the API only when the run sends an API model.
+ */
+export function metricOnCli(workspace: MetricFields, optimizer: OptimizerSlice): boolean {
+  if (!optimizer.proposer.subscription_cli) return false;
+  if (workspace.metricCli) return true;
+  const scan = scanMetricModel(workspace.metricCode);
+  if (!scan.uses || scan.unknown || runMetricModel(workspace, optimizer.proposer)) return false;
   return (
-    !!workspace.metricCli || (metricModelIsOpen(workspace.metricCode) && !workspace.metricModel)
+    metricModelIsOpen(workspace.metricCode) || !runOptimizer(optimizer).reflectionModel?.name.trim()
   );
 }
 

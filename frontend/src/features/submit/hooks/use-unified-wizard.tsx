@@ -827,7 +827,7 @@ export function WizardV2Provider({
   const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
   const submittedModels = runModels(
     runOptimizer(runState.optimizer),
-    metricCallsModel && !metricOnCli(state.workspace, runProposer),
+    metricCallsModel && !metricOnCli(state.workspace, runState.optimizer),
     state.workspace.metricCode,
     runMetricModel(state.workspace, runProposer),
   );

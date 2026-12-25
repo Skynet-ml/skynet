@@ -38,6 +38,8 @@ const {
   contractMissing,
   contractText,
   finishedHardeningJobId,
+  hardeningCli,
+  hardeningScorer,
   metricCommandText,
   repoBaseText,
   RUN_SECRETS_MAX,
@@ -51,6 +53,7 @@ const {
   withEnvSecrets,
   withLocalEnvImport,
 } = await import("./repo-run.ts");
+const { metricOnCli } = await import("./run-cli.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
 const { DEFAULT_SHINKA_SETTINGS } = await import("./shinka-settings.ts");
@@ -1040,4 +1043,36 @@ test("single mode sends no split, as it neither shows nor checks one (SKY-1196)"
   state.inputs.split = { train: 0, val: 0, test: 0 };
   assert.equal(state.inputs.mode, "single");
   assert.equal(repoRunRequest(state, options)?.split, undefined);
+});
+
+test("the user's CLI answers a metric that names a model, unless the user picked an API model", () => {
+  const before = process.env.APP_LOCAL_MODE;
+  process.env.APP_LOCAL_MODE = "1";
+  try {
+    const code = (call: string) => `from openascent import llm\n\ndef score(repo_path, case=None):\n    return float(${call})`;
+    const named = code("llm('x', model='openai/gpt-named')");
+    const same = { cli: "codex", model: null };
+    const stored = { name: "openai/gpt-named", token_source: "managed" as const };
+    const cases = [
+      { metricCode: named, reflection: null, metricModel: null, cli: same, scorer: undefined },
+      { metricCode: named, reflection: "default", metricModel: null, cli: same, scorer: undefined },
+      { metricCode: named, reflection: "picked", metricModel: null, cli: null, scorer: "openai/gpt-named" },
+      { metricCode: named, reflection: null, metricModel: stored, cli: null, scorer: "openai/gpt-named" },
+      { metricCode: code("llm('x')"), reflection: "picked", metricModel: null, cli: same, scorer: undefined },
+    ];
+    for (const each of cases) {
+      const state = repoState();
+      state.optimizer.proposer = { ...state.optimizer.proposer, subscription_cli: "codex" };
+      state.optimizer.reflectionModel = each.reflection ? model : null;
+      state.optimizer.followsDefaults = { taskModel: true, reflectionModel: each.reflection !== "picked" };
+      state.workspace.metricCode = each.metricCode;
+      state.workspace.metricModel = each.metricModel;
+      assert.deepEqual(hardeningCli(state), each.cli);
+      assert.equal(hardeningScorer(state)?.model?.name, each.scorer);
+      assert.equal(metricOnCli(state.workspace, state.optimizer), each.cli !== null);
+    }
+  } finally {
+    if (before === undefined) delete process.env.APP_LOCAL_MODE;
+    else process.env.APP_LOCAL_MODE = before;
+  }
 });
