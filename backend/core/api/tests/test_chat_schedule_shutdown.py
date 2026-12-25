@@ -312,10 +312,14 @@ class _Deploy:
         Returns:
             Its first time.
         """
-        end = time.monotonic() + 60
-        while name not in self.marks:
+        assert self._reader is not None
+        # A server that ends closes its output, so this limit is only for a hang. On a loaded computer the start alone
+        # took more than 180 s (SKY-1437).
+        end = time.monotonic() + 600
+        while name not in self.marks and self._reader.is_alive():
             assert time.monotonic() < end, name
             time.sleep(0.02)
+        assert name in self.marks, f"the server ended before {name}"
         return self.marks[name][0]
 
     def open_chat(self) -> None:

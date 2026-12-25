@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import os
@@ -314,19 +315,39 @@ def test_a_failed_store_is_an_error_and_the_next_save_works(rig: Rig) -> None:
     assert files_of(second) == files_of(box)
 
 
-@pytest.mark.parametrize("call", ["/out/raw", "/out/0.b64"])
-def test_slow_sandboxes_do_not_block_another_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str) -> None:
+# The command holds no place, so only the read needs the short time.
+@pytest.mark.parametrize(("call", "slot_seconds"), [("/out/raw", 600), ("/out/0.b64", 1)])
+def test_slow_sandboxes_do_not_block_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str, slot_seconds: float
+) -> None:
     """Sandboxes that give no answer, to a command or to a read, hold up only their own chats.
 
     Args:
         tmp_path: The test's folder.
         monkeypatch: Shortens the time that a read may hold a place.
         call: The call that gets no answer.
+        slot_seconds: How long the slow sandboxes may hold a place.
     """
-    monkeypatch.setattr(chat_workspace, "_SLOT_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(chat_workspace, "_SLOT_SECONDS", slot_seconds)
     monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
     boxes, threads = [], []
     errors: list[Exception] = []
+    waiting = threading.Semaphore(0)
+    ended = threading.Event()
+
+    async def hang(box: ShellBox, text: str) -> None:
+        """Give no answer until the end of the test, because an answer would hide a missing deadline.
+
+        Args:
+            box: The sandbox.
+            text: The call's command or path.
+        """
+        if box.hangs and box.hangs in text:
+            waiting.release()
+            while not ended.is_set():  # noqa: ASYNC110 - the test thread sets it, so no asyncio.Event
+                await asyncio.sleep(0.02)
+
+    monkeypatch.setattr(ShellBox, "_hang", hang)
 
     def save(copy: DurableCopy) -> None:
         """Save, and keep the failure.
@@ -347,16 +368,25 @@ def test_slow_sandboxes_do_not_block_another_user(tmp_path: Path, monkeypatch: p
         boxes.append(box)
         threads.append(threading.Thread(target=save, args=(copy,), daemon=True))
         threads[-1].start()
+    # Both sandboxes hang now. The short time is for them only, so a loaded computer cannot fail the good save.
+    for _ in boxes:
+        assert waiting.acquire(timeout=60)
+    monkeypatch.setattr(chat_workspace, "_SLOT_SECONDS", 600)
     (tmp_path / "alice").mkdir()
     alice = Rig(tmp_path / "alice")
-    box, copy = alice.open()
-    change_everything(box)
-    good = threading.Thread(target=save, args=(copy,), daemon=True)
+
+    def open_and_save() -> None:
+        """Open the third user's chat and save it; the open reads the sandbox too, so it can block as well."""
+        box, copy = alice.open()
+        change_everything(box)
+        save(copy)
+
+    good = threading.Thread(target=open_and_save, daemon=True)
     good.start()
-    good.join(4)
+    # Only bounds a real block: the two sandboxes give no answer before the end.
+    good.join(60)
     saved = not good.is_alive()
-    for box in boxes:
-        box.hangs = ""
+    ended.set()
     for thread in (*threads, good):
         thread.join(20)
     assert saved

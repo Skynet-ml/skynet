@@ -149,7 +149,7 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     A test that wipes ``public`` or changes the migrated tables uses this database. So it never
     deletes the tables that other xdist workers use at the same time in ``APP_TEST_DB_URL`` (SKY-831).
     It skips the test on a server that is not local, so a stray URL never creates or wipes a database
-    on a managed Postgres.
+    on a managed Postgres. The CI check names its own throwaway server in ``APP_TEST_DB_DISPOSABLE_HOST``.
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target. The new database is on its server.
@@ -159,7 +159,7 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
         The SQLAlchemy URL of the new database.
     """
     url = make_url(db_url)
-    if url.host not in ("localhost", "127.0.0.1"):
+    if url.host not in ("localhost", "127.0.0.1", app_env("APP_TEST_DB_DISPOSABLE_HOST")):
         pytest.skip(f"refusing to create a test database on a non-local server (host={url.host!r})")
     # Postgres cuts names at 63 bytes, so the unique part comes first and a long base name is cut instead.
     name = f"{uuid.uuid4().hex[:8]}_{label}_{url.database}".encode()[:63].decode(errors="ignore")

@@ -296,12 +296,16 @@ describe("handleCopyIpc", () => {
 
   it("waits at quit for a clipboard write that runs, before it deletes the file", async () => {
     let there = false;
-    copy.mockImplementation(async (file) => {
-      await sleep(30);
-      there = fs.existsSync(file);
+    // A busy computer can start the write late, and a stop before the write refuses the copy.
+    const writes = new Promise<void>((began) => {
+      copy.mockImplementation(async (file) => {
+        began();
+        await sleep(30);
+        there = fs.existsSync(file);
+      });
     });
     const running = call("files:copy-received", page, "a.txt", bytes);
-    await sleep(10);
+    await writes;
     await stop();
     expect(there).toBe(true);
     expect(await running).toBe(true);
