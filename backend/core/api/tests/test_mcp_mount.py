@@ -12,7 +12,13 @@ from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
 from pydantic import BaseModel
 
 from core.api import mcp_mount
-from core.api.mcp_mount import AGENT_TAG, _annotations_for_method, _annotations_for_route, _trim_tool_spec
+from core.api.mcp_mount import (
+    AGENT_TAG,
+    _annotations_for_method,
+    _annotations_for_route,
+    _trim_tool_spec,
+    agent_openapi,
+)
 from core.config import LOCAL_MODE_LOOPBACK_HOSTS
 
 
@@ -135,14 +141,14 @@ async def test_tool_call_passes_the_local_mode_host_check(monkeypatch) -> None:
         monkeypatch: Records the FastMCP server that the mount builds.
     """
     built: list[FastMCP] = []
-    real = FastMCP.from_fastapi
+    real = FastMCP.from_openapi
 
     def record(**kwargs: object) -> FastMCP:
         server = real(**kwargs)
         built.append(server)
         return server
 
-    monkeypatch.setattr(mcp_mount.FastMCP, "from_fastapi", record)
+    monkeypatch.setattr(mcp_mount.FastMCP, "from_openapi", record)
     app = FastAPI()
 
     @app.get("/ping", operation_id="ping", tags=[AGENT_TAG])
@@ -154,3 +160,27 @@ async def test_tool_call_passes_the_local_mode_host_check(monkeypatch) -> None:
     async with Client(built[0]) as client:
         result = await client.call_tool("ping", {})
     assert result.data == {"ok": "yes"} or result.structured_content == {"ok": "yes"}
+
+
+def test_agent_document_keeps_the_path_order_of_a_shared_path() -> None:
+    """A path keeps the place of its first route, also when only a later route on it has the agent tag."""
+    app = FastAPI()
+
+    @app.get("/shared")
+    def read_shared() -> None:
+        """Stand in for an untagged route."""
+
+    @app.get("/internal")
+    def read_internal() -> None:
+        """Stand in for an untagged route on its own path."""
+
+    @app.get("/agent", tags=[AGENT_TAG])
+    def read_agent() -> None:
+        """Stand in for an agent route."""
+
+    @app.post("/shared", tags=[AGENT_TAG])
+    def write_shared() -> None:
+        """Stand in for a later agent route on the shared path."""
+
+    assert list(agent_openapi(app)["paths"]) == ["/shared", "/agent"]
+    assert list(app.openapi()["paths"]) == ["/shared", "/internal", "/agent"]

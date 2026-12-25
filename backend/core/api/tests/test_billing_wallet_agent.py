@@ -87,7 +87,7 @@ def test_web_wallet_keeps_the_full_list(monkeypatch: pytest.MonkeyPatch) -> None
 async def test_mcp_tool_reads_the_agent_route(monkeypatch: pytest.MonkeyPatch) -> None:
     """The MCP mount serves get_wallet_for_agent from the short agent route."""
     built: list[mcp_mount.FastMCP] = []
-    real = mcp_mount.FastMCP.from_fastapi
+    real = mcp_mount.FastMCP.from_openapi
 
     def record(**kwargs: object) -> mcp_mount.FastMCP:
         """Keep the FastMCP server that the mount builds."""
@@ -95,7 +95,7 @@ async def test_mcp_tool_reads_the_agent_route(monkeypatch: pytest.MonkeyPatch) -
         built.append(server)
         return server
 
-    monkeypatch.setattr(mcp_mount.FastMCP, "from_fastapi", record)
+    monkeypatch.setattr(mcp_mount.FastMCP, "from_openapi", record)
     app = _app(monkeypatch)
     mcp_mount.mount_mcp_on_app(app)
     async with Client(built[0]) as client:

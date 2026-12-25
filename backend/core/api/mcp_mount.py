@@ -25,6 +25,9 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import httpx
+from fastapi.openapi.utils import get_openapi
+from fastapi.routing import APIRoute
 from fastmcp import FastMCP
 from fastmcp.server import dependencies as _fastmcp_deps
 from fastmcp.server.providers.openapi import components as _fastmcp_openapi_components
@@ -214,10 +217,37 @@ def _trim_tool_spec(
             component.annotations = _annotations_for_route(route)
 
 
+def agent_openapi(app: FastAPI) -> dict[str, Any]:
+    """Build the OpenAPI document of the paths that hold an agent-tagged route.
+
+    ``app.openapi()`` describes every route, which slows each start, and it
+    caches its result. This document stays apart from that cache, so
+    ``/openapi.json`` is still the full document.
+
+    Args:
+        app: The FastAPI app, with all routers included.
+
+    Returns:
+        The OpenAPI document to project into MCP tools.
+    """
+    routes = [route for route in app.routes if isinstance(route, APIRoute)]
+    # FastMCP lists the tools by path, in the order the paths first appear. An
+    # untagged route can be the first on a shared path, so it must stay in the
+    # document, or the tool order changes. The route maps still exclude it.
+    paths = {route.path_format for route in routes if AGENT_TAG in route.tags}
+    return get_openapi(
+        title=app.title,
+        version=app.version,
+        openapi_version=app.openapi_version,
+        routes=[route for route in routes if route.path_format in paths],
+        separate_input_output_schemas=app.separate_input_output_schemas,
+    )
+
+
 def mount_mcp_on_app(app: FastAPI) -> None:
     """Mount the FastMCP sub-app at ``/mcp`` and chain its lifespan.
 
-    Uses :meth:`fastmcp.FastMCP.from_fastapi` with ``tags`` so only
+    Uses :meth:`fastmcp.FastMCP.from_openapi` with route maps so only
     endpoints explicitly tagged ``"agent"`` become MCP tools. The HTTP
     transport is Streamable HTTP, served at the root of the returned app
     (the parent mounts it under ``/mcp``, yielding ``POST /mcp`` as the
@@ -231,22 +261,22 @@ def mount_mcp_on_app(app: FastAPI) -> None:
     Args:
         app: The parent FastAPI application to mount the MCP sub-app on.
     """
-    # FastMCP's ``tags`` kwarg on ``from_fastapi`` only *annotates* MCP
+    # FastMCP's ``tags`` kwarg on ``from_openapi`` only *annotates* MCP
     # components with extra tags — it does not filter. To actually hide
     # non-agent endpoints we configure route maps: the first picks up
     # every ``"agent"``-tagged route as a tool; the catch-all below marks
     # everything else EXCLUDE so it never appears in the MCP surface.
-    mcp = FastMCP.from_fastapi(
-        app=app,
+    mcp = FastMCP.from_openapi(
+        openapi_spec=agent_openapi(app),
+        # Tool calls reach the API in process. The base URL host must pass the
+        # local-mode TrustedHostMiddleware, or each call fails with a 400.
+        client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"),
         name=APP_NAME,
         route_maps=[
             RouteMap(tags={AGENT_TAG}, mcp_type=MCPType.TOOL),
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
         mcp_component_fn=_trim_tool_spec,
-        # Tool calls reach the API in process. FastMCP's default host
-        # ("fastapi") fails the local-mode TrustedHostMiddleware with a 400.
-        httpx_client_kwargs={"base_url": "http://127.0.0.1"},
     )
     mcp_app = mcp.http_app(path="/")
     app.mount("/mcp", mcp_app)

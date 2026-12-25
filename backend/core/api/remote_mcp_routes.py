@@ -28,7 +28,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
 
 from ..config import settings
-from .mcp_mount import AGENT_TAG, _trim_tool_spec
+from .mcp_mount import AGENT_TAG, _trim_tool_spec, agent_openapi
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
 from .remote_mcp import McpExtension, _principal
 
@@ -160,8 +160,14 @@ def build_route_server(app: FastAPI) -> FastMCP:
     excluded = [
         RouteMap(methods=[method], pattern=pattern, mcp_type=MCPType.EXCLUDE) for method, pattern in _EXCLUDED_ROUTES
     ]
-    return FastMCP.from_fastapi(
-        app=app,
+    return FastMCP.from_openapi(
+        openapi_spec=agent_openapi(app),
+        client=httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            # The base URL host must pass the local-mode TrustedHostMiddleware.
+            base_url="http://127.0.0.1",
+            auth=_PrincipalSessionAuth(),
+        ),
         name="Skynet platform",
         route_maps=[
             *excluded,
@@ -169,8 +175,6 @@ def build_route_server(app: FastAPI) -> FastMCP:
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
         mcp_component_fn=_trim_tool_spec,
-        # The base URL host must pass the local-mode TrustedHostMiddleware.
-        httpx_client_kwargs={"base_url": "http://127.0.0.1", "auth": _PrincipalSessionAuth()},
     )
 
 
