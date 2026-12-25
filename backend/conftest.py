@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 
+import fast_server_stop
 import fast_test_setup
 from core.local import app_terminal, git_access
 from core.local.tests import real_cli_guard
@@ -16,6 +17,7 @@ from core.service_gateway.agents.local_command_runner import allow_commands
 from required_tests import pytest_make_collect_report, pytest_runtest_makereport  # noqa: F401
 
 fast_test_setup.install()
+fast_server_stop.install()
 
 
 def pytest_configure() -> None:
