@@ -61,7 +61,7 @@ with (
 # The real app, response, stop route, save and signals. Only the turn's events are fake: a helper and a command
 # that work on. Chat c has a user's turn, and chat w has a turn that a background end started.
 _TURN_SERVER = """
-import asyncio, sys, time
+import asyncio, os, sys, time
 from unittest.mock import patch
 import uvicorn
 from sqlalchemy import create_engine
@@ -95,11 +95,11 @@ _, _, mode, _, written, write, failure = sys.argv
 store_reply = agent._persist_assistant_turn
 
 def persist(*args, **kwargs):
-    if write == "fails":
-        raise RuntimeError("no database")
-    if write == "slow":
-        time.sleep(0.5)
     try:
+        if write == "fails":
+            raise RuntimeError("no database")
+        if write == "slow":
+            time.sleep(0.5)
         return store_reply(*args, **kwargs)
     finally:
         with open(sys.argv[3] + ".ended", "a") as ended:
@@ -123,6 +123,8 @@ async def turn():
     finally:
         # Blocking, because a cancelled scope ends each wait at once. Signal handlers still run.
         time.sleep(0.6)
+        while os.path.exists(sys.argv[3] + ".hold"):
+            time.sleep(0.01)
 
 async def closed():
     pass
@@ -462,10 +464,10 @@ _SHOWN = {
         ("local", ["leave", 0.005, "quit"], "app_closed"),
         ("hosted", ["leave", 0.005, "quit"], "app_closed"),
         ("local", ["leave", 0.2, "quit"], "app_closed"),
-        ("local", ["leave", 3, "quit"], "connection_lost"),
+        ("local", ["leave", "end", "quit"], "connection_lost"),
         ("local", ["stop", 0.1, "quit"], "stopped"),
         ("hosted", ["stop", 0.1, "quit"], "stopped"),
-        ("local", ["stop", 0, "leave", 3, "quit"], "stopped"),
+        ("local", ["stop", 0, "leave", "end", "quit"], "stopped"),
         ("local", ["error", 0.1, "quit"], "failed"),
         ("local", ["error", 0, "leave", 0.1, "quit"], "failed"),
     ],
@@ -481,12 +483,17 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
     Args:
         tmp_path: The test's folder.
         mode: The backend's mode.
-        acts: What happens to both turns, with the seconds between.
+        acts: What happens to both turns, with the seconds between. ``end`` waits until both turns ended.
         cause: The cause that the rows must show.
         write: How the database takes the reply.
     """
     database = tmp_path / "chat.db"
     failure = "fails" if "error" in acts else "none"
+    ended = Path(f"{database}.ended")
+    hold = Path(f"{database}.hold")
+    if cause == "app_closed":
+        # The turns that the clients left still end when the signal comes, also when this process is slow.
+        hold.touch()
     with _running(tmp_path, _TURN_SERVER, mode, str(database), "reply", write, failure) as server:
         port = int(server.base.rsplit(":", 1)[1])
         clients = [socket.create_connection(("127.0.0.1", port), timeout=30) for _ in "cw"]
@@ -511,7 +518,14 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
                     request = urllib.request.Request(url, body, {"content-type": "application/json"})
                     with urllib.request.urlopen(request, timeout=30) as reply:
                         assert reply.status == 204
-        server.stop(signal.SIGTERM)
+            elif act == "end":
+                deadline = time.monotonic() + 60
+                while not ended.exists() or ended.read_text() != "xx":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.05)
+        server.process.send_signal(signal.SIGTERM)
+        hold.unlink(missing_ok=True)
+        server.process.wait(timeout=30)
         for client in clients:
             client.close()
     # A reply that was not saved leaves only the helpers, on the user's row.
