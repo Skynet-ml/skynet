@@ -93,6 +93,9 @@ wait
 rm -r "$lists"
 """
 
+# Where frontend_unit puts react-profiling-off.cjs, which explains itself.
+REACT_PROFILING_OFF = "/opt/react-profiling-off.cjs"
+
 # The tests that only root can run. The core shards run all other core tests.
 ROOT_TESTS = [
     "core/billing/tests/test_model_gateway_transport.py::test_the_root_cleanup_leaves_a_folder_that_another_user_owns_alone",
@@ -793,13 +796,15 @@ class SkynetCi:
         """Run the frontend unit tests. ``usercontent_browser`` runs the three that skip here."""
         await (
             self._frontend()
-            # Each test file starts its own Node process, which compiles the same
-            # packages again. Node checks each cache entry against its source.
-            .with_mounted_cache(
-                "/root/.cache/node-compile",
-                core().cache_volume("skynet-node-compile"),
+            # Each process that a test starts inherits NODE_OPTIONS.
+            .with_file(
+                REACT_PROFILING_OFF,
+                core()
+                .current_module()
+                .source()
+                .file("src/skynet_ci/react-profiling-off.cjs"),
             )
-            .with_env_variable("NODE_COMPILE_CACHE", "/root/.cache/node-compile")
+            .with_env_variable("NODE_OPTIONS", f"--require {REACT_PROFILING_OFF}")
             .with_exec(["npm", "run", "test:unit"])
             .sync()
         )
