@@ -577,7 +577,7 @@
     "agent.changes.failed": "לא ניתן להשוות את הקבצים ששונו. יש לנסות שוב.",
     "agent.conversation.extra_needs_github": "יש לחבר את השיחה למאגר GitHub לפני שמוסיפים מאגר נוסף.",
     "agent.conversation.extra_twice": "אפשר להוסיף כל מאגר פעם אחת בלבד. {repository} כבר נמצא בשיחה.",
-    "agent.follow_up.busy": "תור אחר של השיחה הזאת פועל עכשיו.",
+    "agent.follow_up.busy": "סבב אחר של השיחה הזאת פועל עכשיו.",
     "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
     "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי."
   },

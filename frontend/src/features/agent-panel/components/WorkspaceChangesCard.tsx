@@ -85,10 +85,11 @@ function placeDraft(
     changes?.files.find((file) => prefix + file.path === comment.path)?.hunks ?? [];
   // The same diff means the same file, also when a line's text is there twice.
   if (JSON.stringify(hunks(before)) === JSON.stringify(hunks(now))) return comment;
-  const lines = hunks(now)
-    .flatMap(numbered)
-    .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
-  return placeLineComment(comment, lines);
+  const lines = (changes: ChatChanges | null) =>
+    hunks(changes)
+      .flatMap(numbered)
+      .flatMap(({ newNo, text }) => (newNo === undefined ? [] : [{ no: newNo, text }]));
+  return placeLineComment(comment, lines(now), lines(before));
 }
 
 /** The comments on the lines of the diff, and what the user does with them. */
@@ -350,8 +351,9 @@ function WorkspaceChangesCard({
   );
   const [target, setTarget] = React.useState<{ path?: string; comment?: string } | null>(null);
   const reading = React.useRef<AbortController | null>(null);
-  // The drafts are on the lines of `placed`, until a turn makes the files uncertain.
-  const placed = React.useRef<ChatChanges | null>(null);
+  // The newest answer, and the newest one of each branch. A turn makes the files uncertain.
+  const newest = React.useRef<ChatChanges | null>(null);
+  const answers = React.useRef(new Map<string, ChatChanges>());
   // Also at the start: a turn can change the files while the chat and its drafts are off screen.
   const uncertain = React.useRef(true);
   const working = React.useRef(busy);
@@ -373,9 +375,10 @@ function WorkspaceChangesCard({
       try {
         const changes = await getChatChanges(id, repository, branch, source, read.signal);
         if (read.signal.aborted) return;
-        // Another branch gives another diff of the same files, so only a turn moves the drafts.
-        if (uncertain.current) {
-          const before = placed.current;
+        // Another branch gives another diff of the same files, so only a turn moves the drafts then.
+        // A newer answer for the same branch can hold a turn that this view did not see.
+        const before = answers.current.get(branch) ?? newest.current;
+        if (uncertain.current || answers.current.has(branch)) {
           const prefix = pathPrefix(own, changes);
           // Only a comment of these cards has a quote; the Changes pane places its own ones.
           placeComments.current?.((comment) =>
@@ -383,7 +386,8 @@ function WorkspaceChangesCard({
           );
         }
         uncertain.current = working.current;
-        placed.current = changes;
+        newest.current = changes;
+        answers.current.set(branch, changes);
         setShown(changes);
         if (!branch) setSummary(changes);
         setError(null);

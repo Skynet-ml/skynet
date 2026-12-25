@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "Seguimiento detenido: el pull request está cerrado.",
   "agent.follow_up.stopped.moved": "Seguimiento detenido: otra persona cambió la rama, o ya no existe.",
   "agent.follow_up.stopped.budget": "Seguimiento detenido: no queda saldo para ejecutar el agente.",
-  "agent.follow_up.stopped.limit": "Seguimiento detenido: llegó a su límite de turnos. Actívalo para continuar.",
+  "agent.follow_up.stopped.limit": "Seguimiento detenido: llegó a su límite de 5 turnos. Actívalo para continuar.",
   "agent.follow_up.stopped.shared": "Seguimiento detenido: otra persona puede editar este chat, o podía antes.",
   "agent.follow_up.stopped.workspace": "Seguimiento detenido: este chat usa ahora otro repositorio u otra rama.",
   "agent.follow_up.stopped.disconnected": "Seguimiento detenido: Skynet no tiene acceso al pull request o a sus comprobaciones. Revisa la conexión con GitHub.",

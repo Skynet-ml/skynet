@@ -5628,7 +5628,7 @@
   "agent.follow_up.stopped.closed": "Follow-up stopped: the pull request is closed.",
   "agent.follow_up.stopped.moved": "Follow-up stopped: somebody else changed the branch, or it is gone.",
   "agent.follow_up.stopped.budget": "Follow-up stopped: there is no credit left to run the agent.",
-  "agent.follow_up.stopped.limit": "Follow-up stopped: it reached its limit of turns. Turn it on to continue.",
+  "agent.follow_up.stopped.limit": "Follow-up stopped: it reached its limit of 5 turns. Turn it on to continue.",
   "agent.follow_up.stopped.shared": "Follow-up stopped: another person can edit this chat, or could before.",
   "agent.follow_up.stopped.workspace": "Follow-up stopped: this chat now uses another repository or branch.",
   "agent.follow_up.stopped.disconnected": "Follow-up stopped: Skynet has no access to the pull request or its checks. Check the GitHub connection.",

@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "Acompanhamento interrompido: o pull request está fechado.",
   "agent.follow_up.stopped.moved": "Acompanhamento interrompido: outra pessoa alterou o branch, ou ele não existe mais.",
   "agent.follow_up.stopped.budget": "Acompanhamento interrompido: não há mais crédito para executar o agente.",
-  "agent.follow_up.stopped.limit": "Acompanhamento interrompido: atingiu o limite de turnos. Ative-o para continuar.",
+  "agent.follow_up.stopped.limit": "Acompanhamento interrompido: atingiu o limite de 5 turnos. Ative-o para continuar.",
   "agent.follow_up.stopped.shared": "Acompanhamento interrompido: outra pessoa pode editar este chat, ou podia antes.",
   "agent.follow_up.stopped.workspace": "Acompanhamento interrompido: este chat agora usa outro repositório ou branch.",
   "agent.follow_up.stopped.disconnected": "Acompanhamento interrompido: o Skynet não tem acesso ao pull request ou às suas verificações. Verifique a conexão com o GitHub.",

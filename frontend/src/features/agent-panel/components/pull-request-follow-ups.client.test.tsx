@@ -184,7 +184,7 @@ void test("a chat with saved variables says that comments start no turn, and fol
 void test("the switch sends the chat's options, and a new start clears the stop reason", async () => {
   const calls = serve([pull({ stopped: "limit" })]);
   const view = await mount();
-  assert.match(view.host.querySelector("[role=status]")?.textContent ?? "", /limit of turns/);
+  assert.match(view.host.querySelector("[role=status]")?.textContent ?? "", /limit of 5 turns/);
   await view.toggle();
   const put = calls.find((call) => call.method === "PUT");
   assert.deepEqual(put, {

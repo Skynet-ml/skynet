@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "フォローアップ停止: プルリクエストはクローズされています。",
   "agent.follow_up.stopped.moved": "フォローアップ停止: 他の人がブランチを変更したか、ブランチがなくなりました。",
   "agent.follow_up.stopped.budget": "フォローアップ停止: エージェントを実行する残高がありません。",
-  "agent.follow_up.stopped.limit": "フォローアップ停止: ターン数の上限に達しました。続けるにはオンにしてください。",
+  "agent.follow_up.stopped.limit": "フォローアップ停止: 上限の5ターンに達しました。続けるにはオンにしてください。",
   "agent.follow_up.stopped.shared": "フォローアップ停止: 他の人がこのチャットを編集できる、または以前編集できました。",
   "agent.follow_up.stopped.workspace": "フォローアップ停止: このチャットは別のリポジトリまたはブランチを使用しています。",
   "agent.follow_up.stopped.disconnected": "フォローアップ停止: Skynet はプルリクエストまたはそのチェックにアクセスできません。GitHub の接続を確認してください。",

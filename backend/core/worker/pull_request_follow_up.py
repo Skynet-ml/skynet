@@ -54,8 +54,9 @@ MAX_NEW_COMMENTS = 50
 MAX_TURN_EVENTS = 10
 MAX_LABEL_CHARS = 200
 BUSY_CODE = "agent.follow_up.busy"
-# As :func:`_message` writes them.
-_QUOTES = re.compile(r"<quoted-([0-9a-f]{16})>\n.*?\n</quoted-\1>", re.DOTALL)
+# The marks as :func:`_message` writes them, also one that a cut left without its end.
+_QUOTE_MARKS = re.compile(r"<(/?)quoted-(?:([0-9a-f]{16})>|[0-9a-f]{0,16}\u2026?\Z)")
+_LEFT_OUT = "(Skynet left out a text of the pull request here.)"
 # The wallet is empty, or the user's own key has no credit.
 _BUDGET_CODES = frozenset({"billing.insufficient_funds", "provider_quota"})
 
@@ -142,15 +143,36 @@ def _message(pull: FollowedPull, events: list[PullEvent], texts: list[str], *, h
 
 
 def hide_quotes(text: str) -> str:
-    """Take the texts of other people out of a follow-up message that a later turn reads again.
+    """Take the texts of other people out of a follow-up message that a later turn or a summary call reads.
+
+    The browser can cut the start or the end of a message, so a quote with only one of its marks goes out too.
 
     Args:
-        text: A message of the chat.
+        text: A message of the chat, in full or with one end cut.
 
     Returns:
         The message with a note in place of each quote.
     """
-    return _QUOTES.sub("(Skynet left out a text of the pull request: the chat has or had saved variables.)", text)
+    kept: list[str] = []
+    end = 0
+    mark: str | None = None
+    other_end = False
+    for found in _QUOTE_MARKS.finditer(text):
+        closing, name = found.groups()
+        if mark is None and closing:
+            # The start mark is cut, so all the text before this one can be of another person.
+            kept, end = [_LEFT_OUT], found.end()
+        elif mark is None:
+            kept += [text[end : found.start()], _LEFT_OUT]
+            mark = name or ""
+        elif closing and name == mark:
+            end, mark = found.end(), None
+        else:
+            other_end = other_end or bool(closing)
+    if mark is None:
+        return "".join([*kept, text[end:]])
+    # With no end of its own, the start mark can be a part of a comment whose real start mark is cut.
+    return _LEFT_OUT if other_end else "".join(kept)
 
 
 class PullRequestFollowUpRunner:

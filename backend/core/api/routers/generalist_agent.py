@@ -887,8 +887,9 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
     try:
         return suggest_next_prompt(
             lm,
-            [(turn.role, turn.content) for turn in req.turns],
-            req.actions,
+            # The user can send the suggestion as an own message, so another person's text must not steer it.
+            [(turn.role, hide_quotes(turn.content)) for turn in req.turns],
+            [hide_quotes(action) for action in req.actions],
             _reply_language(req.locale),
         )
     except Exception:
@@ -4733,7 +4734,8 @@ async def _compaction_events(
         summary = await _finish_in_thread(
             compaction.summarize,
             lm,
-            [turn.model_dump() for turn in turns],
+            # The chat keeps the summary after a variable is saved, so it must never hold a comment's text.
+            [{**turn.model_dump(), "content": hide_quotes(turn.content)} for turn in turns],
             previous_summary=previous_summary,
             instructions=instructions,
             window=compact_window,

@@ -5628,7 +5628,7 @@
   "agent.follow_up.stopped.closed": "המעקב נעצר: ה-pull request סגור.",
   "agent.follow_up.stopped.moved": "המעקב נעצר: מישהו אחר שינה את הענף, או שהענף נמחק.",
   "agent.follow_up.stopped.budget": "המעקב נעצר: לא נשארה יתרה להפעלת הסוכן.",
-  "agent.follow_up.stopped.limit": "המעקב נעצר: הוא הגיע למגבלת הסבבים. אפשר להפעיל אותו שוב כדי להמשיך.",
+  "agent.follow_up.stopped.limit": "המעקב נעצר: הוא הגיע למגבלה של 5 סבבים. אפשר להפעיל אותו שוב כדי להמשיך.",
   "agent.follow_up.stopped.shared": "המעקב נעצר: אדם נוסף יכול לערוך את הצ'אט הזה, או היה יכול בעבר.",
   "agent.follow_up.stopped.workspace": "המעקב נעצר: הצ'אט הזה משתמש עכשיו במאגר או בענף אחר.",
   "agent.follow_up.stopped.disconnected": "המעקב נעצר: ל-Skynet אין גישה ל-pull request או לבדיקות שלו. כדאי לבדוק את החיבור ל-GitHub.",

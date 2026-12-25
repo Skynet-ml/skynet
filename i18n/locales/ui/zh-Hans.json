@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "跟进已停止：拉取请求已关闭。",
   "agent.follow_up.stopped.moved": "跟进已停止：其他人更改了该分支，或该分支已不存在。",
   "agent.follow_up.stopped.budget": "跟进已停止：没有余额可用于运行智能体。",
-  "agent.follow_up.stopped.limit": "跟进已停止：已达到轮次上限。重新开启即可继续。",
+  "agent.follow_up.stopped.limit": "跟进已停止：已达到 5 轮的上限。重新开启即可继续。",
   "agent.follow_up.stopped.shared": "跟进已停止：其他人可以或以前可以编辑此对话。",
   "agent.follow_up.stopped.workspace": "跟进已停止：此对话现在使用其他仓库或分支。",
   "agent.follow_up.stopped.disconnected": "跟进已停止：Skynet 无法访问该拉取请求或其检查。请检查 GitHub 连接。",
@@ -5644,7 +5644,7 @@
   "agent.workspace.environment.network_restart_hint": "如果移除访问权限，已打开的沙箱会重新启动，其中运行的程序会停止。",
   "agent.start_steps.traffic_unknown": "沙箱已停止：Skynet 无法测量它的网络流量。发送消息即可从已保存的文件继续。",
   "agent.line_comments.changed": "该行已更改",
-  "agent.follow_up.stopped.ci_files": "跟进已停止：跟进不会更改 CI 文件。请查看更改，并在此聊天中自行完成这部分。",
+  "agent.follow_up.stopped.ci_files": "跟进已停止：跟进不会更改 CI 文件。请查看更改，并在此对话中自行完成这部分。",
   "agent.follow_up.stopped.unpublished": "跟进已停止：此对话中有拉取请求里没有的更改。",
   "agent.follow_up.stopped.comments": "Skynet 不会响应此对话中的评论，因为此对话有或曾有已保存的变量。请在 GitHub 上阅读评论。"
 }

@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "Супровід зупинено: pull request закрито.",
   "agent.follow_up.stopped.moved": "Супровід зупинено: хтось інший змінив гілку, або її більше немає.",
   "agent.follow_up.stopped.budget": "Супровід зупинено: не залишилося коштів для запуску агента.",
-  "agent.follow_up.stopped.limit": "Супровід зупинено: досягнуто ліміту ходів. Увімкніть його, щоб продовжити.",
+  "agent.follow_up.stopped.limit": "Супровід зупинено: досягнуто ліміту в 5 ходів. Увімкніть його, щоб продовжити.",
   "agent.follow_up.stopped.shared": "Супровід зупинено: інша людина може або раніше могла редагувати цей чат.",
   "agent.follow_up.stopped.workspace": "Супровід зупинено: цей чат тепер використовує інший репозиторій або іншу гілку.",
   "agent.follow_up.stopped.disconnected": "Супровід зупинено: Skynet не має доступу до pull request або його перевірок. Перевірте підключення GitHub.",

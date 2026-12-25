@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "پیگیری متوقف شد: pull request بسته است.",
   "agent.follow_up.stopped.moved": "پیگیری متوقف شد: شخص دیگری شاخه را تغییر داده یا شاخه حذف شده است.",
   "agent.follow_up.stopped.budget": "پیگیری متوقف شد: اعتباری برای اجرای عامل باقی نمانده است.",
-  "agent.follow_up.stopped.limit": "پیگیری متوقف شد: به حد مجاز نوبت‌ها رسید. برای ادامه آن را روشن کنید.",
+  "agent.follow_up.stopped.limit": "پیگیری متوقف شد: به حد مجاز ۵ نوبت رسید. برای ادامه آن را روشن کنید.",
   "agent.follow_up.stopped.shared": "پیگیری متوقف شد: شخص دیگری می‌تواند این گفتگو را ویرایش کند، یا قبلاً می‌توانست.",
   "agent.follow_up.stopped.workspace": "پیگیری متوقف شد: این گفتگو اکنون از مخزن یا شاخهٔ دیگری استفاده می‌کند.",
   "agent.follow_up.stopped.disconnected": "پیگیری متوقف شد: Skynet به pull request یا بررسی‌های آن دسترسی ندارد. اتصال GitHub را بررسی کنید.",

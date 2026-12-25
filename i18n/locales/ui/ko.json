@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "후속 처리 중지: 풀 리퀘스트가 닫혔습니다.",
   "agent.follow_up.stopped.moved": "후속 처리 중지: 다른 사람이 브랜치를 변경했거나 브랜치가 없습니다.",
   "agent.follow_up.stopped.budget": "후속 처리 중지: 에이전트를 실행할 잔액이 없습니다.",
-  "agent.follow_up.stopped.limit": "후속 처리 중지: 턴 한도에 도달했습니다. 계속하려면 켜세요.",
+  "agent.follow_up.stopped.limit": "후속 처리 중지: 5턴 한도에 도달했습니다. 계속하려면 켜세요.",
   "agent.follow_up.stopped.shared": "후속 처리 중지: 다른 사람이 이 채팅을 편집할 수 있거나 이전에 편집할 수 있었습니다.",
   "agent.follow_up.stopped.workspace": "후속 처리 중지: 이 채팅이 이제 다른 저장소나 브랜치를 사용합니다.",
   "agent.follow_up.stopped.disconnected": "후속 처리 중지: Skynet이 풀 리퀘스트나 그 검사에 접근할 수 없습니다. GitHub 연결을 확인하세요.",

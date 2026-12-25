@@ -132,7 +132,7 @@ export const I18N_MESSAGES = {
   "agent.environment.setup_running": "ההתקנה של הסביבה הזו רצה עכשיו. יש לחכות עד שתסתיים.",
   "agent.environment.variables_invalid": "אי אפשר לקרוא את שורה {line} במשתני הסביבה. יש לכתוב NAME=value.",
   "agent.environment.variables_too_long": "משתני הסביבה ארוכים מדי. הגודל המרבי הוא {limit}KB.",
-  "agent.follow_up.busy": "תור אחר של השיחה הזאת פועל עכשיו.",
+  "agent.follow_up.busy": "סבב אחר של השיחה הזאת פועל עכשיו.",
   "agent.follow_up.message": "קרה משהו ב-pull request ‎#{number} של {repository}. יש לבדוק ולתקן את הקוד אם צריך.",
   "agent.follow_up.shared": "אדם נוסף יכול לכתוב בשיחה הזאת, או היה יכול בעבר, ולכן המעקב נשאר כבוי.",
   "agent.media.changed": "קובץ השתנה בזמן שהצ'אט נשמר. נסו שוב.",

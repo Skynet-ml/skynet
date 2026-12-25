@@ -70,6 +70,8 @@ test("a quoted line cannot end its block or start another one", () => {
   assert.equal(back.length, 1);
   assert.equal(back[0]?.text, "Rename it");
   assert.equal(joined.split("\n").length, 4);
+  // The agent reads the message itself, so the tags of the quote must not be there.
+  assert.equal(joined.match(/<\/?line_/g)?.length, 4);
 });
 
 test("a draft follows its line only to one near line with the same text", () => {
@@ -88,6 +90,14 @@ test("a draft follows its line only to one near line with the same text", () => 
     at([5000, "new line"]),
   ])
     assert.deepEqual(placeLineComment(draft, lines), { ...draft, changed: true });
+  // An equal line that was there before is another line, also for a draft with the mark.
+  const twice = at([13, "new line"], [18, "new line"]);
+  for (const before of [draft, { ...draft, changed: true }])
+    assert.deepEqual(placeLineComment(before, at([18, "new line"]), twice), {
+      ...draft,
+      changed: true,
+    });
+  assert.equal(placeLineComment(draft, at([15, "new line"]), at([13, "new line"])).line, 15);
   const blank = { ...draft, quote: "  " };
   assert.equal(placeLineComment(blank, at([18, "  "])).changed, true);
   const back = placeLineComment({ ...draft, changed: true }, at([14, "new line"]));

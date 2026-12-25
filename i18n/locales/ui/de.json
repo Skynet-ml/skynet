@@ -5630,7 +5630,7 @@
   "agent.follow_up.stopped.closed": "Weiterverfolgung beendet: Der Pull Request ist geschlossen.",
   "agent.follow_up.stopped.moved": "Weiterverfolgung beendet: Jemand anderes hat den Branch geändert, oder er existiert nicht mehr.",
   "agent.follow_up.stopped.budget": "Weiterverfolgung beendet: Es ist kein Guthaben mehr für den Agenten vorhanden.",
-  "agent.follow_up.stopped.limit": "Weiterverfolgung beendet: Das Limit an Durchgängen ist erreicht. Schalte sie ein, um fortzufahren.",
+  "agent.follow_up.stopped.limit": "Weiterverfolgung beendet: Das Limit von 5 Durchgängen ist erreicht. Schalte sie ein, um fortzufahren.",
   "agent.follow_up.stopped.shared": "Weiterverfolgung beendet: Eine andere Person kann diesen Chat bearbeiten oder konnte es früher.",
   "agent.follow_up.stopped.workspace": "Weiterverfolgung beendet: Dieser Chat nutzt jetzt ein anderes Repository oder einen anderen Branch.",
   "agent.follow_up.stopped.disconnected": "Weiterverfolgung beendet: Skynet hat keinen Zugriff auf den Pull Request oder seine Checks. Prüfe die GitHub-Verbindung.",

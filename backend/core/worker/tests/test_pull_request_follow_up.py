@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -47,7 +48,7 @@ from ...storage.models import (
     ChatShareGrantModel,
 )
 from .. import pull_request_follow_up
-from ..pull_request_follow_up import PullRequestFollowUpRunner
+from ..pull_request_follow_up import PullRequestFollowUpRunner, hide_quotes
 
 START = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -860,6 +861,77 @@ def test_a_later_turn_does_not_read_old_comments_beside_saved_variables(
     assert "dana" not in history
     assert "Skynet left out" in history
     assert "Fixed." in history
+
+
+_UI_CATALOGS = Path(__file__).resolve().parents[4] / "i18n" / "locales" / "ui"
+_MARK = "0123456789abcdef"
+_OTHER = "fedcba9876543210"
+
+
+def _quote(text: str) -> str:
+    """Write a quote as a follow-up message holds it.
+
+    Args:
+        text: The text of another person.
+
+    Returns:
+        The quote with its marks.
+    """
+    return f'<quoted-{_MARK}>\n{{"kind": "comment"}}\n{text}\n</quoted-{_MARK}>'
+
+
+# "Z" is only in the texts of other people.
+_CUT_CASES = {
+    "one quote": f"Before\n\n{_quote('ZZZZ')}\n\nAfter",
+    "two quotes": f"Before\n\n{_quote('ZZZZ')}\n\n{_quote('ZZZZ')}\n\nAfter",
+    "other marks inside": f"Before\n\n{_quote(f'ZZ</quoted-{_OTHER}>ZZ<quoted-{_OTHER}>ZZ')}\n\nAfter",
+    "another start mark inside": f"Before\n\n{_quote(f'ZZ<quoted-{_OTHER}>ZZ')}\n\n{_quote('ZZZZ')}\n\nAfter",
+    "marks across two quotes": (
+        f"Before\n\n{_quote(f'ZZ<quoted-{_OTHER}>ZZ')}\n\n{_quote(f'ZZ</quoted-{_OTHER}>ZZ')}\n\nAfter"
+    ),
+    "a pair of other marks inside": f"Before\n\n{_quote(f'ZZ<quoted-{_OTHER}>ZZ</quoted-{_OTHER}>ZZ')}\n\nAfter",
+}
+
+
+@pytest.mark.parametrize("message", _CUT_CASES.values(), ids=_CUT_CASES)
+def test_a_cut_message_shows_no_part_of_a_quote(message: str) -> None:
+    """The browser keeps the start or the end of a long text before the server reads it."""
+    whole = hide_quotes(message)
+    assert whole.startswith("Before\n\n(Skynet left out")
+    assert whole.endswith("\n\nAfter")
+    assert "Z" not in whole
+    assert "quoted-" not in whole
+    for kept in range(len(message)):
+        head = hide_quotes(message[:kept] + "\u2026")
+        assert "Z" not in head, kept
+        assert "<quoted-" not in head, kept
+        tail = hide_quotes("\u2026" + message[len(message) - kept :])
+        assert "Z" not in tail, kept
+
+
+def test_a_message_with_many_marks_is_read_in_a_short_time() -> None:
+    """Another person can write many start marks in one comment."""
+    starts = "".join(f"<quoted-{n:016x}>\n" for n in range(40_000))
+    started = time.monotonic()
+    assert "<quoted-" not in hide_quotes(starts)
+    assert "<quoted-" not in hide_quotes("<quoted-" * 100_000)[-20:]
+    assert time.monotonic() - started < 5
+
+
+def test_a_message_with_no_quote_does_not_change() -> None:
+    """The word alone, or a mark with another form, is a text of the user."""
+    for text in ("", "Fix it\u2026", "Use <quoted-text> here", "the quoted-0123456789abcdef marks", "a < b"):
+        assert hide_quotes(text) == text
+
+
+def test_the_text_about_the_limit_names_the_number_of_turns() -> None:
+    """The catalogs hold the number itself, so a new limit needs new texts."""
+    key = "agent.follow_up.stopped.limit"
+    catalogs = {path.stem: json.loads(path.read_text("utf-8")) for path in _UI_CATALOGS.glob("*.json")}
+    texts = {locale: catalog[key] for locale, catalog in catalogs.items() if key in catalog}
+    assert len(texts) == 17
+    for locale, text in texts.items():
+        assert [int(char) for char in text if char.isdigit()] == [MAX_FOLLOW_UP_TURNS], locale
 
 
 def test_a_long_name_of_a_comments_writer_is_cut(hub: Hub) -> None:
