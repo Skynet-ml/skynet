@@ -394,7 +394,10 @@ async def providers() -> list[dict[str, Any]]:
         }
         for entry in entries
         # A built-in CLI the user never saved still shows in the composer once it is installed.
-        if entry["enabled"] and (entry["added"] or entry["installed"]) and entry["id"] not in _QUOTA_CLIS
+        if entry["enabled"]
+        and entry["own_plan"]
+        and (entry["added"] or entry["installed"])
+        and entry["id"] not in _QUOTA_CLIS
     ]
 
 

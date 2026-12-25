@@ -368,6 +368,7 @@ async def test_auto_follows_the_settings_of_the_chats_own_claude_account(
             model_config=ModelConfig(name="claude-code/m1"),
             trust_mode="auto",
             cli_settings=turn,
+            command_variables=True,
         ):
             pass
         rows, _ = await registry.host_cli_listing(None, account, "claude-code")
@@ -439,6 +440,7 @@ async def test_a_turn_gives_the_driver_the_chats_folder_for_auto(
             model_config=ModelConfig(name="claude-code/m1"),
             trust_mode="auto",
             feedback_target=FeedbackTarget(create_engine("sqlite://"), "alice", chat, None),
+            command_variables=True,
         ):
             pass
     assert driven == [ChatMode.SUPERVISED.value, ChatMode.AUTO.value]

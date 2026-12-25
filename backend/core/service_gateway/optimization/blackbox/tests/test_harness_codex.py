@@ -1,4 +1,4 @@
-"""Tests for the Codex harness: the launch, its config, the effort levels and the subscription mode."""
+"""Tests for the Codex harness: the launch, its config and the effort levels."""
 
 from __future__ import annotations
 
@@ -10,12 +10,11 @@ from pathlib import Path
 import pytest
 
 from core.exceptions import ServiceError
-from core.local import cli_login_folders
 
-from ..harness import GatewayConfig, build_launch, harness_entry
+from ..harness import GatewayConfig, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
-from ..harnesses.codex import CODEX_EFFORTS, CODEX_LOGIN_BIN_DIR, CODEX_LOGIN_HOME, CODEX_VERSION, GUEST_HOME, SPEC
+from ..harnesses.codex import CODEX_EFFORTS, CODEX_VERSION, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _CONFIG = ".app/codex/config.toml"
@@ -205,182 +204,3 @@ def test_codex_sends_no_hidden_retries_to_the_metered_gateway() -> None:
     provider = tomllib.loads(SPEC.launch("m", _GATEWAY).files[_CONFIG])["model_providers"]["app"]
 
     assert (provider["request_max_retries"], provider["stream_max_retries"]) == (0, 0)
-
-
-# A stand-in ``codex`` for the subscription mode: it records its home, its arguments and the names of the
-# credential variables it can see, and calls no model.
-_FAKE_SUBSCRIPTION_CODEX = """#!/bin/sh
-printf '%s\\n' "$CODEX_HOME" > "$RECORD/home"
-printf '%s\\n' "$@" > "$RECORD/args"
-env | cut -d= -f1 | grep -E 'KEY|TOKEN' > "$RECORD/secret_names"
-ls -A "$CODEX_HOME" > "$RECORD/home_files"
-printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
-"""
-
-
-def _subscription_box(tmp_path: Path) -> tuple[str, dict[str, str], Path]:
-    """Make a box with a stand-in login folder and its ``codex``, and return the run command, env and login home.
-
-    The command names the fixed guest home, so the test points it at a temporary login folder instead. The
-    box's own ``codex`` is the routed stand-in, so a run that does not use the login copy's binary fails.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-
-    Returns:
-        The subscription run command, the step env and the stand-in guest home.
-    """
-    env = _box(tmp_path)
-    home = tmp_path / "guest"
-    for folder in (home / ".codex", home / ".local" / "bin"):
-        folder.mkdir(parents=True)
-    (home / ".codex" / "auth.json").write_text("{}")
-    fake = home / ".local" / "bin" / "codex"
-    fake.write_text(_FAKE_SUBSCRIPTION_CODEX)
-    fake.chmod(0o755)
-    launch = SPEC.launch("openrouter/openai/gpt-5", _GATEWAY, reasoning_effort="high", subscription=True)
-    command = f"{launch.install_command} && {launch.run_command}"
-    return command.replace(GUEST_HOME, str(home)), env, home
-
-
-def test_subscription_launch_uses_the_login_copy_codex_and_installs_nothing(tmp_path: Path) -> None:
-    """Fail with a sign-in hint when the login copy has no ``codex``, and never install one from npm.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    launch = SPEC.launch("gpt-5-codex", _GATEWAY, subscription=True)
-    assert "npm" not in (launch.install_command or "")
-    command, env, home = _subscription_box(tmp_path)
-    (home / ".local" / "bin" / "codex").unlink()
-
-    result = subprocess.run(
-        ["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=False
-    )
-
-    assert result.returncode == 1
-    assert "Sign in to Codex in the Mac app" in result.stderr
-    assert not (tmp_path / "record" / "args").exists()
-
-
-def test_subscription_guest_home_matches_the_login_folder_mount() -> None:
-    """Keep the harness copy of the guest home equal to the folder that the login-folder copy mounts on."""
-    assert GUEST_HOME == cli_login_folders.GUEST_HOME
-    assert f"{cli_login_folders.GUEST_HOME}/.codex" == CODEX_LOGIN_HOME
-
-
-def test_subscription_launch_holds_no_gateway_key_and_no_provider() -> None:
-    """Give the ChatGPT-login launch no gateway key, no OpenAI key, no provider file and no gateway URL."""
-    launch = SPEC.launch("gpt-5-codex", _GATEWAY, subscription=True)
-
-    assert launch.files == {}
-    assert not {"ASCENT_MODEL_KEY", "ASCENT_MODEL_URL", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & set(launch.env)
-    assert "secret-key" not in repr(launch)
-    assert "gw.example" not in repr(launch)
-    assert f"CODEX_HOME={CODEX_LOGIN_HOME} " in launch.run_command
-    assert f"{CODEX_LOGIN_BIN_DIR}/codex exec" in launch.run_command
-    assert 'forced_login_method="chatgpt"' in launch.run_command
-
-
-def test_subscription_entry_script_has_no_gateway_key() -> None:
-    """Keep the gateway key out of the step script of a subscription launch, as for every harness."""
-    launch = SPEC.launch("gpt-5-codex", _GATEWAY, subscription=True)
-
-    assert "secret-key" not in launch.run_command
-    assert "secret-key" not in (launch.install_command or "")
-
-
-def test_build_launch_uses_the_subscription_for_a_codex_subscription_proposer() -> None:
-    """Build the ChatGPT-login launch when the proposer names the codex subscription, and the routed one otherwise."""
-    subscription = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low", "codex")
-    routed = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low")
-
-    assert f"{CODEX_LOGIN_BIN_DIR}/codex exec" in subscription.run_command
-    assert "ASCENT_MODEL_KEY" not in subscription.env
-    assert f"CODEX_HOME={CODEX_LOGIN_HOME}" not in routed.run_command
-
-
-def test_subscription_entry_never_reads_the_gateway_key() -> None:
-    """Keep the codex subscription step from exporting or reading ``ASCENT_MODEL_KEY`` (SKY-1218)."""
-    script = harness_entry(SPEC, "gpt-5-codex", _GATEWAY, None, "codex")
-
-    assert "secret-key" not in script
-    assert "ASCENT_MODEL_KEY" not in script
-    assert "OPENAI_API_KEY=" not in script
-
-
-def test_build_launch_refuses_the_codex_subscription_on_another_harness() -> None:
-    """Refuse the codex subscription for a harness that cannot use the ChatGPT login."""
-    with pytest.raises(ValueError, match="needs the codex harness, not pi"):
-        build_launch(REGISTRY["pi"], "m", _GATEWAY, None, "codex")
-
-
-@pytest.mark.parametrize("guarded", [False, True], ids=["open", "guarded"])
-def test_subscription_run_uses_the_login_folder_home(tmp_path: Path, guarded: bool) -> None:
-    """Run Codex with its home on the login folder, the settings as ``-c`` overrides, and no credential env.
-
-    The run's routed model id never reaches Codex, so the ChatGPT plan uses its own default model.
-
-    With the guard set, the refusal hook lands in the login-folder copy and Codex gets the hook trust flag.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-        guarded: Whether the step sets ``APP_GUARD_CODEX``.
-    """
-    command, env, home = _subscription_box(tmp_path)
-    if guarded:
-        guard = tmp_path / "guard-hooks.json"
-        guard.write_text("{}")
-        env["APP_GUARD_CODEX"] = str(guard)
-    record = tmp_path / "record"
-
-    result = subprocess.run(
-        ["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=True
-    )
-
-    assert SPEC.launch("m", _GATEWAY, subscription=True).parse_output(result.stdout)[0] == "done"
-    assert (record / "home").read_text().strip() == str(home / ".codex")
-    args = (record / "args").read_text().splitlines()
-    assert args[-1] == "Make the tests pass."
-    assert not any(arg.startswith("model=") or "gpt-5" in arg for arg in args)
-    for override in (
-        'forced_login_method="chatgpt"',
-        'web_search="disabled"',
-        "features.multi_agent=false",
-        'model_reasoning_effort="high"',
-    ):
-        assert args[args.index(override) - 1] == "-c"
-    assert ("--dangerously-bypass-hook-trust" in args) is guarded
-    assert (record / "secret_names").read_text().split() == []
-    home_files = sorted((record / "home_files").read_text().split())
-    assert home_files == (["auth.json", "hooks.json"] if guarded else ["auth.json"])
-    assert sorted(path.name for path in (tmp_path / "repo").iterdir()) == ["TASK.md"]
-
-
-def test_subscription_run_stops_when_the_guard_hook_cannot_be_copied(tmp_path: Path) -> None:
-    """Stop before Codex starts when the refusal hook cannot reach the login folder.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    command, env, _ = _subscription_box(tmp_path)
-    env["APP_GUARD_CODEX"] = str(tmp_path / "missing-hooks.json")
-
-    result = subprocess.run(
-        ["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=False
-    )
-
-    assert result.returncode != 0
-    assert not (tmp_path / "record" / "args").exists()
-
-
-def test_subscription_refuses_proposer_mcp_servers() -> None:
-    """Refuse [proposer] MCP servers: their relay is a gateway path, and this mode has no gateway."""
-    with pytest.raises(ServiceError, match="mcp servers with a ChatGPT subscription"):
-        SPEC.launch("gpt-5-codex", _GATEWAY, mcp_servers=("docs",), subscription=True)
-
-
-def test_subscription_refuses_an_unsupported_effort() -> None:
-    """Check the effort level in the subscription mode too."""
-    with pytest.raises(ServiceError, match="does not support the effort level"):
-        SPEC.launch("gpt-5-codex", _GATEWAY, reasoning_effort="ultra", subscription=True)

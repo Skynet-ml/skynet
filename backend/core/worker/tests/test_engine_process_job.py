@@ -33,7 +33,6 @@ from core.models.blackbox import BlackboxRunRequest
 from core.sandbox.services import ComposeError, parse_compose
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
-from core.service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from core.storage.artifacts import is_storable
 from core.storage.base import JobStore
 
@@ -2224,27 +2223,3 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     store.engine = MagicMock()  # type: ignore[attr-defined]
     with patch.object(engine_module, "process_next_hardening_job", side_effect=RuntimeError("boom")):
         assert worker._run_hardening_job(0) is False
-
-
-@pytest.mark.parametrize(
-    ("payload", "local_mode", "expected"),
-    [
-        ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
-        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, None),
-        ({"proposer": None}, True, None),
-        ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
-    ],
-)
-def test_the_login_cli_comes_from_the_proposer_only_in_the_mac_app(
-    payload: dict[str, Any], local_mode: bool, expected: str | None
-) -> None:
-    """Mount the proposer's CLI login in local mode, never a stored task subscription's or a hosted worker's.
-
-    A task subscription would put the login in boxes that run the user's code (SKY-1217, SKY-1247).
-
-    Args:
-        payload: The run's payload.
-        local_mode: Whether the worker runs in the Mac app.
-        expected: The CLI whose login the boxes mount.
-    """
-    assert login_cli(payload, local_mode=local_mode) == expected

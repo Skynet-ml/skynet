@@ -158,6 +158,21 @@ export function resizeHostLogin(id: string, cols: number, rows: number): Promise
   });
 }
 
+/** One way to sign in to a provider: in the Usage tab's terminal ("vm") or in a shell on this Mac. */
+export interface LoginMethod {
+  id: string;
+  name: string;
+  description: string | null;
+  terminal: "vm" | "host";
+}
+
+/** The ways to sign in to a provider, or to one of its accounts, and the one it uses with no pick. */
+export function getLoginMethods(
+  id: string,
+): Promise<{ methods: LoginMethod[]; default: string | null }> {
+  return call(`${loginPath(id)}/methods`);
+}
+
 /** Stop the sign-in. */
 export async function cancelHostLogin(id: string): Promise<void> {
   await call<{ cancelled: boolean }>(loginPath(id), { method: "DELETE" });
@@ -170,9 +185,16 @@ export async function cancelHostLogin(id: string): Promise<void> {
 export async function startHostLogin(
   id: string,
   kind: HostLogin["kind"] = "login",
+  method: string | null = null,
 ): Promise<HostLogin | { refused: string }> {
   const path = `${BASE}/${encodeURIComponent(id)}/${kind}`;
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${path}`, { method: "POST" });
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${path}`, {
+    method: "POST",
+    ...(method && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method }),
+    }),
+  });
   if (res.ok) return (await res.json()) as HostLogin;
   const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
   return { refused: typeof body?.detail === "string" ? body.detail : "start_failed" };

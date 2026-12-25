@@ -532,7 +532,7 @@ async def test_sign_in_of_the_first_account_uses_the_folder_of_its_chats(
     ("key", "kind", "reason"),
     [
         ("codex-cli@" + "0" * 32, "login", "removed"),
-        ("codex-cli@" + "0" * 32, "install", "unknown_provider"),
+        ("codex-cli@" + "0" * 32, "install", "removed"),
         ("muse@" + "0" * 32, "login", "unknown_provider"),
     ],
 )

@@ -29,6 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+from core.local import cli_settings
 from core.local.claude_code import search_path
 from core.local.cli_probe import cli_env, cli_folder_env
 
@@ -67,18 +68,22 @@ def default_shell() -> str:
     return next((path for path in _SHELLS if os.access(path, os.X_OK)), "/bin/sh")
 
 
-def shell_env(extra: dict[str, str] | None = None, path: str | None = None) -> dict[str, str]:
+def shell_env(
+    extra: dict[str, str] | None = None, path: str | None = None, provider_id: str | None = None
+) -> dict[str, str]:
     """Build the shell's environment.
 
     Args:
         extra: Variables a caller sets.
         path: The ``PATH`` to use; ``None`` uses the host CLI search path.
+        provider_id: The CLI that the terminal runs, for the user's variables of that CLI.
 
     Returns:
         The environment, with the terminal type that xterm.js draws.
     """
     return {
         **cli_env(),
+        **(cli_settings.user_env(provider_id) if provider_id else {}),
         # A ``claude`` or ``codex`` that the user types here must use the sign-in that the chats use.
         **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME"),
         "PATH": path or search_path(),

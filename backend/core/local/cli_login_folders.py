@@ -9,24 +9,17 @@ mounts the master folder at ``/home/user`` through virtiofs. A helper VM's
 egress is an allowlist of the vendor's hosts on port 443; the state-check
 VM has no network. Claude is the exception for the state check and
 sign-out: they run on the host, which checks only the token file's metadata
-and deletes the token files. The host never copies host credentials or
-Keychain items into a VM, and never logs a token.
+and deletes the token files. The host never logs a token.
 
-The rule for every CLI is "static credential in, nothing comes back". No run
-VM mounts the master: ``run_copy`` copies it into a per-sandbox folder (0700)
-before the sandbox starts, never rewrites that copy while it is mounted,
-never copies it back, and deletes it when the sandbox ends. No run VM gets a
-credential whose refresh can end the login of another VM (SKY-1211):
+No run sandbox gets a login: a run starts the user's CLI on the Mac itself. Only the
+helper VMs of this module mount a master, and only one side renews a login (SKY-1211):
 
 - Claude Code signs in with ``claude setup-token``, a one-year token. The
-  helper VM stores it in a 0600 file in the master, and a run VM gets it only
-  as ``CLAUDE_CODE_OAUTH_TOKEN``, with no ``.credentials.json`` in its copy.
-  Nothing refreshes it.
+  helper VM stores it in a 0600 file in the master. Nothing refreshes it.
 - Codex rotates its refresh token, so the host refreshes the master in a
-  helper VM when ``last_refresh`` is older than 5 days, and ``run_copy``
-  refuses a copy whose login would need a refresh inside the sandbox.
-- Antigravity's refresh token does not rotate, so a run VM may refresh its
-  own access token and the host does not refresh it.
+  helper VM when ``last_refresh`` is older than 5 days.
+- A Codex API key is static, so nothing refreshes it.
+- Antigravity's refresh token does not rotate, so the host does not refresh it.
 
 One in-process ``asyncio.Lock`` per vendor orders every change to a master.
 ``flock`` over virtiofs does not lock across VMs, so the lock is on the host.
@@ -44,15 +37,13 @@ import json
 import logging
 import math
 import os
-import platform
 import re
 import shutil
 import stat
-import subprocess
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -220,7 +211,7 @@ def _lock(cli: CliProvider) -> asyncio.Lock:
     """Return the vendor's lock, made on first use on the running loop.
 
     The sync functions of this module run on the ``sync_bridge`` loop, so
-    async callers (``run_copy``, ``refresh_if_due``) must run there too.
+    async callers (``refresh_if_due``) must run there too.
 
     Args:
         cli: The vendor CLI.
@@ -739,8 +730,7 @@ async def _login_state(cli: CliProvider, settings: Settings) -> dict[str, str]:
     Returns:
         ``{status}``, and ``expires_at`` for a Claude Code token.
     """
-    running = _logins.get(cli)
-    if running is not None and not running["task"].done():
+    if signing_in(cli):
         return {"status": "signing_in"}
     async with _lock(cli):
         if not is_installed(cli, settings):
@@ -753,6 +743,19 @@ async def _login_state(cli: CliProvider, settings: Settings) -> dict[str, str]:
             ends = datetime.fromtimestamp(made, UTC) + timedelta(days=_CLAUDE_TOKEN_DAYS)
             return {"status": "signed_in", "expires_at": ends.isoformat()}
         return {"status": "signed_in" if await _signed_in(cli, settings) else "signed_out"}
+
+
+def signing_in(cli: CliProvider) -> bool:
+    """Tell whether a sign-in of the CLI runs in a helper VM now.
+
+    Args:
+        cli: The vendor CLI.
+
+    Returns:
+        Whether one runs.
+    """
+    running = _logins.get(cli)
+    return running is not None and not running["task"].done()
 
 
 def login_state(cli: CliProvider, settings: Settings) -> dict[str, str]:
@@ -1276,35 +1279,33 @@ class CodexLogin:
     last_refresh: float | None
     access_expires: float | None
 
-    def due(self, now: float, lifetime: float) -> bool:
+    def due(self, now: float) -> bool:
         """Return True when the host should refresh the master now.
 
         Args:
             now: The current Unix time.
-            lifetime: How long a sandbox that gets a copy can run, or 0.
 
         Returns:
-            Whether ``last_refresh`` is old, or the login would need a refresh inside ``lifetime``.
+            Whether ``last_refresh`` is old, or the login needs a refresh soon.
         """
         if self.last_refresh is None:
             return False
-        return now - self.last_refresh > CODEX_REFRESH_AGE_SECONDS or not self.lasts(now, lifetime)
+        return now - self.last_refresh > CODEX_REFRESH_AGE_SECONDS or not self.lasts(now)
 
-    def lasts(self, now: float, lifetime: float) -> bool:
-        """Return True when Codex does not refresh this login by itself inside ``lifetime``.
+    def lasts(self, now: float) -> bool:
+        """Return True when Codex does not refresh this login by itself inside ``COPY_MARGIN_SECONDS``.
 
         A login with no ``last_refresh`` and no access token (an API key) never refreshes.
 
         Args:
             now: The current Unix time.
-            lifetime: How long the sandbox can run.
 
         Returns:
-            Whether the login lasts ``lifetime`` plus ``COPY_MARGIN_SECONDS``.
+            Whether the login lasts ``COPY_MARGIN_SECONDS``.
         """
         if self.last_refresh is None and self.access_expires is None:
             return True
-        end = now + lifetime + COPY_MARGIN_SECONDS
+        end = now + COPY_MARGIN_SECONDS
         return (
             self.last_refresh is not None
             and self.last_refresh + _CODEX_SELF_REFRESH_AGE_SECONDS > end
@@ -1328,8 +1329,18 @@ def _codex_login(home: Path) -> CodexLogin | None:
         data = json.loads(_read_in(home, ".codex/auth.json"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict):
-        return None
+    return codex_times(data) if isinstance(data, dict) else None
+
+
+def codex_times(data: dict[str, Any]) -> CodexLogin:
+    """Return the times in the data of an ``auth.json``.
+
+    Args:
+        data: The parsed file. Nothing of it is kept or logged but the times.
+
+    Returns:
+        The times.
+    """
     last = access = None
     with contextlib.suppress(KeyError, TypeError, ValueError, AttributeError):
         stamp = datetime.fromisoformat(data["last_refresh"])
@@ -1409,25 +1420,21 @@ def _swap_expiry(cli: CliProvider, home: Path, value: Any, *, only_if: Any = Non
         os.close(folder)
 
 
-async def refresh_if_due(
-    cli: CliProvider, settings: Settings, *, now: float | None = None, lifetime_seconds: float = 0.0
-) -> bool:
+async def refresh_if_due(cli: CliProvider, settings: Settings, *, now: float | None = None) -> bool:
     """Refresh the master's Codex login in a helper VM when it is due.
 
     It is due when ``last_refresh`` is older than ``CODEX_REFRESH_AGE_SECONDS``,
-    or when Codex would refresh by itself inside ``lifetime_seconds``. The host
+    or when Codex would refresh by itself inside ``COPY_MARGIN_SECONDS``. The host
     moves only ``last_refresh`` into the past and runs one cheap Codex call,
     so Codex refreshes into the master. A refresh that does not renew, or
     whose VM does not start, puts the old value back. After a failure, the
     next try waits ``REFRESH_RETRY_SECONDS``, unless the login would not last
-    ``lifetime_seconds``: then a run start tries again after
-    ``_REFRESH_MIN_RETRY_SECONDS``.
+    ``COPY_MARGIN_SECONDS``: then it waits ``_REFRESH_MIN_RETRY_SECONDS``.
 
     Args:
         cli: The vendor CLI; only Codex is refreshed.
         settings: Settings with the image and state folder.
         now: The current Unix time; tests set it.
-        lifetime_seconds: How long a sandbox that gets a copy can run, or 0.
 
     Returns:
         True when a refresh ran and moved ``last_refresh`` past ``now``.
@@ -1441,12 +1448,12 @@ async def refresh_if_due(
     async with _lock(cli):
         home = master_dir(cli, settings)
         login = _codex_login(home)
-        if login is None or not login.due(current, lifetime_seconds) or not is_installed(cli, settings):
+        if login is None or not login.due(current) or not is_installed(cli, settings):
             return False
         since_failure = current - _refresh_failed_at.get(cli, -math.inf)
         if since_failure < _REFRESH_MIN_RETRY_SECONDS:
             return False
-        if since_failure < REFRESH_RETRY_SECONDS and login.lasts(current, lifetime_seconds):
+        if since_failure < REFRESH_RETRY_SECONDS and login.lasts(current):
             return False
         past = "2020-01-01T00:00:00Z"
         try:
@@ -1512,32 +1519,6 @@ def ensure_refresher(settings: Settings) -> None:
         sync_bridge.run(_ensure_refresher, settings)
 
 
-def _copy_tree(source: Path, target: Path) -> None:
-    """Copy a login folder, with an APFS clone on macOS so the CLI binaries take no space.
-
-    Args:
-        source: The master folder.
-        target: The new folder; it must not exist.
-
-    Raises:
-        OSError: The master is not a plain folder, or the copy fails.
-    """
-    if source.is_symlink() or not source.is_dir():
-        raise OSError(f"The login folder {source.name} is not a plain folder.")
-    if platform.system() == "Darwin":
-        # A helper VM can plant symlinks in the master; -R without -L or -H copies them
-        # as links and never follows them, so no host file outside the master is read.
-        # cp -c clones each file on APFS; -R keeps symlinks, -p keeps modes and times.
-        try:
-            subprocess.run(["/bin/cp", "-c", "-R", "-p", str(source), str(target)], check=True, capture_output=True)
-        except subprocess.CalledProcessError as error:
-            raise OSError(
-                f"Copying the login folder failed: {error.stderr.decode(errors='replace').strip()}"
-            ) from error
-    else:
-        shutil.copytree(source, target, symlinks=True)
-
-
 def sweep_copies(settings: Settings) -> int:
     """Delete run copies that a backend which no longer runs left behind.
 
@@ -1573,91 +1554,3 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
-
-
-@dataclass(frozen=True)
-class RunLogin:
-    """Hold what one run sandbox gets: the mount of its login copy, and its login environment."""
-
-    mount: HostMount
-    # The Claude Code token; repr=False keeps it out of logs and tracebacks.
-    env: dict[str, str] = field(default_factory=dict, repr=False)
-
-
-def _clean_copy(cli: CliProvider, target: Path) -> None:
-    """Remove from a fresh copy the credential files that a run VM must not get.
-
-    Args:
-        cli: The vendor CLI.
-        target: The copy, before any sandbox mounts it.
-    """
-    if cli != "claude":
-        return
-    # The token reaches the run VM only as an environment value, and a stored
-    # Claude OAuth login would refresh in the VM.
-    marker = target / ".skynet"
-    if marker.is_symlink() or marker.is_file():
-        marker.unlink()
-    elif marker.is_dir():
-        shutil.rmtree(marker)
-    _unlink_in(target, ".claude/.credentials.json")
-
-
-@contextlib.asynccontextmanager
-async def run_copy(cli: CliProvider, settings: Settings, *, lifetime_seconds: float = 0.0) -> AsyncGenerator[RunLogin]:
-    """Copy the master login into a private folder for one sandbox, and delete it at the end.
-
-    No run VM gets a credential whose refresh can end another VM's login
-    (SKY-1211). Claude Code gets its setup-token as ``CLAUDE_CODE_OAUTH_TOKEN``
-    and no stored login. Codex gets a copy only when its login lasts the
-    sandbox's lifetime plus ``COPY_MARGIN_SECONDS``; the host refreshes the
-    master first when it must. Antigravity gets its copy as it is. Call it
-    on the ``sync_bridge`` loop, where the vendor locks live.
-
-    Args:
-        cli: The vendor CLI.
-        settings: Settings with the image and state folder.
-        lifetime_seconds: How long the sandbox can run.
-
-    Yields:
-        The copy's mount, and the login environment. The sandbox broker
-        mounts the copy at ``/mnt/skynet-login``, not at the guest path
-        given here. Then it copies the mount to ``/home/user`` as root and
-        gives that copy to the box user (SKY-1217).
-
-    Raises:
-        LoginFolderError: The login cannot last the sandbox, or has no token,
-            so the user must sign in again. Also when the state folder is not set, or
-            the caller is not on the bridge loop.
-        OSError: The copy fails.
-    """
-    master = master_dir(cli, settings)
-    env = {"CLAUDE_CODE_OAUTH_TOKEN": _claude_token(master)} if cli == "claude" else {}
-    await refresh_if_due(cli, settings, lifetime_seconds=lifetime_seconds)
-    root = _private_dir(Path(settings.local_state_dir) / _COPIES_DIR)
-    target = root / f"{cli}-{os.getpid()}-{uuid.uuid4().hex}"
-    try:
-        # The copy is complete before the sandbox mounts it, and nothing writes it again
-        # from the host: a rewrite under a running VM's virtiofs mount can show it a
-        # half-written file (SKY-1211). The copy never goes back to the master.
-        # Every CLI waits for the lock: an install or delete rewrites the binaries
-        # that the copy holds, so a run start also waits for a running sign-in.
-        async with _lock(cli):
-            if cli in REFRESHED_CLIS:
-                login = _codex_login(master)
-                if login is None or not login.lasts(time.time(), lifetime_seconds):
-                    raise LoginFolderError("Sign in to Codex again: its login cannot last for this run.")
-            # A cancel must not stop the wait while cp still writes: the rmtree below
-            # would race it and could leave a partial copy.
-            copy = asyncio.ensure_future(asyncio.to_thread(_copy_tree, master, target))
-            try:
-                await asyncio.shield(copy)
-            except asyncio.CancelledError:
-                with contextlib.suppress(Exception):
-                    await copy
-                raise
-        _clean_copy(cli, target)
-        target.chmod(0o700)
-        yield RunLogin(HostMount(str(target), GUEST_HOME), env)
-    finally:
-        await asyncio.to_thread(shutil.rmtree, target, True)
