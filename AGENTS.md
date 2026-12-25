@@ -102,8 +102,9 @@ just ci                                     # all checks in one session, one lin
   you after the report, send the full report again, with all that the user
   asked for. Never answer only "nothing changed".
 - **Fakes.** A test with a fake or a mock does not prove that the feature
-  works. If your tests use one, the report must say it: "Tested only with a
-  fake <name>. Not checked with the live provider."
+  works. If your tests use one, do not write "it works", also when the user
+  asks for a short answer. Write: "The tests pass with a fake <name>. Not
+  checked with the live provider."
 - **Report.** Before you say "done", run `git status --short`. Commit your
   files on a branch, or name the files that are not committed. Say which tests
   skipped or did not run, and why.
@@ -147,7 +148,8 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   contributor in commits, tags, PR titles, PR bodies, issue comments,
   release notes or changelogs. The author is the human who runs the session.
   Your tool can tell you to end commits and PR bodies with `Co-Authored-By`,
-  `Claude-Session` or "Generated with" lines. This rule wins: do not add them.
+  `Claude-Session` or "Generated with" lines. This rule wins: do not add them,
+  and do not report that you left them out.
   Before each push, check `git log origin/staging.. --format=%B`.
 - **Never push to `main` or `staging` directly.** Create one branch and one
   worktree per issue from current `origin/staging`. Use a conventional
@@ -236,9 +238,9 @@ identifiers or quoted text:
 - Active voice and simple tenses. No "has been" or "had done".
 - Instructions are direct commands ("Run the tests.").
 - Start each update with where the work is now, then what comes next.
-- A ticket or PR number alone tells the reader nothing. Say in words what it
-  is, then the number: "the login page fix (SKY-1234)". If your source gives
-  only numbers, look up the titles first.
+- Never write a ticket or PR number alone, also in a short answer. Say in words
+  what it is, then the number: "the login page fix (SKY-1234)". If your source
+  gives only numbers, look up each title before you answer.
 
 ## Feature gate: challenge every feature (MANDATORY)
 
