@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, and_, case, delete, exists, false, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
@@ -1845,8 +1845,11 @@ class ArtifactLibraryStore:
             The shares that wait for an answer.
         """
         with Session(self._engine) as session:
+            updates_entry = (
+                select(ArtifactLibraryEntryModel.id).where(self._updates(ArtifactShareModel, username)).exists()
+            )
             rows = session.execute(
-                select(ArtifactShareModel, exists().where(self._updates(ArtifactShareModel, username)))
+                select(ArtifactShareModel, updates_entry)
                 .options(defer(ArtifactShareModel.content))
                 .where(
                     ArtifactShareModel.recipient_username == normalize_username(username),
@@ -1854,7 +1857,7 @@ class ArtifactLibraryStore:
                 )
                 .order_by(ArtifactShareModel.created_at)
             )
-            return [self._share_record(row, update) for row, update in rows]
+            return [self._share_record(row, updates) for row, updates in rows]
 
     @staticmethod
     def _pending_share(
