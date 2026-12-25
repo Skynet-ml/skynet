@@ -68,6 +68,8 @@ CLAUDE.md
 .benchmarks/
 node_modules/
 *.tsbuildinfo
+# `next dev` and `next build` each write their own version of this file.
+frontend/next-env.d.ts
 
 # Agents/tools. Locally installed skills stay out of git; the shared
 # skynet-* skills in .agents/skills/ are tracked.
