@@ -43,6 +43,7 @@ function settingsFailure(error: unknown, field?: CliSettingsField): SettingsFail
       return { text: msg(`cli_settings.error.${code}`), name };
     case "env_reserved":
     case "flag_blocked":
+    case "file":
       return { text: msg(`cli_settings.error.${code}`, { name }), name };
     case "number":
       return {

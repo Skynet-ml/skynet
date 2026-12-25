@@ -4151,6 +4151,7 @@
   "cli_settings.error.flag_blocked": "Skynet sets {name} itself.",
   "cli_settings.error.url": "Enter a full URL, such as http://127.0.0.1:4096.",
   "cli_settings.error.value": "This value is not valid.",
+  "cli_settings.error.file": "Skynet cannot read its CLI settings file, so it saved nothing. Repair or delete {name}, then try again.",
   "localUsage.openCliSettings": "Open CLI providers",
   "local_providers.retry": "Try again",
   "local_providers.state.install": "Not installed",

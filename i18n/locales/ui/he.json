@@ -4151,6 +4151,7 @@
   "cli_settings.error.flag_blocked": "‏Skynet מגדיר את {name} בעצמו.",
   "cli_settings.error.url": "הזינו כתובת מלאה, למשל http://127.0.0.1:4096.",
   "cli_settings.error.value": "הערך לא תקין.",
+  "cli_settings.error.file": "Skynet לא מצליח לקרוא את קובץ הגדרות ה-CLI, ולכן לא נשמר דבר. תקנו או מחקו את \u2068{name}\u2069 ונסו שוב.",
   "localUsage.openCliSettings": "פתיחת ספקי CLI",
   "local_providers.retry": "נסו שוב",
   "local_providers.state.install": "לא מותקן",

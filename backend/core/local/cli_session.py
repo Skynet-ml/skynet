@@ -125,7 +125,10 @@ def chat_sign_in(provider_id: str) -> bool | None:
         AccountError: The CLI is not installed, or its list of accounts cannot be read.
     """
     if provider_id == "antigravity":
-        return antigravity_sign_in.SIGN_IN.proven or _agy_token() is not None
+        if antigravity_sign_in.SIGN_IN.proven:
+            return True
+        # Every method shares one profile, so an old token of the personal account can lie beside another method.
+        return antigravity_sign_in.sign_in_method().kind == "oauth-personal" and _agy_token() is not None
     if provider_id not in cli_accounts.VENDORS:
         return None
     account_id = cli_accounts.choose(provider_id).id

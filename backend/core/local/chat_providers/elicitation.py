@@ -80,12 +80,15 @@ def _confirm_form(question: InputQuestion, accepted: dict[str, Any]) -> InputFor
     return InputForm((question,), respond)
 
 
-def _skippable(respond: Callable[[dict[str, list[str]]], dict[str, Any]], optional: set[str]) -> Callable[..., Any]:
+def _skippable(
+    respond: Callable[[dict[str, list[str]]], dict[str, Any]], optional: set[str], all_optional: bool
+) -> Callable[..., Any]:
     """Add the skip button and empty fields to a form's answer function.
 
     Args:
         respond: The form's own answer function.
         optional: The ids of the fields that the user may leave empty.
+        all_optional: Whether the form has no other field.
 
     Returns:
         The answer function.
@@ -105,6 +108,9 @@ def _skippable(respond: Callable[[dict[str, list[str]]], dict[str, Any]], option
         # Without this a form with only optional fields would accept when the user never saw it.
         if not answers:
             return CANCEL
+        # The user sent the form with every field empty, which the form's own function reads as no answer.
+        if all_optional and not any(value.strip() for values in answers.values() for value in values):
+            return {"action": "accept", "content": {}}
         result = respond(answers)
         if result.get("action") != "accept":
             return result
@@ -150,4 +156,5 @@ def elicitation_input(request: dict[str, Any]) -> InputForm | None:
     # A field's own description replaces the message, which says why the server asks.
     if message and questions[0].question != message:
         questions[0] = replace(questions[0], question=f"{message}\n\n{questions[0].question}".strip())
-    return InputForm(tuple(questions), _skippable(form.respond, {q.id for q in questions if q.optional}))
+    optional = {question.id for question in questions if question.optional}
+    return InputForm(tuple(questions), _skippable(form.respond, optional, len(optional) == len(questions)))

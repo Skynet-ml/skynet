@@ -1004,7 +1004,7 @@ def _form_content(fields: list[_FormField], answers: dict[str, list[str]], allow
         allow_other: Whether the agent takes free text for a choice.
 
     Returns:
-        The content, or ``None`` when a required field has no valid answer.
+        The content, or ``None`` when a required field has no valid answer, or a typed number does not read.
     """
     content: dict[str, Any] = {}
     for field in fields:
@@ -1025,7 +1025,8 @@ def _form_content(fields: list[_FormField], answers: dict[str, list[str]], allow
                 content[field.id] = "other"
         elif allow_other and extra:
             content[field.id] = extra
-        elif field.required:
+        # The agent must not get a form that silently lacks a number the user typed.
+        elif field.required or (answer and field.kind in ("number", "integer")):
             return None
     return content
 
