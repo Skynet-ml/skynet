@@ -640,9 +640,9 @@ def test_queue_worker_disabled_flags_stalled_queue(worker_disabled_client):
     assert body["workers_alive"] is False
 
 
-def test_the_agent_tools_do_not_include_the_call_approval_route(app_client):
+def test_the_agent_tools_do_not_include_the_call_approval_route(shared_client):
     """The agent's MCP tools come from the routes tagged ``agent``; the approval route has no such tag."""
-    client, _, _ = app_client
+    client, _ = shared_client
     path = "/desktop/v1/connectors/{connection_id}/approvals"
 
     [operation] = client.app.openapi()["paths"][path].values()
