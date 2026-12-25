@@ -6,10 +6,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.storage import step_log_store
 from core.storage.models import Base, JobModel, TreeObjectModel
 from core.storage.object_store import LocalObjectStore
 from core.storage.step_log_store import ObjectTooLargeError, StepLogStore
@@ -307,3 +308,216 @@ def test_tree_bytes_count_toward_the_owner_footprint(step_log, engine) -> None:
     assert after_ada.total - before_ada.total == stored
     assert after_ada.breakdown["optimizations"] - before_ada.breakdown["optimizations"] == stored
     assert compute_user_storage(engine, "bob").total == before_bob.total
+
+
+@pytest.fixture
+def ranges(monkeypatch) -> list[tuple[str, int, int | None]]:
+    """Return the record of each range read of the object store.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+
+    Returns:
+        The pack key, offset and length of each GET, in order.
+    """
+    record: list[tuple[str, int, int | None]] = []
+    get = LocalObjectStore.get
+
+    def recorded(store: LocalObjectStore, key: str, offset: int = 0, length: int | None = None) -> bytes:
+        """Record a range read.
+
+        Args:
+            store: The object store.
+            key: The pack key.
+            offset: The first byte.
+            length: The bytes to read; ``None`` reads to the end.
+
+        Returns:
+            The bytes of the range.
+        """
+        record.append((key, offset, length))
+        return get(store, key, offset, length)
+
+    monkeypatch.setattr(LocalObjectStore, "get", recorded)
+    return record
+
+
+def _statements(engine: Engine) -> list[tuple[str, int]]:
+    """Record each statement on an engine from now on.
+
+    Args:
+        engine: The engine.
+
+    Returns:
+        The SQL text and the number of bind values of each statement, in order.
+    """
+    seen: list[tuple[str, int]] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: seen.append((args[2], len(args[3]))))
+    return seen
+
+
+def test_a_batch_read_never_gives_an_object_of_another_account(step_log, ranges) -> None:
+    """A group that mixes the ids of two accounts gives each reader only its own objects, and reads no other bytes."""
+    trees = TreeStore(step_log)
+    ada, bob = trees.put_blob("job-ada", b"ada's"), trees.put_blob("job-bob", b"bob's")
+    both = trees.put_blob("job-ada", b"both")
+    trees.put_blob("job-bob", b"both")
+    root = trees.put_tree("job-ada", [TreeEntry("a", "file", ada)])
+    step_log.flush()
+    ids = [bob, ada, both, bob]
+
+    assert list(trees.get_blobs("job-ada-2", ids)) == [(bob, None), (ada, b"ada's"), (both, b"both"), (bob, None)]
+    assert list(trees.get_blobs("job-bob", ids)) == [(bob, b"bob's"), (ada, None), (both, b"both"), (bob, b"bob's")]
+    assert list(trees.get_trees("job-bob", [root])) == [(root, None)]
+    ranges.clear()
+    assert list(trees.get_blobs("no-such-run", ids)) == [(object_id, None) for object_id in ids]
+    assert list(trees.get_blobs("job-bob", [ada])) == [(ada, None)]
+    assert ranges == []
+
+
+def test_a_batch_read_checks_the_hash_and_the_type_of_each_object(step_log) -> None:
+    """One damaged object in a group stops the read at its place, from the buffer and from a pack."""
+    trees = TreeStore(step_log)
+    good, other = trees.put_blob("job-ada", b"good"), trees.put_blob("job-ada", b"other")
+    step_log.put_object("job-ada", "e" * 64, encode_blob(b"changed"))
+    root = trees.put_tree("job-ada", [])
+
+    for _ in ("buffer", "pack"):
+        read = trees.get_blobs("job-ada", [good, "e" * 64, other])
+        assert next(read) == (good, b"good")
+        with pytest.raises(ValueError, match="does not match"):
+            next(read)
+        with pytest.raises(ValueError, match="not a blob"):
+            list(trees.get_blobs("job-ada", [root]))
+        with pytest.raises(ValueError, match="not a tree"):
+            list(trees.get_trees("job-ada", [good]))
+        step_log.flush()
+
+
+def test_a_batch_read_takes_the_buffer_first_and_only_its_own_run_sees_it(step_log, engine, ranges) -> None:
+    """A group can mix flushed and buffered objects; another run of the account sees only the flushed ones."""
+    trees = TreeStore(step_log)
+    flushed = trees.put_blob("job-ada", b"flushed")
+    step_log.flush()
+    buffered = trees.put_blob("job-ada", b"buffered")
+    trees.put_blob("job-ada", b"flushed")
+    ids = [buffered, flushed]
+
+    statements = _statements(engine)
+    assert list(trees.get_blobs("job-ada", ids)) == [(buffered, b"buffered"), (flushed, b"flushed")]
+    assert statements == []
+    assert ranges == []
+    assert list(trees.get_blobs("job-ada-2", ids)) == [(buffered, None), (flushed, b"flushed")]
+    assert list(trees.get_blobs("job-bob", ids)) == [(buffered, None), (flushed, None)]
+
+
+def test_a_batch_read_joins_near_ranges_of_one_pack_only(step_log, engine, ranges) -> None:
+    """Near objects of one pack come in one GET; a wide gap and another pack each need one more."""
+    trees = TreeStore(step_log)
+    near = [trees.put_blob("job-ada", f"near {n}".encode()) for n in range(50)]
+    trees.put_blob("job-ada", b"\0" * (step_log_store.READ_GAP_BYTES + 1))
+    far = trees.put_blob("job-ada", b"far")
+    step_log.flush()
+    second = trees.put_blob("job-ada", b"second pack")
+    step_log.flush()
+
+    statements = _statements(engine)
+    ids = [second, *reversed(near), far, near[0]]
+    read = list(trees.get_blobs("job-ada", ids))
+
+    assert [object_id for object_id, _ in read] == ids
+    assert [data for _, data in read] == [trees.get_blob("job-ada", object_id) for object_id in ids]
+    assert len(ranges) == 3 + len(ids)
+    assert ranges[0][2] < 50 * 20
+    assert len([sql for sql, _ in statements if "tree_objects" in sql]) == 1 + len(ids)
+
+
+def test_a_batch_read_limits_the_ids_of_a_query_and_the_bytes_of_a_window(
+    step_log, engine, ranges, monkeypatch
+) -> None:
+    """No window holds more ids or bytes than the limits, except one object that is larger than the limit alone."""
+    trees = TreeStore(step_log)
+    small = [trees.put_blob("job-ada", bytes([n]) * 95) for n in range(20)]
+    big = trees.put_blob("job-ada", b"b" * 5000)
+    step_log.flush()
+    statements = _statements(engine)
+
+    monkeypatch.setattr(step_log_store, "READ_WINDOW_IDS", 7)
+    assert len(list(trees.get_blobs("job-ada", small))) == 20
+    assert max(binds for sql, binds in statements if "tree_objects" in sql) == 7 + 1
+    assert [length for _, _, length in ranges] == [700, 700, 600]
+    ranges.clear()
+
+    monkeypatch.setattr(step_log_store, "READ_WINDOW_IDS", 1000)
+    monkeypatch.setattr(step_log_store, "READ_WINDOW_BYTES", 450)
+    ids = [*small[:6], big, *small[6:12]]
+    read = trees.get_blobs("job-ada", ids)
+    next(read)
+    # Only the first window is loaded; the rest waits until the caller asks for it.
+    assert [length for _, _, length in ranges] == [400]
+    assert [object_id for object_id, _ in read] == ids[1:]
+    assert [length for _, _, length in ranges] == [400, 200, 5005, 400, 200]
+
+
+@pytest.mark.parametrize("moves", [1, 2])
+def test_a_batch_read_looks_again_one_time_when_a_pack_is_gone(step_log, engine, tmp_path, monkeypatch, moves) -> None:
+    """The compactor can move the rows and delete the old pack between the query and the GET.
+
+    Args:
+        step_log: The step log.
+        engine: The test engine.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patcher.
+        moves: How many GETs in a row find that their pack just moved.
+    """
+    trees = TreeStore(step_log)
+    ids = [trees.put_blob("job-ada", f"file {n}".encode()) for n in range(3)]
+    step_log.flush()
+    get = LocalObjectStore.get
+    left = [moves]
+
+    def moved(store: LocalObjectStore, key: str, offset: int = 0, length: int | None = None) -> bytes:
+        """Move the pack to a new key just before its GET.
+
+        Args:
+            store: The object store.
+            key: The pack key.
+            offset: The first byte.
+            length: The bytes to read; ``None`` reads to the end.
+
+        Returns:
+            The bytes of the range.
+        """
+        if left[0]:
+            left[0] -= 1
+            (tmp_path / "objects" / key).rename(tmp_path / "objects" / f"{key}-moved")
+            with Session(engine) as session:
+                session.execute(update(TreeObjectModel).values(pack_key=f"{key}-moved"))
+                session.commit()
+        return get(store, key, offset, length)
+
+    monkeypatch.setattr(LocalObjectStore, "get", moved)
+
+    if moves == 1:
+        assert [data for _, data in trees.get_blobs("job-ada", ids)] == [b"file 0", b"file 1", b"file 2"]
+    else:
+        with pytest.raises(KeyError):
+            list(trees.get_blobs("job-ada", ids))
+
+
+def test_a_batch_read_locates_each_window_just_before_its_get(step_log, engine, ranges, monkeypatch) -> None:
+    """A second window uses the rows as they are when the caller asks for it, not as they were at the start."""
+    trees = TreeStore(step_log)
+    ids = [trees.put_blob("job-ada", f"file {n}".encode()) for n in range(2)]
+    step_log.flush()
+    monkeypatch.setattr(step_log_store, "READ_WINDOW_BYTES", 1)
+    read = trees.get_blobs("job-ada", ids)
+    next(read)
+    with Session(engine) as session:
+        session.execute(update(TreeObjectModel).values(pack_key="new.pack"))
+        session.commit()
+    ranges.clear()
+
+    with pytest.raises(KeyError):
+        next(read)
+    assert {key for key, _, _ in ranges} == {"new.pack"}
