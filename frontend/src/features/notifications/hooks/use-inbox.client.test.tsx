@@ -40,6 +40,8 @@ let listDown = false;
 let afterSnapshot: (() => void) | null = null;
 /** Holds the next counts answer until it resolves. */
 let holdCounts: Promise<void> | null = null;
+/** Holds the next list answer until it resolves. */
+let holdList: Promise<void> | null = null;
 function snapshotTaken() {
   const run = afterSnapshot;
   afterSnapshot = null;
@@ -75,6 +77,9 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     next_cursor: null,
   });
   snapshotTaken();
+  const hold = holdList;
+  holdList = null;
+  await hold;
   return answer;
 }) as typeof fetch;
 
@@ -194,6 +199,18 @@ void test("a closed poll that answers after the panel opened does not count as r
   ids = ["two"];
   assert.deepEqual(await tick(), ["counts", "list"]);
   assert.deepEqual(shown(), ["two"]);
+});
+
+void test("a slow list answer does not replace a newer list", async () => {
+  let release = () => {};
+  holdList = new Promise((resolve) => (release = resolve));
+  await render();
+  ids = ["two", "one"];
+  counts = { focused: 2, everything: 2 };
+  assert.deepEqual(await tick(), ["counts", "list"]);
+  release();
+  await settle();
+  assert.deepEqual(shown(), ["two", "one"]);
 });
 
 void test("a failed list read is repaired by the next poll", async () => {

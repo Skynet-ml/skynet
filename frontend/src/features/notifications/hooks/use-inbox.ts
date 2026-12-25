@@ -120,6 +120,9 @@ export function useInbox({
   const headLoaded = React.useRef(false);
   // No list read finished yet, or the last one failed: the next poll reads it.
   const headDue = React.useRef(true);
+  // List reads are numbered: a slow answer older than the one shown is stale.
+  const listReads = React.useRef(0);
+  const listShown = React.useRef(0);
   // The last polled server counts, to see a change. Not `counts`: that also
   // holds local reads and removals the server may refuse.
   const listCounts = React.useRef<NotificationUnreadCounts | null>(null);
@@ -136,9 +139,11 @@ export function useInbox({
 
   const refreshHead = React.useCallback(() => {
     const requested = identity;
+    const read = (listReads.current += 1);
     listNotifications(tab)
       .then((page) => {
-        if (tabRef.current !== requested) return;
+        if (tabRef.current !== requested || read < listShown.current) return;
+        listShown.current = read;
         const head = withoutRemoving(page.items);
         setItems((prev) => (headLoaded.current ? mergeHead(prev, head) : head));
         // Once the user scrolled past the first page, keep the deeper cursor.
@@ -148,7 +153,7 @@ export function useInbox({
         setStatus("ready");
       })
       .catch(() => {
-        if (tabRef.current !== requested) return;
+        if (tabRef.current !== requested || read < listShown.current) return;
         headDue.current = true;
         // A failed background poll keeps what is on screen.
         if (!headLoaded.current) setStatus("error");
