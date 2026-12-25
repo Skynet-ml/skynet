@@ -48,6 +48,7 @@ from ..preflight_execution import (
 )
 from ..preflight_progress import progress_observer
 from ..rate_limit import enforce_submission_rate
+from ..run_refusal import failure_reason
 from .execution_budgets import budget_http_error, require_funded_lease, require_one_lease
 from .submissions import (
     _admit_byok_models,
@@ -155,6 +156,9 @@ def _coded_check(check: WizardPreflightCheck, locale: str) -> WizardPreflightChe
             )
         return check
     if coded is None:
+        # A failure without a known text can quote any program, so it shows only the safe part (SKY-1442).
+        if check.status == "failed" and check.message:
+            return check.model_copy(update={"message": failure_reason(check.message)["params"]["error"]})
         return check
     code, params = coded
     return check.model_copy(

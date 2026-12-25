@@ -456,6 +456,52 @@ def test_an_untagged_candidate_and_a_lane_candidate_with_the_same_id_stay_apart(
     assert store.get_candidate("job-1", "explore-gepa:3")["state"] == "done"
 
 
+@pytest.mark.parametrize("write", ["update_job", "update_job_if_status"])
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        ("success", "done"),
+        ("stopped", "done"),
+        ("failed", "failed"),
+        ("cancelled", "failed"),
+        ("paused", "running"),
+    ],
+)
+def test_the_end_of_a_run_gives_each_open_candidate_a_final_state(
+    store: PostgresRunCallStore, write: str, status: str, state: str
+) -> None:
+    """A candidate without its own end mark ends with its run; a marked one and another run's do not change.
+
+    Args:
+        store: The run-call store.
+        write: The job store method that ends the run.
+        status: The status that the run ends with.
+        state: The state of the open candidate after that.
+    """
+    jobs = _job_store(store)
+    with Session(store._engine) as session:
+        session.add_all([JobModel(optimization_id="job-1", status="running"), JobModel(optimization_id="job-2")])
+        session.commit()
+    for candidate in ("done", "failed", "open"):
+        store.record_call("job-1", _call(candidate_id=candidate), [])
+    store.record_call("job-2", _call(candidate_id="other"), [])
+    store.finish_candidate("job-1", "done", "done")
+    store.finish_candidate("job-1", "failed", "failed")
+
+    if write == "update_job":
+        jobs.update_job("job-1", status=status)
+    else:
+        assert not jobs.update_job_if_status("job-1", ("pending",), status=status)
+        assert {row["candidate_id"]: row["state"] for row in store.list_candidates("job-1")}["open"] == "running"
+        assert jobs.update_job_if_status("job-1", ("running",), status=status)
+    # A box can report its last calls after the run ended.
+    store.record_call("job-1", _call(candidate_id="late"), [])
+
+    states = {row["candidate_id"]: row["state"] for row in store.list_candidates("job-1")}
+    assert states == {"done": "done", "failed": "failed", "open": state, "late": state}
+    assert [row["state"] for row in store.list_candidates("job-2")] == ["running"]
+
+
 @pytest.fixture
 def postgres() -> Iterator[Engine]:
     """Return an engine on a fresh schema of the test database, with one job row."""

@@ -20,6 +20,7 @@ from ..service_gateway.optimization.unified.metric_model import (
     resolve_metric_model,
 )
 from .errors import DomainError
+from .run_refusal import failure_reason, run_refused
 
 # The Mac app's own sandbox runtime; a hosted deployment runs only Vercel.
 LOCAL_EXECUTION_RUNTIME = "docker"
@@ -131,7 +132,8 @@ def normalize_model_token_sources(
         model = config.normalized_identifier()
         existing = sources.get(model)
         if existing is not None and existing != source:
-            raise DomainError("submission.validation_failed", status=400)
+            cause = f"The model {model} has two payment sources. Use one source for each model."
+            raise run_refused([failure_reason(cause)], status=400)
         sources[model] = source
     uniform_byok = bool(sources) and all(source == TOKEN_SOURCE_BYOK for source in sources.values())
     payload.token_source = TOKEN_SOURCE_BYOK if uniform_byok else TOKEN_SOURCE_MANAGED
@@ -196,7 +198,8 @@ def enforce_raw_local_mode_sources(payload: dict[str, Any]) -> None:
     if requested == _REMOVED_TOKEN_SOURCE or payload_uses_token_source(
         payload, _REMOVED_TOKEN_SOURCE, default_token_source=requested
     ):
-        raise DomainError("submission.validation_failed", status=422)
+        cause = f"The payment source '{_REMOVED_TOKEN_SOURCE}' does not exist anymore. Use credit or your own key."
+        raise run_refused([failure_reason(cause)], status=422)
     if settings.local_mode:
         return
     if LOCAL_EXECUTION_RUNTIME in (payload.get("execution_runtime"), payload.get("proposer_runtime")):
