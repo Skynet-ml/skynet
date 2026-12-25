@@ -26,11 +26,12 @@ from uuid import uuid4
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from ...billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult, SandboxEnvironment
 from ...sandbox.errors import program_refused, sandbox_api_error
 from ...storage.models import ChatEnvironmentModel
-from .chat_box_hold import BoxHold, in_thread
+from .chat_box_hold import BoxHold, change_network, in_thread
 from .chat_box_image import BoxImage, ChatBoxImages, image_start_errors
 from .chat_environment import ChatEnvironment, loaded_environment
 from .chat_storage_hold import PaidSnapshots
@@ -374,6 +375,7 @@ class EnvironmentSetup:
         Raises:
             SetupStoppedError: When nobody waits any more.
             BoxUnpaidError: When the balance ran out while the script ran.
+            SetupFailedError: When the script used the traffic that is reserved for it.
             Exception: What the step raised.
         """
         try:
@@ -388,6 +390,8 @@ class EnvironmentSetup:
                 sign = self.clock() - claim.signed >= _CLAIM_SIGN_SECONDS
                 if box is not None:
                     self._pay(box, sign)
+                    if sign and box.runs_script:
+                        self._follow_network(box, claim)
                 if sign:
                     claim.signed = self.clock()
                     try:
@@ -402,6 +406,26 @@ class EnvironmentSetup:
                         logger.warning("A running setup was not signed: %s", type(error).__name__)
         finally:
             future.cancel()
+
+    def _follow_network(self, box: _LiveBox, claim: _Claim) -> None:
+        """Give the setup's box the network settings that the user saved while the script runs.
+
+        Args:
+            box: The box.
+            claim: This caller's claim.
+
+        Raises:
+            BoxUnpaidError: When the balance cannot pay for a network that opens.
+            Exception: When the provider did not confirm the rules, so the setup must not go on.
+        """
+        try:
+            current = self.load()
+        except Exception as error:
+            logger.warning("The network settings of a running setup were not read: %s", type(error).__name__)
+            return
+        # The chat can use another environment now, and this box is still the setup of the first one.
+        if current.id == claim.environment.id:
+            change_network(box.env, box.hold, self.clock() - box.started, current.network())
 
     def _pay(self, box: _LiveBox, sign: bool) -> None:
         """Hold the next minutes of the setup's box when the last ones end soon.
@@ -418,6 +442,11 @@ class EnvironmentSetup:
             if sign and box.hold.network_covered:
                 sync_bridge.run(box.env.read_network_use)
                 box.hold.count(box.env.network_use().transferred)
+                if box.hold.transfer_spent():
+                    raise SetupFailedError(
+                        f"it used the {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of network traffic that Skynet reserves "
+                        "for a setup, so Skynet stopped it"
+                    )
             if box.hold.due(live):
                 box.hold.cover(live)
         elif sign and box.hold.due(live):
@@ -584,7 +613,7 @@ class EnvironmentSetup:
                     self._wait_for(sync_bridge.submit(env.prepare), claim)
                     if claim.stopped.is_set():
                         raise SetupStoppedError(_CLOSED)
-                    hold.open(network=bool(claim.environment.allowed_hosts), builder=getattr(env, "name", ""))
+                    hold.open(network=not claim.environment.network().disabled, builder=getattr(env, "name", ""))
                     self._wait_for(sync_bridge.submit(env.start), claim, can_stop=False)
                 hold.confirm()
             except SetupStoppedError:

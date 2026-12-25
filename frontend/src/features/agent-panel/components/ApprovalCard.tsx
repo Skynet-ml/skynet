@@ -188,6 +188,26 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
           {msg("agent.approval.push_runs_ci")}
         </p>
       )}
+      {payload.tool === "allow_network_host" && (
+        <div
+          className="mb-1.5 flex flex-col gap-1 px-2 pt-1 text-[0.75rem] text-foreground"
+          data-testid="approval-network-host"
+        >
+          <code dir="ltr" className="self-start font-mono wrap-anywhere">
+            {String(payload.arguments?.host ?? "")}
+          </code>
+          <p dir="auto" className="wrap-anywhere">
+            {formatMsg("agent.tool.allow_network_host.scope", {
+              name: String(payload.arguments?.environment ?? ""),
+            })}
+          </p>
+          {payload.arguments?.reason ? (
+            <p dir="auto" className="text-muted-foreground wrap-anywhere">
+              {String(payload.arguments.reason)}
+            </p>
+          ) : null}
+        </div>
+      )}
       {pull && <PullRequestDetails pull={pull} />}
       {payload.tool === "exec_command" && <CommandAccess args={payload.arguments} />}
       {payload.detail &&

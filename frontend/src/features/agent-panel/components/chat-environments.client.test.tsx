@@ -84,6 +84,8 @@ const DEFAULT: ChatEnvironment = {
   is_default: true,
   setup_script: "",
   variables: "",
+  network_level: "none",
+  allow_package_managers: false,
   allowed_hosts: [],
   image: null,
   dockerfile: null,
@@ -96,6 +98,7 @@ const PYTHON: ChatEnvironment = {
   name: "Python",
   is_default: false,
   setup_script: "pip install rich",
+  network_level: "limited",
   allowed_hosts: ["pypi.org"],
 };
 
@@ -272,6 +275,8 @@ void test("a new environment is saved with its settings and becomes the chat's",
         name: "Node",
         setup_script: "npm i -g serve",
         variables: "LOG=1",
+        network_level: "limited",
+        allow_package_managers: true,
         allowed_hosts: ["registry.npmjs.org", "*.npmjs.org"],
         image: "node:22",
         dockerfile: null,
@@ -279,6 +284,66 @@ void test("a new environment is saved with its settings and becomes the chat's",
     });
     assert.deepEqual(view.picked, ["env-new"]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
+  } finally {
+    await view.unmount();
+  }
+});
+
+/** What the form of an environment sends after `change`. */
+async function savedBody(environment: ChatEnvironment, change: () => Promise<void>) {
+  const calls = serve([DEFAULT, environment]);
+  const view = await openMenu(environment.is_default ? null : environment.id);
+  try {
+    await click("Environment settings…");
+    await change();
+    await click("Save");
+    assert.equal(calls.at(-1)?.method, "PUT");
+    return calls.at(-1)!.body as ChatEnvironment;
+  } finally {
+    await view.unmount();
+  }
+}
+const packageSwitch = () => document.querySelector<HTMLButtonElement>('button[role="switch"]');
+const hostsShown = () =>
+  [...document.querySelectorAll("label")].some((label) => label.textContent === "Allowed hosts");
+
+for (const [label, level, hint] of [
+  ["None", "none", /cannot reach any host/],
+  ["Full", "full", /public/i],
+] as const) {
+  void test(`the ${label} level hides the hosts, is saved, and keeps the list for later`, async () => {
+    const body = await savedBody(PYTHON, async () => {
+      assert.ok(hostsShown() && packageSwitch());
+      await click(label);
+      assert.equal(hostsShown(), false);
+      assert.equal(packageSwitch(), null);
+      assert.match(document.querySelector('[id$="-level-hint"]')?.textContent ?? "", hint);
+    });
+    assert.equal(body.network_level, level);
+    assert.deepEqual(body.allowed_hosts, ["pypi.org"]);
+  });
+}
+
+void test("package managers can be turned on for a limited environment that has them off", async () => {
+  const body = await savedBody(PYTHON, async () => {
+    assert.equal(packageSwitch()!.getAttribute("aria-checked"), "false");
+    await React.act(async () => packageSwitch()!.click());
+  });
+  assert.equal(body.allow_package_managers, true);
+});
+
+void test("saving an environment with no network gives it none", async () => {
+  const body = await savedBody(DEFAULT, async () => {
+    assert.equal(hostsShown(), false);
+    await fill("Name", "Base");
+  });
+  assert.deepEqual([body.network_level, body.allow_package_managers], ["none", false]);
+});
+
+void test("a box that used its traffic says how to continue", async () => {
+  const view = await render(<StartSteps streaming steps={[{ id: "traffic", state: "failed" }]} />);
+  try {
+    assert.match(view.container.textContent ?? "", /2 GB.*Send a message to continue/);
   } finally {
     await view.unmount();
   }

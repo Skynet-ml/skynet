@@ -22,10 +22,13 @@ from sqlalchemy.orm import Session
 
 from ...connectors.env_file import parse_env
 from ...connectors.vault import vault_cipher
+from ...sandbox.environment import NetworkPolicy
 from ...storage.models import AgentConversationModel, ChatEnvironmentModel
+from .chat_network import DEFAULT_NETWORK_LEVEL, NETWORK_LEVELS, NetworkLevel, NetworkSecret, network_policy
 
 SETUP_SCRIPT_MAX_BYTES = 64 * 1024
 VARIABLES_MAX_BYTES = 32 * 1024
+ALLOWED_HOSTS_MAX = 200
 DOCKERFILE_MAX_BYTES = 64 * 1024
 DEFAULT_NAME = "Default"
 _DEFAULTS = UUID("6c0c5bd2-5b0c-4a52-9c9b-0a8f5a0f1d6e")
@@ -85,6 +88,8 @@ class ChatEnvironment:
     setup_script: str = ""
     variables: dict[str, str] = field(default_factory=dict, repr=False)
     allowed_hosts: tuple[str, ...] = ()
+    network_level: NetworkLevel = "none"
+    allow_package_managers: bool = False
     image: str | None = None
     dockerfile: str | None = None
     saved_copy: dict[str, Any] | None = None
@@ -98,8 +103,19 @@ class ChatEnvironment:
         Returns:
             A hash of the script, the allowed hosts and the image.
         """
-        inputs = json.dumps([self.setup_script, sorted(self.allowed_hosts), base])
+        inputs = json.dumps([self.setup_script, *setup_network(self), base])
         return hashlib.sha256(inputs.encode()).hexdigest()
+
+    def network(self, secrets: tuple[NetworkSecret, ...] = ()) -> NetworkPolicy:
+        """Make the firewall rules of a sandbox with this environment.
+
+        Args:
+            secrets: The owner's network secrets; none for a setup, whose disk other chats start from.
+
+        Returns:
+            The rules.
+        """
+        return network_policy(self.network_level, self.allowed_hosts, self.allow_package_managers, secrets)
 
     def export_variables(self, command: str) -> str:
         """Give the environment variables to one agent command.
@@ -123,6 +139,24 @@ class ChatEnvironment:
             'while IFS= read -r -d "" SKYNET_VARIABLE; do export "$SKYNET_VARIABLE"; done '
             f"< <(printf %s {packed} | base64 -d)\nunset SKYNET_VARIABLE\n{command}"
         )
+
+
+def setup_network(environment: ChatEnvironment | ChatEnvironmentModel) -> tuple[Any, ...]:
+    """List the network settings that decide what a setup script could download.
+
+    Args:
+        environment: A stored or a loaded environment.
+
+    Returns:
+        The hosts in one order, and more for a level that a list of hosts does not describe. A copy from
+        before the levels keeps its key.
+    """
+    if environment.network_level == "full":
+        return [], "full"
+    if environment.network_level == "none":
+        return ([],)
+    hosts = sorted(environment.allowed_hosts or [])
+    return (hosts, "packages") if environment.allow_package_managers else (hosts,)
 
 
 def default_environment_id(username: str) -> str:
@@ -181,7 +215,7 @@ def owned_environment(session: Session, username: str, environment_id: str | Non
 
 
 def new_default(username: str) -> ChatEnvironmentModel:
-    """Make the row of a user's default environment: no script, no variables, no network.
+    """Make the row of a user's default environment: no script, no variables, the default network level.
 
     Args:
         username: The user.
@@ -196,6 +230,8 @@ def new_default(username: str) -> ChatEnvironmentModel:
         name=DEFAULT_NAME,
         setup_script="",
         allowed_hosts=[],
+        network_level=DEFAULT_NETWORK_LEVEL,
+        allow_package_managers=True,
         created_at=now,
         updated_at=now,
     )
@@ -245,6 +281,9 @@ def loaded_environment(row: ChatEnvironmentModel) -> ChatEnvironment:
         setup_script=row.setup_script,
         variables=read_variables(open_variables(row.variables)),
         allowed_hosts=tuple(row.allowed_hosts),
+        # A level that this version does not know gives no network.
+        network_level=next((level for level in NETWORK_LEVELS if level == row.network_level), "none"),
+        allow_package_managers=row.allow_package_managers,
         image=row.image,
         dockerfile=row.dockerfile,
         saved_copy=row.saved_copy,

@@ -18,7 +18,9 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Segmented } from "@/shared/ui/segmented";
 import { Spinner } from "@/shared/ui/spinner";
 
 const SETUP_POLL_MS = 3_000;
@@ -31,8 +33,22 @@ const SETUP_TEXT = {
   stopped: "agent.workspace.environment.setup_stopped",
 } as const;
 
-/** The form's text fields; the hosts are one on each line. */
+const LEVEL_TEXT = {
+  none: ["agent.workspace.environment.network_none", "agent.workspace.environment.network_none_hint"],
+  limited: [
+    "agent.workspace.environment.network_limited",
+    "agent.workspace.environment.network_limited_hint",
+  ],
+  full: ["agent.workspace.environment.network_full", "agent.workspace.environment.network_full_hint"],
+} as const;
+const LEVELS = ["none", "limited", "full"] as const;
+/** What the form of a new environment shows; the server has the same default. */
+const DEFAULT_LEVEL: ChatEnvironmentBody["network_level"] = "limited";
+
+/** The form's fields; the hosts are one on each line. */
 interface Draft {
+  level: ChatEnvironmentBody["network_level"];
+  packages: boolean;
   name: string;
   hosts: string;
   script: string;
@@ -41,8 +57,12 @@ interface Draft {
   dockerfile: string;
 }
 
+type TextField = Exclude<keyof Draft, "level" | "packages">;
+
 function draftOf(environment: ChatEnvironment | null): Draft {
   return {
+    level: environment?.network_level ?? DEFAULT_LEVEL,
+    packages: environment?.allow_package_managers ?? true,
     name: environment?.name ?? "",
     hosts: environment?.allowed_hosts.join("\n") ?? "",
     script: environment?.setup_script ?? "",
@@ -57,6 +77,8 @@ function bodyOf(draft: Draft): ChatEnvironmentBody {
     name: draft.name.trim(),
     setup_script: draft.script,
     variables: draft.variables,
+    network_level: draft.level,
+    allow_package_managers: draft.packages,
     allowed_hosts: draft.hosts.split(/[\s,]+/).filter(Boolean),
     image: draft.image.trim() || null,
     dockerfile: draft.dockerfile.trim() ? draft.dockerfile : null,
@@ -147,7 +169,7 @@ export function ChatEnvironmentDialog({
       onClose();
     });
 
-  const field = (key: keyof Draft) => ({
+  const field = (key: TextField) => ({
     id: `${fieldId}-${key}`,
     value: draft[key],
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -186,17 +208,45 @@ export function ChatEnvironmentDialog({
               <Input dir="auto" maxLength={100} {...field("name")} />
             </div>
             <div className="flex flex-col gap-1.5">
-              {label("hosts", msg("agent.workspace.environment.hosts"))}
-              <Textarea
-                dir="ltr"
-                rows={3}
-                spellCheck={false}
-                className={CODE_CLASS}
-                aria-describedby={`${fieldId}-hosts-hint`}
-                {...field("hosts")}
+              <span className="text-sm font-medium">
+                {msg("agent.workspace.environment.network")}
+              </span>
+              <Segmented
+                label={msg("agent.workspace.environment.network")}
+                value={draft.level}
+                onChange={(level) => setDraft((now) => ({ ...now, level }))}
+                options={LEVELS.map((value) => ({ value, label: msg(LEVEL_TEXT[value][0]) }))}
               />
-              {hint("hosts", msg("agent.workspace.environment.hosts_hint"))}
+              {hint("level", msg(LEVEL_TEXT[draft.level][1]))}
             </div>
+            {draft.level === "limited" && (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  {label("hosts", msg("agent.workspace.environment.hosts"))}
+                  <Textarea
+                    dir="ltr"
+                    rows={3}
+                    spellCheck={false}
+                    className={CODE_CLASS}
+                    aria-describedby={`${fieldId}-hosts-hint`}
+                    {...field("hosts")}
+                  />
+                  {hint("hosts", msg("agent.workspace.environment.hosts_hint"))}
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    {label("packages", msg("agent.workspace.environment.packages"))}
+                    {hint("packages", msg("agent.workspace.environment.packages_hint"))}
+                  </div>
+                  <Switch
+                    id={`${fieldId}-packages`}
+                    aria-describedby={`${fieldId}-packages-hint`}
+                    checked={draft.packages}
+                    onCheckedChange={(packages) => setDraft((now) => ({ ...now, packages }))}
+                  />
+                </div>
+              </>
+            )}
             <div className="flex flex-col gap-1.5">
               {label("variables", msg("agent.workspace.environment.variables"))}
               <Textarea

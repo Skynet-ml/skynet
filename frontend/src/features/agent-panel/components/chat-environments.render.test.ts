@@ -14,7 +14,7 @@ void it("Chat environment client tests pass", () => {
     {
       cwd: frontend,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: 180_000,
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,

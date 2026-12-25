@@ -24,6 +24,8 @@ function stepText(step: StartStep): string {
       return msg("agent.start_steps.sandbox");
     case "agent":
       return msg("agent.start_steps.agent");
+    case "traffic":
+      return msg("agent.start_steps.traffic");
     case "setup":
       if (step.savedCopy) return msg("agent.start_steps.setup_saved");
       return msg(step.fresh ? "agent.start_steps.setup_new" : "agent.start_steps.setup");

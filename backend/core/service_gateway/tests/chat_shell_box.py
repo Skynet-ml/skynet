@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.billing.vercel_usage import sandbox_hold_cents
-from core.sandbox.environment import ExecResult, NetworkUse
+from core.sandbox.environment import ExecResult, NetworkPolicy, NetworkUse
 from core.storage.models import (
     AgentConversationModel,
     Base,
@@ -88,6 +88,11 @@ class ShellBox:
         # How many of the next cuts fail, and how many were asked for.
         self.cut_failures = 0
         self.cut_calls = 0
+        self.halts = 0
+        # The rules that the box has, each change of them, and how many of the next changes fail.
+        self.network_policy: NetworkPolicy | None = NetworkPolicy(disabled=True)
+        self.policies: list[NetworkPolicy] = []
+        self.policy_failures = 0
         # Run inside the image copy and inside the start, as a slow provider gives other work time to run.
         self.on_prepare: Callable[[], None] | None = None
         self.on_start: Callable[[], None] | None = None
@@ -116,6 +121,25 @@ class ShellBox:
         if self.cut_calls <= self.cut_failures:
             raise ConnectionError("provider down")
         self.cut = True
+        self.network_policy = NetworkPolicy(disabled=True)
+
+    async def set_network_policy(self, policy: NetworkPolicy) -> None:
+        """Take other rules, as ``SandboxEnvironment`` does.
+
+        Args:
+            policy: The rules.
+
+        Raises:
+            ConnectionError: While the provider is down.
+        """
+        if policy == self.network_policy:
+            return
+        if self.policy_failures:
+            self.policy_failures -= 1
+            self.network_policy = None
+            raise ConnectionError("provider down")
+        self.network_policy = policy
+        self.policies.append(policy)
 
     def _check(self) -> None:
         """Fail like a provider when the box is gone.
@@ -168,6 +192,10 @@ class ShellBox:
             (tools / name).write_text(script)
             (tools / name).chmod(0o755)
         self.path = f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
+
+    async def halt(self) -> None:
+        """Note that the box must end until the provider confirms it."""
+        self.halts += 1
 
     async def stop(self) -> None:
         """Stop answering."""
@@ -323,9 +351,9 @@ class FolderSnapshots:
 
 
 def wait_for_deletes() -> None:
-    """Wait for the image deletes that run in the background."""
+    """Wait for the image deletes and box ends that run in the background."""
     for thread in threading.enumerate():
-        if thread.name == "chat-snapshot-delete":
+        if thread.name in ("chat-snapshot-delete", "chat-box-work"):
             thread.join(30)
             assert not thread.is_alive()
 

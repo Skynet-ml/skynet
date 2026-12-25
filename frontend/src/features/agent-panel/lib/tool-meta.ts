@@ -453,6 +453,14 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: GitBranch,
   },
+  // Asks in every chat mode; its card names the host and the environment.
+  allow_network_host: {
+    title: () => msg("agent.tool.allow_network_host.title"),
+    description: () => msg("agent.tool.allow_network_host.description"),
+    confirmLabel: () => msg("agent.tool.allow_network_host.confirm"),
+    severity: "warning",
+    icon: Globe,
+  },
   // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
   use_folder: {
     title: () => msg("agent.tool.use_folder.title"),

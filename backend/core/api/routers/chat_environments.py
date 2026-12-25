@@ -15,10 +15,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ...connectors.saved_secrets import clean_allowed_hosts
-from ...models.blackbox import SECRET_HOST_REGEX_PREFIX
 from ...service_gateway.agents.attachment_sandbox import environment_setup
 from ...service_gateway.agents.chat_environment import (
+    ALLOWED_HOSTS_MAX,
     DOCKERFILE_MAX_BYTES,
     SETUP_SCRIPT_MAX_BYTES,
     VARIABLES_MAX_BYTES,
@@ -31,8 +30,10 @@ from ...service_gateway.agents.chat_environment import (
     owned_environment,
     read_variables,
     seal_variables,
+    setup_network,
 )
 from ...service_gateway.agents.chat_environment_setup import ended_copy, setup_is_running
+from ...service_gateway.agents.chat_network import DEFAULT_NETWORK_LEVEL, NetworkLevel, clean_network_host
 from ...service_gateway.agents.chat_workspace import WorkspaceError
 from ...storage.models import AgentConversationModel, ChatEnvironmentModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -43,7 +44,6 @@ logger = logging.getLogger(__name__)
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 ENVIRONMENTS_MAX = 50
-ALLOWED_HOSTS_MAX = 200
 NAME_MAX_CHARS = 100
 IMAGE_MAX_CHARS = 512
 # An error repeats at most this much of a host that is not valid.
@@ -60,7 +60,17 @@ class ChatEnvironmentBody(BaseModel):
     variables: str = Field(default="", description="Environment variables in .env format. The agent can read them.")
     allowed_hosts: list[str] = Field(
         default_factory=list,
-        description="Hosts that the sandbox may reach: exact names or *.suffix. Empty means no network.",
+        description="Hosts that the sandbox may reach at the limited level: exact names or *.suffix.",
+    )
+    network_level: NetworkLevel | None = Field(
+        default=None,
+        description="none: no network. limited: allowed_hosts and the package hosts. full: all public hosts. "
+        "Without a value, a new environment gets the default level and an old one keeps its level.",
+    )
+    allow_package_managers: bool | None = Field(
+        default=None,
+        description="Whether the limited level also allows package and container registries, GitHub and cloud SDK "
+        "hosts. Without a value, a new environment allows them and an old one keeps its setting.",
     )
     image: str | None = Field(default=None, description="An image that replaces the default machine.")
     dockerfile: str | None = Field(default=None, description="Dockerfile text, built in place of an image.")
@@ -109,6 +119,8 @@ def _view(row: ChatEnvironmentModel) -> ChatEnvironmentView:
         setup_script=row.setup_script,
         variables=open_variables(row.variables),
         allowed_hosts=list(row.allowed_hosts),
+        network_level=row.network_level,
+        allow_package_managers=row.allow_package_managers,
         image=row.image,
         dockerfile=row.dockerfile,
         saved_at=datetime.fromisoformat(saved_at) if saved_at else None,
@@ -157,11 +169,9 @@ def _clean_host(host: str) -> str:
         DomainError: 422 for any other text.
     """
     try:
-        if not host.strip().startswith(SECRET_HOST_REGEX_PREFIX):
-            return clean_allowed_hosts([host])[0]
+        return clean_network_host(host)
     except ValueError:
-        pass
-    raise _invalid("host_invalid", host=host[:_HOST_SHOWN_CHARS])
+        raise _invalid("host_invalid", host=host[:_HOST_SHOWN_CHARS]) from None
 
 
 def _checked(body: ChatEnvironmentBody) -> ChatEnvironmentBody:
@@ -204,6 +214,8 @@ def _checked(body: ChatEnvironmentBody) -> ChatEnvironmentBody:
         setup_script=body.setup_script,
         variables=body.variables,
         allowed_hosts=hosts,
+        network_level=body.network_level,
+        allow_package_managers=body.allow_package_managers,
         image=image or None,
         dockerfile=dockerfile if dockerfile.strip() else None,
     )
@@ -225,6 +237,13 @@ def _write(row: ChatEnvironmentModel, given: ChatEnvironmentBody) -> None:
     row.setup_script = body.setup_script
     row.variables = seal_variables(body.variables)
     row.allowed_hosts = body.allowed_hosts
+    # A client from before the levels sends neither value, and must not change what the user chose. The columns of a
+    # new row are still None here.
+    row.network_level = body.network_level or row.network_level or DEFAULT_NETWORK_LEVEL
+    if body.allow_package_managers is not None:
+        row.allow_package_managers = body.allow_package_managers
+    elif row.allow_package_managers is None:
+        row.allow_package_managers = True
     row.image = body.image
     row.dockerfile = body.dockerfile
     row.updated_at = datetime.now(UTC)
@@ -240,9 +259,9 @@ def _setup_inputs(row: ChatEnvironmentModel) -> tuple[Any, ...]:
         row: The environment.
 
     Returns:
-        The script, the allowed hosts in one order, and the machine image.
+        The script, the network settings, and the machine image.
     """
-    return row.setup_script, sorted(row.allowed_hosts or []), row.image, row.dockerfile
+    return row.setup_script, *setup_network(row), row.image, row.dockerfile
 
 
 def usable_environment(session: Session, username: str, environment_id: str) -> ChatEnvironmentModel:

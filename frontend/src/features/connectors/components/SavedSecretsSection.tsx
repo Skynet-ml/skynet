@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import {
+  ApiError,
   deleteSavedSecret,
   listSavedSecrets,
   saveSecret,
@@ -62,7 +63,8 @@ export function prefetchSavedSecrets(): void {
  * to save or replace one (SKY-641). A remote MCP `request_secret` link fills
  * in the name. A saved value never comes back from the server, so the list
  * shows names and approved hosts only. A run sends a secret only to its
- * approved hosts, and the server enforces them.
+ * approved hosts, and the server enforces them. A secret with a header is a
+ * network secret: only web chats use it, and no sandbox ever holds its value.
  */
 export function SavedSecretsSection() {
   const {
@@ -75,8 +77,9 @@ export function SavedSecretsSection() {
   const [name, setName] = React.useState("");
   const [value, setValue] = React.useState("");
   const [host, setHost] = React.useState("");
+  const [header, setHeader] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [notice, setNotice] = React.useState<"save_failed" | "delete_failed" | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
   // The saved secret that the form replaces; its value never comes back, so the user types a new one.
   const [editing, setEditing] = React.useState<SavedSecret | null>(null);
   // The form shows only after "Add secret", an edit, or a request_secret link.
@@ -111,6 +114,11 @@ export function SavedSecretsSection() {
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
   const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
+  // Saving again keeps the header of the name; an edit showed it in the form.
+  const sentHeader =
+    header.trim() ||
+    (editing?.name === name ? "" : secrets?.find((secret) => secret.name === name)?.header) ||
+    undefined;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -124,13 +132,15 @@ export function SavedSecretsSection() {
         ? []
         : (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []);
     try {
-      await saveSecret(name, value, [...new Set([...approved, ...hosts])]);
+      await saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader);
       clearForm();
       toast.success(msg("settings.secrets.saved"));
       load();
-    } catch {
+    } catch (error) {
       // The server's error text stays out of the page; it may name the input.
-      setNotice("save_failed");
+      // The two rules of a network secret have fixed texts, so they can show.
+      const rule = error instanceof ApiError && error.code?.startsWith("secrets.network_");
+      setNotice(rule ? error.message : msg("settings.secrets.save_failed"));
     } finally {
       setBusy(false);
     }
@@ -141,6 +151,7 @@ export function SavedSecretsSection() {
     setValue("");
     setName("");
     setHost("");
+    setHeader("");
     setEditing(null);
     setFormOpen(false);
   };
@@ -150,6 +161,7 @@ export function SavedSecretsSection() {
     setEditing(secret);
     setName(secret.name);
     setHost((secret.allowed_hosts ?? []).join(", "));
+    setHeader(secret.header ?? "");
     setValue("");
     setFormOpen(true);
   };
@@ -159,6 +171,7 @@ export function SavedSecretsSection() {
     setEditing(null);
     setName("");
     setHost("");
+    setHeader("");
     setValue("");
     setFormOpen(true);
   };
@@ -169,7 +182,7 @@ export function SavedSecretsSection() {
       await deleteSavedSecret(secret.id);
       load();
     } catch {
-      setNotice("delete_failed");
+      setNotice(msg("settings.secrets.delete_failed"));
     }
   };
 
@@ -207,7 +220,10 @@ export function SavedSecretsSection() {
                 </code>
                 <span className="text-xs text-muted-foreground">
                   {secret.allowed_hosts?.length ? (
-                    <bdi dir="ltr">{secret.allowed_hosts.join(", ")}</bdi>
+                    <bdi dir="ltr">
+                      {secret.header ? `${secret.header} → ` : ""}
+                      {secret.allowed_hosts.join(", ")}
+                    </bdi>
                   ) : (
                     msg("settings.secrets.no_host")
                   )}
@@ -241,7 +257,7 @@ export function SavedSecretsSection() {
 
       {notice && (
         <p role="status" className="text-xs text-destructive">
-          {msg(`settings.secrets.${notice}`)}
+          {notice}
         </p>
       )}
 
@@ -343,6 +359,23 @@ export function SavedSecretsSection() {
             <span id="saved-secret-host-hint" className="sr-only">
               {msg("settings.secrets.host_hint")}
             </span>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="saved-secret-header">{msg("settings.secrets.header_label")}</Label>
+            <Input
+              id="saved-secret-header"
+              dir="ltr"
+              maxLength={100}
+              spellCheck={false}
+              value={header}
+              onChange={(event) => setHeader(event.target.value)}
+              aria-describedby="saved-secret-header-hint"
+              placeholder="Authorization"
+              className="font-mono"
+            />
+            <p id="saved-secret-header-hint" className="text-xs text-muted-foreground">
+              {msg("settings.secrets.header_hint")}
+            </p>
           </div>
           {name !== "" && !validName && (
             <p className="text-xs text-destructive">

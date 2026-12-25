@@ -2071,6 +2071,8 @@ export interface SavedSecret {
   name: string;
   /** The only hosts a run may send this secret to. The server enforces the list; empty means no host. */
   allowed_hosts: string[];
+  /** A network secret's header: only the network of a web chat's sandbox adds it, and no run can use the secret. */
+  header: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2089,12 +2091,18 @@ function announceSavedSecretsChange(): void {
 /**
  * Save a secret under `name`, replacing the value and hosts of one already
  * saved under it. `allowedHosts` are the hosts the user approves; a run may
- * send the secret to no other host.
+ * send the secret to no other host. A `header` makes it a network secret;
+ * without one the saved secret has no header.
  */
-export async function saveSecret(name: string, value: string, allowedHosts: string[]) {
+export async function saveSecret(
+  name: string,
+  value: string,
+  allowedHosts: string[],
+  header?: string,
+) {
   const saved = await request<SavedSecret>("/secrets", {
     method: "PUT",
-    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts }),
+    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts, ...(header ? { header } : {}) }),
   });
   announceSavedSecretsChange();
   return saved;
@@ -2351,7 +2359,11 @@ export interface ChatEnvironmentBody {
   setup_script: string;
   /** The variables as `.env` text. */
   variables: string;
+  network_level: "none" | "limited" | "full";
+  /** The user's own hosts; only the level `limited` uses them. */
   allowed_hosts: string[];
+  /** Whether `limited` also allows the package and container registries. */
+  allow_package_managers: boolean;
   image: string | null;
   dockerfile: string | null;
 }

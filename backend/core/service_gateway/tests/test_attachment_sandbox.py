@@ -1558,7 +1558,8 @@ async def test_a_box_command_that_fails_is_logged_once(caplog: pytest.LogCapture
 
     env: Any = None
     async with quiet_background(caplog) as errors:
-        await module._BoxCall(env, module.CommandSession(1)).run(work)
+        session = module.CommandSession(1)
+        await module._BoxCall(env, session, module._CommandOutput(session, tuple)).run(work)
         errors.append("A task that nobody waits for any more failed")
 
 

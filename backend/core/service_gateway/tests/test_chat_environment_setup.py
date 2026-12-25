@@ -24,7 +24,7 @@ from vercel.sandbox import SandboxApiError
 
 from core.billing.vercel_usage import snapshot_storage_cents
 from core.config import settings
-from core.sandbox.environment import ExecResult
+from core.sandbox.environment import ExecResult, NetworkPolicy
 from core.sandbox.errors import SandboxTransientError
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
@@ -33,7 +33,6 @@ from core.service_gateway.agents.chat_box_hold import (
     HOLD_SECONDS,
     BoxHold,
     BoxHoldError,
-    BoxUnpaidError,
     settle_lost_holds,
 )
 from core.service_gateway.agents.chat_box_image import ChatBoxImages
@@ -47,6 +46,7 @@ from core.service_gateway.agents.chat_environment_setup import (
     SetupStoppedError,
     drop_old_copies,
 )
+from core.service_gateway.agents.chat_network import BLOCKED_SUBNETS
 from core.service_gateway.agents.chat_storage_hold import PaidSnapshots, settle_ended_storage
 from core.service_gateway.tests.chat_shell_box import (
     FolderSnapshots,
@@ -187,6 +187,7 @@ class Rig:
         self.transferred = 0
         self.late = 0
         row = new_default("alice")
+        row.network_level, row.allow_package_managers = "none", False
         row.setup_script = script
         self.id = row.id
         with Session(self.engine) as session:
@@ -230,6 +231,7 @@ class Rig:
         self.options.append({"snapshot_id": snapshot_id, **options})
         image = None if snapshot_id is None else self.path / snapshot_id
         self.boxes.append(RootBox(self.path / f"box-{len(self.boxes)}", image, self.docker))
+        self.boxes[-1].network_policy = options.get("network", NetworkPolicy(disabled=True))
         self.boxes[-1].transferred, self.boxes[-1].late = self.transferred, self.late
         self.boxes[-1].has_sudo = self.has_sudo
         if self.broken_starts:
@@ -250,9 +252,7 @@ class Rig:
             "engine": self.engine,
             "username": "alice",
             "load": partial(environment_of_chat, self.engine, "alice", "chat-1"),
-            "factory": lambda environment, _image_options: self.open_box(
-                "setup", allowed_hosts=environment.allowed_hosts
-            ),
+            "factory": lambda environment, _image_options: self.open_box("setup", network=environment.network()),
             "images": ChatBoxImages(self.engine, "alice", "base"),
             "snapshots": PaidSnapshots(self.engine, "alice", self.snapshots),
             "hold": partial(BoxHold, self.engine, "alice", 8),
@@ -472,7 +472,7 @@ def test_the_script_runs_as_root_and_gets_no_variable(tmp_path: Path) -> None:
     ("change", "runs"),
     [
         ({"setup_script": "echo other > tool.txt"}, 2),
-        ({"allowed_hosts": ["pypi.org"]}, 2),
+        ({"network_level": "limited", "allowed_hosts": ["pypi.org"]}, 2),
         ({"name": "Renamed"}, 1),
         ({"variables": "sealed"}, 1),
     ],
@@ -1001,12 +1001,12 @@ def test_no_step_of_the_user_waits_for_the_delete_of_a_copy(
 def test_the_agent_learns_the_hosts_once(tmp_path: Path) -> None:
     """The hosts reach the sandbox's firewall and the agent."""
     rig = Rig(tmp_path, script="")
-    rig.edit(allowed_hosts=["pypi.org"])
+    rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
     runner = rig.runner()
 
     assert "only these hosts: pypi.org." in run(runner, "true")
     assert "pypi.org" not in run(runner, "true")
-    assert rig.options == [{"snapshot_id": None, "allowed_hosts": ("pypi.org",)}]
+    assert rig.options == [{"snapshot_id": None, "network": NetworkPolicy(disabled=False, allowed_hosts=("pypi.org",))}]
     runner.close()
 
 
@@ -1075,13 +1075,17 @@ def test_the_default_machine_has_claudes_size(monkeypatch: pytest.MonkeyPatch) -
         attachment_sandbox, "create_environment", lambda _kind, spec, **more: specs.append(spec) or options.append(more)
     )
     attachment_sandbox._vercel_environment("chat-1")
-    attachment_sandbox._vercel_environment("chat-1", None, ("pypi.org",))
+    attachment_sandbox._vercel_environment(
+        "setup", None, NetworkPolicy(disabled=False, allowed_hosts=("pypi.org",)), shared=True
+    )
 
     assert [(spec.resources.cpus, spec.resources.memory_mb) for spec in specs] == [(8, 16 * 1024)] * 2
     assert [spec.network_disabled for spec in specs] == [True, False]
     assert specs[1].allowed_hosts == ("pypi.org",)
-    limit = {"read_limit_bytes": 16 * 1024 * 1024}
-    assert options == [limit, {**limit, "count_network": True}]
+    # Only the box of one chat may hold a secret's trace; the setup's copy starts other chats too.
+    assert [more.pop("headers_in_snapshot") for more in options] == [True, False]
+    limit = {"read_limit_bytes": 16 * 1024 * 1024, "count_network": True, "denied_subnets": BLOCKED_SUBNETS}
+    assert options == [limit, limit]
     runner: Any = attachment_sandbox.chat_runner(None, "alice", "size-chat")
     try:
         assert runner._make_hold.args[2] == 8
@@ -1097,7 +1101,7 @@ GB = 1_000_000_000
 def test_the_user_pays_the_transfer_of_a_chat_box_with_a_network(tmp_path: Path, hosts: list[str]) -> None:
     """The last count comes after the stop, and it is paid too; a box with no network pays no transfer."""
     rig = Rig(tmp_path, script="")
-    rig.edit(allowed_hosts=hosts)
+    rig.edit(network_level="limited", allowed_hosts=hosts)
     rig.transferred, rig.late = GB, GB // 2
     runner = rig.runner()
     run(runner, "true")
@@ -1117,7 +1121,7 @@ def test_the_user_pays_the_transfer_of_a_setup(
 ) -> None:
     """A setup pays what it downloaded, also when it failed."""
     rig = Rig(tmp_path, script=script)
-    rig.edit(allowed_hosts=hosts)
+    rig.edit(network_level="limited", allowed_hosts=hosts)
     rig.transferred, rig.late = GB, GB // 2
 
     def script_takes(seconds: float = 100) -> None:
@@ -1133,29 +1137,10 @@ def test_the_user_pays_the_transfer_of_a_setup(
     assert open_holds(rig.engine) == 0
 
 
-@pytest.mark.parametrize(("cents", "stays"), [(10_000, True), (100, False)])
-def test_a_chat_box_closes_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path, cents: int, stays: bool) -> None:
-    """The wallet funds the transfer in steps, and the box ends with the last step that it can pay."""
-    rig = Rig(tmp_path, script="", cents=cents)
-    rig.edit(allowed_hosts=["pypi.org"])
-    runner = rig.runner()
-    run(runner, "true")
-    rig.boxes[0].transferred = 5 * GB
-
-    runner._on_timer()
-
-    assert rig.boxes[0].stopped is not stays
-    if not stays:
-        assert "Tell the user to add credit" in run(runner, "true")
-        assert sum(wallet_charges(rig.engine)) <= cents
-    runner.close()
-    assert open_holds(rig.engine) == 0
-
-
-def test_a_setup_stops_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path) -> None:
-    """A download that is larger than the credit does not run on."""
-    rig = Rig(tmp_path, script="sleep 5", cents=100)
-    rig.edit(allowed_hosts=["pypi.org"])
+def test_a_setup_stops_when_its_reserved_transfer_is_used_up(tmp_path: Path) -> None:
+    """A download above the reserve does not run on, and the user pays the reserve and no more."""
+    rig = Rig(tmp_path, script="sleep 5")
+    rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
     rig.transferred = 5 * GB
 
     def clock() -> float:
@@ -1163,9 +1148,10 @@ def test_a_setup_stops_when_the_wallet_cannot_pay_its_transfer(tmp_path: Path) -
         rig.seconds += 1
         return rig.seconds
 
-    with pytest.raises(BoxUnpaidError, match="add credit"):
+    with pytest.raises(SetupFailedError, match="2 GB of network traffic"):
         rig.setup(clock=clock).prepare()
 
     assert rig.boxes[0].stopped
     assert rig.row().saved_copy is None
     assert open_holds(rig.engine) == 0
+    assert 0 < sum(wallet_charges(rig.engine)) <= box_cents(rig.seconds, vcpus=8, transferred=2 * GB)

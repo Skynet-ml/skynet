@@ -19,6 +19,7 @@ from core.config import app_env
 from core.service_gateway.agents import attachment_sandbox
 from core.service_gateway.agents.attachment_sandbox import CUT_TRIES
 from core.service_gateway.agents.chat_box_hold import (
+    HOLD_MARGIN_SECONDS,
     HOLD_SECONDS,
     BoxHold,
     BoxHoldError,
@@ -27,7 +28,14 @@ from core.service_gateway.agents.chat_box_hold import (
 )
 from core.service_gateway.agents.chat_workspace import IDLE_CLOSE_SECONDS, DurableCopy
 from core.service_gateway.tests.chat_repo_rig import RepoChat
-from core.service_gateway.tests.chat_shell_box import box_cents, chat_database, fund, open_holds, wallet_charges
+from core.service_gateway.tests.chat_shell_box import (
+    box_cents,
+    chat_database,
+    fund,
+    open_holds,
+    wait_for_deletes,
+    wallet_charges,
+)
 from core.storage.models import Base, BillingCustomerModel, WalletLedgerModel
 
 LIFETIME = 43_200
@@ -206,6 +214,8 @@ def test_a_wallet_that_does_not_answer_opens_no_hold(engine: Engine, monkeypatch
 
 
 GB = 1_000_000_000
+# How long a box runs before it needs funds for its next minutes.
+DUE_SECONDS = HOLD_SECONDS - HOLD_MARGIN_SECONDS
 
 
 @pytest.mark.parametrize("network", [True, False])
@@ -222,21 +232,20 @@ def test_the_hold_covers_and_pays_the_transfer(engine: Engine, network: bool) ->
     assert open_holds(engine) == 0
 
 
-def test_the_transfer_is_funded_in_steps(engine: Engine) -> None:
-    """Check that each step is held before the last one is used up."""
+def test_the_reserved_transfer_never_grows(engine: Engine) -> None:
+    """Check that more time holds no more transfer, and that the reserve is the most that the user pays."""
     fund(engine, 1000)
     hold = BoxHold(engine, "alice", 2, LIFETIME)
     hold.open(network=True)
-    funded = [hold.network_covered]
-    for used in (GB // 2, 3 * GB // 2, 3 * GB):
-        hold.count(used)
-        if hold.due(10):
-            hold.cover(10)
-        funded.append(hold.network_covered)
+    hold.count(2 * GB - 1)
+    hold.cover(HOLD_SECONDS)
+    assert (hold.network_covered, hold.transfer_spent()) == (2 * GB, False)
 
-    assert funded == [2 * GB, 2 * GB, 7 * GB // 2, 5 * GB]
-    hold.end(10)
-    assert sum(wallet_charges(engine)) == box_cents(10, transferred=3 * GB)
+    hold.count(2 * GB)
+    assert hold.transfer_spent()
+    hold.count(9 * GB)
+    hold.end(HOLD_SECONDS)
+    assert sum(wallet_charges(engine)) == box_cents(HOLD_SECONDS, transferred=2 * GB)
 
 
 @pytest.fixture
@@ -366,11 +375,11 @@ def test_a_hold_whose_box_cannot_be_marked_is_released(engine: Engine, monkeypat
 
 
 @pytest.mark.parametrize("database", ["engine", "postgres"])
-@pytest.mark.parametrize(("cents", "other"), [(1000, 0), (60, 0), (100, 30), (70, 30)])
-def test_an_overrun_is_paid_as_far_as_the_wallet_can(
+@pytest.mark.parametrize(("cents", "other"), [(1000, 0), (100, 30)])
+def test_transfer_above_the_reserve_is_never_paid(
     database: str, cents: int, other: int, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The user pays the real use down to an empty wallet, and never with funds that other work holds."""
+    """The user pays the reserve once, also when a settle lost its answer, and Skynet pays the late rest."""
     engine = request.getfixturevalue(database)
     fund(engine, cents)
     if other:
@@ -397,27 +406,14 @@ def test_an_overrun_is_paid_as_far_as_the_wallet_can(
         hold.end(10)
     hold.end(10)
 
-    paid = min(box_cents(10, transferred=9 * GB), cents - other)
+    paid = box_cents(10, transferred=2 * GB)
     assert sum(wallet_charges(engine)) == paid
     assert _balance(engine) == cents - paid
     assert open_holds(engine) == bool(other)
 
 
-def test_an_overrun_uses_the_funds_of_the_unused_time(engine: Engine) -> None:
-    """With an empty wallet, the whole hold pays for the real use before Skynet does."""
-    held = box_cents(HOLD_SECONDS, transferred=2 * GB)
-    fund(engine, held)
-    hold = BoxHold(engine, "alice", 2, LIFETIME)
-    hold.open(network=True)
-    hold.count(9 * GB)
-    hold.end(10)
-
-    assert box_cents(10, transferred=2 * GB) < held
-    assert sum(wallet_charges(engine)) == held
-
-
 @pytest.mark.parametrize("fails", [False, True])
-def test_a_refused_step_of_transfer_cuts_the_network_before_the_save(
+def test_an_unpaid_box_loses_its_network_before_the_save(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     """A slow or a failed save moves no more unpaid bytes, also when credit comes back meanwhile."""
@@ -435,7 +431,7 @@ def test_a_refused_step_of_transfer_cuts_the_network_before_the_save(
         return save(copy)
 
     monkeypatch.setattr(DurableCopy, "save", watched)
-    box.transferred = 3 * GB // 2
+    chat.now += DUE_SECONDS
     chat.objects.down = fails
     chat.runner._on_timer()
 
@@ -449,7 +445,7 @@ def test_a_refused_step_of_transfer_cuts_the_network_before_the_save(
 
 
 def _refused_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, *, cut_failures: int) -> Any:
-    """Open a box with a network that used up what the wallet can pay, and change a file in it.
+    """Open a box with a network whose next minutes the wallet cannot pay, and change a file in it.
 
     Args:
         chat: The chat.
@@ -465,7 +461,7 @@ def _refused_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, *, cut_failure
     _serve(chat)
     box = chat.boxes[0]
     (box.root / "repo/late.txt").write_text("late\n")
-    box.transferred = 3 * GB // 2
+    chat.now += DUE_SECONDS
     box.cut_failures = cut_failures
     return box
 
@@ -486,17 +482,21 @@ def test_a_cut_that_failed_once_is_tried_again(chat: RepoChat, monkeypatch: pyte
     assert box.stopped
 
 
-def test_a_cut_that_always_fails_closes_the_box_with_its_files(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A long save would move unpaid bytes, so it waits for the last try to turn the network off."""
+def test_a_cut_that_always_fails_closes_the_box_with_no_save(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long save would move unpaid bytes, so the box ends at its last save, and the agent hears what is lost."""
     box = _refused_box(chat, monkeypatch, cut_failures=99)
 
     for _ in range(CUT_TRIES):
         assert not box.stopped
         chat.runner._on_timer()
 
+    wait_for_deletes()
     assert (box.cut, box.cut_calls, box.stopped) == (False, CUT_TRIES, True)
     fund(chat.engine, 1000)
-    assert "late" in chat.run("cat repo/late.txt")
+    text = chat.run("ls repo")
+    assert "could not turn off the network" in text
+    assert "are lost" in text
+    assert "late.txt" not in text
 
 
 def test_a_cut_and_a_save_that_both_fail_close_the_box(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -510,6 +510,7 @@ def test_a_cut_and_a_save_that_both_fail_close_the_box(chat: RepoChat, monkeypat
         assert box.cut_calls == look
         fund(chat.engine, 1000)
 
+    wait_for_deletes()
     assert box.stopped
     assert open_holds(chat.engine) == 0
 
@@ -532,7 +533,8 @@ def test_a_new_box_starts_without_the_refusal_of_the_old_one(chat: RepoChat, mon
     assert (new.cut_calls, new.stopped) == (0, False)
 
     (new.root / "repo/late.txt").write_text("late\n")
-    new.transferred, new.cut_failures = 3 * GB // 2, 1
+    chat.now += DUE_SECONDS
+    new.cut_failures = 1
     chat.objects.down = True
     chat.runner._on_timer()
     assert (new.cut, new.cut_calls, new.stopped) == (False, 1, False)

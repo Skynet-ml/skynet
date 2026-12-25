@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
 from core.connectors.github_repo import RepoFetchError
+from core.sandbox.environment import NetworkPolicy
 from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
@@ -203,6 +204,7 @@ class RepoChat:
             self.box_options.append(options)
             image = None if snapshot_id is None else tmp_path / snapshot_id
             self.boxes.append(ShellBox(tmp_path / f"box-{len(self.boxes)}", image))
+            self.boxes[-1].network_policy = options.get("network", NetworkPolicy(disabled=True))
             return self.boxes[-1]
 
         def timer(seconds: float, callback: Callable[[], None]) -> Any:

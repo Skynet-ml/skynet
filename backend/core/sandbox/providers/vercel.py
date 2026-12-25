@@ -102,6 +102,7 @@ try:
         NetworkPolicyMatcher,
         NetworkPolicyRequestMatcher,
         NetworkPolicyRule,
+        NetworkPolicySubnets,
         NetworkPolicyTransform,
         SandboxApiError,
         SandboxClient,
@@ -121,6 +122,7 @@ except ImportError:
     NetworkPolicyMatcher = None
     NetworkPolicyRequestMatcher = None
     NetworkPolicyRule = None
+    NetworkPolicySubnets = None
     NetworkPolicyTransform = None
     SandboxApiError = None
     SandboxClient = None
@@ -200,11 +202,21 @@ WAIT_ERROR_LIMIT = 20
 WAIT_BACKOFF = 0.5
 WAIT_BACKOFF_MAX = 5.0
 STOP_TIMEOUT = 60.0
+STOP_RETRY_DELAY = 1.0
+STOP_RETRY_MAX = 30.0
+# A teardown takes over an unconfirmed stop only this long, so a close never waits for the box's whole lifetime.
+TEARDOWN_STOP_WAIT = 60.0
 # Vercel's receipt of a snapshot builder can show the session running for a
 # while after the snapshot stopped it; the delete waits this long for it.
 BUILDER_RECEIPT_WAIT = 10.0
 BUILDER_RECEIPT_POLL = 1.0
 EXEC_ATTEMPTS = 3
+# Vercel cannot cap a box's transfer, so what a box moves in this time can pass its reserve; Skynet pays that.
+TRANSFER_POLL = 30.0
+TRANSFER_STOP = (
+    f"The sandbox used its {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of reserved network traffic, so the run stopped."
+    " The finished steps are saved."
+)
 SLICE_MS = 600_000
 RENEW_LEAD = 180.0
 FUND_MARGIN = 30.0
@@ -629,7 +641,7 @@ def _header_rules(path: str, headers: Mapping[str, str]) -> tuple[Any, ...]:
     return (NetworkPolicyRule(transform=transform, match=match),)
 
 
-def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
+def policy_confirmed(policy: NetworkPolicy, readback: Any | None, denied_subnets: Sequence[str] = ()) -> bool:
     """Check a policy readback against the policy that was sent.
 
     Any readback that does not prove the policy is rejected.
@@ -637,6 +649,7 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     Args:
         policy: The policy that the provider must apply.
         readback: The ``NetworkPolicyReadback`` of the session, or ``None``.
+        denied_subnets: The address ranges that a policy with a network must also deny.
 
     Returns:
         True only when the readback proves the policy.
@@ -648,6 +661,8 @@ def policy_confirmed(policy: NetworkPolicy, readback: Any | None) -> bool:
     subnet_allow = subnets is not None and bool(subnets.allow)
     if policy.disabled:
         return readback.mode == "deny-all" or (readback.mode == "custom" and not domains and not subnet_allow)
+    if not set(denied_subnets) <= set((subnets.deny if subnets is not None else None) or ()):
+        return False
     if policy.allowed_hosts:
         return (
             readback.mode == "custom"
@@ -757,6 +772,8 @@ class VercelEnvironment(SandboxEnvironment):
         copy_image: ImageCopier | None = None,
         user_image_repository: str | None = None,
         count_network: bool = False,
+        denied_subnets: Sequence[str] = (),
+        headers_in_snapshot: bool = False,
         read_limit_bytes: int | None = None,
     ) -> None:
         """Check the spec and prepare the box without a network call.
@@ -786,6 +803,12 @@ class VercelEnvironment(SandboxEnvironment):
                 A source image needs it and must lie under it.
             count_network: Keep the provider's count of the transfer for
                 ``network_use``. A protected box settles its transfer itself.
+            denied_subnets: Address ranges that no policy of this box reaches,
+                also through an allowed host name that resolves into them.
+            headers_in_snapshot: Let a box with injected headers become a
+                snapshot. A host can echo a header value into the box's disk,
+                so set it only when the owner of the headers is the only one
+                who ever starts a box from that snapshot.
             read_limit_bytes: The most bytes that the backend takes from one
                 file or output stream. A box whose user has root needs it,
                 because no limit inside that box holds. ``None`` reads all.
@@ -838,16 +861,22 @@ class VercelEnvironment(SandboxEnvironment):
         self._session: Any | None = None
         self._create_dispatched = False
         self._renewer: asyncio.Task[None] | None = None
+        self._transfer_watch: asyncio.Task[None] | None = None
         self._billing_call: asyncio.Future[Any] | None = None
         self._starting: asyncio.Future[None] | None = None
         self._stop_task: asyncio.Future[None] | None = None
         self._settle_error: Exception | None = None
         self._halted = False
         self._funded_until: float | None = None
+        # The latest time at which Vercel itself ends the session, also after an extension that nothing confirmed.
+        self._ends_by = 0.0
+        self._stop_unconfirmed = False
         self._budget_stop: BudgetReached | None = None
         self.snapshot_id = snapshot_id
         self._snapshot_usage_factory = snapshot_usage_factory
         self._secret_exposed = False
+        self._headers_injected = False
+        self._headers_in_snapshot = headers_in_snapshot
         self._snapshotted = False
         self._snapshot_orphaned = False
         self._recorder = recorder
@@ -860,6 +889,9 @@ class VercelEnvironment(SandboxEnvironment):
         self._user_image_repository = user_image_repository
         self._copied_image: str | None = None
         self._count_network = count_network
+        # Only a box that had a network can owe transfer, so the stop of any other box waits for no receipt.
+        self._had_network = not self.spec.network_disabled
+        self._denied_subnets = tuple(denied_subnets)
         self._read_limit = read_limit_bytes
         self._transferred = 0
         self._receipt_final = False
@@ -960,8 +992,13 @@ class VercelEnvironment(SandboxEnvironment):
 
         The counters inside the box are no evidence, because its user can be root there.
         """
+        if self._count_network:
+            await self._read_transfer()
+
+    async def _read_transfer(self) -> None:
+        """Read the session's transfer into the count. Never raises an Exception."""
         token = settings.vercel_token
-        if not self._count_network or self._session is None or token is None:
+        if self._session is None or token is None:
             return
         try:
             reader = VercelSessionUsageClient(token.get_secret_value(), str(settings.vercel_team_id))
@@ -971,7 +1008,7 @@ class VercelEnvironment(SandboxEnvironment):
 
     async def _read_final_network_use(self) -> None:
         """Wait a short time for the final receipt; call it before the destroy, which removes the receipt."""
-        if not self._count_network or self._session is None:
+        if not self._count_network or not self._had_network or self._session is None:
             return
         deadline = self._clock.monotonic() + BUILDER_RECEIPT_WAIT
         while not self._receipt_final and self._clock.monotonic() < deadline:
@@ -1087,14 +1124,19 @@ class VercelEnvironment(SandboxEnvironment):
         """
         rules = {
             host: tuple(rule for path, headers in prefixes.items() for rule in _header_rules(path, headers))
-            for host, prefixes in self.spec.inject_headers.items()
+            for host, prefixes in {**self.spec.inject_headers, **policy.inject_headers}.items()
         }
         if policy.disabled:
             return SdkNetworkPolicy.deny_all()
+        subnets = None
+        if self._denied_subnets:
+            subnets = NetworkPolicySubnets(deny=self._denied_subnets)  # ty: ignore[not-callable]
         if policy.allowed_hosts:
-            return SdkNetworkPolicy.custom(allow={host: rules.get(host, ()) for host in policy.allowed_hosts})
-        if rules:
-            return SdkNetworkPolicy.custom(allow={"*": (), **rules})
+            allow = {host: rules.get(host, ()) for host in policy.allowed_hosts}
+            return SdkNetworkPolicy.custom(allow=allow, subnets=subnets)
+        # allow_all() cannot carry denied subnets.
+        if rules or subnets:
+            return SdkNetworkPolicy.custom(allow={"*": (), **rules}, subnets=subnets)
         return SdkNetworkPolicy.allow_all() if update else None
 
     @contextlib.asynccontextmanager
@@ -1337,14 +1379,101 @@ class VercelEnvironment(SandboxEnvironment):
         if session is None:
             raise SandboxInfraError("The Vercel sandbox has no running session.")
         self._session = session
+        self._ends_by = self._clock.monotonic() + first_ms / 1000
         if usage is not None:
             self._funded_until = self._clock.monotonic() + first_ms / 1000
             await self._billing(usage.confirm_created, session)
-        if (initial.disabled or initial.allowed_hosts) and not policy_confirmed(initial, session.network_policy):
+        must_confirm = initial.disabled or initial.allowed_hosts or self._denied_subnets
+        if must_confirm and not policy_confirmed(initial, session.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
         whole_ms = math.ceil(self.spec.lifetime_seconds * 1000)
         if usage is not None and first_ms < whole_ms:
             self._renewer = asyncio.ensure_future(self._renew(usage, session, first_ms, whole_ms))
+        if usage is not None and self.spec.allowed_hosts:
+            self._transfer_watch = asyncio.ensure_future(self._watch_transfer(session))
+
+    async def _watch_transfer(self, session: Any) -> None:
+        """Stop the box when its transfer reaches the reserve, as a normal budget stop.
+
+        Args:
+            session: The runtime session to stop.
+        """
+        while self._transferred < SANDBOX_NETWORK_BYTES_CAP:
+            await self._clock.sleep(TRANSFER_POLL)
+            policy = self.network_policy
+            # An unknown policy can be an open one, so only a confirmed closed network needs no read.
+            if policy is None or not policy.disabled:
+                await self._read_transfer()
+        logger.warning("Sandbox %s stopped at its reserved transfer: %d bytes.", self.name, self._transferred)
+        self._budget_stop = BudgetReached(TRANSFER_STOP)
+        self._halted = True
+        if self._renewer is not None:
+            # A billing call that runs is shielded, so it ends by itself and the teardown waits for it.
+            self._renewer.cancel()
+            await asyncio.wait([self._renewer])
+        await self._end_session(session, self._ends_by)
+
+    async def halt(self) -> None:
+        """End the session of a box that must not run on, and ask again until Vercel confirms or its lifetime ends."""
+        self._halted = True
+        if self._session is not None and self._stop_task is None:
+            await self._end_session(self._session, self._ends_by)
+
+    async def _end_session(self, session: Any, until: float) -> None:
+        """Stop a session, with its network closed while the stop fails. Never raises an Exception.
+
+        Args:
+            session: The runtime session to stop.
+            until: The clock time of the last try.
+        """
+        self._stop_unconfirmed = True
+        delay = STOP_RETRY_DELAY
+        while True:
+            try:
+                await asyncio.wait_for(session.stop(), min(STOP_TIMEOUT, max(1.0, until - self._clock.monotonic())))
+                break
+            except Exception as error:
+                if _is_session_stopped(error) or _is_not_found(error):
+                    break
+                logger.warning("Sandbox %s did not stop, trying again: %s", self.name, type(error).__name__)
+            policy = self.network_policy
+            if policy is None or not policy.disabled:
+                await self._close_halted_network(session)
+            left = until - self._clock.monotonic()
+            if left <= 0:
+                logger.error("Sandbox %s gave no confirmed stop before the last try.", self.name)
+                return
+            await self._clock.sleep(min(delay, left))
+            delay = min(delay * 2, STOP_RETRY_MAX)
+        self._stop_unconfirmed = False
+
+    async def _close_halted_network(self, session: Any) -> None:
+        """Block all egress of a session that does not stop. Never raises an Exception.
+
+        ``disable_network`` refuses a halted box, so this asks the session itself.
+
+        Args:
+            session: The runtime session.
+        """
+        closed = NetworkPolicy(disabled=True)
+        try:
+            async with asyncio.timeout(STOP_TIMEOUT), self._policy_lock:
+                self._network_policy = None
+                updated = await session.update_network_policy(self._sdk_policy(closed, update=True))
+                if policy_confirmed(closed, updated.network_policy, self._denied_subnets):
+                    self._network_policy = closed
+                    return
+            logger.warning("Sandbox %s did not confirm that its network is off.", self.name)
+        except Exception as error:
+            logger.warning("Sandbox %s keeps its network: %s", self.name, type(error).__name__)
+
+    async def _end_session_tasks(self) -> None:
+        """Cancel the renewer and the transfer watch, and wait until both ended."""
+        for task in (self._renewer, self._transfer_watch):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     async def _renew(self, usage: Any, session: Any, funded_ms: int, ceiling_ms: int) -> None:
         """Fund and extend the session one slice at a time.
@@ -1359,6 +1488,8 @@ class VercelEnvironment(SandboxEnvironment):
         while funded_ms < ceiling_ms:
             ends = started + funded_ms / 1000
             await self._clock.sleep(max(0.0, ends - RENEW_LEAD - self._clock.monotonic()))
+            if self._halted:
+                return
             target = min(funded_ms + SLICE_MS, ceiling_ms)
             deadline = time.monotonic() + max(0.0, ends - FUND_MARGIN - self._clock.monotonic())
             try:
@@ -1370,14 +1501,16 @@ class VercelEnvironment(SandboxEnvironment):
                 if isinstance(error, BudgetReached):
                     self._budget_stop = error
                 return
+            if self._halted:
+                return
+            self._ends_by = started + target / 1000
             try:
                 updated = await session.extend_execution_time_limit(timedelta(milliseconds=target - funded_ms))
                 await self._billing(usage.confirm_extended, updated)
             except Exception as error:
                 logger.warning("Sandbox %s extension was not confirmed: %s", self.name, type(error).__name__)
                 self._halted = True
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(session.stop(), STOP_TIMEOUT)
+                await self._end_session(session, self._ends_by)
                 return
             funded_ms = target
             self._funded_until = started + funded_ms / 1000
@@ -1423,7 +1556,7 @@ class VercelEnvironment(SandboxEnvironment):
             await self._teardown(None)
 
     async def _teardown(self, error: BaseException | None) -> None:
-        """Stop the renewer and the box, settle the reservation and close the client.
+        """Stop the session tasks and the box, settle the reservation and close the client.
 
         Args:
             error: The start failure, or ``None`` for a normal stop.
@@ -1434,13 +1567,12 @@ class VercelEnvironment(SandboxEnvironment):
             self._starting.cancel()
             with contextlib.suppress(BaseException):
                 await self._starting
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         if self._billing_call is not None:
             with contextlib.suppress(BaseException):
                 await asyncio.shield(self._billing_call)
+        if self._stop_unconfirmed:
+            await self._end_session(self._session, min(self._ends_by, self._clock.monotonic() + TEARDOWN_STOP_WAIT))
         box = self._box
         if box is None and self._create_dispatched and self._client is not None:
             # The create may have reached Vercel before the error or cancel.
@@ -1503,10 +1635,12 @@ class VercelEnvironment(SandboxEnvironment):
         Raises:
             SandboxInfraError: The box is not running, its session stopped, or
                 its funded lifetime is over.
-            BudgetReached: The funded lifetime is over because the budget
-                refused the next slice.
+            BudgetReached: The budget refused the next slice and the funded
+                lifetime is over, or the box used its reserved transfer.
         """
         if self._box is None or self._session is None or self._stop_task is not None or self._halted:
+            if self._halted and self._budget_stop is not None and self._stop_task is None:
+                raise BudgetReached(str(self._budget_stop))
             raise SandboxInfraError("The Vercel sandbox is not running.")
         if self._funded_until is not None and self._clock.monotonic() >= self._funded_until:
             if self._budget_stop is not None:
@@ -1522,8 +1656,8 @@ class VercelEnvironment(SandboxEnvironment):
 
         Returns:
             The error to raise: a budget stop when the budget refused the next
-            slice, so Vercel ended the box at its funded limit (SKY-587), else
-            an infra error.
+            slice, so Vercel ended the box at its funded limit (SKY-587), or
+            when the box used its reserved transfer, else an infra error.
         """
         self._halted = True
         if self._budget_stop is not None:
@@ -2188,9 +2322,14 @@ class VercelEnvironment(SandboxEnvironment):
                 prove the policy.
         """
         session = self._require_session()
+        # A host can send the header back and the box can write it to its disk. That stays true after the
+        # header is gone, and also when this call fails after the provider applied it.
+        if policy.inject_headers:
+            self._headers_injected = True
+        self._had_network = self._had_network or not policy.disabled
         with self._stop_guard():
             updated = await session.update_network_policy(self._sdk_policy(policy, update=True))
-        if not policy_confirmed(policy, updated.network_policy):
+        if not policy_confirmed(policy, updated.network_policy, self._denied_subnets):
             raise SandboxInfraError("Vercel did not confirm the sandbox network policy.")
 
     async def snapshot(self, *, run_deadline: datetime, now: datetime | None = None) -> BuiltSnapshot:
@@ -2207,12 +2346,15 @@ class VercelEnvironment(SandboxEnvironment):
             The snapshot that trial boxes start from.
 
         Raises:
-            SnapshotRefusedError: The box holds env values or injected headers.
+            SnapshotRefusedError: The box has or had env values, or injected headers without
+                ``headers_in_snapshot``.
             SandboxInfraError: The box is not running or the snapshot did not finish.
         """
-        refuse_secrets(self.spec)
+        refuse_secrets(dataclasses.replace(self.spec, inject_headers={}) if self._headers_in_snapshot else self.spec)
         if self._secret_exposed:
             raise SnapshotRefusedError("A box that ran a command with env values cannot become a snapshot.")
+        if self._headers_injected and not self._headers_in_snapshot:
+            raise SnapshotRefusedError("A box that had injected headers cannot become a snapshot.")
         session = self._require_session()
         now = now or datetime.now(run_deadline.tzinfo)
         expiration = snapshot_expiration(run_deadline, now)
@@ -2235,10 +2377,7 @@ class VercelEnvironment(SandboxEnvironment):
             )
         self._halted = True
         # The snapshot stops the session, so a renewer would fund time nobody uses.
-        if self._renewer is not None:
-            self._renewer.cancel()
-            with contextlib.suppress(BaseException):
-                await self._renewer
+        await self._end_session_tasks()
         try:
             with self.timings.phase("snapshot"), self._stop_guard():
                 async with asyncio.timeout(SNAPSHOT_TIMEOUT):
