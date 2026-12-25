@@ -43,6 +43,8 @@
   "agent.approval.kind.file_change": "שינוי קבצים",
   "agent.approval.kind.file_read": "קריאת קבצים",
   "agent.approval.kind.mcp_tool": "שימוש בכלי",
+  "agent.approval.mcp_server": "שרת",
+  "agent.approval.mcp_tool": "כלי",
   "agent.approval.kind.other": "אישור פעולה",
   "agent.approval.note_label": "מה הסוכן צריך לעשות במקום",
   "agent.approval.note_placeholder": "לדוגמה: לשנות את השם במקום",

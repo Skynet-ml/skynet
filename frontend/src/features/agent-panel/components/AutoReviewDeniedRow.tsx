@@ -8,6 +8,7 @@ import { Shield } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
+import { McpCallNames } from "./McpCallNames";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { getApprovalTitle } from "../lib/tool-meta";
 import type { PendingApprovalPayload } from "../lib/types";
@@ -73,6 +74,7 @@ export function AutoReviewDeniedRow({ payload, onResolve, className }: AutoRevie
       className={className}
     >
       <ScriptRequest payload={payload} />
+      <McpCallNames payload={payload} />
       <div
         role="group"
         aria-label={msg("agent.approval.auto_review_denied")}

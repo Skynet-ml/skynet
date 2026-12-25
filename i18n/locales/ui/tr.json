@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "Dosyaları değiştir",
   "agent.approval.kind.file_read": "Dosyaları oku",
   "agent.approval.kind.mcp_tool": "Bir araç kullan",
+  "agent.approval.mcp_server": "Sunucu",
+  "agent.approval.mcp_tool": "Araç",
   "agent.approval.kind.other": "Bir işleme izin ver",
   "agent.approval.note_label": "Ajanın bunun yerine ne yapması gerektiği",
   "agent.approval.note_placeholder": "Örneğin: bunun yerine yeniden adlandır",

@@ -38,7 +38,7 @@ DESCRIPTION_CHARS = 1_000
 SCHEMA_CHARS = 8_000
 TOOLS_MAX = 100
 PAGES_MAX = 10
-_NAMES = re.compile(r"[\w|, ]*", re.ASCII)
+_NAMES = re.compile(r"[\w|, -]*", re.ASCII)
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 # The process groups of this job, so its end also ends what they started.
 _groups: list[int] = []
@@ -60,12 +60,25 @@ def is_name_list(matcher: str) -> bool:
     return matcher.strip() == "*" or _NAMES.fullmatch(matcher) is not None
 
 
-def matches(matcher: str, tool: str) -> bool:
+def named(matcher: str) -> list[str]:
+    """Split a matcher that lists tool names.
+
+    Args:
+        matcher: The matcher.
+
+    Returns:
+        The names.
+    """
+    return [name.strip() for name in re.split(r"[|,]", matcher)]
+
+
+def matches(matcher: str, tools: list[str]) -> bool:
     """Tell whether a hook group is for a tool.
 
     Args:
         matcher: The matcher of the group.
-        tool: The tool's name as the repository's hooks know it.
+        tools: The names of the one tool that the repository's hooks can use. A hook can only stop a call, so one
+            name that fits is enough.
 
     Returns:
         Whether the group's hooks run.
@@ -73,12 +86,13 @@ def matches(matcher: str, tool: str) -> bool:
     Raises:
         ProgramError: For a pattern that is not valid.
     """
-    if matcher.strip() in ("", "*"):
+    # A real name can hold characters of a pattern or a list.
+    if matcher.strip() in ("", "*") or matcher in tools:
         return True
     if is_name_list(matcher):
-        return tool in [name.strip() for name in re.split(r"[|,]", matcher)]
+        return not set(tools).isdisjoint(named(matcher))
     try:
-        return re.search(matcher, tool) is not None
+        return any(re.search(matcher, tool) for tool in tools)
     except (re.error, RecursionError, OverflowError):
         raise ProgramError(f"The matcher {matcher[:100]!r} is not valid, so its hooks did not run.") from None
 
@@ -118,11 +132,11 @@ def _kill(group: int) -> None:
         os.killpg(group, signal.SIGKILL)
 
 
-def run_hook(command: str, data: bytes, seconds: float) -> tuple[int | None, str, str]:
+def run_hook(command: list[str], data: bytes, seconds: float) -> tuple[int | None, str, str]:
     """Run one hook command with its input.
 
     Args:
-        command: The shell command.
+        command: The program and its arguments.
         data: The input for its stdin.
         seconds: The time limit.
 
@@ -130,7 +144,7 @@ def run_hook(command: str, data: bytes, seconds: float) -> tuple[int | None, str
         The exit code, or None after the time limit, and the start of its two outputs.
     """
     process = subprocess.Popen(
-        ["/bin/bash", "-c", command],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -166,8 +180,52 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def read_hook(code: int, out: str, err: str) -> tuple[str | None, str]:
-    """Read what a hook decided. It can only block: an approval in its answer has no effect.
+def _hook_argv(hook: dict[str, Any]) -> list[str]:
+    """Build what starts a hook.
+
+    Args:
+        hook: The hook.
+
+    Returns:
+        A shell with the command, or the program itself when the hook gives its arguments.
+    """
+    if "args" not in hook:
+        return ["/bin/bash", "-c", hook["command"]]
+    return [text.replace("${CLAUDE_PROJECT_DIR}", str(Path.cwd())) for text in [hook["command"], *hook["args"]]]
+
+
+def _decision(answer: dict[str, Any]) -> tuple[str | None, str, bool]:
+    """Read a hook's JSON answer. It can only block: an approval in it has no effect.
+
+    Args:
+        answer: The answer.
+
+    Returns:
+        Why it blocks, or None, its text for the agent, and whether each decision in it is a known one.
+    """
+    given = answer.get("hookSpecificOutput")
+    details = given if isinstance(given, dict) else {}
+    texts = [_text(answer.get("systemMessage")), _text(details.get("additionalContext"))]
+    if any(details.get(key) is not None for key in ("updatedInput", "updatedToolOutput", "updatedMCPToolOutput")):
+        texts.append("A hook tried to change the call's input or result. Skynet does not use that.")
+    text = "\n".join(filter(None, texts))
+    reason = _text(details.get("permissionDecisionReason")) or _text(answer.get("reason")) or "The hook gave no reason."
+    decision, permission, goes_on = answer.get("decision"), details.get("permissionDecision"), answer.get("continue")
+    if goes_on is False:
+        return _text(answer.get("stopReason")) or reason, text, True
+    if decision == "block" or permission in ("deny", "ask"):
+        return reason, text, True
+    valid = (
+        (given is None or isinstance(given, dict))
+        and decision in (None, "approve")
+        and permission in (None, "allow", "defer")
+        and goes_on in (None, True)
+    )
+    return None, text, valid
+
+
+def read_hook(code: int, out: str, err: str) -> tuple[str | None, str, str]:
+    """Read what a hook decided.
 
     Args:
         code: The exit code.
@@ -175,33 +233,56 @@ def read_hook(code: int, out: str, err: str) -> tuple[str | None, str]:
         err: Its stderr.
 
     Returns:
-        Why it blocks, or None, and its text for the agent.
+        Why it blocks, or None, its text for the agent, and how the hook failed, if it did.
     """
-    if code == 2:
-        return err.strip() or out.strip() or "The hook gave no reason.", ""
-    if code != 0:
-        return None, f"A hook failed with exit code {code}: {err.strip()[:500]}"
     try:
         answer = json.loads(out) if out.lstrip().startswith("{") else {}
     except (ValueError, RecursionError):
         # A cut or broken answer can hold a block, so it is not taken as a yes.
-        return "The hook's answer is not valid JSON or is too long.", ""
-    details = answer.get("hookSpecificOutput")
-    details = details if isinstance(details, dict) else {}
-    context = "\n".join(filter(None, (_text(answer.get("systemMessage")), _text(details.get("additionalContext")))))
-    reason = _text(details.get("permissionDecisionReason")) or _text(answer.get("reason"))
-    if answer.get("continue") is False:
-        return _text(answer.get("stopReason")) or reason or "The hook gave no reason.", context
-    if answer.get("decision") == "block" or details.get("permissionDecision") in ("deny", "ask"):
-        return reason or "The hook gave no reason.", context
-    return None, context
+        return (err.strip() if code == 2 else "") or "The hook's answer is not valid JSON or is too long.", "", ""
+    blocked, text, valid = _decision(answer)
+    if blocked is None and code == 2:
+        blocked = err.strip() or out.strip() or "The hook gave no reason."
+    failed = "" if valid else "A hook's answer has a decision that is not valid."
+    if code not in (0, 2):
+        failed = f"A hook failed with exit code {code}: {err.strip()[:500]}"
+    return blocked, text, failed
+
+
+def _try_hook(hook: dict[str, Any], data: bytes, seconds: float) -> tuple[str | None, str, str]:
+    """Run one hook and read its decision.
+
+    Args:
+        hook: The hook.
+        data: The input for its stdin.
+        seconds: The time limit.
+
+    Returns:
+        The same as :func:`read_hook`.
+    """
+    if "problem" in hook:
+        return None, "", hook["problem"]
+    try:
+        code, out, err = run_hook(_hook_argv(hook), data, seconds)
+    except OSError as error:
+        if "args" not in hook:
+            # The sandbox has no shell, which is no failure of the hook, so the call must not run.
+            raise
+        return None, "", f"A hook could not start: {error}"[:500]
+    if code is not None:
+        return read_hook(code, out, err)
+    slow = f"A hook did not end in {hook['timeout']:g} seconds"
+    if hook["capped"]:
+        # The hook's own limit is longer, so nobody knows what it decides.
+        return f"{slow}, the longest time that Skynet gives a hook.", "", ""
+    return None, "", f"{slow}, so it was stopped."
 
 
 def run_hooks(job: dict[str, Any]) -> dict[str, Any]:
     """Run the hooks of one event in order, and stop at the first one that blocks.
 
     Args:
-        job: The hook groups, the tool's name, the hook input and the time limits.
+        job: The hook groups, the tool's names, the hook input and the time limits.
 
     Returns:
         ``blocked`` with the reason or None, the ``texts`` of the hooks, and ``complete``.
@@ -210,25 +291,23 @@ def run_hooks(job: dict[str, Any]) -> dict[str, Any]:
     data = json.dumps({**job["input"], "cwd": os.path.normpath(f"{Path.cwd()}/{job['folder']}")}).encode()
     texts: list[str] = []
     for group in job["groups"]:
+        hooks = group["hooks"]
         try:
-            if not matches(group["matcher"], job["tool"]):
+            if not matches(group["matcher"], job["tools"]):
                 continue
         except ProgramError as error:
-            texts.append(str(error))
-            continue
-        for hook in group["hooks"]:
+            hooks = [{"problem": str(error), "strict": any(hook["strict"] for hook in hooks)}]
+        for hook in hooks:
             left = end - time.monotonic()
             if left <= 0:
                 return {"blocked": None, "texts": texts, "complete": False}
-            code, out, err = run_hook(hook["command"], data, min(hook["timeout"], left))
-            if code is None:
-                if hook["timeout"] >= left:
-                    return {"blocked": None, "texts": texts, "complete": False}
-                texts.append(f"A hook did not end in {hook['timeout']:g} seconds, so it was stopped.")
-                continue
-            blocked, text = read_hook(code, out, err)
-            if text:
-                texts.append(text)
+            blocked, text, failed = _try_hook(hook, data, min(hook.get("timeout", left), left))
+            if end <= time.monotonic():
+                # The event's limit can cut a hook before its own limit, so its failure says nothing.
+                return {"blocked": blocked, "texts": texts, "complete": False}
+            if failed and hook["strict"] and blocked is None:
+                blocked, failed = f"{failed.rstrip('.')}. The hook's onFailure setting makes that a block.", ""
+            texts += filter(None, (text, failed))
             if blocked is not None:
                 return {"blocked": blocked, "texts": texts, "complete": True}
     return {"blocked": None, "texts": texts, "complete": True}

@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "修改檔案",
   "agent.approval.kind.file_read": "讀取檔案",
   "agent.approval.kind.mcp_tool": "使用工具",
+  "agent.approval.mcp_server": "伺服器",
+  "agent.approval.mcp_tool": "工具",
   "agent.approval.kind.other": "允許操作",
   "agent.approval.note_label": "代理應該改做咩",
   "agent.approval.note_placeholder": "例如：改為幫佢改名",

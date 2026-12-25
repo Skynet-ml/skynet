@@ -117,6 +117,92 @@ def test_a_path_that_is_not_a_file_differs_from_no_path(monkeypatch: pytest.Monk
     assert "not_a_file" not in github.file_at(None, "octo/app", "main", ".mcp.json", 100)
 
 
+_ABSENT = object()
+
+
+def _tree(monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> None:
+    """Answer the contents API from a map of paths.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        answers: The reply of each path; an exception is raised, and a path that is not here is absent.
+    """
+
+    def get(url: str, **_more: Any) -> Any:
+        """Answer one read.
+
+        Args:
+            url: The address.
+            **_more: Unused.
+
+        Returns:
+            The reply.
+
+        Raises:
+            DomainError: As the map says.
+        """
+        answer = answers.get(url.partition("/contents/")[2], _ABSENT)
+        if answer is _ABSENT:
+            raise DomainError("connectors.not_found", status=404)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(github, "get_json", get)
+
+
+@pytest.mark.parametrize(
+    ("answers", "found"),
+    [
+        ({"": []}, False),
+        ({"": [], "a": []}, False),
+        ({"": [], "a": [], "a/b": []}, False),
+        ({"": [], "a": {"type": "symlink"}}, True),
+        ({"": [], "a": {"type": "submodule"}}, True),
+        ({"": [], "a": {"type": "file"}}, True),
+        ({"": [], "a": [], "a/b": {"type": "symlink"}}, True),
+        ({"": [], "a": [], "a/b": [], "a/b/c.json": {"type": "symlink"}}, True),
+        ({"": [], "a": [], "a/b": [], "a/b/c.json": None}, True),
+    ],
+    ids=["no a", "no b", "no file", "link", "submodule", "file", "inner link", "file link", "null"],
+)
+def test_a_path_behind_a_link_differs_from_no_path(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], found: bool
+) -> None:
+    """GitHub says "not found" for both, so the entry of each folder above the file decides."""
+    _tree(monkeypatch, answers)
+    result = github.config_file_at(None, "octo/app", "c0", "a/b/c.json", 100)
+    assert result["missing"] is True
+    assert result.get("not_a_file", False) is found
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {},
+        {"": {"type": "dir"}},
+        {"": []} | {"a": None},
+        {"": []} | {"a": {"message": "try later"}},
+        {"": []} | {"a": DomainError("connectors.provider_error", status=502)},
+        {"": []} | {"a": DomainError("connectors.rate_limited", status=429)},
+    ],
+    ids=["no access", "odd root", "null", "odd folder", "outage", "limit"],
+)
+def test_an_answer_that_proves_nothing_is_no_missing_file(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]
+) -> None:
+    """A lost access or a broken reply must not look like a repository without the file."""
+    _tree(monkeypatch, answers)
+    with pytest.raises(DomainError):
+        github.config_file_at(None, "octo/app", "c0", "a/b/c.json", 100)
+
+
+def test_a_file_that_is_there_needs_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The folders are read only for a missing file."""
+    _tree(monkeypatch, {"a/c.json": {"type": "file", "size": 2, "encoding": "base64", "content": "e30="}})
+    assert github.config_file_at(None, "octo/app", "c0", "a/c.json", 100)["content"] == b"{}"
+
+
 @pytest.mark.parametrize(
     "path",
     [

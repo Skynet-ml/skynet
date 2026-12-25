@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "تغییر فایل‌ها",
   "agent.approval.kind.file_read": "خواندن فایل‌ها",
   "agent.approval.kind.mcp_tool": "استفاده از یک ابزار",
+  "agent.approval.mcp_server": "سرور",
+  "agent.approval.mcp_tool": "ابزار",
   "agent.approval.kind.other": "اجازه به یک اقدام",
   "agent.approval.note_label": "عامل به جای آن چه باید بکند",
   "agent.approval.note_placeholder": "برای مثال: به جای آن نامش را تغییر بده",

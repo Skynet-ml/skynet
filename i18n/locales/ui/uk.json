@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "Змінити файли",
   "agent.approval.kind.file_read": "Прочитати файли",
   "agent.approval.kind.mcp_tool": "Використати інструмент",
+  "agent.approval.mcp_server": "Сервер",
+  "agent.approval.mcp_tool": "Інструмент",
   "agent.approval.kind.other": "Дозволити дію",
   "agent.approval.note_label": "Що агенту зробити натомість",
   "agent.approval.note_placeholder": "Наприклад: краще перейменуй його",

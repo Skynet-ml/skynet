@@ -10,6 +10,7 @@ import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons"
 
 import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
+import { McpCallNames } from "./McpCallNames";
 import { ScriptRequest, withoutScript } from "./ScriptRequest";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
@@ -181,6 +182,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
       <ScriptRequest payload={payload} />
+      <McpCallNames payload={payload} />
       {payload.schedule && <ScheduleSummary schedule={payload.schedule} />}
       {payload.tool === "open_draft_pull_request" && (
         <p className="mb-1.5 px-2 pt-1 text-[0.75rem] text-foreground" data-testid="approval-push-warning">

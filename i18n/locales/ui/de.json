@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "Dateien ändern",
   "agent.approval.kind.file_read": "Dateien lesen",
   "agent.approval.kind.mcp_tool": "Ein Tool verwenden",
+  "agent.approval.mcp_server": "Server",
+  "agent.approval.mcp_tool": "Tool",
   "agent.approval.kind.other": "Eine Aktion erlauben",
   "agent.approval.note_label": "Was der Agent stattdessen tun soll",
   "agent.approval.note_placeholder": "Zum Beispiel: stattdessen umbenennen",

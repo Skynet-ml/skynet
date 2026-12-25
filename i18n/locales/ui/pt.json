@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "Alterar arquivos",
   "agent.approval.kind.file_read": "Ler arquivos",
   "agent.approval.kind.mcp_tool": "Usar uma ferramenta",
+  "agent.approval.mcp_server": "Servidor",
+  "agent.approval.mcp_tool": "Ferramenta",
   "agent.approval.kind.other": "Permitir uma ação",
   "agent.approval.note_label": "O que o agente deve fazer em vez disso",
   "agent.approval.note_placeholder": "Por exemplo: renomeie em vez disso",

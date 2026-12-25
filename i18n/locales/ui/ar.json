@@ -4312,6 +4312,8 @@
   "agent.approval.kind.file_change": "تغيير الملفات",
   "agent.approval.kind.file_read": "قراءة الملفات",
   "agent.approval.kind.mcp_tool": "استخدام أداة",
+  "agent.approval.mcp_server": "الخادم",
+  "agent.approval.mcp_tool": "الأداة",
   "agent.approval.kind.other": "السماح بإجراء",
   "agent.approval.note_label": "ما الذي يجب أن يفعله الوكيل بدلاً من ذلك",
   "agent.approval.note_placeholder": "مثال: أعد تسميته بدلاً من ذلك",
