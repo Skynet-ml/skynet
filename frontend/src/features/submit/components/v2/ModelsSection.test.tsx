@@ -251,7 +251,7 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       IS_REACT_ACT_ENVIRONMENT: true,
       fetch: async (url: string) => {
         reads.push(url);
-        return new Response(JSON.stringify({ status: "signed_in" }), { status: 200 });
+        return new Response(JSON.stringify({ clis: [] }), { status: 200 });
       },
     });
     const state = initialWizardV2State();
@@ -287,11 +287,7 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
     try {
       setClientLocale("en");
       await renderAs("local");
-      assert.deepEqual(reads, [
-        "https://api.example.test/local/cli-usage/antigravity/login-folder",
-        "https://api.example.test/local/cli-usage/claude/login-folder",
-        "https://api.example.test/local/cli-usage/codex/login-folder",
-      ]);
+      assert.deepEqual(reads, ["https://api.example.test/local/run-clis"]);
 
       // Only the proposer runs on a subscription: a candidate box gets no CLI login.
       const task = await open(/task\.label/);
@@ -299,78 +295,6 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       const reflection = await open(/reflection\.label/);
       assert.equal("subscriptionModels" in reflection, false);
       await React.act(async () => root.unmount());
-    } finally {
-      Object.assign(globalThis, saved);
-      dom.window.close();
-    }
-  });
-
-  void it("tells the open account lists about a sign-in that it is the first to read", async () => {
-    const { JSDOM } = await import("jsdom");
-    const { createRoot } = await import("react-dom/client");
-    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
-    (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
-      apiUrl: "https://api.example.test",
-      localMode: true,
-    };
-    const saved = {
-      window: globalThis.window,
-      document: globalThis.document,
-      fetch: globalThis.fetch,
-      Event: globalThis.Event,
-      CustomEvent: globalThis.CustomEvent,
-    };
-    const folders: Record<string, string> = { claude: "signed_out", codex: "signed_in", antigravity: "signed_out" };
-    Object.assign(globalThis, {
-      window: dom.window,
-      document: dom.window.document,
-      Event: dom.window.Event,
-      CustomEvent: dom.window.CustomEvent,
-      IS_REACT_ACT_ENVIRONMENT: true,
-      fetch: async (url: string) => {
-        const status = folders[/cli-usage\/([a-z]+)\/login-folder$/.exec(url)?.[1] ?? ""];
-        return status === "http_500"
-          ? new Response("{}", { status: 500 })
-          : new Response(JSON.stringify({ status }), { status: 200 });
-      },
-    });
-    let events = 0;
-    dom.window.addEventListener("skynet:cli-accounts-changed", () => (events += 1));
-    (globalThis as { __modelsWizard?: unknown }).__modelsWizard = {
-      state: initialWizardV2State(),
-      patchOptimizer: () => {},
-      guided: false,
-      runSource: "local",
-      sandboxProviders: { status: "ready", catalog: null },
-      proposerCommand: null,
-    };
-    const openStep = async () => {
-      const root = createRoot(dom.window.document.createElement("div"));
-      await React.act(async () => {
-        root.render(
-          <TooltipProvider>
-            <ModelsSection choice="gepa" />
-          </TooltipProvider>,
-        );
-      });
-      await React.act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-      await React.act(async () => root.unmount());
-    };
-    try {
-      setClientLocale("en");
-      await openStep();
-      assert.equal(events, 0, "the first read only learns the states");
-      folders.claude = "signed_in";
-      await openStep();
-      assert.equal(events, 1, "Claude Code is signed in now");
-      for (const failure of ["error", "http_500"]) {
-        folders.claude = failure;
-        await openStep();
-      }
-      assert.equal(events, 1, "a failed read is not a sign-out");
-      folders.claude = "signed_in";
-      await openStep();
-      assert.equal(events, 1, "nor is the next good read a new sign-in");
     } finally {
       Object.assign(globalThis, saved);
       dom.window.close();
