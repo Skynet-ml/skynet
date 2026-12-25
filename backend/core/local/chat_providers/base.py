@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import enum
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -137,6 +137,22 @@ class TurnOptions:
     fast_mode: bool = False
 
 
+def turn_mode(mode: ChatMode, interaction_mode: InteractionMode) -> ChatMode:
+    """Return the runtime mode that a turn runs with.
+
+    A plan turn has Supervised permissions, the strictest ones, whatever the chat's own mode is: each command and
+    each edit then needs the user's approval. The chat's stored mode does not change, so its next turn has it again.
+
+    Args:
+        mode: The chat's mode.
+        interaction_mode: ``plan`` for a turn that asks for a plan only.
+
+    Returns:
+        The mode.
+    """
+    return ChatMode.SUPERVISED if interaction_mode == "plan" else mode
+
+
 @dataclass(frozen=True)
 class SessionConfig:
     """What a provider needs to open a chat session.
@@ -144,7 +160,7 @@ class SessionConfig:
     Attributes:
         model: The provider-local model id (the part after ``<provider>/``).
         cwd: The chat's folder: the picked folder, else the per-chat scratch folder.
-        mode: The T3 runtime mode.
+        mode: The T3 runtime mode. A ``plan`` turn always has the one of :func:`turn_mode`.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
         command_note: What the main model must know beside a slash command, also part of ``system_prompt``. It
@@ -198,23 +214,9 @@ class SessionConfig:
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
 
-
-def planned_command_config(config: SessionConfig, prompt: str) -> SessionConfig:
-    """Return the config of a turn, with Supervised permissions for a command in plan mode.
-
-    A command can bring a task, an agent or tools of its own, so the plan instructions alone do not hold it back.
-    The chat's own mode could then let it change files with no question.
-
-    Args:
-        config: The turn's config.
-        prompt: The user's message.
-
-    Returns:
-        The config to run the turn with.
-    """
-    if config.interaction_mode == "plan" and prompt.lstrip().startswith(("/", "$")):
-        return replace(config, mode=ChatMode.SUPERVISED)
-    return config
+    def __post_init__(self) -> None:
+        """Set the mode of :func:`turn_mode`. Every CLI turn has this config, so no provider can plan with more."""
+        object.__setattr__(self, "mode", turn_mode(self.mode, self.interaction_mode))
 
 
 @dataclass(frozen=True)

@@ -280,6 +280,44 @@ def test_opencode_adds_reasoning_to_output(tmp_path: Path) -> None:
     assert bucket["cost_source"] == "providerReported"
 
 
+def test_opencode_counts_a_copied_session_once(tmp_path: Path) -> None:
+    """A fork copies each message with new ids and the same time and cost, but the user paid once."""
+    created = _NOW - 3600 * 1000
+
+    def reply(at: int, output: int) -> dict[str, Any]:
+        """Return an assistant message.
+
+        Args:
+            at: When OpenCode created it.
+            output: Its output tokens.
+
+        Returns:
+            The message.
+        """
+        return {
+            "role": "assistant",
+            "modelID": "model-x",
+            "providerID": "acme",
+            "time": {"created": at},
+            "cost": 0.25,
+            "tokens": {"input": 10, "output": output, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        }
+
+    _opencode_db(
+        tmp_path / ".local" / "share" / "opencode" / "opencode.db",
+        [
+            ("a1", "s1", created, reply(created, 20)),
+            ("a2", "s1", created + 1, reply(created + 1, 20)),
+            ("b1", "s2", created, reply(created, 20)),
+            ("b2", "s2", created + 1, reply(created + 1, 20)),
+            ("b3", "s2", created + 2, reply(created + 2, 7)),
+        ],
+    )
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 47
+    assert bucket["cost_usd"] == pytest.approx(0.75)
+
+
 def test_price_formula_with_cache_read_and_one_hour_write() -> None:
     """List cost uses each cache rate; savings are cached tokens times the read discount."""
     rates = pricing.lookup_rates(pricing.build_rate_table(_PRICES), "claude-test")

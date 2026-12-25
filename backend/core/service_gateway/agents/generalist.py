@@ -77,7 +77,7 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, USER_AWAY, ChatMode, turn_mode
 from ...local.chat_providers.claude import PROVIDER_ID as CLAUDE_PROVIDER_ID
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
@@ -6602,6 +6602,11 @@ async def _drive_generalist_agent(
             (the model spent its turn thinking), so the user sees an error
             instead of an empty message.
     """
+    # Only a host CLI turn has settings: a managed or BYOK chat has no plan mode, so it has no such limit.
+    planning = cli_settings is not None and cli_settings.interaction_mode == "plan"
+    # A CLI turn takes the chat's own mode, and its ``SessionConfig`` applies the same rule.
+    chat_mode = ChatMode(trust_mode)
+    trust_mode = turn_mode(chat_mode, "plan" if planning else "default").value
     async with _mcp_session(mcp_url, auth_header=auth_header) as session, AsyncExitStack() as stack:
         listing = await session.list_tools()
         allowed_names = screen_tools(tools_for(wizard_state), wizard_state)
@@ -6636,7 +6641,8 @@ async def _drive_generalist_agent(
             return await (_decline_away if authoring_flag.away else ask_approval)(pending)
 
         authoring_flag.chat_allowed = chat_rules(chat_allowed_tools)
-        authoring_flag.auto_review = auto_review
+        # A plan turn has Supervised permissions, so the user answers and no reviewer does.
+        authoring_flag.auto_review = None if planning else auto_review
         screen = wizard_state.get("wizard_screen") if "wizard_screen" in wizard_state else None
         turn_id = uuid.uuid4().hex
         dspy_tools = [
@@ -7059,8 +7065,6 @@ async def _drive_generalist_agent(
 
         ask_input = None if authoring_flag.away else ask_user
 
-        # Only a host CLI turn has settings: a managed or BYOK chat has no plan mode, so it has no such limit.
-        planning = cli_settings is not None and cli_settings.interaction_mode == "plan"
         # The routes' own hints tell which only read; a route that asks in Supervised mode never counts.
         plan_reads = _PLAN_READ_TOOLS | {
             spec.name
@@ -7122,9 +7126,7 @@ async def _drive_generalist_agent(
                     program,
                     model=model,
                     cwd=cwd,
-                    # A CLI can enforce its plan mode only by its instructions (Codex), so the helper also asks
-                    # before each change: Full access must not let it write from a chat that only plans.
-                    mode=ChatMode.SUPERVISED if planning else ChatMode(trust_mode),
+                    mode=chat_mode,
                     # The child's own session does not know that its parent turn began by itself.
                     system_prompt=f"{program.signature.instructions}\n\n{_AWAY_SUBAGENT_PROMPT}"
                     if authoring_flag.away
@@ -7477,7 +7479,7 @@ async def _drive_generalist_agent(
                     react,
                     model=cli_model,
                     cwd=cwd,
-                    mode=ChatMode(trust_mode),
+                    mode=chat_mode,
                     system_prompt=signature.instructions,
                     history=chat_history,
                     # The notices in front of the message hold text of jobs and subagents, not of the user.

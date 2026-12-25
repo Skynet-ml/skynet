@@ -1592,25 +1592,43 @@ async def test_a_review_in_plan_mode_cannot_change_files(
     assert session._mode is ChatMode.SUPERVISED
 
 
-@pytest.mark.parametrize(
-    ("typed", "mode"),
-    [
-        ("/init", ChatMode.SUPERVISED),
-        ("/goal Ship it", ChatMode.SUPERVISED),
-        ("/deploy", ChatMode.SUPERVISED),
-        ("Look at this", ChatMode.FULL_ACCESS),
-    ],
-)
-async def test_a_command_in_plan_mode_cannot_change_files(
-    tmp_path: Path, fake_codex: Path, typed: str, mode: ChatMode
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
+    tmp_path: Path, fake_codex: Path, mode: ChatMode
 ) -> None:
-    """A command can bring its own task, so in plan mode it runs read-only, also in a chat with full access.
+    """Full access answers Codex's questions itself, but not in a plan turn; the thread then gets its own mode back.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        mode: The chat's mode.
+    """
+    asked = []
+    for interaction_mode, resume_id in (("plan", None), ("default", "thr_1")):
+        session = codex.CodexChatSession(str(fake_codex))
+        config = _config(tmp_path, "approval", mode, interaction_mode=interaction_mode, resume_id=resume_id)
+        try:
+            events = await _run(session, config, ApprovalDecision.DECLINE)
+        finally:
+            await session.close()
+        asked.append(len([event for event in events if isinstance(event, ApprovalRequested)]))
+    assert asked[0] == 2
+    assert asked[1] == (0 if mode is ChatMode.FULL_ACCESS else 2)
+    plan, normal = [m["params"] for m in _log(tmp_path) if m.get("method") == "turn/start"]
+    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= plan.items()
+    assert codex.turn_permissions(mode).items() <= normal.items()
+    assert [turn["collaborationMode"]["mode"] for turn in (plan, normal)] == ["plan", "default"]
+    assert codex.load_permissions(mode).items() <= _sent(tmp_path, "thread/resume").items()
+
+
+@pytest.mark.parametrize("typed", ["/init", "/goal Ship it", "/deploy", "$deploy", "Look at this"])
+async def test_a_message_in_plan_mode_cannot_change_files(tmp_path: Path, fake_codex: Path, typed: str) -> None:
+    """Codex plans by instruction only, so each plan turn runs read-only, also in a chat with full access.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_codex: The fake ``codex`` executable.
         typed: The user's message.
-        mode: The runtime mode that the turn uses.
     """
     session = codex.CodexChatSession(str(fake_codex))
     config = _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, interaction_mode="plan")
@@ -1621,8 +1639,8 @@ async def test_a_command_in_plan_mode_cannot_change_files(
         await session.close()
     turn = _sent(tmp_path, "turn/start")
     assert turn["collaborationMode"]["mode"] == "plan"
-    assert codex.turn_permissions(mode).items() <= turn.items()
-    assert session._mode is mode
+    assert codex.turn_permissions(ChatMode.SUPERVISED).items() <= turn.items()
+    assert session._mode is ChatMode.SUPERVISED
 
 
 async def test_init_sends_the_task_of_the_terminal_command(tmp_path: Path, fake_codex: Path) -> None:
@@ -1659,6 +1677,28 @@ async def test_a_goal_with_a_file_gives_codex_the_file(tmp_path: Path, fake_code
         await session.close()
     assert _sent(tmp_path, "thread/goal/set")["objective"] == "Ship it"
     assert str(note) in json.dumps(_sent(tmp_path, "turn/start")["input"])
+
+
+@pytest.mark.parametrize(("resume_id", "method"), [("", "thread/start"), ("thr_1", "thread/resume")])
+async def test_a_review_reads_the_command_note_in_the_thread(
+    tmp_path: Path, fake_codex: Path, resume_id: str, method: str
+) -> None:
+    """``review/start`` has no field for the note, and its reviewer reads the thread's developer instructions.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        resume_id: The thread of the chat.
+        method: The request that loads the thread.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    config = _config(tmp_path, "text", system_prompt="rules\n\nask GPT", command_note="ask GPT", resume_id=resume_id)
+    try:
+        await _run(session, config, prompt="/review with GPT")
+    finally:
+        await session.close()
+    assert "ask GPT" in _sent(tmp_path, method)["developerInstructions"]
+    assert _sent(tmp_path, "review/start")["target"] == {"type": "custom", "instructions": "with GPT"}
 
 
 async def test_a_goal_turn_carries_the_command_note(tmp_path: Path, fake_codex: Path) -> None:

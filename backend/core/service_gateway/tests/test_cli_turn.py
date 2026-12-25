@@ -884,6 +884,119 @@ async def test_an_mcp_approval_that_is_not_surely_skynets_asks_the_user(
     assert [e["data"]["id"] for e in events if e["event"] == "tool_start"] == ["c"]
 
 
+@pytest.mark.parametrize(("session_scope", "cards"), [(True, 1), (False, 2)])
+async def test_an_answer_for_the_chat_covers_only_a_request_that_allows_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, session_scope: bool, cards: int
+) -> None:
+    """An OpenCode command's file can change between two runs, so its card comes each time.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        session_scope: Whether the request takes an answer for the session.
+        cards: How many cards the user sees for two equal requests.
+    """
+    asked: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the action for the chat.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            An approval for the chat.
+        """
+        asked.append(pending)
+        return True, "conversation"
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for the same command twice.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answers.
+
+        Yields:
+            The approvals and the end of the turn.
+        """
+        for request_id in ("r1", "r2"):
+            yield ApprovalRequested(
+                request_id, "command", "bash", "/deploy", {"template": request_id}, session_scope=session_scope
+            )
+            while request_id not in provider.answers:
+                provider.answered.clear()
+                await provider.answered.wait()
+        yield TurnCompleted(resume_id="s")
+
+    _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(_tool("list_jobs")), tmp_path, [], approve=approve), 10)
+    assert len(asked) == cards
+
+
+async def test_an_answer_for_the_chat_in_auto_mode_does_not_cover_a_plan_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A plan turn asks as Supervised does, also for what the user allowed in the chat's own mode.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the action for the chat.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            An approval for the chat.
+        """
+        asked.append(pending)
+        return True, "conversation"
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for one command.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The approval and the end of the turn.
+        """
+        yield ApprovalRequested("r1", "command", "bash", "ls", {"command": "ls"})
+        while "r1" not in provider.answers:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s")
+
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", frozenset({"auto_review", "plan_mode"}))
+    cards = []
+    for interaction_mode in ("default", "default", "plan"):
+        await asyncio.wait_for(
+            cli_turn.run_host_cli_turn(
+                _program(_tool("list_jobs")),
+                model="fake/m1",
+                cwd=tmp_path,
+                mode=ChatMode.AUTO,
+                system_prompt="",
+                history=[],
+                fields={"wizard_state": "{}", "user_message": "hi"},
+                state_file=tmp_path / "cli-session.json",
+                emit=lambda _event: None,
+                approve=approve,
+                turn_settings=cli_turn.CliTurnSettings(interaction_mode=interaction_mode),
+            ),
+            10,
+        )
+        cards.append(len(asked))
+    assert cards == [1, 1, 2]
+
+
 @pytest.mark.parametrize("token", ["setup-token", None], ids=["skynet_sign_in", "mac_sign_in"])
 async def test_a_claude_turn_uses_the_claude_account_signed_in_to_skynet(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None

@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 
-from core.local.chat_providers import opencode
+from core.local.chat_providers import opencode, opencode_v2
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
     BackgroundEnded,
     BackgroundOutcome,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -52,7 +53,7 @@ _FAKE = textwrap.dedent(
     scenario = os.environ.get("FAKE_OC_SCENARIO", "text")
     events = queue.Queue()
     S = "ses_new"
-    state = {"jobs": [], "inbox": [], "active": {}, "models": 0, "agent": "build"}
+    state = {"jobs": [], "inbox": [], "active": {}, "models": 0, "lists": 0, "agent": "build"}
 
     def log(entry):
         if os.environ.get("FAKE_OC_LOG"):
@@ -217,7 +218,13 @@ _FAKE = textwrap.dedent(
                 return self.answer({"data": [{"name": "skynet", "status": {"status": "connected"}}]})
             if path == "/api/command":
                 entry = json.loads(os.environ.get("FAKE_OC_ENTRY", "{}"))
-                return self.answer({"data": [{"name": "review", **entry}]})
+                script = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "stages.json")
+                stages = json.load(open(script)) if os.path.exists(script) else [["review"]]
+                names = stages[min(state["lists"], len(stages) - 1)]
+                state["lists"] += 1
+                if names == "grows":
+                    names = [f"plugin-{n}" for n in range(state["lists"])]
+                return self.answer({"data": [{"name": name, **entry} for name in names]})
             if path == "/api/session":
                 return self.answer({"data": {"id": S}})
             if path == "/api/session/active":
@@ -621,6 +628,26 @@ async def test_plan_mode_keeps_compact_and_text(session: opencode.OpenCodeSessio
     ]
 
 
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_a_plan_turn_asks_the_user_and_the_next_turn_has_the_chats_mode(
+    session: opencode.OpenCodeSession, tmp_path: Path, mode: ChatMode
+) -> None:
+    """OpenCode 2 replaces the rules, so each turn sends its own: Supervised ones for a plan turn.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        mode: The chat's mode.
+    """
+    for interaction_mode in ("plan", "default"):
+        config = _config(tmp_path, "error", mode=mode, resume_id="ses_new", interaction_mode=interaction_mode)
+        await _collect(session, config)
+    assert [body["permissions"] for body in _sent(tmp_path, "PATCH", "/api/session/ses_new")] == [
+        opencode_v2._permissions(opencode.plan_rules(ChatMode.SUPERVISED, "general")),
+        opencode_v2._permissions(opencode.permission_rules(mode)),
+    ]
+
+
 async def test_a_command_with_an_unread_file_asks_in_supervised_mode(
     session: opencode.OpenCodeSession, tmp_path: Path
 ) -> None:
@@ -726,3 +753,135 @@ async def test_list_models_waits_for_the_first_full_list(session: opencode.OpenC
         ProviderModel("opencode/ant", "Ant"),
         ProviderModel("opencode/big-pickle", "Big Pickle", ("high",)),
     ]
+
+
+# A new OpenCode 2.6.6 server listed its commands in this way while its plugins loaded.
+_STAGES = [[], ["init", "review"], ["init", "review", "goal"], ["init", "review", "goal"]]
+
+
+async def test_the_menu_gets_the_list_of_a_server_that_finished_its_start(
+    session: opencode.OpenCodeSession, tmp_path: Path
+) -> None:
+    """The first answers of a new server are empty or short, and the app keeps a list for minutes.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    (tmp_path / "stages.json").write_text(json.dumps(_STAGES))
+    assert [row.name for row in await session.list_commands(tmp_path)] == ["init", "review", "goal", "compact"]
+
+
+@pytest.mark.parametrize("stages", [[[]], ["grows"]], ids=["empty", "grows"])
+async def test_a_list_that_does_not_settle_is_no_list(
+    stages: list[Any], session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read fails, so the app keeps its last good list and soon asks again.
+
+    Args:
+        stages: The stages of the fake's list.
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Makes the polls fast.
+    """
+    monkeypatch.setattr(opencode_v2, "_POLL_SECONDS", 0.01)
+    (tmp_path / "stages.json").write_text(json.dumps(stages))
+    with pytest.raises(opencode.OpenCodeError, match="command list"):
+        await session.list_commands(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [[[], ["init"], ["init", "deploy"]], [["init"]] * 5 + [["init", "deploy"]]],
+    ids=["during the start", "after the list settled"],
+)
+async def test_a_command_that_loads_late_still_runs(
+    stages: list[list[str]], session: opencode.OpenCodeSession, tmp_path: Path
+) -> None:
+    """A turn reads the list again before it refuses a name, and reports the full list.
+
+    Args:
+        stages: The stages of the fake's list.
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    (tmp_path / "stages.json").write_text(json.dumps(stages))
+    events = await _collect(session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS), "/deploy now")
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    sent = _sent(tmp_path, "POST", "/api/session/ses_new/command")
+    assert sent == [{"name": "deploy", "text": "now", "files": []}]
+    listed = [[row["name"] for row in event.rows] for event in events if isinstance(event, CommandsListed)]
+    assert listed == [["init", "deploy", "compact"]]
+
+
+@pytest.mark.parametrize(("stages", "reported"), [([["init"]], 1), (["grows"], 0)], ids=["settled", "grows"])
+async def test_an_unknown_command_is_refused_after_a_bounded_wait(
+    stages: list[Any],
+    reported: int,
+    session: opencode.OpenCodeSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name that never comes sends nothing, and a list that did not settle is not reported.
+
+    Args:
+        stages: The stages of the fake's list.
+        reported: How many lists the turn reports.
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Makes the waits short.
+    """
+    monkeypatch.setattr(opencode_v2, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(opencode, "_LATE_COMMAND_SECONDS", 0.2)
+    (tmp_path / "stages.json").write_text(json.dumps(stages))
+    events = await asyncio.wait_for(_collect(session, _config(tmp_path, "text"), "/nothing"), 20)
+    assert events[-1] == TurnCompleted("ses_new", "error", unknown_command="nothing")
+    assert len([event for event in events if isinstance(event, CommandsListed)]) == reported
+    assert len(_sent(tmp_path, "GET", "/api/command")) > 2
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/command") == []
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+
+
+async def test_a_stop_ends_the_wait_for_a_late_command(
+    session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn during the wait, and then the command is not called unknown.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Stops the turn at the second read of the settled list.
+    """
+    read = opencode_v2.OpenCodeV2.commands
+    reads: list[int] = []
+
+    async def read_then_stop(server: opencode_v2.OpenCodeV2) -> tuple[list[dict[str, Any]], bool]:
+        """Read the list, and stop the turn at the second read.
+
+        Args:
+            server: The server.
+
+        Returns:
+            The list, and whether it settled.
+        """
+        reads.append(1)
+        if len(reads) == 2:
+            await session.interrupt()
+        return await read(server)
+
+    monkeypatch.setattr(opencode_v2.OpenCodeV2, "commands", read_then_stop)
+    events = await _collect(session, _config(tmp_path, "text"), "/nothing")
+    assert events[-1] == TurnCompleted("ses_new", "interrupted")
+    assert len(reads) == 2
+
+
+async def test_a_file_path_does_not_wait_for_a_command(session: opencode.OpenCodeSession, tmp_path: Path) -> None:
+    """A message that starts with a path is text, so it does not wait for a late command.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+    """
+    await _collect(session, _config(tmp_path, "text"), "/etc/hosts is what?")
+    assert len(_sent(tmp_path, "GET", "/api/command")) == 2
+    assert len(_sent(tmp_path, "POST", "/api/session/ses_new/prompt")) == 1

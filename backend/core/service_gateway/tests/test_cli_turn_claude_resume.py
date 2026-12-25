@@ -360,6 +360,21 @@ async def test_a_code_mode_session_goes_on_in_a_new_session_with_code_mode_off(
     assert "code_mode" not in stored
 
 
+async def test_a_plan_turn_of_an_auto_chat_keeps_the_session(monkeypatch: pytest.MonkeyPatch, chat: Path) -> None:
+    """The plan turn is Supervised, but it starts no code mode: the chat's next Auto turn could not resume it.
+
+    Args:
+        monkeypatch: Makes the CLI answer.
+        chat: The chat's folder.
+    """
+    monkeypatch.setenv("FAKE_KIND", "answer")
+    for interaction_mode in ("plan", "default"):
+        turn = _turn(chat, "hello", code_mode=True, mode=ChatMode.AUTO, interaction_mode=interaction_mode)
+        await asyncio.wait_for(turn, 20)
+    assert _log(chat, "start") == [None, "new-0"]
+    assert _ran(chat) == ("new-0", False)
+
+
 async def _end_kept() -> None:
     """End the kept CLIs, as an app restart does."""
     while kept_clis.kept:

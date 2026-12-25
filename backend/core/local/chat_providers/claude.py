@@ -1122,21 +1122,17 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode, thinking-summary and code mode settings.
+        The fast mode, thinking-summary, plan mode and code mode settings.
     """
+    code_mode = _code_mode(config)
     return {
         # Off is explicit, because the user's own settings can turn fast mode on.
         "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
-        **(
-            {
-                "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"},
-                # Plan mode uses the same classifier by default, and the model can enter plan mode by itself.
-                "useAutoModeDuringPlan": False,
-            }
-            if _code_mode(config)
-            else {}
-        ),
+        **({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if code_mode else {}),
+        # Plan mode lets the classifier of Auto mode approve a command by default, and the user must approve each
+        # one. In code mode, the model can also enter plan mode by itself.
+        **({"useAutoModeDuringPlan": False} if code_mode or config.interaction_mode == "plan" else {}),
     }
 
 
@@ -2019,6 +2015,7 @@ class ClaudeCodeSession:
         self._spent_before: float | None = 0.0
         self._context_window: int | None = None
         self._full_access = False
+        self._planning = False
         self._session_id: str | None = None
         self._interrupted = False
         # A steer waits for the turn's own prompt, so the CLI reads the user's messages in order.
@@ -2092,8 +2089,8 @@ class ClaudeCodeSession:
             login_generation(self._account) if config.login_generation is None else config.login_generation
         )
         self._title_message = title_input(config.title_message)
-        # In a plan turn that the user chose, the CLI's asks still go to the user.
-        self._full_access = config.mode is ChatMode.FULL_ACCESS and config.interaction_mode != "plan"
+        self._full_access = config.mode is ChatMode.FULL_ACCESS
+        self._planning = config.interaction_mode == "plan"
         self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
         self._away = config.wake
         binary = await asyncio.to_thread(find_claude)
@@ -3549,12 +3546,17 @@ class ClaudeCodeSession:
         )
         suggestions = request.get("permission_suggestions")
         once = False
-        if self._code_mode and isinstance(suggestions, list):
-            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``.
+        if (self._code_mode or self._planning) and isinstance(suggestions, list):
+            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``. In a plan
+            # turn, no other mode may take the place of plan mode.
             kept = [
                 item
                 for item in suggestions
-                if not (isinstance(item, dict) and item.get("type") == "setMode" and item.get("mode") == "auto")
+                if not (
+                    isinstance(item, dict)
+                    and item.get("type") == "setMode"
+                    and (self._planning or item.get("mode") == "auto")
+                )
             ]
             # An empty list means that the CLI suggests nothing, and then the answer allows the whole tool.
             once = bool(suggestions) and not kept
@@ -3842,6 +3844,18 @@ def _auto_mode_disabled(folder: Mapping[str, str]) -> bool:
     return False
 
 
+def _is_internal(name: str) -> bool:
+    """Tell whether Claude Code lists a command that only a session of its own servers can run.
+
+    Args:
+        name: The command.
+
+    Returns:
+        Whether the menu must leave it out.
+    """
+    return name.startswith("__") or name == "workflow-launch-exec"
+
+
 async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
     """Ask Claude Code for its commands in a folder, with no prompt and so no model call.
 
@@ -3886,7 +3900,9 @@ async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliComman
             if not isinstance(commands, list):
                 break
             return clean(
-                {**command, "hint": command.get("argumentHint")} for command in commands if isinstance(command, dict)
+                {**command, "hint": command.get("argumentHint")}
+                for command in commands
+                if isinstance(command, dict) and not _is_internal(str(command.get("name")))
             )
         raise OSError("claude gave no command list")
     finally:

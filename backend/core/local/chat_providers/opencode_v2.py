@@ -22,6 +22,7 @@ from core.local.chat_providers.base import BackgroundEnded, BackgroundOutcome
 EVENTS_PATH = "/api/event"
 _POLL_SECONDS = 0.3
 _POLL_TRIES = 30
+_READ_TIMEOUT_SECONDS = 10.0
 # The most messages that the server gives in one page.
 _PAGE_SIZE = 200
 # Marks Skynet's note for a command in the stored messages; the model does not see it.
@@ -233,13 +234,23 @@ class OpenCodeV2:
         body = {"text": text, "metadata": {_NOTE_KEY: True}, "resume": False}
         await self._call("POST", f"/api/session/{self._session_id}/synthetic", body)
 
-    async def commands(self) -> list[dict[str, Any]]:
-        """Read the slash commands.
+    async def commands(self) -> tuple[list[dict[str, Any]], bool]:
+        """Read the slash commands until two answers agree, because a new server still loads its plugins.
 
         Returns:
-            The commands.
+            The commands, and whether the list settled. An empty list never counts as settled.
         """
-        return (await self._call("GET", "/api/command"))["data"]
+        before: set[Any] = set()
+        entries: list[dict[str, Any]] = []
+        for _ in range(_POLL_TRIES):
+            listed = await asyncio.wait_for(self._call("GET", "/api/command"), _READ_TIMEOUT_SECONDS)
+            entries = [entry for entry in listed["data"] if isinstance(entry, dict)]
+            names = {str(entry.get("name")) for entry in entries}
+            if names and names == before:
+                return entries, True
+            before = names
+            await asyncio.sleep(_POLL_SECONDS)
+        return entries, False
 
     async def command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
         """Run a slash command.
