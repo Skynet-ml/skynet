@@ -305,14 +305,38 @@ def create_share_router(*, job_store) -> APIRouter:
     """
     router = APIRouter()
 
-    def _require_manage(session: Session, optimization_id: str, user: AuthenticatedUser) -> str | None:
-        """Ensure ``user`` may manage sharing for ``optimization_id``.
+    def _load_managed_job(optimization_id: str, user: AuthenticatedUser) -> tuple[str | None, dict[str, Any]]:
+        """Load the job row after checking that ``user`` may manage its sharing.
 
         Management is **owner-only**: only the job owner (its creator) or an
         admin may invite people, change roles, transfer ownership, and set
         general access. Editors and viewers — like strangers — 404 here
         (existence is never leaked, so non-managers can't even confirm the
         optimization exists).
+
+        Args:
+            optimization_id: Optimization being managed.
+            user: Authenticated caller.
+
+        Returns:
+            The job owner username (lowercased, ``None`` when the job carries
+            no owner) and the job row without its payload.
+
+        Raises:
+            DomainError: 404 when the optimization is unknown or the caller is
+                not the owner/admin (owner existence is not leaked).
+        """
+        try:
+            job_data = get_job_no_payload(job_store, optimization_id)
+        except KeyError:
+            raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id) from None
+        owner = job_owner(job_data)
+        if (owner is not None and owner == user.username) or is_admin(user):
+            return owner, job_data
+        raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
+
+    def _require_manage(session: Session, optimization_id: str, user: AuthenticatedUser) -> str | None:
+        """Ensure ``user`` may manage sharing for ``optimization_id``.
 
         Args:
             session: Open DB session.
@@ -327,22 +351,20 @@ def create_share_router(*, job_store) -> APIRouter:
             DomainError: 404 when the optimization is unknown or the caller is
                 not the owner/admin (owner existence is not leaked).
         """
-        try:
-            job_data = get_job_no_payload(job_store, optimization_id)
-        except KeyError:
-            raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id) from None
-        owner = job_owner(job_data)
-        if (owner is not None and owner == user.username) or is_admin(user):
-            return owner
-        raise DomainError("optimization.not_found", status=404, optimization_id=optimization_id)
+        owner, _ = _load_managed_job(optimization_id, user)
+        return owner
 
-    def _sharing_state(session: Session, optimization_id: str, owner: str | None) -> SharingState:
+    def _sharing_state(
+        session: Session, optimization_id: str, owner: str | None, *, overview: dict[str, Any] | None = None
+    ) -> SharingState:
         """Assemble the current :class:`SharingState` for an optimization.
 
         Args:
             session: Open DB session.
             optimization_id: Optimization to describe.
             owner: The job owner username (shown to managers).
+            overview: Parsed job overview when the caller already read it.
+                Routes that write must omit it, so the state shows the new row.
 
         Returns:
             The populated :class:`SharingState`.
@@ -362,7 +384,8 @@ def create_share_router(*, job_store) -> APIRouter:
         ]
         # Existence already validated by _require_manage; read the overview for
         # the current explore-corpus visibility flag.
-        overview = parse_overview(get_job_no_payload(job_store, optimization_id))
+        if overview is None:
+            overview = parse_overview(get_job_no_payload(job_store, optimization_id))
         return SharingState(
             general_access=general_access,
             general_role=general_role,
@@ -467,9 +490,9 @@ def create_share_router(*, job_store) -> APIRouter:
             DomainError: 404 when the optimization is unknown/inaccessible;
                 403 when the caller may not manage sharing.
         """
+        owner, job_data = _load_managed_job(optimization_id, current_user)
         with Session(job_store.engine) as session:
-            owner = _require_manage(session, optimization_id, current_user)
-            return _sharing_state(session, optimization_id, owner)
+            return _sharing_state(session, optimization_id, owner, overview=parse_overview(job_data))
 
     @router.put(
         "/optimizations/{optimization_id}/sharing",

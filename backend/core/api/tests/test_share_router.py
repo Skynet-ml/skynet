@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -198,6 +198,27 @@ def test_get_sharing_non_owner_404() -> None:
     _seed_job(store, username="alice")
     stranger = _client(store, user="bob")
     assert stranger.get("/optimizations/opt-share-1/sharing").status_code == 404
+
+
+def test_get_sharing_reads_the_job_once() -> None:
+    """GET sharing reads the job row once, and a refused caller reads no sharing table."""
+    store = _MemStore()
+    _seed_job(store)
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+
+    resp = _client(store, user="alice").get("/optimizations/opt-share-1/sharing")
+    assert resp.status_code == 200
+    assert resp.json()["owner"] == "alice"
+    assert sum("FROM jobs" in sql for sql in statements) == 1
+
+    statements.clear()
+    stranger = _client(store, user="bob")
+    refused = stranger.get("/optimizations/opt-share-1/sharing")
+    unknown = stranger.get("/optimizations/opt-unknown/sharing")
+    assert refused.status_code == unknown.status_code == 404
+    assert refused.text.replace("opt-share-1", "opt-unknown") == unknown.text
+    assert not [sql for sql in statements if "optimization_share" in sql]
 
 
 def test_put_visibility_toggles_is_private() -> None:
