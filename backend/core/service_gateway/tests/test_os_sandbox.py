@@ -2901,7 +2901,7 @@ def test_a_word_of_a_usual_command_closes_no_folder(chat: Chat, key: str, value:
     assert not names & _closed(chat, (key, value))
 
 
-@on_mac
+@real
 @pytest.mark.parametrize("value", [value for key, value in USUAL_COMMANDS if key == "credential.helper"][:2])
 def test_git_changes_a_folder_with_the_name_of_a_word(chat: Chat, value: str) -> None:
     """Check normal git work, in the real sandbox, in folders with the names of the words of a credential helper."""
