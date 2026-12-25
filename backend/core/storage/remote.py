@@ -4100,6 +4100,64 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
+    def list_jobs_by_status(
+        self, statuses: Sequence[str], *, username: str | None = None, limit_per_status: int = 100
+    ) -> list[dict[str, Any]]:
+        """List the runs in some statuses with the few fields the dashboard stream sends.
+
+        One statement gives one view of all statuses, so a run that changes
+        status during the read is not missed or listed twice. It never reads
+        ``payload`` or ``result``.
+
+        Args:
+            statuses: Statuses to list; the rows follow this order.
+            username: Restrict to jobs owned by this user when set.
+            limit_per_status: Maximum number of rows for each status.
+
+        Returns:
+            ``optimization_id``, ``status``, ``payload_overview``,
+            ``latest_metrics``, ``progress_count`` and ``log_count`` of each
+            run, by status and then newest first.
+        """
+        session = self._get_session()
+        try:
+            newest = func.row_number().over(partition_by=JobModel.status, order_by=JobModel.created_at.desc())
+            ranked = session.query(
+                JobModel.optimization_id,
+                JobModel.status,
+                JobModel.payload_overview,
+                JobModel.latest_metrics,
+                newest.label("place"),
+            ).filter(JobModel.status.in_(statuses))
+            if username:
+                ranked = ranked.filter(JobModel.username == username)
+            job = ranked.subquery("ranked").c
+            progress_count, log_count = (
+                session.query(func.count()).filter(model.optimization_id == job.optimization_id).scalar_subquery()
+                for model in (ProgressEventModel, LogEntryModel)
+            )
+            rows = (
+                session.query(
+                    job.optimization_id, job.status, job.payload_overview, job.latest_metrics, progress_count, log_count
+                )
+                .filter(job.place <= limit_per_status)
+                .order_by(case({name: place for place, name in enumerate(statuses)}, value=job.status), job.place)
+                .all()
+            )
+        finally:
+            session.close()
+        return [
+            {
+                "optimization_id": optimization_id,
+                "status": status,
+                "payload_overview": overview or {},
+                "latest_metrics": metrics or {},
+                "progress_count": progress,
+                "log_count": logs,
+            }
+            for optimization_id, status, overview, metrics, progress, logs in rows
+        ]
+
     def scan_jobs_for_analytics(
         self,
         *,
