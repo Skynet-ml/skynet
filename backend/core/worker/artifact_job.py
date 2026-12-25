@@ -475,8 +475,9 @@ def _tool_call(
             on_output=sink,
         )
         sink.flush()
-    except ServiceError as error:
+    except (ServiceError, UnicodeEncodeError) as error:
         # The broker refuses a bad call, such as an absolute path or one with ``..``.
+        # The sandbox client cannot send half a character (UnicodeEncodeError).
         # The model can correct it; budget and transport errors are not ServiceError
         # and still end the job.
         return f"The tool failed: {error}"

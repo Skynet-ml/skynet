@@ -957,12 +957,13 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
         return ""
     logger.info("next-message suggestion on %s (%s)", getattr(lm, "model", "?"), token_source)
     try:
-        return suggest_next_prompt(
+        suggestion = suggest_next_prompt(
             lm,
             [(turn.role, turn.content) for turn in req.turns],
             req.actions,
             _reply_language(req.locale),
         )
+        return make_storable(suggestion)
     except Exception:
         logger.warning("next-message suggestion failed", exc_info=True)
         return ""

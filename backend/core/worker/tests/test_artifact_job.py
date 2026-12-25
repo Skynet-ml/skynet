@@ -657,6 +657,40 @@ def test_a_refused_tool_call_goes_back_to_the_agent_and_the_job_goes_on(engine: 
     assert results["a"] == "The tool failed: Sandbox paths must be relative."
 
 
+def test_half_a_character_in_a_tool_call_goes_back_to_the_agent(engine: Engine) -> None:
+    """The sandbox client cannot send half a character; the agent gets the error, not a failed job."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    write = {"name": "write_file", "arguments": '{"path": "x", "content": "\\ud83d"}'}
+    finish = {"name": "finish", "arguments": '{"summary": "done"}'}
+    replies = iter(
+        {"role": "assistant", "tool_calls": [{"id": name, "function": call}]}
+        for name, call in (("a", write), ("b", finish))
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    class EncodingSession(FakeSession):
+        """A sandbox client that encodes each request to UTF-8, as httpx does."""
+
+        def write_files(self, files: dict[str, str]) -> None:
+            """Encode the files before the write.
+
+            Args:
+                files: Path to text.
+            """
+            json.dumps(files, ensure_ascii=False).encode("utf-8")
+            super().write_files(files)
+
+    _run(engine, make_box(EncodingSession(), chat))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.summary) == ("completed", "done")
+    assert _tool_results(bodies[1])["a"].startswith("The tool failed:")
+
+
 def test_tool_arguments_that_come_as_an_object_still_reach_the_tool(engine: Engine) -> None:
     """A provider that sends the arguments already parsed does not end the job as an internal error."""
     jobs, job_id = _job(engine, _AGENT)

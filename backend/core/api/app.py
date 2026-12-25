@@ -42,7 +42,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg2 import errors as pg_errors
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 try:
@@ -776,6 +778,68 @@ class CacheControlMiddleware:
         await self.app(scope, receive, send_with_cache)
 
 
+class UnstorableTextMiddleware:
+    """Answer text that cannot be stored with a 422, and report the fault without the text.
+
+    A handler for ``Exception`` cannot do this: Starlette raises the original
+    error again after it, so Sentry and the server would record the user's text.
+    Handlers for ``ValueError`` and ``DBAPIError`` would change the error that every
+    other fault of these types gives once a response started. Every other error
+    passes through unchanged.
+    """
+
+    def __init__(self, app: ASGIApp, respond: Callable[[Request], Response]) -> None:
+        """Wrap ``app``.
+
+        Args:
+            app: The downstream ASGI application.
+            respond: Builds the 422 answer to a request.
+        """
+        self.app = app
+        self.respond = respond
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the request, and replace an error that can hold the user's text.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+
+        Raises:
+            RuntimeError: The report without the text, when the answer already started.
+        """
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_and_note(message: Message) -> None:
+            """Note that the answer started, and forward the message."""
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note)
+            return
+        except Exception as exc:
+            if not _is_unstorable_text(exc):
+                raise
+            kind = type(exc).__name__
+        # Outside the ``except``, so the report has no ``__context__``. A model or the server itself can make
+        # the text, so a fault must not stay hidden. Name only the type and the route's template: the error's
+        # text, its causes and the path can hold the user's text.
+        route = getattr(scope.get("route"), "path", "?")
+        fault = RuntimeError(f"Text that cannot be stored in {scope['method']} {route} ({kind})")
+        if started:
+            # The server must cut the answer off, and the generic handler reports this error.
+            raise fault
+        capture_exception(fault)
+        logger.warning("%s", fault)
+        await self.respond(Request(scope))(scope, receive, send)
+
+
 class _SSEFriendlyGZipResponder(GZipResponder):
     """GZip responder that forwards ``text/event-stream`` bodies verbatim.
 
@@ -1353,8 +1417,7 @@ def create_app(
 
         Returns:
             A 500 :class:`JSONResponse` with a generic ``internal_error`` envelope,
-            a 507 ``local.disk_full`` envelope when the Mac app's disk is full, or a
-            422 ``artifacts.text_unstorable`` envelope for text that cannot be stored.
+            or a 507 ``local.disk_full`` envelope when the Mac app's disk is full.
         """
         if settings.local_mode and _is_disk_full(exc):
             # The Mac app has no storage budget (SKY-1187), so a full disk is
@@ -1366,22 +1429,6 @@ def create_app(
                 error_type="insufficient_storage",
                 detail="The disk is full. Free up space on your Mac and try again.",
                 code="local.disk_full",
-                headers=_cors_headers_for(request),
-            )
-        if _is_unstorable_text(exc):
-            # The request, a model or the server itself made the text, so report it too: a server fault must
-            # not stay hidden. Name only the type and the route's template: the error's text, its causes and
-            # the path can hold the user's text.
-            route = getattr(request.scope.get("route"), "path", "?")
-            fault = f"Text that cannot be stored in {request.method} {route} ({type(exc).__name__})"
-            capture_exception(RuntimeError(fault))
-            logger.warning(fault)
-            return _problem_response(
-                request,
-                status=422,
-                error_type="invalid_request",
-                detail=t_en("artifacts.text_unstorable"),
-                code="artifacts.text_unstorable",
                 headers=_cors_headers_for(request),
             )
         capture_exception(exc)
@@ -1408,6 +1455,26 @@ def create_app(
             # HTTPException, validation) run inside CORSMiddleware and don't need this.
             headers=_cors_headers_for(request),
         )
+
+    def _unstorable_text_response(request: Request) -> JSONResponse:
+        """Build the 422 answer for text that cannot be stored.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            A 422 ``artifacts.text_unstorable`` envelope.
+        """
+        return _problem_response(
+            request,
+            status=422,
+            error_type="invalid_request",
+            detail=t_en("artifacts.text_unstorable"),
+            code="artifacts.text_unstorable",
+        )
+
+    # Appended, so it is the innermost: CORS, request id and metrics see the 422.
+    app.user_middleware.append(Middleware(UnstorableTextMiddleware, respond=_unstorable_text_response))
 
     worker_stale_threshold = float(os.getenv("WORKER_STALE_THRESHOLD", "600"))
 

@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -1040,6 +1040,41 @@ def test_dispatch_sends_and_reserves_the_marked_body(database: Engine) -> None:
         result = dispatcher.dispatch("/chat/completions", request)
     assert result.status == 200
     assert sent[0]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+@pytest.mark.parametrize("kind", ["byok_model", "managed_model"])
+def test_half_a_character_in_the_history_does_not_stop_the_next_call(
+    database: Engine, kind: Literal["byok_model", "managed_model"]
+) -> None:
+    """An earlier paid answer with half a character goes back to the provider as ``?``; other text is unchanged."""
+    sent: list[bytes] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Keep the bytes the provider reads."""
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": CATALOG})
+        sent.append(request.content)
+        return httpx.Response(200, json={"id": "gen-half", "usage": {"cost": "0.001"}})
+
+    def body(text: str) -> dict[str, Any]:
+        """Build a call whose history holds the text."""
+        return {"model": "fixture/text", "max_tokens": 100, "messages": [{"role": "assistant", "content": text}]}
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        dispatcher = OpenRouterDispatcher(
+            _runtime(database),
+            api_key="private",
+            model="fixture/text",
+            role="task",
+            policy=ChargePolicy(kind),
+            client=client,
+        )
+        assert dispatcher.dispatch("/chat/completions", body("cut \ud83d")).status == 200
+        assert dispatcher.dispatch("/chat/completions", body("שלום 😀 \x00")).status == 200
+    assert json.loads(sent[0])["messages"][0]["content"] == "cut ?"
+    assert json.loads(sent[1])["messages"][0]["content"] == "שלום 😀 \x00"
+    # The exact bytes httpx builds for ``json=``, so the provider's prompt cache still matches.
+    assert sent[1] == httpx.Request("POST", "https://x.test", json=json.loads(sent[1])).content
 
 
 def test_dispatch_passes_the_box_tag_to_admission(database: Engine) -> None:

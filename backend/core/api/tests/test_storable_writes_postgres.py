@@ -17,16 +17,26 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Annotated, Any, cast
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+import sentry_sdk
+from fastapi import Body, FastAPI, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, SecretStr
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.transport import Transport
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
+from ... import error_reporting
 from ...billing.budgets import BudgetService
 from ...config import settings
 from ...models.hardening import HardeningJobModel
@@ -57,6 +67,7 @@ from ...worker.chat_schedules import KIND_INTERVAL, NewSchedule, RunResult, crea
 from .. import model_catalog
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..errors import DomainError
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..remote_mcp import mount_remote_mcp
 from ..remote_mcp_repo import register_repo_tools
@@ -445,7 +456,7 @@ def _runtime_job(store: _SchemaJobStore, value: str) -> list[Any]:
 
 
 def _usage_evidence(store: _SchemaJobStore, value: str) -> list[Any]:
-    """Settle a paid provider call whose evidence holds the text.
+    """Write the text with each budget call that stores evidence: extend, pending, settle, reject and release.
 
     Args:
         store: The job store.
@@ -461,21 +472,48 @@ def _usage_evidence(store: _SchemaJobStore, value: str) -> list[Any]:
         session.commit()
     service = BudgetService(engine=store.engine)
     budget = service.create("alice", 50, idempotency_key="b")
-    operation = service.reserve(
-        budget.id,
-        "alice",
-        operation_key="o",
-        generation=0,
-        phase="setup",
-        cost_kind="model",
-        request_fingerprint="fixture",
-        price_snapshot={"version": "fixture-v1"},
-        max_cents=40,
+
+    def dispatched(key: str, provider_id: str | None = None) -> str:
+        """Reserve and dispatch one sandbox operation.
+
+        Args:
+            key: The operation key.
+            provider_id: The provider's id of the request, when it gave one.
+
+        Returns:
+            The operation id.
+        """
+        operation = service.reserve(
+            budget.id,
+            "alice",
+            operation_key=key,
+            generation=0,
+            phase="setup",
+            cost_kind="sandbox",
+            request_fingerprint="fixture",
+            price_snapshot={"version": "fixture-v1"},
+            max_cents=10,
+        )
+        service.mark_dispatched(operation.id, "alice", provider_id)
+        return operation.id
+
+    evidence = {"text": value}
+    settled = dispatched("settled", "provider-1")
+    service.extend_coverage(
+        settled, "alice", evidence_key="extended", max_cents=20, max_wallet_cents=20, evidence=evidence
     )
-    service.mark_dispatched(operation.id, "alice", "provider-1")
-    service.settle(operation.id, "alice", evidence_key="e", actual_cents=2, evidence={"model": value})
+    service.mark_pending(settled, "alice", evidence_key="pending", evidence=evidence)
+    service.settle(settled, "alice", evidence_key="settled", actual_cents=2, evidence=evidence)
+    service.reject(dispatched("rejected"), "alice", evidence_key="rejected", evidence=evidence)
+    released = dispatched("released")
+    service.mark_pending(released, "alice")
+    service.release_unconfirmed(
+        released, "alice", dispatched_before=datetime.now(UTC) + timedelta(minutes=1), reason=value
+    )
     with Session(store.engine) as session:
-        return [session.scalars(select(ExecutionUsageEvidenceModel.evidence)).one()["model"]]
+        documents = session.scalars(select(ExecutionUsageEvidenceModel.evidence)).all()
+    assert len(documents) == 5
+    return [document.get("text", document.get("reason")) for document in documents]
 
 
 @pytest.mark.parametrize("kind", _TEXTS)
@@ -731,28 +769,259 @@ def test_other_database_errors_stay_a_generic_500(
     assert app_client.get("/__probe").status_code == 500
 
 
-@pytest.mark.parametrize("kind", ["nul", "half"])
-def test_text_that_cannot_be_stored_is_reported_without_the_text(
-    app_client: TestClient, store: _SchemaJobStore, caplog: pytest.LogCaptureFixture, kind: str
+class _KeptEvents(Transport):
+    """A Sentry transport that keeps each envelope and sends nothing."""
+
+    def __init__(self) -> None:
+        """Start with no envelope."""
+        super().__init__()
+        self.payloads: list[tuple[str | None, dict[str, Any]]] = []
+
+    def capture_envelope(self, envelope: Envelope) -> None:
+        """Keep the parts of the envelope.
+
+        Args:
+            envelope: What the SDK would send.
+        """
+        self.payloads += [(item.type, item.payload.json or {}) for item in envelope.items]
+
+    def errors(self) -> list[list[tuple[str, str]]]:
+        """Return the type and the text of each error in each error event, the cause first."""
+        return [
+            [(value["type"], value["value"]) for value in payload["exception"]["values"]]
+            for kind, payload in self.payloads
+            if kind == "event"
+        ]
+
+
+@pytest.fixture
+def sentry(monkeypatch: pytest.MonkeyPatch) -> Iterator[_KeptEvents]:
+    """Run the real error reporting setup, with a transport that sends nothing.
+
+    Args:
+        monkeypatch: Sets the DSN and the transport.
+
+    Yields:
+        The transport.
+    """
+    kept = _KeptEvents()
+    before = sentry_sdk.get_global_scope().client
+    monkeypatch.setattr(settings, "sentry_dsn", SecretStr("https://key@example.invalid/1"))
+    monkeypatch.setattr(settings, "sentry_traces_sample_rate", 1.0)
+    monkeypatch.setattr(error_reporting, "_configured", False)
+    monkeypatch.setattr(sentry_sdk, "init", partial(sentry_sdk.init, transport=kept))
+    # Its own scope, so an event holds no breadcrumb of an earlier test.
+    with sentry_sdk.isolation_scope() as scope:
+        scope.clear()
+        assert error_reporting.configure_error_reporting("backend")
+        yield kept
+        sentry_sdk.get_client().close(timeout=0)
+    sentry_sdk.get_global_scope().set_client(before)
+
+
+def _served(client: TestClient) -> TestClient:
+    """Return a client whose server logs each error that the app raises, as uvicorn does.
+
+    Args:
+        client: The client of the app.
+
+    Returns:
+        A client of the same app.
+    """
+    app = client.app
+
+    async def server(scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the app, and log its error with the traceback."""
+        try:
+            await app(scope, receive, send)
+        except Exception:
+            logging.getLogger("uvicorn.error").exception("Exception in ASGI application\n")
+            raise
+
+    return TestClient(server, raise_server_exceptions=False)
+
+
+def _log_text(caplog: pytest.LogCaptureFixture) -> str:
+    """Return every log record of every logger, with its traceback.
+
+    Args:
+        caplog: The records.
+
+    Returns:
+        The text.
+    """
+    return "\n".join(logging.Formatter("%(name)s %(message)s").format(record) for record in caplog.records)
+
+
+def _telemetry(value: str) -> dict[str, Any]:
+    """Return a telemetry batch.
+
+    Args:
+        value: The text of a property.
+
+    Returns:
+        The body.
+    """
+    return {"events": [{"name": "page_view", "properties": {"k": value}}]}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "kind"),
+    [
+        ("PATCH", "/account/experience", lambda text: {"intake": {"k": text}}, "nul"),
+        ("POST", "/telemetry/events", _telemetry, "nul"),
+        ("POST", "/telemetry/events", _telemetry, "half"),
+        ("POST", "/__probe", lambda text: text, "nul"),
+        ("POST", "/__probe", lambda text: text, "half"),
+    ],
+    ids=["account-nul", "telemetry-nul", "telemetry-half", "driver-nul", "driver-half"],
+)
+def test_text_that_cannot_be_stored_is_reported_once_without_the_text(
+    sentry: _KeptEvents,
+    app_client: TestClient,
+    store: _SchemaJobStore,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    path: str,
+    body: Callable[[str], Any],
+    kind: str,
 ) -> None:
-    """A server or a model can make the text, so the 422 also reports the fault, with no text (SM-g-1)."""
-    secret = "private-words" + _TEXTS[kind][0]
+    """A server or a model can make the text, so the 422 also reports the fault, with no text (SM-g-1, SM-h-1)."""
+
+    def probe(value: Annotated[str, Body()]) -> None:
+        """Write the text through the driver."""
+        with store.engine.connect() as connection:
+            connection.execute(text("SELECT CAST(:value AS text)"), {"value": value})
+
+    cast(FastAPI, app_client.app).add_api_route("/__probe", probe, methods=["POST"])
+    with caplog.at_level(logging.DEBUG):
+        response = _send(_served(app_client), method, path, body("private-words" + _TEXTS[kind][0]))
+    assert (response.status_code, response.json().get("code")) == (422, "artifacts.text_unstorable"), response.text
+    [[(name, report)]] = sentry.errors()
+    assert name == "RuntimeError"
+    assert report.startswith(f"Text that cannot be stored in {method} {path} (")
+    # The payloads also hold the context, the breadcrumbs, the stack and the trace.
+    assert "private-words" not in json.dumps(sentry.payloads)
+    logs = _log_text(caplog)
+    assert "private-words" not in logs
+    assert "uvicorn.error" not in logs
+    assert f"core.api.app {report}" in logs
+
+
+def test_the_refusal_of_text_stays_readable_from_the_web_app(app_client: TestClient) -> None:
+    """The browser hides an answer with no CORS header, and refuses one with two."""
 
     def probe() -> None:
-        """Write the text."""
-        with store.engine.connect() as connection:
-            connection.execute(text("SELECT CAST(:value AS text)"), {"value": secret})
+        """Encode half a character."""
+        "a\ud83d".encode()
 
     cast(FastAPI, app_client.app).add_api_route("/__probe", probe)
-    with patch("core.api.app.capture_exception") as capture, caplog.at_level(logging.DEBUG):
-        assert app_client.get("/__probe?q=private-words").status_code == 422
-    [[fault]] = [call.args for call in capture.call_args_list]
-    assert "GET /__probe" in str(fault)
-    assert "private-words" not in str(fault)
-    assert (fault.__cause__, fault.__context__) == (None, None)
-    ours = [record for record in caplog.records if record.name.startswith("core.")]
-    assert [record.getMessage() for record in ours] == [str(fault)]
-    assert ours[0].exc_info is None
+    origin = settings.cors_origins_list[0]
+    response = app_client.get("/__probe", headers={"Origin": origin})
+    assert response.status_code == 422
+    assert response.headers.get_list("access-control-allow-origin") == [origin]
+    assert response.json()["trace_id"] == response.headers["x-request-id"]
+
+
+def _streamed(error: Callable[[], object]) -> StreamingResponse:
+    """Return an answer that fails after its first part.
+
+    Args:
+        error: Raises the error.
+
+    Returns:
+        The answer.
+    """
+
+    def parts() -> Iterator[str]:
+        """Send one part, then fail."""
+        yield "first"
+        error()
+
+    return StreamingResponse(parts())
+
+
+@pytest.mark.parametrize("place", ["stream", "background"])
+def test_an_error_after_the_answer_started_is_reported_once_without_the_text(
+    sentry: _KeptEvents, app_client: TestClient, caplog: pytest.LogCaptureFixture, place: str
+) -> None:
+    """The status is sent, so the server must cut the answer off, and the report still holds no text."""
+
+    def fail() -> None:
+        """Encode half a character."""
+        "private-words\ud83d".encode()
+
+    def probe() -> Response:
+        """Fail in the stream or after the answer."""
+        if place == "stream":
+            return _streamed(fail)
+        return Response("first", background=BackgroundTask(fail))
+
+    cast(FastAPI, app_client.app).add_api_route("/__probe", probe, response_model=None)
+    with caplog.at_level(logging.DEBUG):
+        assert _served(app_client).get("/__probe").status_code == 200
+    report = ("RuntimeError", "Text that cannot be stored in GET /__probe (UnicodeEncodeError)")
+    assert sentry.errors() == [[report]]
+    assert "private-words" not in json.dumps(sentry.payloads)
+    logs = _log_text(caplog)
+    assert "private-words" not in logs
+    assert "uvicorn.error Exception in ASGI application" in logs
+
+
+class _Unknown(BaseModel):
+    count: int
+
+
+def _raise(error: BaseException) -> None:
+    """Raise the error.
+
+    Args:
+        error: The error.
+    """
+    raise error
+
+
+_OTHER_ERRORS: dict[str, tuple[Callable[[], object], int, str | None]] = {
+    "value": (lambda: int("x"), 500, "ValueError"),
+    "pydantic": (lambda: _Unknown.model_validate({"count": "x"}), 500, "ValidationError"),
+    "json": (lambda: json.loads("{"), 500, "JSONDecodeError"),
+    "database": (lambda: _raise(OperationalError("SELECT 1", {}, Exception("gone"))), 500, "OperationalError"),
+    "http": (lambda: _raise(HTTPException(status_code=409, detail="taken")), 409, None),
+    "domain": (lambda: _raise(DomainError("dataset.not_found", status=404)), 404, None),
+    "request": (lambda: _raise(RequestValidationError([])), 422, None),
+}
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["answer", "stream"])
+@pytest.mark.parametrize("name", _OTHER_ERRORS)
+def test_other_errors_keep_their_answer_and_their_report(
+    sentry: _KeptEvents, app_client: TestClient, name: str, started: bool
+) -> None:
+    """Each other error keeps its answer, and an unhandled one keeps one report with its own traceback."""
+    error, status, reported = _OTHER_ERRORS[name]
+
+    def probe() -> Response:
+        """Fail before the answer or in the stream."""
+        if started:
+            return _streamed(error)
+        error()
+        return Response()
+
+    cast(FastAPI, app_client.app).add_api_route("/__probe", probe, response_model=None)
+    response = app_client.get("/__probe")
+    if started:
+        assert response.status_code == 200
+        # Starlette raises its own error for a handled type, with the first one as the cause.
+        [chain] = sentry.errors()
+        assert chain[-1][0] == (reported or "RuntimeError")
+        return
+    assert response.status_code == status
+    assert response.json().get("code") != "artifacts.text_unstorable"
+    assert [chain[-1][0] for chain in sentry.errors()] == ([reported] if reported else [])
+    if reported:
+        [event] = [payload for kind, payload in sentry.payloads if kind == "event"]
+        frames = event["exception"]["values"][-1]["stacktrace"]["frames"]
+        assert "probe" in [frame["function"] for frame in frames]
 
 
 @pytest.mark.parametrize("bad", ["a\x00", "a\ud83d"], ids=["nul", "half"])

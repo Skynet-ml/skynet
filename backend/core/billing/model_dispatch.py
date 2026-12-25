@@ -26,6 +26,7 @@ from .openrouter_quotes import (
     price_decision_request,
     price_embedding_request,
     price_text_request,
+    request_content,
 )
 from .operation_pricing import (
     ChargePolicy,
@@ -844,7 +845,11 @@ class ProviderDispatcher:
                 answer = self._batch.run(priced.body, batch_rates(priced.quote))
                 return settle(answer.status, "application/json", answer.body, answer.interrupted, None)
             with self._client.stream(
-                "POST", f"{base_url}{path}", headers=headers, json=priced.body, follow_redirects=False
+                "POST",
+                f"{base_url}{path}",
+                headers=headers,
+                content=request_content(priced.body),
+                follow_redirects=False,
             ) as response:
                 content_type = response.headers.get("content-type", "application/json")
                 try:

@@ -28,6 +28,7 @@ from ...billing.model_dispatch import OpenRouterDispatcher
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.runtime import BudgetRuntime, UsagePendingError
 from ...config import settings
+from ...storage.artifacts import make_storable
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..openrouter_byok import own_openrouter_key
 from ..suggest_model import byok_suggest_model, hosted_suggest_model
@@ -112,7 +113,8 @@ def _parse(content: str, suffix: str) -> CompletionResponse:
     # Some models wrap JSON in a code fence or add a sentence around it.
     match = re.search(r"\{.*\}", content, re.DOTALL)
     try:
-        data = json.loads(match.group(0)) if match else None
+        # The user paid for the answer, so half a character in it must not refuse it.
+        data = make_storable(json.loads(match.group(0))) if match else None
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, dict):

@@ -34,6 +34,7 @@ from ..service_gateway.optimization.blackbox import package_setup
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
 from ..service_gateway.optimization.blackbox.sandbox_scorer import _raise_control
+from ..storage.artifacts import make_storable
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.preflights import PreflightStore
 from ..worker.vercel_dspy import run_vercel_dspy
@@ -122,7 +123,7 @@ class _PreviewEvents:
         if event.get("type") == "preflight_result":
             self.result = event["result"]["workflow_result"]
         elif event.get("type") == "preview_token" and self.on_token is not None:
-            self.on_token({"field": str(event["field"]), "chunk": str(event["chunk"])})
+            self.on_token(make_storable({"field": str(event["field"]), "chunk": str(event["chunk"])}))
         elif event.get("type") == "error":
             self.error = str(event.get("error") or "The isolated preview failed.")
         elif event.get("type") == "terminal":
