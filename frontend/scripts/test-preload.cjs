@@ -27,3 +27,9 @@ if (!process.env.NODE_OPTIONS?.includes(preload)) {
 if (process.env.JITI_ALIAS) {
   process.env.JITI_ALIAS = JSON.stringify({ ...entries, ...JSON.parse(process.env.JITI_ALIAS) });
 }
+
+// React's development build reports each render and element to the browser
+// profiler when these two functions exist. Nobody reads that data in a test,
+// and Node keeps every report in memory. React works the same without them.
+delete console.timeStamp;
+delete console.createTask;
