@@ -1,6 +1,6 @@
 """Pin the frontend's copies of billing constants to the backend's.
 
-The wallet endpoint serves the usage markup and BYOK fee, but the frontend
+The wallet endpoint serves the markups and BYOK fee, but the frontend
 seeds its first paint from ``DEFAULT_PRICING_TERMS``; top-up packs and the
 cent value are hand-copied outright. The backend charges the real amounts;
 this test parses the frontend sources and fails the moment a copy drifts, so
@@ -43,6 +43,7 @@ def test_default_pricing_terms_match_backend_defaults() -> None:
     assert block is not None
     terms = {name: float(value) for name, value in re.findall(r"(\w+):\s*([0-9.]+)", block.group(1))}
     assert terms["usageMarkup"] == pytest.approx(Settings.model_fields["usage_markup"].default)
+    assert terms["sandboxMarkup"] == pytest.approx(Settings.model_fields["sandbox_markup"].default)
     assert terms["byokFeeFraction"] == _pricing_terms().byok_fee_fraction == pricing.BYOK_FEE_FRACTION == 0
 
 

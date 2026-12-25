@@ -449,10 +449,11 @@ def test_anthropic_stream_merges_final_cost_without_inventing_zero() -> None:
 
 
 def test_usage_markup_applies_to_platform_paid_costs_but_not_byok(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mark up sandbox and managed dollars but do not charge BYOK model calls."""
-    monkeypatch.setattr(settings, "usage_markup", 1.15)
-    assert ChargePolicy("sandbox").convert(Decimal("0.01")).total == Decimal("1.15")
-    assert ChargePolicy("managed_model").convert(Decimal("0.01")).total == Decimal("1.15")
+    """Mark up sandbox and managed dollars, each at its own rate, but do not charge BYOK model calls."""
+    monkeypatch.setattr(settings, "usage_markup", 1.055)
+    monkeypatch.setattr(settings, "sandbox_markup", 1.2)
+    assert ChargePolicy("sandbox").convert(Decimal("0.01")).total == Decimal("1.2")
+    assert ChargePolicy("managed_model").convert(Decimal("0.01")).total == Decimal("1.055")
     byok = ChargePolicy("byok_model").convert(Decimal("0.01"))
     assert byok.total == byok.wallet == Decimal(0)
 
