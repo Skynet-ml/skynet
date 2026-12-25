@@ -16,8 +16,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import math
 import posixpath
+import re
 import shlex
 import zlib
 from collections.abc import Callable
@@ -28,6 +28,7 @@ import dspy
 
 from ...api.errors import DomainError
 from ...connectors.dataset_mcp import UNTRUSTED_NOTE
+from ...storage.artifacts import make_storable
 from . import repo_box_programs as box
 from .attachment_sandbox import SandboxCommandRunner
 from .background_calls import RUNNING_COMMAND
@@ -55,6 +56,8 @@ _ANSWER_BYTES = 2_000_000
 # More than the job's own limits, so the job ends itself first.
 _GRACE_SECONDS = 20
 _NO_PYTHON = "SKYNET-NO-PYTHON"
+# The chat page reads a command's state from these texts, also in the middle of a line.
+_STATUS = re.compile(r"Process (?:running with session ID|exited with code) -?\d+")
 _SOURCE = base64.b64encode(zlib.compress(Path(box.__file__).read_bytes(), 9)).decode()
 _LOADER = "import base64,sys,zlib;exec(compile(zlib.decompress(base64.b64decode(sys.argv[1])),'skynet','exec'))"
 
@@ -103,7 +106,7 @@ def read_answer(output: str) -> dict[str, Any]:
     line = next((text for text in reversed(output.splitlines()) if text.startswith(box.ANSWER)), "")
     try:
         unpacked = zlib.decompressobj().decompress(base64.b64decode(line[len(box.ANSWER) :]), _ANSWER_BYTES)
-        answer = json.loads(unpacked)
+        answer = make_storable(json.loads(unpacked))
     except (ValueError, zlib.error, RecursionError):
         answer = None
     if not isinstance(answer, dict):
@@ -169,7 +172,7 @@ def _hook_seconds(given: Any) -> float:
     Returns:
         The seconds, at most :data:`HOOK_SECONDS`.
     """
-    valid = isinstance(given, int | float) and not isinstance(given, bool) and math.isfinite(given) and given > 0
+    valid = isinstance(given, int | float) and not isinstance(given, bool) and given > 0
     return min(given, HOOK_SECONDS) if valid else HOOK_SECONDS
 
 
@@ -238,15 +241,16 @@ def _text_map(value: Any) -> bool:
 
 
 def _quoted(texts: list[str]) -> str:
-    """Join texts of repository programs, so that none looks like a running command of Skynet.
+    """Join texts of repository programs, so that none looks like the state or output of a command.
 
     Args:
         texts: The texts.
 
     Returns:
-        One text with a size limit.
+        One text with a size limit. Each line after the first one starts with ``> ``.
     """
-    return RUNNING_COMMAND.sub("[removed]", "\n".join(texts)[:_NOTE_CHARS])
+    # The chat page reads the exit code and the output from whole lines. JavaScript also ends a line at \r and U+2028.
+    return _STATUS.sub("[removed]", "\n> ".join("\n".join(texts).splitlines())[:_NOTE_CHARS])
 
 
 class RepositoryPrograms:
@@ -427,7 +431,9 @@ class RepositoryPrograms:
             failed = "The tool reported an error.\n" if answer.get("failed") else ""
             return f"{failed}{UNTRUSTED_NOTE}\n{answer.get('text') or '(The tool returned no text.)'}"
 
-        return self._around(f"mcp__{server}__{tool}", given, REPO_FOLDER, run)
+        # Hooks name a tool with "_" for each other character. With the raw name, a guard hook would not run.
+        hook_name = re.sub(r"[^A-Za-z0-9_-]", "_", f"mcp__{server}__{tool}")
+        return self._around(hook_name, given, REPO_FOLDER, run)
 
     def _servers(self) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
         """Read the servers, if they are on now.
@@ -461,7 +467,8 @@ class RepositoryPrograms:
             ProgramsError: When it cannot run.
         """
         if server not in specs:
-            raise ProgramsError(problems.get(server, f"{SERVERS_FILE} has no server with this name"))
+            unknown = problems.get("(others)", f"{SERVERS_FILE} has no server with this name")
+            raise ProgramsError(problems.get(server, unknown))
         return specs[server]
 
     def _file(self, path: str) -> tuple[dict[str, Any], str]:
@@ -487,10 +494,12 @@ class RepositoryPrograms:
         read = self._files[path]
         if read["too_large"]:
             return {}, f"{path} is larger than {FILE_BYTES // 1000} KB, so Skynet does not use it."
+        if read.get("not_a_file"):
+            return {}, f"{path} is not a regular file in the selected commit, so Skynet does not use it."
         if read["content"] is None:
             return {}, ""
         try:
-            value = json.loads(read["content"])
+            value = make_storable(json.loads(read["content"]))
         except (ValueError, RecursionError):
             value = None
         return (value, "") if isinstance(value, dict) else ({}, f"{path} is not a valid JSON object.")

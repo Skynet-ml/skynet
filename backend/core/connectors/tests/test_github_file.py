@@ -95,6 +95,29 @@ def test_missing_file_is_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
+    "body",
+    [{"type": "symlink", "target": "../x"}, {"type": "submodule"}, [{"type": "file"}]],
+    ids=["link", "sub", "dir"],
+)
+def test_a_path_that_is_not_a_file_differs_from_no_path(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
+    """A link, submodule or folder stays missing for the code view, and a caller can tell it from an absent path."""
+    monkeypatch.setattr(github, "get_json", lambda *_args, **_kwargs: body)
+    found = github.file_at(None, "octo/app", "main", ".mcp.json", 100)
+    assert found == {"content": None, "size": None, "missing": True, "too_large": False, "not_a_file": True}
+
+    def absent(*_args: Any, **_kwargs: Any) -> Any:
+        """Answer as GitHub does for an absent path.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.not_found", status=404)
+
+    monkeypatch.setattr(github, "get_json", absent)
+    assert "not_a_file" not in github.file_at(None, "octo/app", "main", ".mcp.json", 100)
+
+
+@pytest.mark.parametrize(
     "path",
     [
         "",

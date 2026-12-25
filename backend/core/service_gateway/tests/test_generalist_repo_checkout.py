@@ -631,7 +631,13 @@ _EDIT = ("exec_command", {"cmd": "echo fixed >> repo/app.py"})
 )
 @pytest.mark.parametrize(
     "call",
-    [_EDIT, ("write_stdin", {"session_id": 1, "chars": "y"}), (PULL_REQUEST_TOOL, {"title": "Fix", "body": ""})],
+    [
+        _EDIT,
+        ("write_stdin", {"session_id": 1, "chars": "y"}),
+        (PULL_REQUEST_TOOL, {"title": "Fix", "body": ""}),
+        (REPOSITORY_MCP_TOOLS, {}),
+        (REPOSITORY_MCP_CALL, {"server": "good", "tool": "echo"}),
+    ],
     ids=lambda call: call[0],
 )
 async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
@@ -643,6 +649,8 @@ async def test_nothing_works_in_the_old_repository_after_a_change_of_repository(
 ) -> None:
     """The turn's sandbox still holds the first repository, so its commands and pull request wait for the next turn."""
     chat = RepoChat(tmp_path, monkeypatch)
+    config = RepositoryConfig(mcp_servers=True)
+    monkeypatch.setattr(generalist_module, "repository_config_of_chat", lambda *_args: config)
     events = await _switch(monkeypatch, chat, [("set_environment", target), call])
     ended = _ended(events, call[0])
     assert ended["status"] == "error"
