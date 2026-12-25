@@ -185,6 +185,15 @@ _KILL_GROUP_SCRIPT = (
 )
 _MARKER_SCRIPT = f'{_STATE}; test -e "$state.$2" && rm -f -- "$state.$2"'
 _WRITE_FILE_SCRIPT = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"'
+# The model mailbox makes a folder with this prefix as root, so only root can
+# write there. Keep it equal to ``ROOT_MAILBOX_PREFIX`` in
+# ``core/billing/model_mailbox.py``. The script writes only into a real folder
+# that root owns, so the box user cannot lead root's write elsewhere.
+_ROOT_MODEL_PREFIX = "/tmp/.app-root-model-"
+_ROOT_WRITE_FILE_SCRIPT = (
+    'folder=$(dirname -- "$1"); if [ ! -d "$folder" ] || [ -L "$folder" ] || [ ! -O "$folder" ]; then '
+    'echo "$folder is not a folder of root" >&2; exit 1; fi; cat > "$1"'
+)
 _READ_FILE_SCRIPT = f'test -f "$1" || exit {_MISSING_FILE_EXIT}; exec cat -- "$1"'
 _NAME_UNSAFE = re.compile(r"[^a-z0-9-]+")
 _NAME_DASHES = re.compile(r"-{2,}")
@@ -1095,6 +1104,9 @@ class AppleContainerEnvironment(SandboxEnvironment):
     async def upload_files(self, files: Mapping[str, str]) -> None:
         """Write text files into the container, creating parent directories.
 
+        A file in a root model mailbox folder is written as root; every other
+        file is written as the image's user.
+
         Args:
             files: Maps each sandbox path to its text content. A relative
                 path is relative to the container's working directory.
@@ -1105,7 +1117,13 @@ class AppleContainerEnvironment(SandboxEnvironment):
         """
         name = self._require_running()
         for path, text in files.items():
-            args = self._exec_args(name, *_SHELL, _WRITE_FILE_SCRIPT, "skynet-write", _check_path(path), stdin=True)
+            target = _check_path(path)
+            script = _WRITE_FILE_SCRIPT
+            normal = posixpath.normpath(target)
+            root = normal.startswith(_ROOT_MODEL_PREFIX)
+            if root:
+                target, script = normal, _ROOT_WRITE_FILE_SCRIPT
+            args = self._exec_args(name, *_SHELL, script, "skynet-write", target, stdin=True, root=root)
             result = await _cli(self._bin, args, stdin=text.encode("utf-8"))
             if result.returncode != 0:
                 raise SandboxInfraError(

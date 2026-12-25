@@ -136,7 +136,7 @@ async def test_turn_stream_sends_capacity_code(monkeypatch: pytest.MonkeyPatch) 
     events = [
         ev
         async for ev in generalist_module.run_generalist_agent(
-            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en"
+            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en", command_variables=True
         )
     ]
 
@@ -178,7 +178,7 @@ async def test_turn_stream_sends_the_code_of_a_service_error(
     events = [
         ev
         async for ev in generalist_module.run_generalist_agent(
-            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en"
+            wizard_state=WizardState(), chat_history=[], user_message="go", locale="en", command_variables=True
         )
     ]
     assert [ev["data"] for ev in events if ev["event"] == "error"] == [data]

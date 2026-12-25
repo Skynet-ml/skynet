@@ -866,15 +866,16 @@ def _telemetry(value: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("method", "path", "body", "kind"),
+    ("method", "path", "route", "body", "kind"),
     [
-        ("PATCH", "/account/experience", lambda text: {"intake": {"k": text}}, "nul"),
-        ("POST", "/telemetry/events", _telemetry, "nul"),
-        ("POST", "/telemetry/events", _telemetry, "half"),
-        ("POST", "/__probe", lambda text: text, "nul"),
-        ("POST", "/__probe", lambda text: text, "half"),
+        ("PATCH", "/account/experience", None, lambda text: {"intake": {"k": text}}, "nul"),
+        ("POST", "/telemetry/events", None, _telemetry, "nul"),
+        ("POST", "/telemetry/events", None, _telemetry, "half"),
+        ("POST", "/__probe", None, lambda text: text, "nul"),
+        ("POST", "/__probe", None, lambda text: text, "half"),
+        ("POST", "/__probe/words-in-path", "/__probe/{word}", lambda text: text, "half"),
     ],
-    ids=["account-nul", "telemetry-nul", "telemetry-half", "driver-nul", "driver-half"],
+    ids=["account-nul", "telemetry-nul", "telemetry-half", "driver-nul", "driver-half", "path-half"],
 )
 def test_text_that_cannot_be_stored_is_reported_once_without_the_text(
     sentry: _KeptEvents,
@@ -883,6 +884,7 @@ def test_text_that_cannot_be_stored_is_reported_once_without_the_text(
     caplog: pytest.LogCaptureFixture,
     method: str,
     path: str,
+    route: str | None,
     body: Callable[[str], Any],
     kind: str,
 ) -> None:
@@ -893,13 +895,13 @@ def test_text_that_cannot_be_stored_is_reported_once_without_the_text(
         with store.engine.connect() as connection:
             connection.execute(text("SELECT CAST(:value AS text)"), {"value": value})
 
-    cast(FastAPI, app_client.app).add_api_route("/__probe", probe, methods=["POST"])
+    cast(FastAPI, app_client.app).add_api_route(route or "/__probe", probe, methods=["POST"])
     with caplog.at_level(logging.DEBUG):
         response = _send(_served(app_client), method, path, body("private-words" + _TEXTS[kind][0]))
     assert (response.status_code, response.json().get("code")) == (422, "artifacts.text_unstorable"), response.text
     [[(name, report)]] = sentry.errors()
     assert name == "RuntimeError"
-    assert report.startswith(f"Text that cannot be stored in {method} {path} (")
+    assert report.startswith(f"Text that cannot be stored in {method} {route or path} (")
     # The payloads also hold the context, the breadcrumbs, the stack and the trace.
     assert "private-words" not in json.dumps(sentry.payloads)
     logs = _log_text(caplog)

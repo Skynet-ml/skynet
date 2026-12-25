@@ -7,13 +7,21 @@ billing/telemetry readers see exactly the numbers the old history walk
 produced — including the fallback path for plain/mocked LMs.
 """
 
+import json
 import threading
 import time
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
+from typing import Any, cast
 
+import anyio
+import anyio.to_thread
 import dspy
+import litellm
 import pytest
 from dspy.clients.base_lm import GLOBAL_HISTORY
+from dspy.streaming import StreamListener, StreamResponse
+from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
 from core.service_gateway import language_models
 from core.service_gateway.language_models import (
@@ -268,3 +276,174 @@ def test_job_usage_snapshot_never_raises(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(language_models, "model_usages_from_history", boom)
     assert job_usage_snapshot() == []
+
+
+def _stream(monkeypatch: pytest.MonkeyPatch, deltas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Let LiteLLM stream fixed deltas for each call.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's call.
+        deltas: The delta of each chunk.
+
+    Returns:
+        The list that receives each request.
+    """
+    requests: list[dict[str, Any]] = []
+
+    async def acompletion(**request: Any) -> AsyncIterator[ModelResponseStream]:
+        """Answer one call.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            The stream.
+        """
+        requests.append(request)
+
+        async def chunks() -> AsyncIterator[ModelResponseStream]:
+            """Yield the chunks, and one that ends the reply."""
+            for delta in deltas:
+                yield ModelResponseStream(id="r", model="m", choices=[StreamingChoices(index=0, delta=Delta(**delta))])
+            yield ModelResponseStream(
+                id="r", model="m", choices=[StreamingChoices(index=0, delta=Delta(), finish_reason="stop")]
+            )
+
+        return chunks()
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    return requests
+
+
+async def _relayed(lm: dspy.LM, **kwargs: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Make one streamed call and read its chunks as the chat does.
+
+    Args:
+        lm: The LM.
+        **kwargs: The call's arguments.
+
+    Returns:
+        The delta of each chunk, and the call's outputs.
+    """
+    send, receive = anyio.create_memory_object_stream[Any](100)
+
+    def call() -> list[Any]:
+        """Run the call with its chunks sent to the stream."""
+        with dspy.context(send_stream=send):
+            return lm(**kwargs)
+
+    outputs = await anyio.to_thread.run_sync(call)
+    send.close()
+    return [chunk.model_dump()["choices"][0]["delta"] async for chunk in receive], outputs
+
+
+def _call_delta(arguments: str, index: int = 0) -> dict[str, Any]:
+    """Build a delta that holds a part of a tool call.
+
+    Args:
+        arguments: The part of the arguments.
+        index: The call's place in the reply.
+
+    Returns:
+        The delta.
+    """
+    function = {"name": "submit", "arguments": arguments}
+    return {"tool_calls": [{"index": index, "id": f"c{index}", "type": "function", "function": function}]}
+
+
+_PARTS = {
+    "split": (["ok \ud83d", "\ude00 end"], "ok 😀 end"),
+    "split-at-each-place": (["\ud83d", "\ude00", "\ud83d", "\ude00"], "😀😀"),
+    "alone": (["half \ud83d x", "y \ude00"], "half ? xy ?"),
+    "alone-at-a-cut": (["half \ud83d", " x"], "half ? x"),
+    "two-highs": (["a \ud83d", "\ud83d\ude00"], "a ?😀"),
+    "whole": (["שלום 😀", " end"], "שלום 😀 end"),
+}
+_FIELDS = {
+    "content": (lambda text: {"content": text}, lambda delta: delta["content"]),
+    "reasoning": (lambda text: {"reasoning_content": text}, lambda delta: delta["reasoning_content"]),
+    "details": (
+        lambda text: {"reasoning_details": [{"type": "reasoning.text", "text": text}]},
+        lambda delta: delta["reasoning_details"][0]["text"],
+    ),
+    "arguments": (
+        _call_delta,
+        lambda delta: delta["tool_calls"][0]["function"]["arguments"],
+    ),
+}
+
+
+@pytest.mark.parametrize("parts", _PARTS)
+@pytest.mark.parametrize("field", _FIELDS)
+async def test_a_character_in_two_chunks_arrives_whole(monkeypatch: pytest.MonkeyPatch, field: str, parts: str) -> None:
+    """A provider can cut an emoji between two chunks; the stream and the reply hold it whole, and no half (SM-i-1)."""
+    sent, expected = _PARTS[parts]
+    write, read = _FIELDS[field]
+    _stream(monkeypatch, [write(text) for text in sent])
+    deltas, [output] = await _relayed(_metered(), messages=[{"role": "user", "content": "go"}])
+    texts = [read(delta) or "" for delta in deltas[: len(sent)]]
+    for text in texts:
+        text.encode()
+    assert "".join(texts) == expected
+    reply = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, default=str)
+    if field != "details":
+        assert expected in reply
+
+
+async def test_the_halves_of_two_tool_calls_do_not_mix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each tool call keeps its own cut character, although their parts arrive in turn."""
+    parts = [("a\ud83d", 0), ("b\ud83d", 1), ("\ude00", 0), ("\ude01", 1)]
+    _stream(monkeypatch, [_call_delta(text, index) for text, index in parts])
+    deltas, _ = await _relayed(_metered(), messages=[{"role": "user", "content": "go"}])
+    calls = [call for delta in deltas for call in delta.get("tool_calls") or []]
+    texts = ["".join(call["function"]["arguments"] for call in calls if call["index"] == index) for index in (0, 1)]
+    assert texts == ["a😀", "b😁"]
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_request_holds_no_half_character(monkeypatch: pytest.MonkeyPatch, streamed: bool) -> None:
+    """The provider's client refuses a request with half a character, so it goes out as ``?``; the rest is as sent."""
+    requests = _stream(monkeypatch, [{"content": "ok"}])
+
+    def completion(**request: Any) -> litellm.ModelResponse:
+        """Answer a call that does not stream.
+
+        Args:
+            **request: The provider request.
+
+        Returns:
+            A reply.
+        """
+        requests.append(request)
+        return litellm.ModelResponse(choices=[{"message": {"role": "assistant", "content": "ok"}}])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": '{"q": "\ud83d"}'}}
+    messages = [
+        {"role": "assistant", "content": None, "reasoning_content": "\ud83d", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": "שלום 😀 \x00 \ud83d\ude00 \ud83d"},
+    ]
+    lm = _metered()
+    if streamed:
+        await _relayed(lm, messages=messages)
+    else:
+        lm(messages=messages)
+    [request] = requests
+    [asked, answered] = request["messages"]
+    assert asked["reasoning_content"] == "?"
+    assert asked["tool_calls"][0]["function"]["arguments"] == '{"q": "?"}'
+    assert answered["content"] == "שלום 😀 \x00 😀 ?"
+    assert messages[0]["reasoning_content"] == "\ud83d"
+
+
+def test_a_workflow_preview_streams_a_cut_character_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The preview reads the same stream through a DSPy listener."""
+    text = "[[ ## answer ## ]]\nok \ud83d|\ude00 end of the answer|\n\n[[ ## completed ## ]]"
+    _stream(monkeypatch, [{"content": part} for part in text.split("|")])
+    listener = StreamListener(signature_field_name="answer")
+    predict = dspy.Predict("question -> answer")
+    program = cast(Any, dspy.streamify(predict, stream_listeners=[listener], async_streaming=False))
+    with dspy.context(lm=_metered()):
+        items = list(program(question="q"))
+    assert "".join(item.chunk for item in items if isinstance(item, StreamResponse)) == "ok 😀 end of the answer"
+    assert items[-1].answer == "ok 😀 end of the answer"

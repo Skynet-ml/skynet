@@ -105,6 +105,7 @@ from .routers.submissions import (
     _persistable_payload,
     run_budget_uncapped,
 )
+from .run_refusal import failure_reason, run_refused
 
 logger = logging.getLogger(__name__)
 
@@ -329,7 +330,7 @@ def open_session(
         _enforce_balance(job_store, username, payload.token_source)
     repo = payload.target.repo
     if repo is None:
-        raise DomainError("submission.validation_failed", status=400)
+        raise run_refused([failure_reason("The run has no repository.")], status=400)
     if not repo.commit:
         # Every call diffs and stages against this one tree, so a branch is pinned once.
         provider = repo_hosts.provider_of(repo.model_dump())

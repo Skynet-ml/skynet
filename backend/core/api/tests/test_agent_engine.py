@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,14 @@ from sqlalchemy.pool import StaticPool
 from ... import config
 from ...config import Settings
 from ...exceptions import AppError
-from ...models.blackbox import BlackboxProposer
+from ...models import blackbox
+from ...models.blackbox import (
+    BOX_LOGIN_RETIRED,
+    STORED_PAYLOAD_CONTEXT,
+    BlackboxMetricModel,
+    BlackboxProposer,
+    CliSetup,
+)
 from ...service_gateway import language_models
 from ...storage.models import AgentEnginePreferenceModel, Base, UserModel
 from .. import agent_engine, model_fast_mode, model_router
@@ -82,7 +90,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> None:
 def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Turn local mode on everywhere."""
     current = local_settings(tmp_path)
-    for module in (config, agent_engine, model_router, language_models):
+    for module in (config, agent_engine, blackbox, model_router, language_models):
         monkeypatch.setattr(module, "settings", current)
 
 
@@ -212,123 +220,106 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
         assert model_config.extra["extra_body"]["provider"]["only"] == [tag]
 
 
-def _subscription_request(*, proposer: bool = True, task: bool = False, provider: str | None = None) -> Any:
-    """Build a request that names the Antigravity subscription.
+def _cli_request(*, metric: bool = False, **proposer: Any) -> Any:
+    """Build a request whose proposer, or only its metric, runs on the user's own CLI.
 
     Args:
-        proposer: Whether the proposer runs on the subscription.
-        task: Whether the request carries a stored run's task subscription, which no box uses (SKY-1247).
-        provider: The request's sandbox provider.
+        metric: Whether the metric model names the CLI, and the proposer names none.
+        **proposer: The proposer's fields.
 
     Returns:
         The request stand-in.
     """
-    return SimpleNamespace(
-        proposer=BlackboxProposer(subscription_cli="antigravity") if proposer else BlackboxProposer(),
-        task_subscription_cli="antigravity" if task else None,
-        sandbox_provider=provider,
-    )
+    if metric:
+        return SimpleNamespace(proposer=BlackboxProposer(), metric_model=BlackboxMetricModel(cli="codex-cli"))
+    return SimpleNamespace(proposer=BlackboxProposer.model_validate({"subscription_cli": "codex-cli", **proposer}))
 
 
-def _logins(monkeypatch: pytest.MonkeyPatch, status: str) -> list[str]:
-    """Answer every login check with ``status`` and record the CLIs checked.
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, CliSetup | None]]:
+    """Answer each CLI check with no problem, so no test starts a CLI of this Mac.
 
     Args:
         monkeypatch: Pytest's patch fixture.
-        status: The login folder's state.
 
     Returns:
-        The CLIs that the engine checked.
+        The CLIs that the engine checked, each with its setup.
     """
-    checked: list[str] = []
-
-    def login_state(cli: str, _settings: object) -> dict[str, str]:
-        """Record the CLI and answer with the test's login state.
-
-        Args:
-            cli: The CLI that the engine checks.
-            _settings: Unused.
-
-        Returns:
-            The login folder's state.
-        """
-        checked.append(cli)
-        return {"status": status}
-
-    monkeypatch.setattr(agent_engine, "login_state", login_state)
-    return checked
+    seen: list[tuple[str, CliSetup | None]] = []
+    monkeypatch.setattr(agent_engine, "cli_problem", lambda cli, setup=None: seen.append((cli, setup)))
+    return seen
 
 
 @pytest.mark.usefixtures("hosted")
-def test_a_hosted_run_refuses_a_subscription(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a subscription proposer outside the Mac app with a 422, and check no login.
+@pytest.mark.parametrize("metric", [False, True], ids=["proposer", "metric"])
+def test_a_hosted_run_refuses_a_cli(checked: list[Any], metric: bool) -> None:
+    """Refuse a CLI outside the Mac app with a 422, and check no CLI.
 
     Args:
-        monkeypatch: Pytest's patch fixture.
+        checked: The CLIs that the engine checked.
+        metric: Whether only the metric names the CLI.
     """
-    checked = _logins(monkeypatch, "signed_in")
+    # The model refuses a hosted proposer with a CLI first; a stand-in passes it, as the evaluation preflight does.
+    request = _cli_request(metric=True) if metric else SimpleNamespace(proposer=SimpleNamespace(subscription_cli="pi"))
     with pytest.raises(AppError, match="only in the Mac app") as refused:
-        agent_engine.check_subscription_clis(_subscription_request())
+        agent_engine.check_subscription_clis(request)
     assert refused.value.status_code == 422
     assert checked == []
 
 
 @pytest.mark.usefixtures("hosted")
-def test_a_task_subscription_alone_needs_no_login(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check no login for a stored task subscription, because no box mounts it any more (SKY-1247).
+def test_a_hosted_run_without_a_cli_is_accepted(checked: list[Any]) -> None:
+    """Accept a hosted run on API models, and check no CLI.
 
     Args:
-        monkeypatch: Pytest's patch fixture.
+        checked: The CLIs that the engine checked.
     """
-    checked = _logins(monkeypatch, "signed_out")
-
-    agent_engine.check_subscription_clis(_subscription_request(proposer=False, task=True))
-
+    agent_engine.check_subscription_clis(SimpleNamespace(proposer=BlackboxProposer(), metric_model=None))
     assert checked == []
 
 
 @pytest.mark.usefixtures("local")
-def test_a_subscription_needs_apple_container_boxes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a subscription on any other local provider, named or the default.
+def test_a_stored_box_login_is_refused(checked: list[Any]) -> None:
+    """Refuse a stored run that used a login inside its box, with no check of the CLI on this Mac.
 
     Args:
-        monkeypatch: Pytest's patch fixture.
+        checked: The CLIs that the engine checked.
     """
-    _logins(monkeypatch, "signed_in")
-    monkeypatch.setattr(agent_engine.settings, "local_sandbox_provider", "docker")
-    for provider in ("docker", None):
-        with pytest.raises(AppError, match="apple_container") as refused:
-            agent_engine.check_subscription_clis(_subscription_request(provider=provider))
-        assert refused.value.status_code == 422
-
-
-@pytest.mark.parametrize("status", ["signed_out", "not_installed", "signing_in", "error"])
-@pytest.mark.usefixtures("local")
-def test_a_subscription_needs_a_signed_in_login(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
-    """Refuse a subscription whose login folder is not signed in, and tell the user to sign in.
-
-    Args:
-        monkeypatch: Pytest's patch fixture.
-        status: The login folder's state.
-    """
-    checked = _logins(monkeypatch, status)
-    with pytest.raises(AppError, match="Sign in to antigravity") as refused:
-        agent_engine.check_subscription_clis(_subscription_request(provider="apple_container"))
+    proposer = BlackboxProposer.model_validate(
+        {"harness": "codex", "subscription_cli": "codex"}, context=STORED_PAYLOAD_CONTEXT
+    )
+    with pytest.raises(AppError, match=re.escape(BOX_LOGIN_RETIRED)) as refused:
+        agent_engine.check_subscription_clis(SimpleNamespace(proposer=proposer))
     assert refused.value.status_code == 422
-    assert checked == ["antigravity"]
+    assert checked == []
 
 
 @pytest.mark.usefixtures("local")
-def test_a_signed_in_subscription_proposer_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Accept a signed-in subscription in apple_container boxes, and keep its proposer on its harness.
+@pytest.mark.parametrize("metric", [False, True], ids=["proposer", "metric"])
+def test_a_cli_with_a_problem_is_refused(monkeypatch: pytest.MonkeyPatch, metric: bool) -> None:
+    """Give the user the CLI's own problem as the refusal.
 
     Args:
         monkeypatch: Pytest's patch fixture.
+        metric: Whether only the metric names the CLI.
     """
-    checked = _logins(monkeypatch, "signed_in")
-    request = _subscription_request(provider="apple_container")
+    monkeypatch.setattr(agent_engine, "cli_problem", lambda cli, setup=None: f"Sign in to {cli}.")
+    with pytest.raises(AppError, match="Sign in to codex-cli") as refused:
+        agent_engine.check_subscription_clis(_cli_request(metric=metric))
+    assert refused.value.status_code == 422
+
+
+@pytest.mark.usefixtures("local")
+def test_a_ready_cli_is_accepted_with_its_setup(checked: list[Any]) -> None:
+    """Accept a CLI with no problem, and check it with the parts that the run turns off.
+
+    Args:
+        checked: The CLIs that the engine checked.
+    """
+    setup = CliSetup(hooks=False)
+    request = _cli_request(cli_setup=setup)
 
     agent_engine.check_subscription_clis(request)
 
-    assert request.proposer.harness == "antigravity_cli"
-    assert checked == ["antigravity"]
+    assert request.proposer.harness == "local_cli"
+    assert checked == [("codex-cli", setup)]

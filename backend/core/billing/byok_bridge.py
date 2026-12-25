@@ -263,7 +263,7 @@ def inject_byok_connections(
         if resolved is None:
             raise ValueError(
                 f"No saved {provider} connection for {cfg.get('name')} on this account. "
-                "Add one in Settings → Providers to run with your own key."
+                "Add one in Settings → Bring your own key to run with your own key."
             )
         extra = cfg.get("extra")
         extra = {} if not isinstance(extra, dict) else safe_connection_params(extra)

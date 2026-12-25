@@ -446,7 +446,7 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
           <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
         </Button>
         <JobStatusIcon status={job.status} />
-        <h3 dir="auto" className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+        <h3 dir="auto" className="min-w-0 flex-1 truncate text-sm! font-medium! text-foreground">
           {jobTitle(job)}
         </h3>
         <Badge variant="secondary" size="sm" role="status">

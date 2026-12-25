@@ -64,7 +64,7 @@ const { ToolCallRow } = await import("./ToolCallRow");
 const { CallRow } = await import("./CodeRunRow");
 const { subagentChildren } = await import("../lib/subagent-calls");
 const { isCodeRun } = await import("../lib/code-run");
-const { isArtifactTool } = await import("../lib/tool-meta");
+const { isArtifactTool, isImageGeneration } = await import("../lib/tool-meta");
 const { isSetupCardCall } = await import("../lib/tool-results");
 const { replacedArtifactCalls } = await import("./ArtifactCard");
 const { getToolKind, getToolRenderer } = await import("./tool-renderers");
@@ -128,6 +128,7 @@ function panel(calls: AgentToolCall[]) {
     REQUEST_DATASET_TOOL: "request_user_dataset",
     REQUEST_LIBRARY_TOOL: "request_library_dataset",
     isArtifactTool,
+    isImageGeneration,
     isSetupCardCall,
     isCodeRun,
     isWizardWrite: (tool: string) => tool === "update_wizard_state",

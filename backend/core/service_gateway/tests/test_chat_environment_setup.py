@@ -290,7 +290,7 @@ def run(runner: SandboxCommandRunner, command: str) -> str:
     Returns:
         What the agent reads.
     """
-    return runner.exec_command(command, yield_time_ms=20_000)
+    return runner.exec_command(command, yield_time_ms=20_000, variables=True)
 
 
 def hook(rig: Rig, **hooks: Callable[[], None]) -> None:

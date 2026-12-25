@@ -59,9 +59,7 @@ class _BaseFakeJobStore:
             self._run_call_engine = create_engine(
                 "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
             )
-            Base.metadata.create_all(
-                self._run_call_engine, tables=[RunCallModel.__table__, RunCandidateModel.__table__]
-            )
+            Base.metadata.create_all(self._run_call_engine)
         return PostgresRunCallStore(self._run_call_engine)
 
     def stage_dataset(self, username: str, dataset_filename: str, rows: list[dict]) -> str:
