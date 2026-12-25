@@ -107,11 +107,13 @@ function getServerSlot(): { current: UiCatalog | null } {
  * the root layout (and `generateMetadata`) before any descendant resolves a
  * message. Sets both the RSC-graph `cache()` slot (read by Server Components,
  * race-free) and the `globalThis` value SSR of client components reads, and
- * publishes the browser part of the catalog under its locale for `MessagesShim`.
+ * publishes the browser part of the catalog under its locale for `MessagesShim`,
+ * which only development renders.
  */
 export function setServerMessages(catalog: UiCatalog, locale: string): void {
   getServerSlot().current = catalog;
   globalThis.__APP_REQUEST_MESSAGES__ = catalog;
+  if (process.env.NODE_ENV === "production") return;
   (globalThis.__APP_PUBLISHED_CATALOGS__ ??= {})[locale] = browserCatalog(catalog);
 }
 
