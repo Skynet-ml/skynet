@@ -45,7 +45,6 @@ const { MessageActions } = await import("./message-actions");
 const { parseTurnStats } = await import("./turn-stats");
 const { msg } = await import("@/shared/lib/messages");
 
-const UNKNOWN = msg("localUsage.valueUnknown");
 const usage = {
   input_tokens: 1200,
   cached_input_tokens: 800,
@@ -96,24 +95,30 @@ const labels = (rows: Array<[string, string]> | null) => rows!.map(([label]) => 
 const value = (rows: Array<[string, string]> | null, label: string) =>
   rows!.find(([l]) => l === label)?.[1];
 
-const MODEL = msg("shared.agent.info.model");
-const ACCOUNT = msg("localUsage.account");
-const PLAN = msg("localUsage.plan");
-const COST = msg("shared.agent.info.cost");
-const COMMON = [
-  MODEL,
-  ACCOUNT,
-  msg("shared.agent.info.input_tokens"),
-  msg("usage_tab.cache.cached"),
-  msg("shared.agent.info.output_tokens"),
-  msg("shared.agent.info.reasoning_tokens"),
-  msg("shared.agent.info.speed"),
-  msg("shared.agent.info.first_token"),
-  msg("shared.agent.info.total_time"),
-  COST,
-];
+/** The row labels, read when a test runs. */
+function names() {
+  const UNKNOWN = msg("localUsage.valueUnknown");
+  const MODEL = msg("shared.agent.info.model");
+  const ACCOUNT = msg("localUsage.account");
+  const PLAN = msg("localUsage.plan");
+  const COST = msg("shared.agent.info.cost");
+  const COMMON = [
+    MODEL,
+    ACCOUNT,
+    msg("shared.agent.info.input_tokens"),
+    msg("usage_tab.cache.cached"),
+    msg("shared.agent.info.output_tokens"),
+    msg("shared.agent.info.reasoning_tokens"),
+    msg("shared.agent.info.speed"),
+    msg("shared.agent.info.first_token"),
+    msg("shared.agent.info.total_time"),
+    COST,
+  ];
+  return { UNKNOWN, MODEL, ACCOUNT, PLAN, COST, COMMON };
+}
 
 void it("shows the same rows in the same order for credits, an own key and a CLI", async () => {
+  const { UNKNOWN, MODEL, ACCOUNT, PLAN, COST, COMMON } = names();
   const managed = await rowsOf("openai/gpt", { ...usage, cents: 3, account: { kind: "managed" } });
   const own = await rowsOf("openai/gpt", {
     ...usage,
@@ -146,6 +151,7 @@ void it("shows the same rows in the same order for credits, an own key and a CLI
 });
 
 void it("says Unknown for each value that nobody reported, and never a part of the cost", async () => {
+  const { UNKNOWN, MODEL, ACCOUNT, PLAN, COMMON } = names();
   const own = await rowsOf("openai/gpt", {
     cents: 0,
     own_key_usd: 0.42,
@@ -171,6 +177,7 @@ void it("says Unknown for each value that nobody reported, and never a part of t
 });
 
 void it("keeps every row of a message from before these facts were stored", async () => {
+  const { UNKNOWN, ACCOUNT, PLAN, COST, COMMON } = names();
   const old = await rowsOf("openai/gpt", { input_tokens: 10, output_tokens: 5, cents: 2 });
   assert.deepEqual(labels(old), COMMON);
   assert.equal(value(old, ACCOUNT), UNKNOWN);
@@ -181,6 +188,7 @@ void it("keeps every row of a message from before these facts were stored", asyn
 });
 
 void it("shows a reader who does not pay no account, plan or cost row", async () => {
+  const { ACCOUNT, COST, COMMON } = names();
   const shared = labels(await rowsOf("codex-cli/gpt", { ...usage, private: true }));
   assert.deepEqual(
     shared,
@@ -189,6 +197,7 @@ void it("shows a reader who does not pay no account, plan or cost row", async ()
 });
 
 void it("names the model that Auto picked, or says it is unknown", async () => {
+  const { UNKNOWN } = names();
   const routed = msg("shared.agent.info.routed_to");
   const stats = { ...usage, cents: 3, account: { kind: "managed" } };
   const auto = "openrouter/openrouter/auto";
