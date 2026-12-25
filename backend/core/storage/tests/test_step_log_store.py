@@ -2148,6 +2148,51 @@ def test_a_failed_full_upload_keeps_its_bytes_for_the_next_flush(make_store, eng
     assert _read_tree(make_store("w2"), tree) == [b"fixed", b"x"]
 
 
+def test_durable_returns_when_the_full_upload_of_a_kept_pack_fails_one_time(
+    make_store, engine, objects, monkeypatch
+) -> None:
+    """With no new commit, the flusher tries the failed full upload again, so the waiter does not hang.
+
+    Args:
+        make_store: The factory of step log stores.
+        engine: The test engine.
+        objects: The counting object store.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    store = make_store(flush_window_seconds=0.3)
+    store.skip_recorded_objects = True
+    tree = _put_tree(store, b"1")
+    store.flush()
+    put, calls = objects.put, []
+
+    def transfer_then_fail(key: str, data: bytes) -> None:
+        """Change the owner during the first PUT and fail the second PUT.
+
+        Args:
+            key: The pack key.
+            data: The pack bytes.
+
+        Raises:
+            OSError: On the second call.
+        """
+        calls.append(key)
+        if len(calls) == 1:
+            _give_job_1_to_bob(engine)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        put(key, data)
+
+    monkeypatch.setattr(objects, "put", transfer_then_fail)
+    _fail_the_next_apply(store, monkeypatch)
+    _put_tree(store, b"1")
+    step_id = _commit(store, tree_id=tree)
+
+    store.durable(step_id, 1, timeout=10)
+
+    assert len(calls) == 3
+    assert _read_tree(make_store("w2"), tree) == [b"fixed", b"1"]
+
+
 def test_an_object_of_a_claimed_pack_goes_into_the_next_pack(make_store, engine, monkeypatch) -> None:
     """The sweep deletes the bytes of a claimed pack, so its objects are recorded only with the next pack.
 

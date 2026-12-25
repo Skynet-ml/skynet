@@ -1101,13 +1101,14 @@ class StepLogStore:
 
         Args:
             entries: The entries, in commit order.
-            first_at: When the oldest of them was buffered.
+            first_at: When the oldest of them was buffered; ``None`` starts a new window now.
         """
         with self._cond:
             if entries:
                 self._pending = entries + self._pending
                 self._pending_bytes += sum(len(data) for _, data in entries)
-                self._first_at = first_at
+                # A kept pack's batch has no buffer time. Without a deadline the flusher would never try it again.
+                self._first_at = time.monotonic() if first_at is None else first_at
             # An outside flush took the batch while the flusher slept on an empty buffer with no deadline.
             self._cond.notify_all()
 
