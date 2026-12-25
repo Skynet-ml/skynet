@@ -621,28 +621,28 @@ def test_codex_login_reads_only_the_refresh_times(tmp_path: Path) -> None:
     api_key = cli_login_folders._codex_login(empty)
     assert api_key == cli_login_folders.CodexLogin(None, None)
     assert api_key is not None
-    assert api_key.lasts(time.time(), 30 * DAY)
+    assert api_key.lasts(time.time())
     (empty / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"access_token": "not-a-jwt"}}))
     assert cli_login_folders._codex_login(empty) == cli_login_folders.CodexLogin(0.0, None)
     (empty / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"access_token": _jwt(1_800_000_000.0)}}))
     assert cli_login_folders._codex_login(empty) == cli_login_folders.CodexLogin(0.0, 1_800_000_000.0)
 
 
-def test_codex_login_lasts_only_when_codex_will_not_refresh_inside_the_sandbox() -> None:
-    """A login lasts while neither the 8-day rule nor the access token's end falls inside the lifetime plus margin."""
+def test_codex_login_lasts_only_when_codex_will_not_refresh_inside_the_margin() -> None:
+    """A login lasts while neither the 8-day rule nor the access token's end falls inside the margin."""
     now = 1_800_000_000.0
     margin = cli_login_folders.COPY_MARGIN_SECONDS
     fresh = cli_login_folders.CodexLogin(now - DAY, now + 9 * DAY)
-    assert fresh.lasts(now, 3600)
-    assert not fresh.due(now, 3600)
+    assert fresh.lasts(now)
+    assert not fresh.due(now)
     old = cli_login_folders.CodexLogin(now - 6 * DAY, now + 9 * DAY)
-    assert old.lasts(now, 3600)
-    assert old.due(now, 3600)
-    ending = cli_login_folders.CodexLogin(now - DAY, now + 3600 + margin - 1)
-    assert not ending.lasts(now, 3600)
-    assert ending.due(now, 3600)
-    near_eight_days = cli_login_folders.CodexLogin(now - 8 * DAY + 3600, now + 9 * DAY)
-    assert not near_eight_days.lasts(now, 3600)
+    assert old.lasts(now)
+    assert old.due(now)
+    ending = cli_login_folders.CodexLogin(now - DAY, now + margin - 1)
+    assert not ending.lasts(now)
+    assert ending.due(now)
+    near_eight_days = cli_login_folders.CodexLogin(now - 8 * DAY + margin, now + 9 * DAY)
+    assert not near_eight_days.lasts(now)
 
 
 async def test_refresh_skips_a_login_that_is_not_due(tmp_path: Path) -> None:
@@ -723,15 +723,15 @@ async def test_refresh_restores_the_time_when_the_vm_does_not_start(tmp_path: Pa
     assert len(FakeEnvironment.instances) == 1
 
 
-async def test_refresh_renews_a_login_that_ends_inside_the_lifetime(tmp_path: Path) -> None:
-    """An access token that ends inside the lifetime gets a refresh, even in the long back-off."""
+async def test_refresh_renews_a_login_that_ends_inside_the_margin(tmp_path: Path) -> None:
+    """An access token that ends inside the margin gets a refresh, even in the long back-off."""
     settings = _settings(tmp_path)
     home = _install(settings, "codex")
     now = time.time()
     _write_codex_login(home, now - DAY, now + 1800)
     cli_login_folders._refresh_failed_at["codex"] = now - 120
     FakeEnvironment.script = lambda env, _c, _o: _write_codex_login(env.home, now + 5, now + 10 * DAY) and 0
-    assert await cli_login_folders.refresh_if_due("codex", settings, now=now, lifetime_seconds=3600) is True
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=now) is True
     renewed = cli_login_folders._codex_login(home)
     assert renewed is not None
     assert renewed.access_expires == pytest.approx(now + 10 * DAY)
@@ -914,16 +914,16 @@ async def test_refresh_adds_a_missing_last_refresh_and_removes_it_after_a_failur
 
 
 async def test_a_login_that_cannot_last_still_waits_a_minute_between_refresh_vms(tmp_path: Path) -> None:
-    """Run starts right after a failed refresh fail at once and boot no second helper VM."""
+    """A check right after a failed refresh boots no second helper VM."""
     settings = _settings(tmp_path)
     home = _install(settings, "codex")
     now = time.time()
     _write_codex_login(home, now - DAY, now + 1800)
-    assert await cli_login_folders.refresh_if_due("codex", settings, now=now, lifetime_seconds=3600) is False
-    assert await cli_login_folders.refresh_if_due("codex", settings, now=now + 30, lifetime_seconds=3600) is False
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=now) is False
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=now + 30) is False
     assert len(FakeEnvironment.instances) == 1
     later = now + cli_login_folders._REFRESH_MIN_RETRY_SECONDS + 1
-    assert await cli_login_folders.refresh_if_due("codex", settings, now=later, lifetime_seconds=3600) is False
+    assert await cli_login_folders.refresh_if_due("codex", settings, now=later) is False
     assert len(FakeEnvironment.instances) == 2
 
 

@@ -55,7 +55,9 @@ def test_a_turn_keeps_no_history_in_any_setup(home: Path, setup: CliSetup | None
     """
     assert "--no-session-persistence" in _options("claude-code", home, setup).args
     assert 'history.persistence="none"' in _options("codex-cli", home, setup).args
-    assert "--no-session-log" in _options("muse", home, setup).args
+    muse = _options("muse", home, setup)
+    assert "--no-session-log" in muse.args
+    assert muse.env["XDG_DATA_HOME"] == str(home / "temp/data")
 
 
 def test_the_whole_setup_is_the_default(home: Path) -> None:

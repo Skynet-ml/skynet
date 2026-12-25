@@ -74,6 +74,8 @@ _CLOSE_SECONDS = 15.0
 # must be dead after the first two steps.
 _HURRY_SECONDS = 0.4
 _SWEEP_SECONDS = 1.0
+# How long a turn may go on after its CLI died. A child of the CLI can keep the CLI's output open for hours.
+_DEAD_SECONDS = 5.0
 # ``_CS_DARWIN_USER_TEMP_DIR`` and ``_CS_DARWIN_USER_CACHE_DIR``; Python has no names for them.
 _USER_DIRS = (65537, 65538)
 # These and the ``acp:`` agents take the word ``default`` for the CLI's own default model; the others an empty id.
@@ -83,6 +85,9 @@ _NEEDS_MODEL = frozenset({"codex-cli", "opencode"})
 _DEFAULT_SECONDS = 30.0
 # The default of each CLI and account, so that all turns of a run use one model.
 _defaults: dict[tuple[str, str], str] = {}
+# The agent protocol's own words. Copilot gives them too when it has no sign-in of its own: outside a run it can borrow
+# the one of GitHub's ``gh``, whose settings the profile keeps closed.
+_SIGNED_OUT = "Authentication required"
 # Only a CLI that runs gives these.
 _CLI_WORKS = (TextDelta, ReasoningDelta, ToolStarted, ApprovalRequested, UserInputRequested)
 # The registry index has one ``asyncio.Lock`` for the process, and that lock cannot wait in two event loops.
@@ -207,6 +212,19 @@ class _Processes:
             return [int(line) for line in text.split()]
         except (OSError, ValueError):
             return []
+
+    def dead(self) -> bool:
+        """Tell whether the CLI started and is gone.
+
+        Returns:
+            Whether no process that the launcher started is left.
+        """
+        pids = self.pids()
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, 0)
+                return False
+        return bool(pids)
 
     def kill(self) -> bool:
         """Kill what is left of the turn, and let its launcher start no other CLI.
@@ -540,6 +558,35 @@ async def _consume(
             await provider.respond_input(event.request_id, answers)
 
 
+async def _until_end(turn: asyncio.Task[None], processes: _Processes) -> None:
+    """Wait for the turn, also when its CLI died and a child still holds the CLI's output.
+
+    A cancellation leaves the turn as it is: a stop interrupts the CLI first, and only then ends the task.
+
+    Args:
+        turn: The task of :func:`_consume`.
+        processes: The turn's processes.
+
+    Raises:
+        _TurnError: When the provider does not see the end of its CLI.
+    """
+    died: float | None = None
+    killed = False
+    while not (await asyncio.wait({turn}, timeout=_POLL_SECONDS))[0]:
+        if not processes.dead():
+            died = None
+            continue
+        died = died or time.monotonic()
+        gone = time.monotonic() - died
+        if gone >= 2 * _DEAD_SECONDS:
+            raise _TurnError("The CLI ended before it finished the turn.")
+        if gone >= _DEAD_SECONDS and not killed:
+            # This closes the output, so the provider reports the end with the CLI's own error.
+            processes.kill()
+            killed = True
+    turn.result()
+
+
 async def _within(work: Awaitable[None], seconds: float, what: str) -> None:
     """Give one step of a turn's end a limited time, also when the step ignores its cancellation.
 
@@ -762,8 +809,7 @@ async def _run(request: _Request, root: Path, outcome: _Outcome) -> str:
                     )
                     good = False
                     try:
-                        # Shielded: a stop interrupts the CLI first, and only then ends the task.
-                        await asyncio.shield(turn)
+                        await _until_end(turn, processes)
                         good = True
                     finally:
                         clean = await _end(provider, turn, processes, hurry=not good)
@@ -789,7 +835,7 @@ def _reply(request: _Request, outcome: _Outcome, label: str) -> CliTurnReply:
     empty = not text and not outcome.tools and not any((usage or {}).values())
     if good and not empty:
         return CliTurnReply(text=text, usage=usage, model=outcome.model or request.model)
-    if done is not None and done.signed_out:
+    if done is not None and (done.signed_out or _SIGNED_OUT in (done.error or "")):
         detail = "it is signed out. Sign in to it in Skynet's settings."
     elif outcome.limited:
         detail = "your plan's usage limit is reached."

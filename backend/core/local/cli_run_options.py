@@ -65,7 +65,9 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
     note = "" if tools else _NO_TOOLS_NOTE
     if cli == "muse":
         no_tools = () if tools else ("--disable-shell", "--disable-write")
-        return RunOptions(args=("--no-session-log", *no_tools), turn_word="serve", note=note)
+        # Its usual data folder holds the user's own chats, and it does not start without one.
+        env = {"XDG_DATA_HOME": str(temp / "data")}
+        return RunOptions(args=("--no-session-log", *no_tools), turn_word="serve", env=env, note=note)
     if cli == "opencode":
         # Its usual database holds the user's own chats.
         return RunOptions(env={"OPENCODE_DB": str(temp / "opencode.db")}, note=note)

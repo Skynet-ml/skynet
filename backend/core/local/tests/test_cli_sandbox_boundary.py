@@ -81,9 +81,9 @@ _NEEDED = {
     "copilot": (".copilot/logs/a.log",),
     "opencode": (".local/share/opencode/auth.json", ".local/share/opencode/log/a.log"),
     "kiro": ("Library/Application Support/kiro-cli/data.sqlite3-wal", ".aws/sso/cache/kiro-auth-token.json"),
-    "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock"),
+    "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock", ".pi/agent/trust.json.lock"),
     "muse": (".muse/auth.json", ".muse/logs/a.log"),
-    "fx": (".fx/auth.json", ".fx/logs/a.log"),
+    "fx": (".fx/auth.json", ".fx/auth.lock", ".fx/logs/a.log"),
     "acp:grok-build": (".grok/auth.json.lock",),
     "acp:goose": (".local/share/goose/logs/a.log",),
 }
@@ -325,6 +325,40 @@ def test_the_chats_of_the_user_stay_closed(mac: Path, cli: str) -> None:
     profile = _profile(mac, cli)
     assert _writable(mac, profile, [*chats, *(chat.with_name(f"new-{chat.name}") for chat in chats[:1])]) == set()
     assert [chat for chat in chats if not _hidden(mac, profile, chat)] == []
+
+
+@pytest.mark.parametrize(("cli", "lists"), [("muse", True), ("fx", True), ("pi", False), ("claude-code", False)])
+def test_only_a_cli_that_needs_it_sees_the_names_in_the_home_folder(mac: Path, cli: str, lists: bool) -> None:
+    """Muse and fx do not start when they cannot list the folders above their work. They get names, and no text.
+
+    Args:
+        mac: The home folder.
+        cli: The provider.
+        lists: Whether it may list these folders.
+    """
+    notes = [mac / "notes.txt", mac / "Documents/plan.txt", mac / ".claude/history.jsonl"]
+    for note in notes:
+        note.parent.mkdir(exist_ok=True)
+        note.write_text("the user's")
+    profile = _profile(mac, cli)
+    for folder in (mac, mac.parent):
+        assert (_inside(mac, profile, "/bin/ls", str(folder)).returncode == 0) is lists
+    assert _inside(mac, profile, "/bin/ls", str(mac / "Documents")).returncode != 0
+    assert [note for note in notes if _inside(mac, profile, "/bin/cat", str(note)).returncode == 0] == []
+
+
+def test_muse_reads_only_the_instructions_of_claude(mac: Path) -> None:
+    """Muse stops when it cannot read the user's ``CLAUDE.md``, and gets nothing else of that folder.
+
+    Args:
+        mac: The home folder.
+    """
+    for name in ("CLAUDE.md", "settings.json"):
+        (mac / ".claude").mkdir(exist_ok=True)
+        (mac / ".claude" / name).write_text("text")
+    profile = _profile(mac, "muse")
+    assert _inside(mac, profile, "/bin/cat", str(mac / ".claude/CLAUDE.md")).stdout == "text"
+    assert _inside(mac, profile, "/bin/cat", str(mac / ".claude/settings.json")).returncode != 0
 
 
 def test_links_and_moves_do_not_open_a_file(mac: Path) -> None:

@@ -106,6 +106,9 @@ class _State:
     private: tuple[str, ...] = ()
     # The files in the first folder that name the user's own hook commands.
     hooks: tuple[str, ...] = ()
+    # The CLI does not start when it cannot list the home folder and the folders above its work folder. It gets their
+    # names, never what is in the files.
+    lists: bool = False
 
 
 # The Antigravity app and its CLI keep the user's chats here, see ``cli_token_usage``.
@@ -154,20 +157,24 @@ _STATES: dict[str, _State] = {
     "pi": _State(
         variable="PI_CODING_AGENT_DIR",
         folders=(".pi/agent", ".pi"),
-        writes=("auth.json", "settings.json.lock"),
+        writes=("auth.json", "auth.json.lock", "settings.json.lock", "trust.json.lock"),
         private=("sessions",),
     ),
     "muse": _State(
         variable="MUSE_HOME",
         folders=(".muse", ".config/muse"),
+        # Without the user's rules file of Claude Code, which it also follows, it does not start.
+        shared=(".agents", ".claude/CLAUDE.md"),
         writes=("auth.json", ".auth.json", ".settings.json.lock", "logs/"),
         private=("sessions",),
+        lists=True,
     ),
     "fx": _State(
         variable="FX_HOME",
         folders=(".fx",),
-        writes=("auth.json", "google-auth.json", "logs/"),
+        writes=("auth.json", "auth.lock", "google-auth.json", "google-auth.lock", "logs/"),
         private=("sessions",),
+        lists=True,
     ),
 }
 # The private profile that Skynet makes for agy. The user's chats in Skynet use it too.
@@ -674,6 +681,7 @@ def turn_profile(
         *(_state_rules(_ANTIGRAVITY_PROFILE, profile) if profile else []),
         _rule("deny", _ALL, _filters("subpath", never)),
         _rule("allow", "file-read-metadata", _filters("literal", list(above))),
+        _rule("allow", "file-read-data", _filters("literal", [home, *above] if state.lists else [])),
         _rule("allow", _ALL, _filters("subpath", own)),
         _rule("deny", _ALL, _filters("subpath", _inside(skynet, own))),
         f'(allow {_READ} (subpath (param "PRIVATE")))',

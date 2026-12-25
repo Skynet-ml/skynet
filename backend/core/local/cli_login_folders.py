@@ -1283,35 +1283,33 @@ class CodexLogin:
     last_refresh: float | None
     access_expires: float | None
 
-    def due(self, now: float, lifetime: float) -> bool:
+    def due(self, now: float) -> bool:
         """Return True when the host should refresh the master now.
 
         Args:
             now: The current Unix time.
-            lifetime: How long a sandbox that gets a copy can run, or 0.
 
         Returns:
-            Whether ``last_refresh`` is old, or the login would need a refresh inside ``lifetime``.
+            Whether ``last_refresh`` is old, or the login needs a refresh soon.
         """
         if self.last_refresh is None:
             return False
-        return now - self.last_refresh > CODEX_REFRESH_AGE_SECONDS or not self.lasts(now, lifetime)
+        return now - self.last_refresh > CODEX_REFRESH_AGE_SECONDS or not self.lasts(now)
 
-    def lasts(self, now: float, lifetime: float) -> bool:
-        """Return True when Codex does not refresh this login by itself inside ``lifetime``.
+    def lasts(self, now: float) -> bool:
+        """Return True when Codex does not refresh this login by itself inside ``COPY_MARGIN_SECONDS``.
 
         A login with no ``last_refresh`` and no access token (an API key) never refreshes.
 
         Args:
             now: The current Unix time.
-            lifetime: How long the sandbox can run.
 
         Returns:
-            Whether the login lasts ``lifetime`` plus ``COPY_MARGIN_SECONDS``.
+            Whether the login lasts ``COPY_MARGIN_SECONDS``.
         """
         if self.last_refresh is None and self.access_expires is None:
             return True
-        end = now + lifetime + COPY_MARGIN_SECONDS
+        end = now + COPY_MARGIN_SECONDS
         return (
             self.last_refresh is not None
             and self.last_refresh + _CODEX_SELF_REFRESH_AGE_SECONDS > end
@@ -1426,25 +1424,21 @@ def _swap_expiry(cli: CliProvider, home: Path, value: Any, *, only_if: Any = Non
         os.close(folder)
 
 
-async def refresh_if_due(
-    cli: CliProvider, settings: Settings, *, now: float | None = None, lifetime_seconds: float = 0.0
-) -> bool:
+async def refresh_if_due(cli: CliProvider, settings: Settings, *, now: float | None = None) -> bool:
     """Refresh the master's Codex login in a helper VM when it is due.
 
     It is due when ``last_refresh`` is older than ``CODEX_REFRESH_AGE_SECONDS``,
-    or when Codex would refresh by itself inside ``lifetime_seconds``. The host
+    or when Codex would refresh by itself inside ``COPY_MARGIN_SECONDS``. The host
     moves only ``last_refresh`` into the past and runs one cheap Codex call,
     so Codex refreshes into the master. A refresh that does not renew, or
     whose VM does not start, puts the old value back. After a failure, the
     next try waits ``REFRESH_RETRY_SECONDS``, unless the login would not last
-    ``lifetime_seconds``: then a run start tries again after
-    ``_REFRESH_MIN_RETRY_SECONDS``.
+    ``COPY_MARGIN_SECONDS``: then it waits ``_REFRESH_MIN_RETRY_SECONDS``.
 
     Args:
         cli: The vendor CLI; only Codex is refreshed.
         settings: Settings with the image and state folder.
         now: The current Unix time; tests set it.
-        lifetime_seconds: How long a sandbox that gets a copy can run, or 0.
 
     Returns:
         True when a refresh ran and moved ``last_refresh`` past ``now``.
@@ -1458,12 +1452,12 @@ async def refresh_if_due(
     async with _lock(cli):
         home = master_dir(cli, settings)
         login = _codex_login(home)
-        if login is None or not login.due(current, lifetime_seconds) or not is_installed(cli, settings):
+        if login is None or not login.due(current) or not is_installed(cli, settings):
             return False
         since_failure = current - _refresh_failed_at.get(cli, -math.inf)
         if since_failure < _REFRESH_MIN_RETRY_SECONDS:
             return False
-        if since_failure < REFRESH_RETRY_SECONDS and login.lasts(current, lifetime_seconds):
+        if since_failure < REFRESH_RETRY_SECONDS and login.lasts(current):
             return False
         past = "2020-01-01T00:00:00Z"
         try:

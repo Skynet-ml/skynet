@@ -13,6 +13,7 @@ import pytest
 from core.config import settings
 from core.local import cli_turn_runner
 from core.local.chat_providers import claude
+from core.local.chat_providers.base import TurnCompleted
 from core.local.cli_turn_runner import CliTurnReply, run_turn
 from core.models.blackbox import CliSetup
 
@@ -46,6 +47,12 @@ while (my $line = <STDIN>) {
         if (!$child) { POSIX::setsid(); open(STDOUT, '>', '/dev/null'); open(STDERR, '>', '/dev/null'); exec('/bin/sleep', '300'); }
         put('child', $child);
         sleep 2;
+    }
+    if ($line =~ /hold the output/) {
+        my $child = fork();
+        # A child in its own session that keeps the CLI's output open, as a server of the CLI does.
+        if (!$child) { POSIX::setsid(); exec('/bin/sleep', '300'); }
+        put('child', $child);
     }
     if ($line =~ /and hang/) { put('ready', 'yes'); sleep 300; }
     if ($line =~ /and die/) { exit 3; }
@@ -167,6 +174,18 @@ def test_a_failed_turn_says_why_and_leaves_nothing(work: Path, end: str, error: 
     _assert_nothing_stays(work)
 
 
+def test_a_dead_cli_ends_the_turn_also_when_a_child_keeps_its_output_open(work: Path) -> None:
+    """The end of the CLI ends the turn at once, and not its time limit.
+
+    Args:
+        work: The working folder.
+    """
+    reply = _turn(work, "hold the output and die", timeout=30)
+    assert "Claude Code could not finish the turn" in (reply.error or "")
+    assert not reply.timed_out
+    _assert_nothing_stays(work)
+
+
 def test_a_turn_over_its_time_is_stopped(work: Path) -> None:
     """A CLI that hangs ends at the limit with all that it started.
 
@@ -226,3 +245,16 @@ def test_no_sandbox_means_no_cli(work: Path, monkeypatch: pytest.MonkeyPatch) ->
     reply = _turn(work, "hello")
     assert "no sandbox-exec" in (reply.error or "")
     assert list(work.iterdir()) == []
+
+
+def test_the_sign_in_error_of_the_agent_protocol_says_what_to_do(tmp_path: Path) -> None:
+    """The reply names the sign-in, not the protocol's bare words.
+
+    Args:
+        tmp_path: The test's folder.
+    """
+    request = cli_turn_runner._Request("copilot", None, "hi", "", None, tmp_path, True, None, ())
+    outcome = cli_turn_runner._Outcome()
+    outcome.add(TurnCompleted(resume_id=None, stop_reason="error", error="Authentication required"))
+    reply = cli_turn_runner._reply(request, outcome, "Copilot")
+    assert reply.error == "Copilot could not finish the turn: it is signed out. Sign in to it in Skynet's settings."
