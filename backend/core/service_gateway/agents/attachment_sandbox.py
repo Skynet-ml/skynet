@@ -2495,7 +2495,7 @@ def command_tools(runner: CommandRunner, *, variables: bool = True) -> list[dspy
 
 
 def chat_command_tools(
-    engine: Any, username: str, conversation_id: str | None, *, variables: bool = True
+    engine: Any, username: str, conversation_id: str | None
 ) -> tuple[CommandRunner | None, list[dspy.Tool]]:
     """Build the file tools of a stored chat.
 
@@ -2503,7 +2503,6 @@ def chat_command_tools(
         engine: The SQLAlchemy engine of ``chat_media``, or None.
         username: The chat's owner.
         conversation_id: The stored chat, or None for a chat that is not stored.
-        variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
         The chat's runner and its two tools, or ``(None, [])`` when the chat holds no files.
@@ -2519,7 +2518,7 @@ def chat_command_tools(
     if not has_files:
         return None, []
     runner = chat_runner(engine, username, conversation_id)
-    return runner, command_tools(runner, variables=variables)
+    return runner, command_tools(runner)
 
 
 __all__: Iterable[str] = (

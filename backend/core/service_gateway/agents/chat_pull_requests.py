@@ -328,6 +328,23 @@ def give_back(engine: Any, pull: FollowedPull, keys: Iterable[str]) -> None:
             session.commit()
 
 
+def _allowed(session: Session, pull: FollowedPull) -> ChatPullRequestModel | None:
+    """Read the pull request when its chat still belongs to the user alone.
+
+    Args:
+        session: The open session.
+        pull: The pull request of the turn.
+
+    Returns:
+        The row, or None when it or the chat is gone, or the chat has another owner or an editor now.
+    """
+    row = session.get(ChatPullRequestModel, pull.id)
+    chat = session.get(AgentConversationModel, pull.conversation_id)
+    if row is None or chat is None or chat.username != pull.username or others_could_write(session, chat.id):
+        return None
+    return row
+
+
 def approved_head(engine: Any, pull: FollowedPull) -> str | None:
     """Tell whether the user's approval for a push still holds.
 
@@ -340,11 +357,29 @@ def approved_head(engine: Any, pull: FollowedPull) -> str | None:
         or it has another owner or an editor now.
     """
     with Session(engine) as session:
-        row = session.get(ChatPullRequestModel, pull.id)
-        chat = session.get(AgentConversationModel, pull.conversation_id)
-        if row is None or chat is None or not row.follow_up or chat.username != pull.username:
-            return None
-        return None if others_could_write(session, chat.id) else row.head_sha
+        row = _allowed(session, pull)
+        return row.head_sha if row is not None and row.follow_up else None
+
+
+def may_go_on(engine: Any, pull: FollowedPull) -> bool:
+    """Tell whether a running follow-up turn may continue.
+
+    A push that the turn's own CI change stopped turns follow-up off too. That turn goes on, so the agent
+    can tell the user why, but it cannot push any more.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn.
+
+    Returns:
+        False when the user withdrew the approval, or wrote in the chat after the stopped push.
+    """
+    with Session(engine) as session:
+        row = _allowed(session, pull)
+        if row is None or row.follow_up:
+            return row is not None
+        refused = row.stopped == "ci_files"
+    return refused and is_only_turn(engine, pull)
 
 
 def is_only_turn(engine: Any, pull: FollowedPull) -> bool:

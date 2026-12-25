@@ -32,9 +32,9 @@ from ..i18n import t_locale
 from ..service_gateway.agents.chat_environment import had_variables
 from ..service_gateway.agents.chat_pull_requests import (
     FollowedPull,
-    approved_head,
     due_pulls,
     give_back,
+    may_go_on,
     stop,
     take_check,
     take_events,
@@ -358,8 +358,8 @@ class PullRequestFollowUpRunner:
                 await asyncio.wait({turn}, timeout=WATCH_SECONDS)
                 if turn.done():
                     break
-                on = await asyncio.to_thread(approved_head, self._engine, pull)
-                if on is None or time.monotonic() - started > MAX_TURN_SECONDS:
+                on = await asyncio.to_thread(may_go_on, self._engine, pull)
+                if not on or time.monotonic() - started > MAX_TURN_SECONDS:
                     return None, False
             if await turn:
                 return "budget", True

@@ -23,6 +23,7 @@ from core.service_gateway.agents.chat_repo_publish import FOLLOW_UP_PUSH_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import SHARE_PLAN_TOOL, ApprovalRegistry, WizardState, _repo_checkout
+from core.service_gateway.agents.subagents import SubagentRouting
 from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL
 
 from .chat_repo_rig import RepoChat
@@ -76,6 +77,8 @@ class _Runner:
     def __init__(self) -> None:
         """Start with no checkout calls."""
         self.repos: list[tuple[str | None, Any]] = []
+        # Whether each command got the variables of the chat's environment.
+        self.variables: list[bool] = []
 
     def set_repo(self, key: str | None, fetch: Any) -> None:
         """Record the chosen checkout.
@@ -86,12 +89,16 @@ class _Runner:
         """
         self.repos.append((key, fetch))
 
-    def exec_command(self, *_args: Any, **_options: Any) -> str:
+    def exec_command(self, *_args: Any, variables: bool = True, **_options: Any) -> str:
         """Answer every command.
+
+        Args:
+            variables: Whether it gets the variables.
 
         Returns:
             A fixed output.
         """
+        self.variables.append(variables)
         return "ok"
 
     def write_stdin(self, *_args: Any) -> str:
@@ -152,6 +159,7 @@ async def _drive(
     stored: bool = True,
     follow_up: FollowedPull | None = None,
     calls: Iterable[tuple[str, dict[str, Any]]] = (),
+    **options: Any,
 ) -> _ScriptedLM:
     """Run one turn that only replies.
 
@@ -161,6 +169,7 @@ async def _drive(
         stored: False for a turn with no stored chat of its own, as a guest's.
         follow_up: The pull request whose events started the turn.
         calls: The tools that the model calls first.
+        **options: Other arguments of the turn.
 
     Returns:
         The LM, with its recorded requests.
@@ -192,6 +201,7 @@ async def _drive(
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
         follow_up=follow_up,
+        **options,
     )
     assert reply == "I looked. Which test counts?"
     return lm
@@ -377,13 +387,52 @@ async def test_a_follow_up_turn_has_the_sandbox_and_the_one_push_only(
         seen=frozenset(),
         options={},
     )
-    lm = await _drive(monkeypatch, _PLAIN, follow_up=pull, calls=[("exec_command", {"cmd": "env"})])
-    assert plain_runner.variables == [False]
+    lm = await _drive(monkeypatch, _PLAIN, follow_up=pull)
     allowed = {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL, SHARE_PLAN_TOOL, TODO_WRITE_TOOL, "submit"}
     assert {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL} <= set(_tools(lm)) <= allowed
     assert FOLLOW_UP_PUSH_TOOL in _system(lm)
     assert PULL_REQUEST_TOOL not in _system(lm)
     assert "gh-token" not in _system(lm)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variables", [True, False])
+@pytest.mark.parametrize("state", [_PLAIN, {**_METRIC, "repository": "acme/shop"}], ids=["plain", "setup"])
+async def test_the_commands_of_a_turn_get_variables_only_when_the_turn_allows_it(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, state: dict[str, Any], variables: bool
+) -> None:
+    """The turn makes its shell itself when the chat has no attached file."""
+    setup_runner = _Runner()
+    monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: setup_runner)
+    await _drive(monkeypatch, state, calls=[("exec_command", {"cmd": "env"})], command_variables=variables)
+    assert plain_runner.variables + setup_runner.variables == [variables]
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_has_the_same_shell_as_its_turn(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """A turn whose commands get no variable must not give them to its subagents."""
+    given: list[Any] = []
+
+    def subagent_tool(*, tools: list[Any], **_options: Any) -> dspy.Tool:
+        """Keep the tools that a subagent would get.
+
+        Args:
+            tools: The tools.
+
+        Returns:
+            A stand-in for the tool.
+        """
+        given.extend(tools)
+        return dspy.Tool(lambda: "", name="subagent")
+
+    monkeypatch.setattr(generalist_module, "subagent_tool", subagent_tool)
+    routing = SubagentRouting(cast(Any, None), route=cast(Any, None))
+    await _drive(monkeypatch, _PLAIN, subagents=routing, subagent_lm=lambda _model: None, command_variables=False)
+    [shell] = [tool for tool in given if tool.name == "exec_command"]
+    await shell.func._async_body(cmd="env")
+    assert plain_runner.variables == [False]
 
 
 @pytest.mark.asyncio

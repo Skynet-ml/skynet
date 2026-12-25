@@ -63,6 +63,7 @@ from ...service_gateway.agents.attachment_sandbox import (
     charge_chat_sandbox,
     chat_command_tools,
     chat_runner,
+    command_tools,
     local_workspace,
     rewrite_paths,
 )
@@ -4153,11 +4154,7 @@ def create_generalist_agent_router(
                     _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
                 )
             file_runner, file_tools = (
-                (None, [])
-                if guest
-                else await asyncio.to_thread(
-                    chat_command_tools, engine, owner, conversation_id, variables=follow_up is None
-                )
+                (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
             )
             if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
                 # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
@@ -4257,6 +4254,12 @@ def create_generalist_agent_router(
             if follow_up is not None:
                 # Its quotes are this turn's own, and the follow-up decided what they show.
                 own_text = agent_message
+            # Other people wrote a quoted text, so a turn that reads one runs no command with a saved variable, also
+            # when the user saves the first one while the turn runs. The next turn reads no quote then.
+            command_variables = follow_up is None and not any(hide_quotes(text) != text for text in [*texts, own_text])
+            shell = file_tools
+            if file_runner is not None and shell and not command_variables:
+                shell = command_tools(file_runner, variables=False)
             turns = _with_texts(req.chat_history, texts)
             full_history = history_for_agent(turns)
             summary = req.compaction_summary
@@ -4383,7 +4386,7 @@ def create_generalist_agent_router(
                 images=images or None,
                 chat_allowed_tools=req.chat_allowed_tools,
                 auto_review_send=auto_review_send,
-                file_tools=file_tools or None,
+                file_tools=shell or None,
                 change_environment=(
                     partial(_change_chat_environment, job_store, conversation_id, current_user.username)
                     if conversation_id and job_store is not None and not guest
@@ -4398,6 +4401,7 @@ def create_generalist_agent_router(
                 model_tags=model_tags,
                 custom_instructions=custom_instructions,
                 follow_up=follow_up,
+                command_variables=command_variables,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))

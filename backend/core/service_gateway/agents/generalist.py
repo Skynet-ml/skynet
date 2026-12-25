@@ -6205,6 +6205,7 @@ async def _drive_generalist_agent(
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
     follow_up: FollowedPull | None = None,
+    command_variables: bool = True,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6266,6 +6267,8 @@ async def _drive_generalist_agent(
             screen's turn ignores it.
         follow_up: The pull request whose events started this turn, or None
             for a turn that a message started.
+        command_variables: Whether the turn's commands get the saved
+            variables of the chat's environment.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6457,7 +6460,7 @@ async def _drive_generalist_agent(
                 runner = chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
                 runner.set_repo(f"{checkout[0]}@{commit}", checkout_fetcher(github_token, checkout[0], commit))
                 if not file_tools:
-                    file_tools = command_tools(runner)
+                    file_tools = command_tools(runner, variables=command_variables)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         elif screen is None and feedback_target is not None and not settings.local_mode:
             authoring_flag.fixed_checkout = True
@@ -6471,8 +6474,7 @@ async def _drive_generalist_agent(
                 authoring_flag.checkout,
             )
             if repo_runner is not None:
-                # Other people wrote the text of a follow-up turn, so its commands get no saved variable.
-                file_tools = file_tools or command_tools(repo_runner, variables=follow_up is None)
+                file_tools = file_tools or command_tools(repo_runner, variables=command_variables)
                 repo_prompt = chat_repo_prompt(repo_runner)
                 files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
                 publish_tools = [
@@ -7244,6 +7246,7 @@ async def run_generalist_agent(
     model_tags: list[dict[str, str]] | None = None,
     custom_instructions: str = "",
     follow_up: FollowedPull | None = None,
+    command_variables: bool = True,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7332,6 +7335,9 @@ async def run_generalist_agent(
             ``value`` and ``label``.
         custom_instructions: What the user wrote for every chat, or ``""``.
         follow_up: The pull request whose events started this turn, or None.
+        command_variables: Whether the turn's commands get the saved variables
+            of the chat's environment. The caller also builds ``file_tools``
+            by it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -7423,6 +7429,7 @@ async def run_generalist_agent(
             byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
             custom_instructions=custom_instructions,
             follow_up=follow_up,
+            command_variables=command_variables,
         )
     )
     if turn_context is not None:
