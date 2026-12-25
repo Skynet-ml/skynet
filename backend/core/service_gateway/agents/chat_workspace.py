@@ -1074,11 +1074,12 @@ def forget_image(engine: Any, workspace_id: str, snapshot_id: str) -> None:
 class SnapshotKeeper(Protocol):
     """Make and delete the provider's images of closed sandboxes."""
 
-    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+    def take(self, env: SandboxEnvironment, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Stop a sandbox and keep an image of it; raise when that failed.
 
         Args:
             env: The running sandbox.
+            stopped: Hears that the provider stopped the sandbox, directly after it did.
         """
         ...
 
@@ -1116,11 +1117,12 @@ def read_receipt(env: SandboxEnvironment) -> None:
 class VercelSnapshots:
     """Keep the images as Vercel Sandbox snapshots."""
 
-    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+    def take(self, env: SandboxEnvironment, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Stop a sandbox and keep a snapshot of its disk.
 
         Args:
             env: The running sandbox.
+            stopped: Hears that the provider stopped the sandbox, directly after it did.
 
         Returns:
             The snapshot's id, the name of the box that made it, and its stored bytes.
@@ -1140,9 +1142,11 @@ class VercelSnapshots:
                 if left := self.find(env.name):
                     # Only for an image that exists, because that sandbox is stopped. The caller ends any other one, and
                     # tries again when the provider refuses.
+                    stopped()
                     read_receipt(env)
                     self.drop(left)
             raise
+        stopped()
         return {"id": built.snapshot_id, "builder": built.builder_name, "size": built.size_bytes}
 
     def find(self, builder: str) -> dict[str, Any] | None:
@@ -1728,11 +1732,12 @@ class DurableCopy:
             roots.add(next(folder for folder in reversed(folders) if folder not in kept))
         return roots
 
-    def close(self, copied: Iterable[str]) -> None:
+    def close(self, copied: Iterable[str], stopped: Callable[[], None] = lambda: None) -> None:
         """Keep an image of the saved sandbox, stop it, and delete the image that this one replaces.
 
         Args:
             copied: The chat's attached files that the sandbox holds.
+            stopped: Hears that the provider stopped the sandbox, directly after it did.
 
         Raises:
             WorkspaceError: When the sandbox holds files that no save could read, or none at all.
@@ -1742,7 +1747,7 @@ class DurableCopy:
             listing = self._known.listing
             if listing is None or listing.shut:
                 raise WorkspaceError("The sandbox does not hold exactly the saved files.")
-            image = self._snapshots.take(self._env)
+            image = self._snapshots.take(self._env, stopped)
             read_receipt(self._env)
             entry = {**image, "state": self.saved.state(), "shape": listing.shape(), "files": sorted(copied)}
             try:

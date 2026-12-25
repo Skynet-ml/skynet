@@ -586,17 +586,18 @@ def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
     setup = rig.setup()
     take = rig.snapshots.take
 
-    def slow(env: Any) -> dict[str, Any]:
+    def slow(env: Any, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Let the setup's sandbox live 100 seconds.
 
         Args:
             env: The box.
+            stopped: Hears that the box is stopped.
 
         Returns:
             The snapshot.
         """
         rig.seconds += 100
-        return take(env)
+        return take(env, stopped)
 
     rig.snapshots.take = slow  # type: ignore[method-assign]
     setup.prepare()
@@ -617,6 +618,32 @@ def test_the_user_pays_for_the_setup_and_the_storage(tmp_path: Path) -> None:
     storage = snapshot_storage_cents(rig.snapshots.size, int(COPY_LIFE.total_seconds() * 1000))
     assert abs(sum(wallet_charges(rig.engine)) - sum(boxes) - storage) <= 1
     assert open_holds(rig.engine) == 0
+
+
+def test_the_wait_for_the_last_count_of_a_setup_costs_no_box_time(tmp_path: Path) -> None:
+    """The image of the setup stopped the box, so the user pays the box only until then."""
+    rig = Rig(tmp_path)
+    open_box = rig.open_box
+
+    def slow_count(*args: Any, **options: Any) -> Any:
+        """Make a box whose final count takes ten minutes.
+
+        Args:
+            *args: The positional arguments of the factory.
+            **options: The keyword arguments of the factory.
+
+        Returns:
+            The box.
+        """
+        box = open_box(*args, **options)
+        box.on_stop = lambda: setattr(rig, "seconds", rig.seconds + 600)
+        return box
+
+    rig.open_box = slow_count  # type: ignore[method-assign]
+    rig.setup().prepare()
+
+    assert rig.boxes[-1].receipt
+    assert wallet_charges(rig.engine) == [], "no time passed before the stop"
 
 
 def test_a_copy_that_no_environment_names_is_settled(tmp_path: Path) -> None:

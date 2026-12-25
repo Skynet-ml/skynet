@@ -106,6 +106,27 @@ class _LiveBox:
     stale: bool = False
     # Whether the script still runs, so the box can be read and an unpaid one must end.
     runs_script: bool = True
+    # The seconds that the box lived, once it is stopped; the count of its last traffic can take longer.
+    lived: float | None = None
+
+    def live(self, now: float) -> float:
+        """Return the seconds that the user pays.
+
+        Args:
+            now: The time on the setup's clock.
+
+        Returns:
+            The seconds.
+        """
+        return now - self.started if self.lived is None else self.lived
+
+    def end(self, now: float) -> None:
+        """Stop the paid time, unless it stopped before.
+
+        Args:
+            now: The time on the setup's clock.
+        """
+        self.lived = self.live(now)
 
 
 @dataclass
@@ -416,7 +437,7 @@ class EnvironmentSetup:
         if removes_access(box.policy, policy):
             box.stale = True
             raise WorkspaceError(_STRICTER)
-        change_network(box.env, box.hold, self.clock() - box.started, policy)
+        change_network(box.env, box.hold, box.live(self.clock()), policy)
         box.policy = policy
 
     def _pay(self, box: _LiveBox, sign: bool) -> None:
@@ -431,7 +452,7 @@ class EnvironmentSetup:
             SetupFailedError: When the script used the traffic that is reserved for it.
             WorkspaceError: When nobody can count its traffic; the script is not the cause.
         """
-        live = self.clock() - box.started
+        live = box.live(self.clock())
         if box.runs_script:
             if sign and box.hold.network_covered:
                 sync_bridge.run(box.env.read_network_use)
@@ -626,7 +647,8 @@ class EnvironmentSetup:
                 )
             box.runs_script = False
             # The provider can still make the copy when nobody waits, and an unknown copy would stay there.
-            return self._wait_for(in_thread(partial(self.snapshots.take, env)), claim, box=box, can_stop=False)
+            save = partial(self.snapshots.take, env, lambda: box.end(self.clock()))
+            return self._wait_for(in_thread(save), claim, box=box, can_stop=False)
         finally:
             if env is not None:
                 if box is not None:
@@ -641,7 +663,7 @@ class EnvironmentSetup:
                 if hold.network_covered:
                     hold.count(env.network_use().transferred)
             try:
-                hold.end(0.0 if box is None else self.clock() - box.started)
+                hold.end(0.0 if box is None else box.live(self.clock()))
             except Exception as error:
                 logger.warning("A setup sandbox was not settled: %s", type(error).__name__)
             self._cents += hold.take_cents()

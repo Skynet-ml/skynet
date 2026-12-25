@@ -145,7 +145,7 @@ afterEach(() => {
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
 const { openPaneTab } = await import("../tabs/registry");
-const { JobsTab } = await import("./JobsTab");
+const { JobsTab, jobReasonLabel } = await import("./JobsTab");
 const {
   endedSince,
   filterTasks,
@@ -833,4 +833,10 @@ void it("shows the card's Details button only while the listening pane is not un
   await flush();
   assert.equal(hasDetails(), false);
   await view.unmount();
+});
+
+void it("names the traffic limit and the lost traffic count as two different end reasons (SKY-1408)", () => {
+  assert.equal(jobReasonLabel("sandbox_traffic"), msg("optimization.traffic_stop.used"));
+  assert.equal(jobReasonLabel("sandbox_traffic_unmeasured"), msg("optimization.traffic_stop.unmeasured"));
+  assert.notEqual(jobReasonLabel("sandbox_traffic"), jobReasonLabel("sandbox_traffic_unmeasured"));
 });

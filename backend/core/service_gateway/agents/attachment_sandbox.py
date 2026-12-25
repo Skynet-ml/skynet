@@ -1811,10 +1811,12 @@ class SandboxCommandRunner(SessionTable):
         ending = threading.Event()
         self._endings.add(ending)
         self._detach(settle=copy is None)
+        # A stopped box costs no more time, but the count of its transfer, the wallet and the database still take some.
+        final: list[float] = []
 
         def live() -> float:
             """Return the seconds that the box lived, at most its lifetime."""
-            return min(max(self._clock() - started, 0.0), self._lifetime)
+            return final[0] if final else min(max(self._clock() - started, 0.0), self._lifetime)
 
         def stop() -> None:
             """Stop and settle the box, and tell a process that ends meanwhile."""
@@ -1829,20 +1831,16 @@ class SandboxCommandRunner(SessionTable):
             if copy is not None:
                 try:
                     # The provider stops the box when it keeps an image of it, and that can take minutes.
-                    self._pay_while(in_thread(partial(copy.close, copied)), hold, live)
+                    self._pay_while(in_thread(partial(copy.close, copied, lambda: final.append(live()))), hold, live)
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
-                    # Only the storage hold fails after the provider stopped the box.
-                    stopped, lived = isinstance(error, BoxHoldError), live()
-                    if stopped:
+                    if isinstance(error, BoxHoldError):
                         with self._box_lock:
                             self._notice += _NO_IMAGE_NOTE if isinstance(error, BoxUnpaidError) else _IMAGE_OUTAGE_NOTE
-                else:
-                    stopped, lived = True, live()
                 if hold is not None:
-                    # The next message can hold the lock while it opens its box, and a stopped box does not pay that time.
+                    # The next message can hold the lock while it opens its box.
                     with self._box_lock:
-                        self._ended.append((hold, lived if stopped else live(), env))
+                        self._ended.append((hold, live(), env))
             open_network = hold is not None and hold.network_covered and self._cut is not env
             if env in (self._refused, self._spent) and open_network:
                 # It still moves bytes that nobody pays for, so one failed stop is not enough. The tries can last as

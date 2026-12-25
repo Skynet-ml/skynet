@@ -57,7 +57,7 @@ class LongStep:
             )
         if step == "save":
             take = rig.snapshots.take
-            monkeypatch.setattr(rig.snapshots, "take", lambda env: (self.pass_by(), take(env))[1])
+            monkeypatch.setattr(rig.snapshots, "take", lambda *args: (self.pass_by(), take(*args))[1])
         open_box = rig.open_box
 
         def hooked(name: str, snapshot_id: str | None = None, **options: Any) -> Any:
@@ -271,7 +271,7 @@ def test_the_hold_of_a_chat_box_grows_while_its_files_are_saved(
     take = chat.snapshots.take
     during: list[tuple[int, bool]] = []
 
-    def slow(env: Any) -> dict[str, Any]:
+    def slow(*args: Any) -> dict[str, Any]:
         """Let ten minutes pass in parts."""
         for _ in range(6):
             chat.now += 100
@@ -281,7 +281,7 @@ def test_the_hold_of_a_chat_box_grows_while_its_files_are_saved(
         during.append((open_holds(chat.engine), holds[0].covered >= IDLE_CLOSE_SECONDS + 600))
         if fails:
             raise ConnectionError("provider down")
-        return take(env)
+        return take(*args)
 
     monkeypatch.setattr(chat.snapshots, "take", slow)
     chat.advance(IDLE_CLOSE_SECONDS)
@@ -407,7 +407,11 @@ def test_a_hold_names_its_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, p
 
 @pytest.mark.parametrize(
     ("made", "stop_fails", "done"),
-    [(True, False, ["stop", "drop snap-a"]), (True, True, ["stop", "drop snap-a"]), (False, False, [])],
+    [
+        (True, False, ["stopped", "stop", "drop snap-a"]),
+        (True, True, ["stopped", "stop", "drop snap-a"]),
+        (False, False, []),
+    ],
 )
 def test_a_save_that_lost_its_answer_leaves_no_image(
     monkeypatch: pytest.MonkeyPatch, made: bool, stop_fails: bool, done: list[str]
@@ -436,5 +440,5 @@ def test_a_save_that_lost_its_answer_leaves_no_image(
     monkeypatch.setattr(VercelEnvironment, "find_snapshot", find)
     monkeypatch.setattr(VercelSnapshots, "drop", lambda _self, snapshot: steps.append(f"drop {snapshot['id']}"))
     with pytest.raises(TimeoutError):
-        VercelSnapshots().take(env)
+        VercelSnapshots().take(env, lambda: steps.append("stopped"))
     assert steps == done

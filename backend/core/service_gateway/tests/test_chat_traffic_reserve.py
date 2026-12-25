@@ -377,16 +377,16 @@ def _while_the_image_is_made(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, wo
     """
     take = chat.snapshots.take
 
-    def slow(env: Any) -> dict[str, Any]:
+    def slow(*args: Any) -> dict[str, Any]:
         """Make the image, and do the work before the answer.
 
         Args:
-            env: The box.
+            *args: What the runner gives the keeper.
 
         Returns:
             The image.
         """
-        image = take(env)
+        image = take(*args)
         monkeypatch.setattr(chat.snapshots, "take", take)
         work()
         return image
@@ -659,15 +659,15 @@ def test_a_stopped_box_does_not_pay_for_the_next_one(
 
         monkeypatch.setattr(PaidSnapshots, "_hold", refuse)
 
-    def end(copy: DurableCopy, copied: Any) -> None:
+    def end(copy: DurableCopy, *args: Any) -> None:
         """End the box, and then let another message hold the lock.
 
         Args:
             copy: The saved copy.
-            copied: The attached files in the box.
+            *args: What the runner gives the copy.
         """
         try:
-            close(copy, copied)
+            close(copy, *args)
         finally:
             assert box.ended is (image != "failed")
             cast(Any, chat.runner)._box_lock = _BusyLock(chat, chat.runner._box_lock, wait_seconds)

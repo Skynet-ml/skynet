@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -28,6 +28,7 @@ from core.billing.budgets import BudgetService
 from core.billing.model_gateway import ROUTE_KEY, ModelGateway
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, generation_operation_key
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.config import settings
 from core.models.hardening import HardeningExploit, HardeningJob, HardeningJobModel, HardeningRound, HardeningSession
 from core.service_gateway.optimization.blackbox import runner as runner_module
@@ -988,8 +989,26 @@ def test_a_spent_hold_sets_exhausted_before_it_refuses_a_call(engine: Engine) ->
     assert calls == []
 
 
-def test_a_pass_that_fails_on_a_spent_hold_ends_as_budget_stop(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """When the meter ran out of hold, the core's failed result becomes budget_stop with no error."""
+@pytest.mark.parametrize(
+    ("failure", "status", "error"),
+    [
+        ("The job's hold cannot cover another model call.", "budget_stop", None),
+        (TRAFFIC_USED, "failed", TRAFFIC_USED),
+        (TRAFFIC_UNMEASURED, "failed", TRAFFIC_UNMEASURED),
+    ],
+)
+def test_a_pass_that_fails_on_a_spent_hold_ends_as_budget_stop(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, failure: str, status: str, error: str | None
+) -> None:
+    """When the meter ran out of hold, a failed result becomes budget_stop, but a traffic stop keeps its cause.
+
+    Args:
+        engine: The database.
+        monkeypatch: Swaps the runner and the driver.
+        failure: The error the core failed with.
+        status: The status the row must get.
+        error: The error the row must keep, if any.
+    """
     job = _seed(engine, binding_id=_budget(engine))
 
     def fake_runner(*args: Any, exhausted: threading.Event, **kwargs: Any) -> None:
@@ -1015,15 +1034,15 @@ def test_a_pass_that_fails_on_a_spent_hold_ends_as_budget_stop(engine: Engine, m
         kwargs["runner_factory"](None, job)
         ended = job.model_copy(deep=True)
         ended.status = "failed"
-        ended.error = "The job's hold cannot cover another model call."
+        ended.error = failure
         return ended
 
     monkeypatch.setattr(hardening_runner, "open_hardening_runner", fake_runner)
     assert _process(engine, run)
 
     row = _row(engine, job.id)
-    assert row.status == "budget_stop"
-    assert row.job["error"] is None
+    assert row.status == status
+    assert row.job["error"] == error
 
 
 def test_parallel_calls_on_one_meter_add_both_costs(engine: Engine) -> None:
@@ -2469,3 +2488,145 @@ def test_a_view_call_does_not_swallow_a_lost_claim(tmp_path: Path, monkeypatch: 
             runner.edge_case_view(exploit=_view_exploit(), model="openai/m", budget_usd=None)
     finally:
         runner.close()
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, None])
+def test_a_box_stop_in_a_session_fails_the_attack_with_its_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str | None
+) -> None:
+    """The attack reports the stop with the paid cost and sessions, and closes every lane box (SKY-1408).
+
+    Args:
+        tmp_path: Holds the trees.
+        monkeypatch: Swaps the Pi turn.
+        cause: The stop's cause other than the budget, if any.
+    """
+    stop = BudgetReached("The box stopped.", cause)
+    steps: list[int] = []
+
+    def dispatch(token: str, path: str, body: dict[str, Any], headers: dict[str, str]) -> SimpleNamespace:
+        """Answer the lead agent, then ask for a metric run and count its price.
+
+        Args:
+            token: The route token.
+            path: The provider path.
+            body: The request.
+            headers: The headers.
+
+        Returns:
+            The provider response.
+        """
+        if "tools" not in body:
+            return _reply("no json")
+        steps.append(1)
+        runner.meter.spent_usd = 0.3  # type: ignore[misc]
+        return _reply(calls=_tool("run_metric", patch_diff="+x"))
+
+    runner, opened, closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    open_fake = runner.open_scorer
+
+    def open_stopping(archive: Path, fixes: tuple[str, ...], *, lane: str = "") -> Any:
+        """Open a lane box that stops when it scores and again when it closes.
+
+        Args:
+            archive: The packed tree.
+            fixes: The fixes in it.
+            lane: The session that owns the box.
+
+        Returns:
+            The fake box.
+        """
+        box = open_fake(archive, fixes, lane=lane)
+
+        def score(patch: str) -> dict[str, Any]:
+            """Stop at the reserve.
+
+            Args:
+                patch: The patch.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            raise stop
+
+        def close() -> None:
+            """Record the close, then stop.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            closed.append(lane)
+            raise BudgetReached("The box stopped again.", TRAFFIC_UNMEASURED)
+
+        return SimpleNamespace(score=score, close=close, for_proposer=box.for_proposer)
+
+    runner.open_scorer = open_stopping
+    try:
+        with pytest.raises(AttackFailedError) as raised:
+            runner.attack(
+                round_index=1, view="black_box", model="openai/m", exploits_path=tmp_path, budget_usd=None, sessions=1
+            )
+    finally:
+        runner.close()
+
+    assert raised.value.stop is stop
+    assert raised.value.result.cost_usd == pytest.approx(0.3)
+    assert [s.status for s in raised.value.result.sessions] == ["failed"]
+    assert len(steps) == 1
+    assert closed == opened
+
+
+def test_a_box_stop_in_the_noise_repeats_keeps_the_cost_of_the_model_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The noise agent was paid, so a stop in the repeats skips the check and returns that cost (SKY-1408)."""
+    answer = json.dumps({"deterministic": False, "reason": "Because."})
+
+    def dispatch(*args: Any) -> SimpleNamespace:
+        """Answer the noise agent and count its price.
+
+        Args:
+            *args: The request.
+
+        Returns:
+            The provider response.
+        """
+        runner.meter.spent_usd = 0.2  # type: ignore[misc]
+        return _reply(answer)
+
+    runner, _opened, _closed = _session_runner(tmp_path, dispatch, monkeypatch)
+    closes: list[str] = []
+
+    def close(name: str) -> None:
+        """Record a close, then stop.
+
+        Args:
+            name: The box.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        closes.append(name)
+        raise BudgetReached("The box stopped.", TRAFFIC_USED)
+
+    def score(patch: str) -> dict[str, Any]:
+        """Stop at the reserve.
+
+        Args:
+            patch: The patch.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The box stopped.", TRAFFIC_USED)
+
+    cast(Any, runner)._scorers = {
+        (): SimpleNamespace(score=score, close=functools.partial(close, "base")),
+        ("fix",): SimpleNamespace(score=score, close=functools.partial(close, "fixed")),
+    }
+    noise, cost = runner.noise_check(model="openai/j", budget_usd=None)
+    runner.close()
+
+    assert (noise.skipped, noise.reason) == (True, "The noise check failed: BudgetReached.")
+    assert cost == pytest.approx(0.2)
+    assert closes == ["base", "fixed"]

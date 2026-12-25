@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
@@ -73,11 +73,12 @@ class PaidSnapshots:
         self._lock = threading.Lock()
         self._billed = 0
 
-    def take(self, env: SandboxEnvironment) -> dict[str, Any]:
+    def take(self, env: SandboxEnvironment, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Stop a sandbox and keep a paid image of it.
 
         Args:
             env: The running sandbox.
+            stopped: Hears that the provider stopped the sandbox, directly after it did.
 
         Returns:
             What the keeper returned.
@@ -86,7 +87,7 @@ class PaidSnapshots:
             BoxUnpaidError: When the balance cannot pay for it; the image is deleted.
             BoxHoldError: When the wallet did not answer; the image is deleted.
         """
-        image = self._keeper.take(env)
+        image = self._keeper.take(env, stopped)
         # The provider tells the size only after it made the image, so the hold cannot come first.
         size = int(image.get("size") or 0)
         if size <= 0:
