@@ -789,7 +789,10 @@ START = "git init -q -b main . && echo a > old.txt && git add old.txt && git com
 # A second repository beside the chat's folder, which gives the worktrees and the submodules.
 OTHER = f"mkdir ../m && (cd ../m && {START})"
 SUBMODULE = f"{OTHER}; {START}; git -c protocol.file.allow=always submodule --quiet add ../m sub; git commit -qm s"
-WRITER = "while :; do for i in 0 1 2 3 4 5 6 7 8 9; do {}; done; done"
+# No teardown runs when pytest is killed, so each command that waits or works in a loop ends by itself after this time.
+# It is far more than a test needs, also on a busy Mac.
+IN_TIME = "(( SECONDS < 120 ))"
+WRITER = f"while {IN_TIME}; do for i in 0 1 2 3 4 5 6 7 8 9; do {{}}; done; done"
 # Stands for a job that changes each folder during each read of it.
 EACH_READ = "each read"
 # Each kind of normal work: what the user has, the folder of the chat, the folder of the commands in it, a job of the
@@ -821,14 +824,15 @@ NORMAL_WORK: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         f"{START}; mkdir img; touch img/{{1..3000}}",
         "",
         ".",
-        "i=0; while :; do i=$((i+1)); : > img/n$i; done",
+        # At its limit of files, it makes the oldest again, so the folder still changes.
+        f"i=0; while {IN_TIME}; do i=$((i % 100000 + 1)); zf_rm -f img/n$i; : > img/n$i; done",
         (),
     ),
     "job that empties a folder": (
         f"{START}; mkdir img; touch img/{{1..3000}}",
         "",
         ".",
-        "while :; do for i in {1..3000}; do zf_rm img/$i; done; touch img/{1..3000}; done",
+        f"while {IN_TIME}; do for i in {{1..3000}}; do zf_rm img/$i; done; touch img/{{1..3000}}; done",
         (),
     ),
     "each folder changes during each read": (f"{START}; mkdir -p img/a", "", ".", EACH_READ, ()),
@@ -858,6 +862,19 @@ def _scan_and_change(scandir: Callable[..., Any], place: str | int) -> Any:
     return contextlib.nullcontext(found)
 
 
+def _wait_for(mark: Path, output: str = "") -> None:
+    """Wait until a command that still runs makes a file.
+
+    Args:
+        mark: The file.
+        output: What the command printed, for the message of a failure.
+    """
+    deadline = time.monotonic() + 30
+    while not mark.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert mark.exists(), output
+
+
 @real
 @pytest.mark.parametrize("case", NORMAL_WORK)
 def test_normal_work_runs(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
@@ -874,11 +891,10 @@ def test_normal_work_runs(chat: Chat, monkeypatch: pytest.MonkeyPatch, case: str
         elif job:
             text = f"zmodload zsh/files; touch started; {job}"
             started = asyncio.run(chat.tool().acall(cmd=text, yield_time_ms=500))
-            deadline = time.monotonic() + 10
-            while not (chat.folder / "started").exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert (chat.folder / "started").exists(), started
+            _wait_for(chat.folder / "started", started)
         results = {name: chat.run(f"set -e; {step}; echo OK", workdir=workdir) for name, step in WORK_STEPS.items()}
+        if job and job != EACH_READ:
+            assert any(not session.done for session in chat.runner.held()), "the job ended before the last step"
     finally:
         chat.runner.close()
     failed = {name: result for name, result in results.items() if "OK\n" not in f"{result}\n"}
@@ -1630,14 +1646,12 @@ def test_a_place_that_a_command_hides_keeps_its_protection(chat: Chat, case: str
         chat.run(write)
         chat.run(restore, unsandboxed=True)
     else:
-        wait = "until [ -e go ]; do sleep 0.1; done"
-        asyncio.run(chat.tool().acall(cmd=f"{hide}; {wait}; {restore}; touch back", yield_time_ms=1000))
+        wait = f"while [ ! -e go ]; do {IN_TIME} || exit; sleep 0.1; done"
+        asyncio.run(chat.tool().acall(cmd=f"{hide}; touch hidden; {wait}; {restore}; touch back", yield_time_ms=1000))
+        _wait_for(chat.folder / "hidden")
         chat.run(write)
         (chat.folder / "go").touch()
-        deadline = time.monotonic() + 10
-        while not (chat.folder / "back").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert (chat.folder / "back").exists()
+        _wait_for(chat.folder / "back")
     chat.run(action, unsandboxed=True)
     assert not mark.exists()
 
@@ -4162,7 +4176,7 @@ def test_stop_ends_the_whole_process_tree(chat: Chat) -> None:
     """Check that a stop ends the command, its child and its background process."""
     asyncio.run(
         chat.tool().acall(
-            cmd="sleep 300 & echo $! > bg; /bin/sh -c 'echo $$ > child; sleep 301; true'", yield_time_ms=3000
+            cmd="sleep 60 & echo $! > bg; /bin/sh -c 'echo $$ > child; sleep 61; true'", yield_time_ms=3000
         )
     )
     pids = [int((chat.folder / name).read_text()) for name in ("bg", "child")]
