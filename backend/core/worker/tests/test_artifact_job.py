@@ -23,7 +23,7 @@ from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import AccountFundsError, BudgetInsufficientError
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
-from ...billing.signals import BudgetReached
+from ...billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
 from ...exceptions import ServiceError
@@ -335,6 +335,15 @@ def test_the_cap_at_open_stops_the_job_with_cap_reached(engine: Engine, error: B
     _run(engine, error)
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.reason) == ("stopped", "cap_reached")
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, TRAFFIC_UNMEASURED])
+def test_a_job_that_its_traffic_stops_does_not_blame_the_cap(engine: Engine, cause: str) -> None:
+    """A box that its network traffic stopped gives that cause, because a higher cap does not help."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    _run(engine, BudgetReached("The sandbox stopped.", cause))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("stopped", cause)
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ from core.api import protected_preview
 from core.api.routers.workflows import create_workflows_router
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, UsagePendingError
+from core.billing.signals import TRAFFIC_USED, BudgetReached
 from core.storage.models import BillingCustomerModel, ExecutionBudgetModel, ExecutionOperationModel, JobModel
 
 from .test_protected_submissions import _Gateway, _Harness
@@ -186,6 +187,40 @@ def test_failed_preview_replay_preserves_error_and_single_charge(previews) -> No
     assert first.json()["error"] == second.json()["error"]
     assert second.json()["cents_charged"] == 1
     assert len(state["calls"]) == 1
+
+
+def test_a_preview_whose_box_stops_on_traffic_ends_with_that_text(
+    previews: tuple[_Harness, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box stop ends the preview with its own text; the row does not stay open (SKY-1408).
+
+    Args:
+        previews: Funded API and its observed calls.
+        monkeypatch: Makes the box stop.
+    """
+    harness, _ = previews
+
+    def stopped(*args: Any) -> None:
+        """Stop as a box of the preview does.
+
+        Args:
+            *args: The preview's arguments.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The sandbox used its traffic.", TRAFFIC_USED)
+
+    monkeypatch.setattr(protected_preview, "_run_workflow", stopped)
+
+    assert harness.client is not None
+    response = harness.client.post(
+        "/workflows/dry-run", json=_workflow_payload(), headers={"Idempotency-Key": "stopped"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["preview_status"] == "failed"
+    assert response.json()["error"] == "The sandbox used its traffic."
 
 
 def test_stream_retains_tokens_final_traces_and_budget(previews) -> None:

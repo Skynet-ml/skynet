@@ -142,6 +142,33 @@ def test_a_new_message_is_not_refused_for_the_traffic_of_the_turn_before(chat: R
     assert len(chat.boxes) == 2
 
 
+def test_a_new_message_is_not_refused_when_the_reserve_ends_at_its_command(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timer can stop the old turn's box after the check of the new command and before its start (NW-c-4)."""
+    ready = chat.runner._try_ready
+
+    def slow() -> Any:
+        """Find the box, and then let the timer stop it while the storage is down.
+
+        Returns:
+            The box.
+        """
+        env = ready()
+        monkeypatch.setattr(chat.runner, "_try_ready", ready)
+        chat.objects.down = True
+        _use_reserve(chat)
+        return env
+
+    (chat.boxes[-1].root / "repo/late.txt").write_text("late\n")
+    chat.runner.start_turn()
+    monkeypatch.setattr(chat.runner, "_try_ready", slow)
+    text = chat.run("true")
+
+    assert "still saves its files" in text
+    assert "End the turn" not in text
+
+
 @pytest.mark.parametrize("first", ["user", "reserve", "both"])
 def test_a_user_stop_at_the_same_moment(chat: RepoChat, first: str) -> None:
     """In each order there is one stop, one payment and the same files."""
@@ -538,4 +565,121 @@ def test_the_end_of_the_backend_waits_for_a_box_that_ends(
     assert box.receipt
     paid = 0 if slow else box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.late)
     assert sum(wallet_charges(chat.engine)) == paid
+    assert open_holds(chat.engine) == 0
+
+
+def test_a_new_box_that_gets_no_files_keeps_the_count(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A box that failed after its start used up the count of the replaced one, but no command ran in it (NW-b-2)."""
+    chat.boxes[-1].transferred = SANDBOX_NETWORK_BYTES_CAP - 10
+    cast(Any, chat.runner)._stale = chat.boxes[-1]
+    attach = DurableCopy.attach
+
+    def fail(_copy: DurableCopy, _env: Any) -> None:
+        """Fail the first file step of the new box.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        monkeypatch.setattr(DurableCopy, "attach", attach)
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(DurableCopy, "attach", fail)
+    chat.run("true")
+    assert "first" in chat.run("cat repo/kept.txt")
+    assert len(chat.boxes) == 3
+
+    chat.boxes[-1].transferred = 10
+    chat.now += 10
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    assert chat.boxes[-1].stopped
+    assert STOPPED in chat.run("true")
+
+
+class _BusyLock:
+    """The lock of a chat that another message holds for a while after the image work of the old box."""
+
+    def __init__(self, chat: RepoChat, lock: Any, seconds: float) -> None:
+        """Keep what to wait for.
+
+        Args:
+            chat: The chat whose clock moves.
+            lock: The real lock.
+            seconds: How long the first wait takes.
+        """
+        self._chat = chat
+        self._lock = lock
+        self._seconds = seconds
+
+    def acquire(self, blocking: bool = True) -> bool:
+        """Wait for the other message, and take the lock.
+
+        Args:
+            blocking: False to give up when it is taken.
+
+        Returns:
+            Whether the lock is taken.
+        """
+        self._chat.now += self._seconds
+        self._seconds = 0
+        return self._lock.acquire(blocking)
+
+    def release(self) -> None:
+        """Give the lock back."""
+        self._lock.release()
+
+    def __enter__(self) -> None:
+        """Take the lock."""
+        self.acquire()
+
+    def __exit__(self, *_: Any) -> None:
+        """Give the lock back."""
+        self.release()
+
+
+@pytest.mark.parametrize("image", ["kept", "unpaid", "failed"])
+def test_a_stopped_box_does_not_pay_for_the_next_one(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, image: str
+) -> None:
+    """The next message holds the lock while its box opens; only a box that still lives pays that time (NW-m-2)."""
+    box, wait_seconds = chat.boxes[-1], 120
+    close = DurableCopy.close
+    chat.snapshots.fails = image == "failed"
+    if image == "unpaid":
+        chat.snapshots.size = 1_000_000_000
+
+        def refuse(*_: Any) -> None:
+            """Refuse the storage.
+
+            Raises:
+                ConnectionError: Always.
+            """
+            raise ConnectionError("no database")
+
+        monkeypatch.setattr(PaidSnapshots, "_hold", refuse)
+
+    def end(copy: DurableCopy, copied: Any) -> None:
+        """End the box, and then let another message hold the lock.
+
+        Args:
+            copy: The saved copy.
+            copied: The attached files in the box.
+        """
+        try:
+            close(copy, copied)
+        finally:
+            assert box.ended is (image != "failed")
+            cast(Any, chat.runner)._box_lock = _BusyLock(chat, chat.runner._box_lock, wait_seconds)
+
+    monkeypatch.setattr(DurableCopy, "close", end)
+    lived = IDLE_CLOSE_SECONDS + 1
+    chat.now += lived
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    paid = lived + (wait_seconds if image == "failed" else 0)
+    assert box_cents(lived) != box_cents(lived + wait_seconds)
+    assert box.stopped
+    assert sum(wallet_charges(chat.engine)) == box_cents(paid)
     assert open_holds(chat.engine) == 0

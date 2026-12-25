@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors.vault import vault_cipher
+from ...i18n import t_locale
 from ...storage.models import Base, SlackConnectionModel
 from .. import email_render, slack
 from ..channels import Delivery, SlackChannel
@@ -324,6 +325,18 @@ def test_send_posts_to_the_chosen_channel(configured, fake, engine) -> None:
 
     assert fake_slack.methods() == ["chat.postMessage"]
     assert fake_slack.calls[0][1]["channel"] == "C7"
+
+
+def test_a_traffic_stop_is_told_in_the_language_of_the_message(configured, fake, engine) -> None:
+    """Slack messages use the base language, so the reason must not be English (NW-c-5)."""
+    _connect(engine, channel_id="C7", channel_name="runs")
+    fake_slack = fake({"chat.postMessage": {"ok": True}})
+
+    assert SlackChannel().send(_delivery(facts={"stop_cause": "sandbox_traffic"})) == "sent"
+
+    sent = json.dumps(fake_slack.calls[0][1], ensure_ascii=False)
+    assert t_locale(None, "notifier.body.traffic_used") in sent
+    assert t_locale("en", "notifier.body.traffic_used") not in sent
 
 
 @pytest.mark.parametrize("code", ["not_in_channel", "channel_not_found", "token_revoked", "invalid_auth"])

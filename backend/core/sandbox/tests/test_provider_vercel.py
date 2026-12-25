@@ -4557,6 +4557,7 @@ async def test_docker_networks_do_not_disturb_the_count(client: FakeClient, log:
         + _route("br-1a1b2c3d4e5f", "0000A8C0", "00F0FFFF")
         + _route("eth0", "0000000A", "00FFFFFF")
         + _route("veth12ab34c", "0000FEA9", "0000FFFF")
+        + _route("br-0a1b2c3d4e5f", "000000E0", "000000F0")
         + _route("*", "00000008", "000000FF", "0200")
     )
     session.counters = [_counters(5, 6, more_routes=routes), _counters(50, 60)]
@@ -4589,10 +4590,13 @@ async def test_a_receipt_far_above_the_count_is_logged(
     await env.stop()
 
 
-async def test_a_short_failure_of_the_count_is_tried_again(client: FakeClient, log: list[str]) -> None:
-    """One lost call does not end a box."""
+@pytest.mark.parametrize("failures", [[ConnectionError("down"), TimeoutError()], ["", ""]], ids=["lost", "exit 1"])
+async def test_a_short_failure_of_the_count_is_tried_again(
+    client: FakeClient, log: list[str], failures: list[str | Exception]
+) -> None:
+    """One lost call or one failed command does not end a box."""
     env, session = await _counting_box(client, log)
-    session.counters = [ConnectionError("down"), TimeoutError(), _counters(5)]
+    session.counters = [*failures, _counters(5)]
     await env.read_network_use()
     assert (env.network_use().measured, session.counter_reads) == (5, 1 + 3)
     await env.stop()

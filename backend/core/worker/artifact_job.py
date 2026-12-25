@@ -613,8 +613,9 @@ def run_claimed_job(
     except AccountFundsError:
         # A subclass of the cap error: the wallet is empty, not the artifact's cap.
         status, reason = "stopped", "no_funds"
-    except CAP_ERRORS:
-        status, reason = "stopped", "cap_reached"
+    except CAP_ERRORS as error:
+        # A higher cap does not prevent a stop that has its own cause, such as the box's network traffic.
+        status, reason = "stopped", getattr(error, "stop_cause", None) or "cap_reached"
     except DomainError as error:
         # The reason is the last part of the code, such as ``budget_needed``.
         status, reason = "failed", error.code.rsplit(".", 1)[-1]

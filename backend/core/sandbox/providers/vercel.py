@@ -1038,15 +1038,17 @@ class VercelEnvironment(SandboxEnvironment):
                     done = await self._run_helper(
                         session, *_bash([COUNTER_SCRIPT], sudo=True), sudo=True, kill_after=COUNTER_TIMEOUT
                     )
-                problem = self._keep_counters(done.stdout) if done.returncode == 0 else f"exit {done.returncode}"
-                break
+                if done.returncode == 0:
+                    problem = self._keep_counters(done.stdout)
+                    break
+                problem = f"exit {done.returncode}"
             except Exception as error:
                 if _is_session_stopped(error) or _is_not_found(error):
                     # A box that is gone moves nothing more, so its last count stays.
                     return
                 problem = type(error).__name__
-                if attempt < EXEC_ATTEMPTS:
-                    await self._clock.sleep(COUNTER_RETRY_DELAY)
+            if attempt < EXEC_ATTEMPTS:
+                await self._clock.sleep(COUNTER_RETRY_DELAY)
         if problem:
             self._unmeasured = True
             logger.warning("The network counters of sandbox %s cannot be used: %s", self.name, problem)

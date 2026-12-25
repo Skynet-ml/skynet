@@ -59,6 +59,10 @@ _STRICTER = (
     "The network of this environment got stricter while its setup script ran, so Skynet stopped the script. The next "
     "command runs it again with the new network."
 )
+_UNMEASURED = (
+    "Skynet could not measure the network traffic of the sandbox that ran the setup script, so Skynet stopped it. The "
+    "script is not the cause. The next command runs it again."
+)
 
 
 class SetupFailedError(WorkspaceError):
@@ -355,7 +359,8 @@ class EnvironmentSetup:
         Raises:
             SetupStoppedError: When nobody waits any more.
             BoxUnpaidError: When the balance ran out while the script ran.
-            SetupFailedError: When the script used the traffic that is reserved for it, or nobody can count it.
+            SetupFailedError: When the script used the traffic that is reserved for it.
+            WorkspaceError: When nobody can count its traffic, or the user removed network access.
             Exception: What the step raised.
         """
         try:
@@ -423,6 +428,8 @@ class EnvironmentSetup:
 
         Raises:
             BoxUnpaidError: When the balance ran out while the script ran.
+            SetupFailedError: When the script used the traffic that is reserved for it.
+            WorkspaceError: When nobody can count its traffic; the script is not the cause.
         """
         live = self.clock() - box.started
         if box.runs_script:
@@ -432,9 +439,7 @@ class EnvironmentSetup:
                 box.hold.count(use.transferred)
                 box.hold.watch(use.measured)
                 if box.hold.unmeasured():
-                    raise SetupFailedError(
-                        "Skynet could not measure the network traffic of its sandbox, so Skynet stopped it"
-                    )
+                    raise WorkspaceError(_UNMEASURED)
                 if box.hold.transfer_spent():
                     raise SetupFailedError(
                         f"it used the {SANDBOX_NETWORK_BYTES_CAP // 10**9} GB of network traffic that Skynet reserves "

@@ -2869,6 +2869,93 @@ def test_a_lost_stage_budget_stop_answer_still_stops_the_evaluation(
         _score_or_error(scorer, {"input": 1})
 
 
+def _stop_at_the_traffic(*_: Any, **__: Any) -> Any:
+    """Raise the stop of a box that used its reserved traffic.
+
+    Raises:
+        BudgetReached: Always.
+    """
+    raise _traffic_stop()
+
+
+@pytest.mark.parametrize("then", ["time.sleep(30)", "os._exit(3)", "sys.exit(2)", "return 0.5"])
+def test_a_metric_cannot_hide_a_stage_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str) -> None:
+    """The metric catches the stop, then hangs, ends or returns; the run stops with the true cause (NW-c-1)."""
+    monkeypatch.setattr(_StageRelay, "_run", _stop_at_the_traffic)
+    code = (
+        "import os, sys, time\nfrom openascent import call\n"
+        "def score(repo_path, case=None):\n"
+        "    try:\n        call('double', {'v': 3})\n    except BaseException:\n        pass\n"
+        f"    {then}\n"
+    )
+    scorer, _ = _stage_scorer(tmp_path, code, RecordingRuntime(), {"double": STAGES["double"]})
+    scorer._timeout_seconds = 3
+    with pytest.raises(BudgetReached) as stopped:
+        _score_or_error(scorer, {"input": 1})
+    assert stopped.value.stop_cause == "sandbox_traffic"
+
+
+def test_an_ordinary_stage_error_that_the_metric_catches_does_not_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a budget or traffic stop ends the run; a stage that fails in the parent does not (NW-c-5)."""
+
+    def broken(*_: Any, **__: Any) -> Any:
+        """Fail like a stage box that could not start.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no box")
+
+    monkeypatch.setattr(_StageRelay, "_run", broken)
+    code = (
+        "from openascent import call, StageError\n"
+        "def score(repo_path, case=None):\n"
+        "    try:\n        call('double', {'v': 3})\n"
+        "    except StageError as error:\n        return {'score': 0.5, 'feedback': str(error)}\n"
+    )
+    scorer, _ = _stage_scorer(tmp_path, code, RecordingRuntime(), {"double": STAGES["double"]})
+    result = _score_or_error(scorer, {"input": 1})
+    assert result["score"] == 0.5
+    assert "could not run" in result["feedback"]
+
+
+_KILLING_CANDIDATE = """
+import os
+import signal
+import urllib.request
+
+
+def run(value):
+    try:
+        urllib.request.urlopen(os.environ["ASCENT_SERVICE_JUDGE_API_URL"] + "grade", timeout=10)
+    except Exception:
+        pass
+    os.kill(os.getppid(), signal.SIGKILL)
+"""
+
+
+def test_a_candidate_cannot_hide_a_service_stop(
+    tmp_path: Path, upstream: _Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version ends its own supervisor after the stop, and the run still stops with the true cause (NW-c-1)."""
+    monkeypatch.setattr(repo_scorer, "_pinned_address", lambda url, allow_private, *, label: "127.0.0.1")
+    monkeypatch.setattr(repo_scorer, "relay_request", _stop_at_the_traffic)
+    monkeypatch.setitem(globals(), "_SERVICE_CANDIDATE", _KILLING_CANDIDATE)
+    scorer = _service_scorer(
+        tmp_path,
+        upstream.port,
+        {"run": ("judge-api",), "metric": ()},
+        run_entry="src/cand.py:run",
+        code=_OUTPUT_SCORER,
+        run_timeout=15,
+    )
+    with pytest.raises(BudgetReached) as stopped:
+        _score_or_error(scorer, {"input": 1})
+    assert stopped.value.stop_cause == "sandbox_traffic"
+
+
 def test_a_temporary_answer_write_error_reaches_the_judge_as_temporary(
     tmp_path: Path, upstream: _Upstream, monkeypatch: pytest.MonkeyPatch
 ) -> None:

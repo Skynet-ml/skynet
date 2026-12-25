@@ -28,6 +28,7 @@ from ..billing.protected_credentials import prepare_protected_credentials
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, UsagePendingError
 from ..billing.service import StripeBillingService
+from ..billing.signals import BudgetReached
 from ..config import settings
 from ..constants import TOKEN_SOURCE_MANAGED
 from ..service_gateway.optimization.blackbox import package_setup
@@ -368,7 +369,7 @@ def run_protected_preview(
                     result = (_run_dependencies if kind == "dependencies" else _run_workflow)(
                         gateway, protected, document["id"], on_token
                     )
-                except Exception as caught:
+                except (Exception, BudgetReached) as caught:
                     error = str(caught)
                 finally:
                     if gateway is not None:

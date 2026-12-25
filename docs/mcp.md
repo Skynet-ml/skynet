@@ -198,7 +198,8 @@ Every later end keeps the `ended_by` of the first end. When a call stops at the 
 final score with the money that is left. When that money cannot pay for
 it, the session ends `stopped`, and its message says that no held-out score
 exists. One call can still spend more than the reserve, because Skynet does
-not cap the spend of a single call.
+not cap the spend of a single call. When the network traffic of its sandbox stops a call, the session also ends,
+with `ended_by` `traffic`. More budget does not prevent that stop.
 
 `get_run` gives the result: `details.judge` holds the call count, the
 `best_patch_sha256`, the search score and the held-out score, and

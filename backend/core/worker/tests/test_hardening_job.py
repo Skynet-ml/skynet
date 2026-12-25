@@ -8,12 +8,13 @@ import tarfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from core.billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from core.i18n_keys import I18nKey
 from core.models.hardening import HardeningJob, HardeningJobModel, HardeningNoise
 from core.service_gateway.optimization.blackbox.hardening import (
@@ -641,6 +642,47 @@ def test_a_sandbox_that_fails_to_open_fails_the_job(tmp_path: Path) -> None:
 
     assert (job.status, job.error, job.reserved_usd) == ("failed", "RuntimeError", 0.0)
     assert not recorder.staged.workdir.exists()
+
+
+@pytest.mark.parametrize(
+    ("cause", "status", "error"),
+    [
+        (TRAFFIC_USED, "failed", TRAFFIC_USED),
+        (TRAFFIC_UNMEASURED, "failed", TRAFFIC_UNMEASURED),
+        (None, "budget_stop", None),
+    ],
+)
+def test_a_box_that_stops_ends_the_job_with_the_true_cause(
+    tmp_path: Path, cause: str | None, status: str, error: str | None
+) -> None:
+    """A box stop ends the job and names its cause; it does not reach the worker loop (SKY-1408).
+
+    Args:
+        tmp_path: Holds the staged tree.
+        cause: The stop's cause other than the budget, if any.
+        status: The status that the job must get.
+        error: The error code that the page reads, if any.
+    """
+    recorder = Recorder(tmp_path)
+
+    def stopped(workspace: HardeningWorkspace, job: HardeningJob) -> Any:
+        """Stop as a scorer box does.
+
+        Args:
+            workspace: The pass's trees.
+            job: The job.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The box stopped.", cause)
+
+    cast(Any, recorder).runner_factory = stopped
+
+    job = _run(recorder, _cloud_job(), local_mode=False)
+
+    assert (job.status, job.error, job.reserved_usd) == (status, error, 0.0)
+    assert not cast(Any, recorder.staged).workdir.exists()
 
 
 def test_a_link_that_leaves_the_tree_fails_the_job(tmp_path: Path) -> None:
