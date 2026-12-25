@@ -182,10 +182,28 @@ class SkynetCi:
             .with_env_variable("UV_PYTHON_DOWNLOADS", "never")
             .with_env_variable("UV_PROJECT_ENVIRONMENT", "/opt/venv")
             .with_workdir("/src/backend")
+            # The image and uv ship no bytecode, and the core shards run as a user
+            # that cannot write it here. Without this, each Python process that a
+            # test starts compiles all its imports again.
+            .with_exec(
+                [
+                    "sh",
+                    "-c",
+                    'python3 -m compileall -q -j 0 "$(python3 -c "import os; print(os.path.dirname(os.__file__))")"',
+                ]
+            )
             .with_file("/src/backend/pyproject.toml", backend.file("pyproject.toml"))
             .with_file("/src/backend/uv.lock", backend.file("uv.lock"))
             .with_exec(
-                ["uv", "sync", "--extra", "dev", "--frozen", "--no-install-project"]
+                [
+                    "uv",
+                    "sync",
+                    "--extra",
+                    "dev",
+                    "--frozen",
+                    "--no-install-project",
+                    "--compile-bytecode",
+                ]
             )
             .with_directory("/src", self.source)
             .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
