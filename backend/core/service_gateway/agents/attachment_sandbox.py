@@ -775,6 +775,8 @@ class SandboxCommandRunner(SessionTable):
         self._earlier = 0
         # The box of a failed command. Its drop has its own thread, so the next command can come before it.
         self._broken: SandboxEnvironment | None = None
+        # An idle box closes at this time and the next one has a full reserve, so the traffic above does not count then.
+        self._earlier_until = 0.0
         self._copied: set[str] = set()
         # Files that failed to copy into this box; they are not tried again until a new box opens.
         self._failed: set[str] = set()
@@ -908,6 +910,9 @@ class SandboxCommandRunner(SessionTable):
             The running box, or the error for the model.
         """
         self._catch_up()
+        env, hold = self._env, self._hold
+        if env is not None and env is self._stale and hold is not None and hold.network_covered and not self._busy():
+            sync_bridge.run(env.read_network_use)
         with self._box_lock:
             stop, old = None, self._env
             if old is not None and self._stale is old and self._spent is not old:
@@ -1035,7 +1040,9 @@ class SandboxCommandRunner(SessionTable):
                 # A chat delete, a failed command or a reopen can close the box here; the chat may still exist.
                 return _CLOSED_FIRST
             if self._spent is env:
-                return _SPENT_REFUSAL.format(why=self._spent_why)
+                # The timer can stop the box of the turn before right after the check of this command.
+                text = _SPENT_REFUSAL if self._spent_turn == self._turn else _SPENT_SAVING_TEXT
+                return text.format(why=self._spent_why)
             self._no_secrets = not variables or self._secretless_runs()
             if problem := self._follow_network(env):
                 return problem
@@ -1451,7 +1458,7 @@ class SandboxCommandRunner(SessionTable):
         self._step("sandbox", "active")
         hold = None if self._make_hold is None else self._make_hold(self._lifetime)
         if hold is not None:
-            hold.earlier = self._earlier
+            hold.earlier = self._earlier if self._clock() < self._earlier_until else 0
         policy = options.get("network", _NO_NETWORK)
         try:
             env = self._start(
@@ -1774,6 +1781,9 @@ class SandboxCommandRunner(SessionTable):
             copy.attach(env)
             fill(env)
         except Exception as error:
+            if self._hold is not None:
+                # No command ran in this box, so the next one still answers for the box that Skynet replaced.
+                self._earlier = self._hold.used_bytes()
             self._detach()
             self._stop(env)
             if isinstance(error, WorkspaceError):
@@ -2054,6 +2064,8 @@ class SandboxCommandRunner(SessionTable):
     def _restart(self, env: SandboxEnvironment, copy: CopyGroup | None) -> Callable[[], None] | None:
         """End a box that had access which the user removed; the caller holds ``_box_lock``, and no command runs.
 
+        The caller reads the box's counters before it takes the lock, because that read can take half a minute.
+
         The next command opens a new box from the image of this one. The box also ends when its files cannot be saved,
         because its open connections must not go on.
 
@@ -2067,13 +2079,13 @@ class SandboxCommandRunner(SessionTable):
         hold = self._hold
         if hold is not None:
             if hold.network_covered:
-                sync_bridge.run(env.read_network_use)
                 use = env.network_use()
                 hold.count(use.transferred)
                 hold.watch(use.measured)
                 if hold.transfer_spent():
                     return self._stop_spent(env, copy, hold)
             self._earlier = hold.used_bytes()
+            self._earlier_until = self._active + (PLAIN_IDLE_CLOSE_SECONDS if copy is None else IDLE_CLOSE_SECONDS)
         lost, files = "", "The attached files are here, but files that earlier commands made are not.\n\n"
         if copy is not None:
             files = "The files were saved first.\n\n"
@@ -2171,12 +2183,17 @@ class SandboxCommandRunner(SessionTable):
                     self._pay_while(in_thread(partial(copy.close, copied)), hold, live)
                 except Exception as error:
                     logger.warning("No image of a chat sandbox for %s: %s", self._conversation_id, type(error).__name__)
-                    if isinstance(error, BoxHoldError):
+                    # Only the storage hold fails after the provider stopped the box.
+                    stopped, lived = isinstance(error, BoxHoldError), live()
+                    if stopped:
                         with self._box_lock:
                             self._notice += _NO_IMAGE_NOTE if isinstance(error, BoxUnpaidError) else _IMAGE_OUTAGE_NOTE
+                else:
+                    stopped, lived = True, live()
                 if hold is not None:
+                    # The next message can hold the lock while it opens its box, and a stopped box does not pay that time.
                     with self._box_lock:
-                        self._unsettled.append((hold, live(), env))
+                        self._unsettled.append((hold, lived if stopped else live(), env))
             open_network = hold is not None and hold.network_covered and self._cut is not env
             if env in (self._refused, self._spent) and open_network:
                 # It still moves bytes that nobody pays for, so one failed stop is not enough. The tries can last as

@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -29,7 +29,7 @@ from vercel.sandbox import SandboxApiError, SandboxFilesystemWriteError
 
 from ...billing.budgets import BudgetFencedError, BudgetInsufficientError, BudgetService
 from ...billing.runtime import UsagePendingError
-from ...billing.signals import BudgetReached
+from ...billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoRateLimitError
 from ...exceptions import InfrastructureInterruptionError, ServiceError
@@ -674,6 +674,41 @@ def test_a_call_that_reaches_the_budget_still_ends_with_the_held_out_score(store
     assert details["judge"]["ended_by"] == "budget"
     assert details["judge"]["held_out"] is True
     assert details["record"]["held_out"] is True
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, TRAFFIC_UNMEASURED])
+def test_a_call_that_its_traffic_stops_ends_the_session_for_that_reason(
+    store: SQLiteJobStore, boxes: Any, cause: str
+) -> None:
+    """Record the traffic, and not the budget, as the end of a session that still has money."""
+    session_id = _session(store, _cases(10))
+    _call(store, session_id)
+    boxes["raise"] = BudgetReached("over", cause)
+    assert _call(store, session_id, OTHER_PATCH)["status"] == "ended"
+    row = cast(dict[str, Any], store.get_job(session_id))
+    assert row["result"]["details"]["judge"]["ended_by"] == "traffic"
+
+
+@pytest.mark.parametrize(
+    ("cause", "text"),
+    [
+        (TRAFFIC_USED, "network traffic that was reserved"),
+        (TRAFFIC_UNMEASURED, "could not measure its network traffic"),
+        (None, "The budget ran out"),
+    ],
+)
+def test_a_final_score_that_stops_tells_the_true_cause(
+    store: SQLiteJobStore, boxes: Any, cause: str | None, text: str
+) -> None:
+    """Name the traffic, and not the budget, when the traffic stops the final score."""
+    session_id = _session(store, _cases(3))
+    _call(store, session_id)
+    boxes["raise"] = BudgetReached("over", cause)
+    row = cast(dict[str, Any], store.get_job(session_id))
+    assert repo_judge.end_session(store, row, ended_by="stop_run").status == "stopped"
+    message = str(store.get_job(session_id)["message"])
+    assert text in message
+    assert message.endswith("so the session has no held-out score.")
 
 
 def _three_calls(job_store: SQLiteJobStore, session_id: str) -> list[dict[str, Any]]:

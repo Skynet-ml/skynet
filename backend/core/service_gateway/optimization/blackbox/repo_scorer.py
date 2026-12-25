@@ -623,10 +623,10 @@ class RepoScorer:
                     timeout_seconds=self._timeout_seconds,
                     on_output=relay.output if relay is not None else sandbox_log.ignore_output,
                 )
+        # First the parent's own stop: only it has the true cause, and the metric can hang or exit after it.
+        _raise_control({"control": relay.first_control() if relay is not None else None}, trusted=True)
         # Before the timeout: a lost answer leaves the scorer waiting until its timeout.
         if relay is not None and relay.unchecked:
-            # A budget stop whose answer was lost still stops the run.
-            _raise_control({"control": relay.first_control()}, trusted=True)
             if self.raw_provider_errors and relay.failure is not None and is_temporary_provider_error(relay.failure):
                 raise relay.failure
             raise RepoScoreError("A stage answer could not be delivered, so the version has no score.")
@@ -643,8 +643,6 @@ class RepoScorer:
             )
             raise RepoScoreError(f"The scorer did not finish (exit {result.exit_code}).")
         output = json.loads(redact(text, secrets))
-        # First the parent's own stop: only it has the true cause.
-        _raise_control({"control": relay.first_control() if relay is not None else None}, trusted=True)
         _raise_control(output)
         if output.get("error"):
             logger.warning("Repository scorer raised: %s", output["error"])
@@ -772,6 +770,8 @@ class RepoScorer:
                     sudo=getattr(session, "root_has_capabilities", True),
                 )
         self._check_changes(relay, secrets, candidate)
+        # Before the result, because the version can end its own supervisor after the stop.
+        _raise_control({"control": relay.first_control() if relay is not None else None}, trusted=True)
         try:
             ran = json.loads(frames[0]) if len(frames) == 1 else None
         except ValueError:
@@ -789,7 +789,6 @@ class RepoScorer:
                 redact((result.stderr or result.stdout)[-2_000:], secrets),
             )
             raise RepoScoreError("The [run] supervisor did not finish cleanly, so the version has no score.")
-        _raise_control({"control": relay.control if relay is not None else None}, trusted=True)
         return ran
 
     def _check_changes(self, relay: _StageRelay | None, secrets: list[str], candidate: CandidateBox) -> None:

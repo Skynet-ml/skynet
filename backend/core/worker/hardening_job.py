@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..billing.signals import BudgetReached
 from ..models.hardening import HardeningJob
 from ..service_gateway.optimization.blackbox.hardening import HardeningRunner, run_until_wait
 from ..service_gateway.optimization.blackbox.repo_constraints import (
@@ -204,6 +205,13 @@ def run_hardening_job(
             return result
         except ConstraintsError as exc:
             return _preflight_failed(job, [str(exc)])
+        except BudgetReached as stop:
+            # Not an ``Exception``: past here it would end the worker thread and leave the job open.
+            if result is not None:
+                return result
+            if stop.stop_cause is None:
+                return _end(job, "budget_stop")
+            return _end(job, "failed", error=stop.stop_cause)
         except Exception as exc:
             # After staging, a message can quote sandbox output or a secret, so
             # the job and the log keep only the type.
@@ -280,7 +288,7 @@ def _end(job: HardeningJob, status: str, *, error: str | None = None) -> Hardeni
 
     Args:
         job: The job.
-        status: ``failed`` or ``preflight_failed``.
+        status: ``failed``, ``preflight_failed`` or ``budget_stop``.
         error: The failure message, if any.
 
     Returns:

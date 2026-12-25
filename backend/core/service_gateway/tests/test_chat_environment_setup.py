@@ -832,6 +832,7 @@ def test_a_fault_that_is_not_the_scripts_leaves_nothing_behind(
         with pytest.raises(attachment_sandbox.WorkspaceError):
             rig.setup().prepare()
     rig.snapshots.fails = False
+    wait_for_deletes()
 
     assert open_holds(rig.engine) == 0
     assert all(box.stopped for box in rig.boxes)
@@ -1173,7 +1174,7 @@ def test_a_setup_stops_when_its_reserved_transfer_is_used_up(tmp_path: Path) -> 
 
 
 def test_a_setup_stops_when_its_traffic_cannot_be_counted(tmp_path: Path) -> None:
-    """An unreadable counter is not 0, so the script does not run on (NW-l-2)."""
+    """An unreadable counter is not 0, so the script does not run on; the script is not to blame (NW-l-2, NW-b-6)."""
     rig = Rig(tmp_path, script="sleep 5")
     rig.edit(network_level="limited", allowed_hosts=["pypi.org"])
 
@@ -1183,9 +1184,12 @@ def test_a_setup_stops_when_its_traffic_cannot_be_counted(tmp_path: Path) -> Non
         return rig.seconds
 
     hook(rig, on_start=lambda: setattr(rig.boxes[0], "unreadable", True))
-    with pytest.raises(SetupFailedError, match="could not measure the network traffic"):
+    with pytest.raises(attachment_sandbox.WorkspaceError, match="could not measure the network traffic") as caught:
         rig.setup(clock=clock).prepare()
 
+    assert not isinstance(caught.value, SetupFailedError)
+    setup = rig.row().setup or {}
+    assert (setup["state"], setup["reason"]) == ("stopped", str(caught.value))
     assert rig.boxes[0].stopped
     assert rig.row().saved_copy is None
     assert open_holds(rig.engine) == 0

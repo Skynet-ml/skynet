@@ -77,6 +77,8 @@ const REASONS: Record<string, () => string> = {
   budget_needed: () => msg("artifacts.job.reason.budget_needed"),
   no_funds: () => msg("artifacts.job.reason.no_funds"),
   unavailable: () => msg("artifacts.job.reason.unavailable"),
+  sandbox_traffic: () => msg("optimization.traffic_stop.used"),
+  sandbox_traffic_unmeasured: () => msg("optimization.traffic_stop.unmeasured"),
 };
 
 const STATUS_LABELS: Record<JobStatus, () => string> = {

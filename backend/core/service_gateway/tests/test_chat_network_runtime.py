@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import threading
@@ -16,7 +17,11 @@ import pytest
 from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from core.sandbox.environment import ExecResult, NetworkPolicy
 from core.service_gateway.agents import attachment_sandbox
-from core.service_gateway.agents.attachment_sandbox import CUT_TRIES, SandboxCommandRunner
+from core.service_gateway.agents.attachment_sandbox import (
+    CUT_TRIES,
+    PLAIN_IDLE_CLOSE_SECONDS,
+    SandboxCommandRunner,
+)
 from core.service_gateway.agents.chat_box_environment import ChatBoxEnvironment
 from core.service_gateway.agents.chat_box_hold import HOLD_SECONDS
 from core.service_gateway.agents.chat_environment import environment_of_chat
@@ -358,6 +363,102 @@ def test_a_change_reaches_an_open_box_while_a_command_runs(tmp_path: Path) -> No
     runner.close()
 
 
+@pytest.mark.parametrize(("away", "full"), [(PLAIN_IDLE_CLOSE_SECONDS - 60, False), (86_400, True)])
+def test_a_restart_that_nobody_followed_gives_a_full_reserve(tmp_path: Path, away: float, full: bool) -> None:
+    """After an idle close the next box has a full reserve, so a restart by the timer must not differ (NW-b-1)."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    rig.boxes[0].transferred = SANDBOX_NETWORK_BYTES_CAP - 10
+    rig.edit(network_level="limited")
+    runner._on_timer()
+    assert rig.boxes[0].stopped
+
+    rig.seconds += away
+    run(runner, "true")
+    rig.boxes[1].transferred = 10
+    runner._on_timer()
+
+    assert rig.boxes[1].stopped is not full
+    runner.close()
+
+
+def test_the_traffic_of_a_replaced_box_counts_once(tmp_path: Path) -> None:
+    """The box after the next one has a full reserve again (NW-b-3)."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    rig.boxes[0].transferred = SANDBOX_NETWORK_BYTES_CAP - 10
+    rig.edit(network_level="limited")
+    run(runner, "true")
+    rig.boxes[1].transferred = 10
+    runner._on_timer()
+    assert rig.boxes[1].stopped
+
+    runner.start_turn()
+    run(runner, "true")
+    rig.boxes[2].transferred = 10
+    runner._on_timer()
+
+    assert not rig.boxes[2].stopped
+    runner.close()
+
+
+def test_a_wider_level_with_no_answer_still_counts_as_access(tmp_path: Path) -> None:
+    """The provider can take rules and lose the answer, so going back from them ends the box (NW-b-3)."""
+    rig = level_rig(tmp_path, "limited", False)
+    runner = rig.runner()
+    run(runner, "true")
+    rig.boxes[0].policy_failures = 1
+    rig.edit(network_level="full")
+    assert "its network is off" in run(runner, "true")
+
+    rig.edit(network_level="limited")
+    run(runner, "true")
+
+    assert rig.boxes[0].stopped
+    assert len(rig.boxes) == 2
+    runner.close()
+
+
+@pytest.mark.parametrize("by", ["command", "timer"])
+def test_a_restart_reads_the_counters_with_no_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str) -> None:
+    """The read can take half a minute, and a chat delete or a user stop must not wait for it (NW-b-4)."""
+    rig = level_rig(tmp_path, "full", False)
+    runner = rig.runner()
+    run(runner, "true")
+    box, free = rig.boxes[0], []
+    read = box.read_network_use
+
+    async def look() -> None:
+        """Try the lock of the chat from another thread, and then read."""
+
+        def try_lock() -> bool:
+            """Take the lock for a moment.
+
+            Returns:
+                Whether it was free.
+            """
+            if taken := runner._box_lock.acquire(blocking=False):
+                runner._box_lock.release()
+            return taken
+
+        free.append(await asyncio.to_thread(try_lock))
+        await read()
+
+    monkeypatch.setattr(box, "read_network_use", look)
+    rig.edit(network_level="limited")
+    if by == "timer":
+        runner._on_timer()
+    else:
+        run(runner, "true")
+
+    assert box.stopped
+    assert free
+    assert all(free)
+    runner.close()
+
+
 def test_a_change_reaches_a_running_setup(tmp_path: Path) -> None:
     """A lower level ends the setup's box, because its script can keep a connection, and says why."""
     rig = level_rig(tmp_path, "full", False, script="echo made > tool.txt")
@@ -581,6 +682,34 @@ def test_a_value_in_parts_is_hidden(parts: list[str]) -> None:
     assert "1234567890" not in text
     assert text.startswith("head Beatly ")
     assert text.endswith(" tok-1")
+
+
+def test_a_level_that_was_open_for_a_moment_ends_a_running_setup(tmp_path: Path) -> None:
+    """The script can hold a connection of the short time with more access (NW-b-3)."""
+    rig = level_rig(tmp_path, "none", False, script="echo made > tool.txt")
+
+    def clock() -> float:
+        """Move the time by more than one sign step for each look, and take the access back when the box has it.
+
+        Returns:
+            The seconds.
+        """
+        rig.seconds += 31
+        if rig.boxes and rig.boxes[0].policies:
+            rig.boxes[0].hangs = ""
+            rig.edit(network_level="none")
+        return rig.seconds
+
+    def edit() -> None:
+        """Hold the script, and save the higher level."""
+        rig.boxes[0].hangs = _SCRIPT_PATH
+        rig.edit(network_level="full")
+
+    hook(rig, on_start=edit)
+    with pytest.raises(WorkspaceError, match="got stricter while its setup script ran"):
+        rig.setup(clock=clock, lifetime=36_000).prepare()
+
+    assert rig.boxes[0].halts == 1
 
 
 def test_a_change_that_fails_turns_the_network_off(tmp_path: Path) -> None:
