@@ -240,7 +240,7 @@ class _Server:
         with urllib.request.urlopen(request, timeout=90) as reply:
             return json.loads(reply.read())
 
-    def signal(self, sig: signal.Signals) -> None:
+    def send_signal(self, sig: signal.Signals) -> None:
         """Send a stop signal.
 
         Args:
@@ -264,7 +264,7 @@ class _Server:
             The seconds until the exit.
         """
         start = time.monotonic()
-        self.signal(sig)
+        self.send_signal(sig)
         self.wait()
         return time.monotonic() - start
 
@@ -556,7 +556,7 @@ def test_the_first_cause_of_a_turns_end_decides_every_open_row(
                 while not ended.exists() or ended.read_text() != "xx":
                     assert time.monotonic() < deadline
                     time.sleep(0.05)
-        server.signal(signal.SIGTERM)
+        server.send_signal(signal.SIGTERM)
         hold.unlink(missing_ok=True)
         server.wait()
         for client in clients:
@@ -603,7 +603,7 @@ def test_a_message_after_a_turns_end_keeps_the_order_and_the_rows(
             with urllib.request.urlopen(request, timeout=90) as reply:
                 assert reply.status == 204
         elif cause == "app_closed":
-            first.signal(signal.SIGTERM)
+            first.send_signal(signal.SIGTERM)
         if cause != "app_closed":
             client.close()
         server.call(f"/test-send?edit={edit}")
