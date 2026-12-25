@@ -1834,6 +1834,7 @@ test("a done start with a queued Setup tab is a card; a running or refused start
     RICH_CARD_TOOLS: new Set(),
     ASK_USER_TOOL: "ask_user",
     isArtifactTool: () => false,
+    isImageGeneration: () => false,
     isSetupCardCall,
     isWizardWrite: () => false,
     isWizardWriteStep: () => true,

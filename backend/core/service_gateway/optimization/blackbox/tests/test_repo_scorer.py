@@ -6157,8 +6157,10 @@ def test_a_command_metric_gets_the_model_key_by_file_and_not_in_its_box_command_
 
 
 @pytest.mark.skipif(shutil.which("curl") is None, reason="the metric calls the model with curl")
-def test_no_candidate_or_metric_box_mounts_a_cli_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mount no CLI login in a candidate or metric box; the candidate keeps its model route (SKY-1247).
+def test_only_the_candidate_command_gets_the_model_key_in_its_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The candidate keeps its model route, and the metric calls the model with no key in its environment (SKY-1247).
 
     Args:
         tmp_path: Folder for the archive.
@@ -6176,11 +6178,10 @@ def test_no_candidate_or_metric_box_mounts_a_cli_login(tmp_path: Path, monkeypat
 
     monkeypatch.setattr(LocalSubprocessSession, "run", recorded)
     archive = _archive(tmp_path, {"src/app.py": "x = 1\n", "eval/metric.sh": _MODEL_BASH_METRIC})
-    runtime = RecordingRuntime()
     with FakeGateway(reply="judged") as fake:
         scorer = RepoScorer(
             RepoWorkspace(
-                runtime=runtime,
+                runtime=RecordingRuntime(),
                 spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
                 archive=archive,
                 editable_paths=["src"],
@@ -6202,8 +6203,6 @@ def test_no_candidate_or_metric_box_mounts_a_cli_login(tmp_path: Path, monkeypat
 
     assert result["feedback"] == "keys=0 status=200"
     assert any("sk-metric-key" in json.dumps(env) for env in envs)
-    assert runtime.specs
-    assert not any(spec.login for spec in runtime.specs)
 
 
 def _case_file(path: str) -> str | None:

@@ -388,7 +388,15 @@ _TOOL_SETUP = (
 _ALWAYS_DENIED = (".ssh", ".gitconfig", ".config/git")
 # Folders that any user or app can write, so they can hold another user's or app's files.
 # /private/var/folders holds every per-user temporary and cache folder; a chat has its own TMPDIR elsewhere.
-_SHARED_ROOTS = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/opt/homebrew/var", "/usr/local/var")
+_SHARED_ROOTS = (
+    "/Users",
+    "/Volumes",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/private/var/folders",
+    "/opt/homebrew/var",
+    "/usr/local/var",
+)
 # A command may still write to the streams that it already has open.
 _WRITABLE_DEVICES = (
     '(literal "/dev/null")',
@@ -396,6 +404,7 @@ _WRITABLE_DEVICES = (
     '(literal "/dev/stdout")',
     '(literal "/dev/stderr")',
     '(subpath "/dev/fd")',
+    '(literal "/dev/ptmx")',
 )
 # Root-owned system and developer folders whose programs a scratch command may run.
 # /opt holds Homebrew and conda, which the user's shell setup starts.
@@ -437,6 +446,13 @@ _MACH_SERVICES = (
 _UNIX_SOCKETS = ("/private/var/run/mDNSResponder",)
 # osascript hangs, not fails, when Launch Services is closed, and launchctl talks to
 # launchd outside the mach-lookup rules, so neither one may run even from /usr or /bin.
+# The other terminals of the user stay closed: a command could read what they type, or type a command into them.
+# macOS marks a terminal that the sandbox itself opens with this extension.
+OWN_TERMINALS = (
+    '(deny file-read-data file-read-xattr file-write* file-ioctl (regex #"^/dev/tty[a-z]"))\n'
+    "(allow file-read-data file-read-xattr file-write* file-ioctl"
+    ' (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))'
+)
 _NEVER_EXEC = ("/usr/bin/osascript", "/bin/launchctl")
 
 
@@ -531,6 +547,9 @@ def scratch_profile() -> str:
             # The chat's attached files are beside its folder; a command reads them but never changes them.
             '(allow file-read-data file-read-xattr (subpath (param "ATTACHMENTS")))',
             f"(deny file-read-data file-read-xattr file-write* {closed} {secrets})",
+            # A copy of one of these programs would not have its closed name.
+            f"(deny file-read-data file-read-xattr {never})",
+            OWN_TERMINALS,
             "(deny process-exec)",
             f"(allow process-exec {exec_roots})",
             f"(deny process-exec {own} {never})",

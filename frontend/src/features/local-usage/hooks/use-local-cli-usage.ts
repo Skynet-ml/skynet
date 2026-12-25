@@ -124,9 +124,8 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
  * visible, and at once when it becomes visible, the window gets focus or an account changes. A
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
- * reads it again at once, for example after a limit reset. `patch` changes
- * the shown report at once, before the next read. The backend answers at once
- * while a CLI read runs, so the hook reads again each second until it ends.
+ * reads it again at once, for example after a limit reset. The backend answers
+ * at once while a CLI read runs, so the hook reads again each second until it ends.
  */
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
@@ -135,7 +134,6 @@ export function useLocalCliUsage(): {
   fresh: boolean;
   failed: boolean;
   reload: () => void;
-  patch: (change: (current: CliUsageReport | null) => CliUsageReport | null) => void;
 } {
   const enabled = isLocalMode();
   const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
@@ -202,17 +200,7 @@ export function useLocalCliUsage(): {
     };
   }, [enabled, load]);
 
-  // A local change wins over a read that started before it: that read can hold the old state.
-  const patch = React.useCallback(
-    (change: (current: CliUsageReport | null) => CliUsageReport | null) => {
-      request.current += 1;
-      remember(change(lastReport));
-      setReport(lastReport);
-    },
-    [],
-  );
-
-  return { report, loading, fresh, failed, reload: load, patch };
+  return { report, loading, fresh, failed, reload: load };
 }
 
 /** What `GET /local/cli-usage/{cli}/login-folder` answers about the CLI in its Mac login folder. */
@@ -227,13 +215,17 @@ async function requestStatus(path: string, init: RequestInit = { method: "POST" 
   return typeof body.status === "string" ? body.status : "error";
 }
 
+async function readLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
+  const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
+  return FOLDER_STATUSES.find((item) => item === status) ?? "error";
+}
+
 /**
  * Read whether the CLI is installed in its login folder, and signed in. Every screen reads the
  * folder here, so a changed sign-in reaches every open list.
  */
 export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
-  const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
-  const folder = FOLDER_STATUSES.find((item) => item === status) ?? "error";
+  const folder = await readLoginFolder(cli);
   // A failed read does not say that the CLI is signed out.
   if (folder !== "error") noteSignIn(cli, folder === "signed_in");
   return folder;
@@ -312,22 +304,8 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   setupListeners.forEach((listener) => listener());
 }
 
-/** CLIs that already had their one automatic sign-in, or that the user signed out of. */
-const autoConnectHolds = new Set<CliProvider>();
-
-/** Keep a CLI from signing in on its own, so a sign-out by the user stays a sign-out. */
-export function holdAutoConnect(cli: CliProvider) {
-  autoConnectHolds.add(cli);
-}
-
-export function autoConnectHeld(cli: CliProvider): boolean {
-  return autoConnectHolds.has(cli);
-}
-
-
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
-  autoConnectHolds.clear();
   cancelled.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
@@ -410,8 +388,6 @@ const cancelled = new Set<CliProvider>();
 export async function cancelSetup(cli: CliProvider): Promise<void> {
   if (setups[cli].step !== "signing_in") return;
   cancelled.add(cli);
-  // The user chose to pick by hand, so no other CLI may start on its own now.
-  SETUP_CLIS.forEach(holdAutoConnect);
   setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
   const status = await postCliLogout(cli).catch(() => null);
   // A folder read during the cancel can have seen the sign-in that this logout ended.

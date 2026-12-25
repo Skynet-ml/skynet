@@ -34,7 +34,7 @@ export function StorageSkeleton() {
         </section>
 
         <section className="mt-10">
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-sm! font-semibold!">
             <Skeleton width={160} />
           </h2>
           <div className="mt-3 flex flex-col divide-y divide-border-subtle/60">

@@ -6,10 +6,13 @@ import type { ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { NumberInput } from "@/shared/ui/number-input";
 
-import { useWizardV2 } from "../../hooks/use-unified-wizard";
+import { useWizardV2, useWizardV2Shell } from "../../hooks/use-unified-wizard";
+import { runOptimizer } from "../../lib/run-cli";
 import { aggregateTokenSource } from "../../lib/run-floor";
 import { minScorerRuns, supportsIterationLimit } from "../../lib/engine-contract";
-import { Disclosure } from "../Disclosure";
+import { heldOutCounts } from "../../lib/inputs-mode";
+import { inputsRowCount } from "../../lib/wizard-v2";
+import { Disclosure } from "@/shared/ui/disclosure";
 import { TotalBudgetCard } from "../TotalBudgetCard";
 import { Field } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -24,10 +27,19 @@ import { v2Msg } from "./ArtifactConfirmCard";
  */
 export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
   const ctx = useWizardV2();
+  const { runSource } = useWizardV2Shell();
   const { state, patchOptimizer, guided } = ctx;
   const t = (key: string, params?: Record<string, string>) => v2Msg(key, guided, params);
-  const { budget, taskModel, reflectionModel, extraReflectionModels } = state.optimizer;
-  const minRuns = minScorerRuns(choice);
+  const { budget } = state.optimizer;
+  // A hosted run uses no CLI, so it keeps each model of the setup.
+  const { taskModel, reflectionModel, extraReflectionModels } =
+    runSource === "hosted" ? state.optimizer : runOptimizer(state.optimizer);
+  const { task, inputs } = state;
+  const trainCases = task.needsData
+    ? heldOutCounts(inputsRowCount(inputs), inputs.split, inputs.mode).train
+    : 0;
+  const minRuns = minScorerRuns(choice, trainCases);
+  const tooFewRuns = budget.max_scorer_runs != null && budget.max_scorer_runs < minRuns;
   const iterationLimit = supportsIterationLimit(choice);
   const patchBudget = (patch: Partial<typeof budget>) =>
     patchOptimizer({ budget: { ...budget, ...patch } });
@@ -39,7 +51,8 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
 
   return (
     <div className="relative space-y-5">
-      <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />
+      {/* With no API model nothing has a price, so a limit in money stops nothing. */}
+      {!ctx.noApiModels && <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />}
 
       <Disclosure
         id="v2-budget-advanced"
@@ -62,7 +75,7 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
               max={100000}
               step={10}
             />
-            {budget.max_scorer_runs == null ? (
+            {budget.max_scorer_runs == null && (
               <p className="text-xs text-muted-foreground">
                 {/* With no spending limit either, no limit stops the run, so the text does not name one. */}
                 {t(
@@ -71,12 +84,6 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
                     : "submit.v2.optimizer.budget.no_run_limit",
                 )}
               </p>
-            ) : (
-              budget.max_scorer_runs < minRuns && (
-                <p className="text-xs text-[var(--warning)]" role="status">
-                  {t("submit.v2.optimizer.budget.min_runs", { p1: String(minRuns) })}
-                </p>
-              )
             )}
           </Field>
           {iterationLimit && (
@@ -97,6 +104,17 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
           )}
         </div>
       </Disclosure>
+      {/* Outside Advanced, so a limit that is too low also shows while that section is closed. */}
+      {tooFewRuns && (
+        <p className="text-xs text-[var(--warning)]" role="status">
+          {t(
+            choice === "best_of_n"
+              ? "submit.v2.optimizer.budget.min_runs_cases"
+              : "submit.v2.optimizer.budget.min_runs",
+            { p1: String(minRuns) },
+          )}
+        </p>
+      )}
     </div>
   );
 }

@@ -772,14 +772,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // that the CLI dropped back as text only.
   const mixedAnswersRef = React.useRef(new Map<string, Message>());
   // An answer the CLI can no longer take goes to the agent as the chat's next message: now, or after
-  // the running turn.
+  // the running turn. An MCP server's form has no such message. Returns whether one goes.
   const sendLateAnswer = React.useCallback(
     (key: string, questions: UserInputQuestion[], answers: Record<string, Message[]>) => {
       const session = sessionsRef.current.get(key);
-      if (!session) return;
+      const late = lateAnswerMessage(questions, answers, msg("agent.input.choose"), msg("agent.input.none"));
+      if (!session || !asWritten(late).text) return false;
       const queue = steerQueueFor(key);
       if (isBusy(session)) queue.setBusy(true);
-      queue.enqueue(lateAnswerMessage(questions, answers, msg("agent.input.choose"), msg("agent.input.none")));
+      queue.enqueue(late);
+      return true;
     },
     [steerQueueFor],
   );
@@ -1516,8 +1518,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               const values = Object.entries(answers).map(
                 ([id, list]) => [id, list.map((value) => mixedAnswersRef.current.get(value) ?? value)] as const,
               );
-              sendLateAnswer(key, questions, Object.fromEntries(values));
-              toast.info(msg("agent.input.sent_as_message"));
+              if (sendLateAnswer(key, questions, Object.fromEntries(values))) toast.info(msg("agent.input.sent_as_message"));
+              else toast.error(msg("agent.input.submit_failed"));
             },
             onTodoUpdate: (todos) => {
               if (ended()) return;
@@ -1623,6 +1625,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               finishToolCall(key, ev.id, ev.status === "ok" || stopped ? "done" : "error", ev.result, {
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ...(ev.media ? { media: ev.media } : {}),
                 ...(ev.background ? { background: true } : {}),
                 ...(ev.stoppable === false ? { stoppable: false } : {}),
                 ...(ev.outcome ? { outcome: ev.outcome } : {}),
@@ -2960,9 +2963,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const stopped = asked.state === "open" && turn?.signal.aborted;
       if (outcome === "gone" && !stopped) {
         patchEntry(null);
-        sendLateAnswer(key, entry.request.questions, answers);
+        const sent = sendLateAnswer(key, entry.request.questions, answers);
+        if (!sent) toast.error(msg("agent.input.submit_failed"));
         // The late card already says so.
-        if (asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
+        else if (asked.state === "open") toast.info(msg("agent.input.sent_as_message"));
         return true;
       }
       // Nobody knows if the answer arrived, or the user stopped the turn: it must not start a new turn on its own.

@@ -426,7 +426,7 @@ def test_key_deleted_between_reads_gives_one_clean_message(
         model_router.route_local_byok_model("", job_store=store, username=_USER)
     assert (caught.value.code, caught.value.status_code) == ("billing.byok_missing_connection", 400)
     assert caught.value.detail == (
-        "No saved key for openrouter. Add a connection in Settings → Providers to run with your own key."
+        "No saved key for openrouter. Add a connection in Settings → Bring your own key to run with your own key."
     )
 
 

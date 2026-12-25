@@ -750,6 +750,27 @@ def test_a_box_stop_ends_a_session_that_pi_drives(tmp_path: Path, cause: str | N
     assert (runs, asked) == (["+x"], [1])
 
 
+def test_a_session_without_pi_says_that_pi_is_missing(tmp_path: Path) -> None:
+    """A computer without Pi fails each session with a text that the user can act on.
+
+    Args:
+        tmp_path: A folder with no Pi in it.
+    """
+    outcome = hs.run_sessions(
+        ["one"],
+        prompt_for=lambda brief: brief,
+        ask=lambda messages, tools, limit: {},
+        scorer_for=lambda index: lambda patch: {"score": 1.0},
+        model="m",
+        pi_binary=str(tmp_path / "pi"),
+        should_stop=lambda: False,
+        on_live=lambda sessions: None,
+    )
+
+    assert [(s.status, s.error) for s in outcome.sessions] == [("failed", hs.NO_PI)]
+    assert "not installed" in hs.NO_PI
+
+
 @pytest.mark.parametrize("place", ["metric", "model"])
 def test_a_box_stop_after_pi_left_still_ends_the_round(tmp_path: Path, place: str) -> None:
     """Pi can exit while a worker thread still runs, and the stop of that thread ends the round (SKY-1408).

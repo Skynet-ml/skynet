@@ -21,6 +21,7 @@ import { metricRepoSource } from "../../lib/metric-repo-source";
 import { METRIC_FILE, RUN_FILE, repoIssue, type WizardV2State } from "../../lib/wizard-v2";
 import { HardenMetricScreen } from "./HardenMetricScreen";
 import { MetricFilesHint } from "./MetricFilesHint";
+import { MetricModelField } from "./MetricModelField";
 import { RunOverview } from "./RunOverview";
 import { StepFrame } from "./StepFrame";
 import { WizardScreen } from "./WizardScreen";
@@ -198,6 +199,7 @@ export function MetricStep({
                 pane ? () => openPaneTab({ kind: "changes", ref: null, preview: false }) : undefined
               }
             />
+            <MetricModelField />
           </WizardScreen>
           <WizardScreen active={page === 1} className="overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
             {metricCommand ? (

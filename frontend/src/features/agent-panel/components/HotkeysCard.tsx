@@ -65,7 +65,7 @@ export function HotkeysCard({ onClose }: { onClose: () => void }) {
     >
       <div className="mb-2 flex items-center gap-2">
         <Keyboard aria-hidden className="size-4 text-muted-foreground" />
-        <h3 className="flex-1 font-medium text-foreground">{msg("agent.hotkeys.title")}</h3>
+        <h3 className="flex-1 text-sm! font-medium! text-foreground">{msg("agent.hotkeys.title")}</h3>
         <Button
           variant="ghost"
           size="icon-xs"

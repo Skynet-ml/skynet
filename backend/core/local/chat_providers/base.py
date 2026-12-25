@@ -51,7 +51,9 @@ class ApprovalDecision(enum.StrEnum):
 
 ApprovalKind = Literal["command", "file_change", "file_read", "mcp_tool", "other"]
 
-ToolKind = Literal["command", "file_change", "file_read", "web_search", "mcp_tool", "subagent", "other"]
+ToolKind = Literal[
+    "command", "file_change", "file_read", "web_search", "mcp_tool", "subagent", "image_generation", "other"
+]
 """T3's canonical item types. A ``subagent`` call's own tools carry its ``call_id`` as ``parent_call_id``."""
 
 InteractionMode = Literal["default", "plan"]
@@ -193,6 +195,10 @@ class SessionConfig:
         subagent: Whether an agent started the turn, not the user.
         on_background_end: Called with the background work that ended between turns, or was lost with the kept CLI,
             and with a notice when the kept CLI's own reply was lost.
+        launcher: Start this program in the place of the CLI's own program, for one turn of an optimization run.
+            The turn then uses and leaves no kept CLI.
+        tools: Whether the model may use tools. ``False`` reaches only OpenCode, whose session holds the rule; the
+            other CLIs take it as a launch flag.
     """
 
     model: str
@@ -219,6 +225,8 @@ class SessionConfig:
     subagent: bool = False
     on_wake: Callable[[], asyncio.Task[None] | None] | None = field(default=None, compare=False)
     on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = field(default=None, compare=False)
+    launcher: Path | None = None
+    tools: bool = True
 
     def __post_init__(self) -> None:
         """Set the mode of :func:`turn_mode`. Every CLI turn has this config, so no provider can plan with more."""
@@ -322,6 +330,18 @@ class FileChange:
     old_path: str = ""
 
 
+MAX_TOOL_IMAGE_BYTES = 20 * 1024 * 1024
+"""The largest image of a tool that a chat keeps."""
+
+
+@dataclass(frozen=True)
+class ToolImage:
+    """An image that a tool made or returned, or why the app has none."""
+
+    data: bytes = b""
+    problem: Literal["", "too_large", "unreadable"] = ""
+
+
 @dataclass(frozen=True)
 class ToolFinished:
     """A tool call ends."""
@@ -335,6 +355,7 @@ class ToolFinished:
     background: bool = False
     # For ``background`` work: whether the provider can stop it alone.
     stoppable: bool = True
+    images: tuple[ToolImage, ...] = ()
     type: Literal["tool_finished"] = "tool_finished"
 
 
@@ -376,6 +397,13 @@ class InputQuestion:
     header: str = ""
     options: tuple[InputOption, ...] = ()
     multi_select: bool = False
+    # The user may leave the question empty.
+    optional: bool = False
+    # An MCP server asks, so the card has a button that declines; see ``elicitation.ACTION``.
+    skippable: bool = False
+    # The question takes only accept or decline. ``link`` is a page that the user opens first.
+    confirm: bool = False
+    link: str = ""
 
 
 @dataclass(frozen=True)
@@ -638,6 +666,8 @@ class ProviderModel:
     fast: bool = True
     # The chat modes the CLI can run, strict to free (T3 ``supportedRuntimeModes``).
     modes: tuple[ChatMode, ...] = tuple(ChatMode)
+    # Whether the CLI itself names this model as its default.
+    default: bool = False
 
 
 class SignedOutModels(list[ProviderModel]):

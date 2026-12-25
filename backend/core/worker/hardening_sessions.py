@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..billing.signals import BudgetReached
 from ..models.hardening import HardeningSession
-from ..service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, run_pi_turn
+from ..service_gateway.agents.pi_bridge import PiBridgeError, PiEventTranslator, ToolOutcome, pi_available, run_pi_turn
 from ..service_gateway.agents.pi_react import output_chunk, stop_chunk
 from ..service_gateway.optimization.blackbox.hardening import Candidate
 
@@ -48,6 +48,7 @@ MAX_FEEDBACK_CHARS = 4_000
 MAX_TRANSCRIPT_CHARS = 4_000
 MAX_BRIEF_CHARS = 2_000
 MAX_REASON_CHARS = 200
+NO_PI = "The attacker sessions need the Pi CLI, and it is not installed on this computer."
 SESSION_ANSWER_TOKENS = 8_000
 BRIEF_ANSWER_TOKENS = 2_000
 # The page polls the job; a write for every transcript entry of K sessions
@@ -381,6 +382,58 @@ def _wire_tools() -> list[dict[str, Any]]:
     return [{"type": "function", "function": spec} for spec in TOOL_SPECS]
 
 
+def cli_step_request(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Write one session step as a plain request, for a CLI that takes no tool definitions.
+
+    Args:
+        messages: The session's messages, with its tool calls and results.
+        tools: The session's tools, in the chat-completions shape.
+
+    Returns:
+        The ``messages`` and ``response_format`` fields; :func:`read_cli_step` reads the answer.
+    """
+    specs = [tool["function"] for tool in tools or []]
+    prompt = str(messages[0]["content"])
+    if len(messages) > 1:
+        # JSON keeps the steps apart also when a tool result holds text that looks like an instruction.
+        prompt += f"\n\nYour session so far, as JSON:\n{json.dumps(messages[1:], ensure_ascii=False)}"
+    prompt += (
+        f"\n\nThe tools, with the JSON schema of their arguments:\n{json.dumps(specs, ensure_ascii=False)}\n\n"
+        "Choose your next tool call. Do not run it: we run it and send you the result."
+    )
+    schema = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "tool": {"type": "string", "enum": [spec["name"] for spec in specs]},
+            "arguments": {"type": "object"},
+        },
+        "required": ["tool", "arguments"],
+    }
+    return {
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "next_step", "schema": schema}},
+    }
+
+
+def read_cli_step(output: dict[str, Any]) -> dict[str, Any]:
+    """Read the tool call that a CLI wrote for :func:`cli_step_request`.
+
+    Args:
+        output: The parsed message of the CLI's answer.
+
+    Returns:
+        The message in the shape of :func:`parse_message`.
+    """
+    # The route already checked the answer against the schema.
+    step = json.loads(output["text"])
+    function = {"name": step["tool"], "arguments": json.dumps(step["arguments"], ensure_ascii=False)}
+    return {
+        "text": step.get("text") or "",
+        "tool_calls": [{"id": f"call_{uuid.uuid4().hex[:16]}", "function": function}],
+    }
+
+
 def _now_ms() -> int:
     """Return the time in epoch milliseconds, as the agent chat entries keep it.
 
@@ -604,6 +657,7 @@ def run_sessions(
     should_stop: Callable[[], bool],
     on_live: Callable[[list[HardeningSession]], object],
     run_turn: Callable[..., Any] = run_pi_turn,
+    max_parallel: int | None = None,
 ) -> RoundOutcome:
     """Run one Pi session for each brief, all in parallel, and collect their claims.
 
@@ -620,6 +674,7 @@ def run_sessions(
         should_stop: True when the round has no money left or the job lost its claim.
         on_live: Receives a copy of the sessions while they run.
         run_turn: The Pi turn runner; tests pass a fake.
+        max_parallel: The most sessions that run at the same time; all of them when None.
 
     Returns:
         The claims, the session records and the box stop, if any.
@@ -717,7 +772,8 @@ def run_sessions(
                             call.update(status="error", endedAt=_now_ms())
         except Exception as exc:
             # The type only: a provider error text may echo request details.
-            status, error = "failed", type(exc).__name__[:MAX_REASON_CHARS]
+            no_pi = isinstance(exc, PiBridgeError) and not pi_available(pi_binary)
+            status, error = "failed", NO_PI if no_pi else type(exc).__name__[:MAX_REASON_CHARS]
         with lock:
             record.status = status
             record.error = error
@@ -725,7 +781,8 @@ def run_sessions(
         return session
 
     publish(force=True)
-    with ThreadPoolExecutor(max_workers=max(1, len(records)), thread_name_prefix="hardening-session") as pool:
+    workers = max(1, min(len(records), max_parallel or len(records)))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hardening-session") as pool:
         # Each thread gets its own copy of the caller's context, as the scorer's own pool threads do.
         futures = [pool.submit(contextvars.copy_context().run, run_one, record) for record in records]
         sessions = [future.result() for future in futures]

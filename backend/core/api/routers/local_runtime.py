@@ -1,9 +1,9 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
 ``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
-``GET /local/host-cli/commands``, ``GET /local/host-cli/hooks``, the ``/local/host-cli/providers`` routes (list,
-registry search, ``PUT`` and ``DELETE`` one)
-and the git-access repository and branch lists exist only in local mode. Hosted
+``GET /local/host-cli/commands``, ``GET /local/host-cli/hooks``, ``GET /local/run-clis``, the
+``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one, ``GET`` and ``PUT`` its
+settings) and the git-access repository and branch lists exist only in local mode. Hosted
 deployments answer 404 and leave them out of the OpenAPI schema, so the public API
 contract is the same with or without local mode.
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,10 +23,13 @@ from pydantic import BaseModel, Field
 from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
-from ...local import git_access, host_login
-from ...local.chat_providers import antigravity_sign_in, registry
+from ...local import cli_settings, git_access, host_login, run_clis
+from ...local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
+from ...local.claude_chrome import extension_installed
+from ...local.claude_code import search_path
 from ...local.cli_accounts import FIRST, AccountError, find, folder_env
 from ...local.cli_commands import hook_listing, listing
+from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -40,6 +44,18 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 class HostCliProviderChoice(BaseModel):
     enabled: bool = True
     label: str | None = None
+
+
+# The settings of one CLI that change; a field that is not sent stays as it is.
+class HostCliSettingsChange(BaseModel):
+    program: str | None = Field(default=None, max_length=4096)
+    env: dict[str, str] | None = None
+    values: dict[str, Any] | None = None
+
+
+# How the user signs in: an id from the provider's sign-in methods; no id means the provider's default.
+class HostLoginStart(BaseModel):
+    method: str | None = Field(default=None, max_length=128)
 
 
 # Keys the sign-in terminal sends, as xterm.js gives them.
@@ -61,6 +77,73 @@ def require_local_mode() -> None:
     """
     if not settings.local_mode:
         raise DomainError("local.not_available", status=404)
+
+
+def _found_program(provider_id: str) -> str | None:
+    """Return the program that Skynet runs when the user sets none; no process starts.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The path, or ``None`` when none is on the search path or installed.
+    """
+    provider = registry.PROVIDERS.get(provider_id)
+    if isinstance(provider, acp_registry.RegistryProviderFactory):
+        command = provider.installed_command()
+        return str(command) if command else None
+    binaries = [binary for binary, owner in cli_settings.PROGRAM_IDS.items() if owner == provider_id]
+    return shutil.which(binaries[0], path=search_path()) if binaries else None
+
+
+def _settings_refused(error: cli_settings.CliSettingsError) -> HTTPException:
+    """Build the answer for a change of a CLI's settings that Skynet refuses.
+
+    Args:
+        error: The reason.
+
+    Returns:
+        409 when the settings file does not read, else 422, with ``{code, name}``.
+    """
+    status = 409 if error.code == "file" else 422
+    return HTTPException(status_code=status, detail={"code": error.code, "name": error.name})
+
+
+def _cli_settings_view(provider_id: str) -> dict[str, Any]:
+    """Return one CLI's settings for the screen. A secret only tells that it is stored.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        ``{provider_id, program, found_program, env: [{name, value}], fields: [{key, kind, group, value,
+        stored, options, min, max, available, default}]}``.
+    """
+    saved = cli_settings.settings_for(provider_id)
+    fields = []
+    for spec in cli_settings.fields_for(provider_id):
+        key, secret, chrome = spec["key"], spec["kind"] == "secret", spec["key"] == "chrome"
+        fields.append(
+            {
+                "key": key,
+                "kind": spec["kind"],
+                "group": spec.get("group", "settings"),
+                "value": None if secret else saved.values.get(key),
+                "stored": cli_settings.has_secret(provider_id, key) if secret else key in saved.values,
+                "options": list(spec["options"]) if spec.get("options") else None,
+                "min": spec.get("min"),
+                "max": spec.get("max"),
+                "available": extension_installed() if chrome else True,
+                "default": True if chrome else None,
+            }
+        )
+    return {
+        "provider_id": provider_id,
+        "program": saved.program,
+        "found_program": _found_program(provider_id),
+        "env": [{"name": name, "value": value} for name, value in saved.env.items()],
+        "fields": fields,
+    }
 
 
 def create_local_runtime_router() -> APIRouter:
@@ -231,6 +314,20 @@ def create_local_runtime_router() -> APIRouter:
                 hooks = await hook_listing(factory, Path(folder), folder_env(provider, account))
         return {"hooks": hooks or [], "failed": hooks is None}
 
+    @router.get("/local/run-clis", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def run_clis_list(user: AuthenticatedUserDep, provider: str | None = None) -> dict[str, Any]:
+        """List the CLIs that an optimization run can use on this Mac.
+
+        Args:
+            user: The signed-in local user.
+            provider: The one CLI that a user action needs, or ``None`` to list all.
+
+        Returns:
+            ``{clis: [{id, label, available, signed_in, models: [{id, label}], efforts, setup}, ...]}``.
+            ``setup`` says which parts of the user's own setup one run can turn off in the CLI.
+        """
+        return {"clis": await run_clis.run_cli_list(provider)}
+
     @router.delete(
         "/local/host-cli/antigravity/listing",
         status_code=204,
@@ -315,34 +412,129 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+                409 with ``{code, name}`` when the settings file does not read.
         """
         try:
+            # First, because it can refuse, and then the provider must stay.
+            await asyncio.to_thread(cli_settings.forget, provider_id)
             await registry.remove_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except cli_settings.CliSettingsError as error:
+            raise _settings_refused(error) from error
+        await kept_clis.retire_provider(provider_id)
+        clear_model_cache()
         return {"providers": await registry.provider_list()}
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/settings",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_cli_settings(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Return one CLI's program, environment variables and vendor fields.
+
+        Args:
+            provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            user: The signed-in local user.
+
+        Returns:
+            The settings, in the shape of ``_cli_settings_view``.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
+        """
+        try:
+            await registry.check_provider(provider_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        return await asyncio.to_thread(_cli_settings_view, provider_id)
+
+    @router.put(
+        "/local/host-cli/providers/{provider_id}/settings",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def save_host_cli_settings(
+        provider_id: str, change: HostCliSettingsChange, user: AuthenticatedUserDep
+    ) -> dict[str, Any]:
+        """Save the settings that changed; the CLI's next message uses them.
+
+        Args:
+            provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            change: The program, the whole new set of variables, or the changed fields.
+            user: The signed-in local user.
+
+        Returns:
+            The settings after the change, in the shape of ``_cli_settings_view``.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+                422 with ``{code, name}`` for a setting that Skynet refuses, and 409 with it when
+                the settings file does not read.
+        """
+        try:
+            await registry.check_provider(provider_id)
+            await asyncio.to_thread(cli_settings.save_settings, provider_id, change.model_dump(exclude_unset=True))
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except cli_settings.CliSettingsError as error:
+            raise _settings_refused(error) from error
+        await kept_clis.retire_provider(provider_id)
+        clear_model_cache()
+        return await asyncio.to_thread(_cli_settings_view, provider_id)
 
     @router.post(
         "/local/host-cli/providers/{provider_id}/login",
         include_in_schema=False,
         dependencies=[Depends(require_local_mode)],
     )
-    async def start_host_login(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def start_host_login(
+        provider_id: str, user: AuthenticatedUserDep, body: HostLoginStart | None = None
+    ) -> dict[str, Any]:
         """Start the provider's own sign-in command in a terminal on this Mac.
 
         Args:
-            provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+            provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
             user: The signed-in local user.
+            body: The sign-in method; without one the provider's default runs.
 
         Returns:
             The sign-in state: ``{provider, mode, status, method, url, user_code, exit_code, error}``.
 
         Raises:
-            HTTPException: 404 for a provider with no sign-in here.
+            HTTPException: 404 for a provider with no sign-in here; 422 for a method it does not offer.
+        """
+        method = body.method if body else None
+        try:
+            return await host_login.start(provider_id, method=method or None)
+        except host_login.LoginError as error:
+            if error.reason == "unknown_method":
+                raise HTTPException(status_code=422, detail={"code": error.reason, "name": method}) from error
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login/methods",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def list_host_login_methods(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the ways to sign in to the provider; nothing signs in.
+
+        Args:
+            provider_id: The provider, or ``<provider id>@<account id>`` for one of its accounts.
+            user: The signed-in local user.
+
+        Returns:
+            ``{methods: [{id, name, description, terminal}], default}``. ``terminal`` is ``vm`` for the Usage
+            tab's terminal, or ``host`` for this one.
+
+        Raises:
+            HTTPException: 404 for an unknown provider.
         """
         try:
-            return await host_login.start(provider_id)
+            return await host_login.login_methods(provider_id)
         except host_login.LoginError as error:
             raise HTTPException(status_code=404, detail=error.reason) from error
 
