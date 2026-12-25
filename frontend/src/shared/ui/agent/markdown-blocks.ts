@@ -3,6 +3,8 @@ import ReactMarkdown, { type Options } from "react-markdown";
 
 /** One top-level block of a message, drawn. */
 export interface MarkdownBlock {
+  /** The block's tag name, or "text" for HTML that shows as text. */
+  name: string;
   nodes: React.ReactNode[];
   /** The text that the positions in `nodes` count in. */
   source: string;
@@ -56,22 +58,26 @@ function standsAlone(text: string, before: MdNode, node: MdNode): boolean {
 }
 
 /** Cut the drawn children of a parse at the line breaks that react-markdown puts between blocks. */
-function groupBlocks(children: React.ReactNode): React.ReactNode[][] {
+function groupBlocks(children: React.ReactNode): Array<Pick<MarkdownBlock, "name" | "nodes">> {
   if (children === undefined) return [];
-  const groups: React.ReactNode[][] = [];
+  const groups: Array<Pick<MarkdownBlock, "name" | "nodes">> = [];
   let group: React.ReactNode[] = [];
+  let name = "text";
   for (const child of [children].flat()) {
     if (child === "\n") {
-      groups.push(group);
+      groups.push({ name, nodes: group });
       group = [];
+      name = "text";
     } else {
-      // react-markdown counts keys from the start of a parse; a place in the block stays the same.
+      // react-markdown's key is the tag name and a count from the start of this parse, such as "p-2".
+      if (React.isValidElement(child) && name === "text")
+        name = String(child.key).replace(/-\d+$/, "");
       group.push(
         React.isValidElement(child) ? React.cloneElement(child, { key: group.length }) : child,
       );
     }
   }
-  groups.push(group);
+  groups.push({ name, nodes: group });
   return groups;
 }
 
@@ -118,7 +124,7 @@ export function markdownBlocks(
       const fillFence = () => (tree: HastNode) => {
         const pre = tree.children?.at(-1);
         if (!body || pre?.tagName !== "pre" || !pre.position) return;
-        const value = text.slice(body).replace(/(\r?\n|\r)$/, "");
+        const value = text.slice(body).replace(/\r?\n$/, "");
         pre.children![0]!.children = value ? [{ type: "text", value: `${value}\n` }] : [];
         pre.position.end.offset = text.length;
       };
@@ -133,11 +139,7 @@ export function markdownBlocks(
       return {
         text,
         nodes,
-        blocks: groupBlocks(children).map((drawn) => ({
-          nodes: drawn,
-          source: text,
-          openFenceEnd,
-        })),
+        blocks: groupBlocks(children).map((block) => ({ ...block, source: text, openFenceEnd })),
         // A link definition or a footnote can change any block before it.
         global: nodes.some(isDefinition),
       };
@@ -146,12 +148,10 @@ export function markdownBlocks(
       // A slice keeps the whole reply in memory for as long as its block lives; this copy does not.
       const text = ` ${source.slice(settledText.length)}`.slice(1);
       const at = openFence === null ? -1 : openFence - settledText.length;
-      const lineEnd = /\r?\n|\r/g;
-      lineEnd.lastIndex = Math.max(at, 0);
-      lineEnd.exec(text);
-      const body = lineEnd.lastIndex;
-      // The code of an open fence can be long, and the parser does nothing to it but copy it.
-      if (at >= 0 && body > 0 && text[at] !== " ") {
+      const body = text.indexOf("\n", Math.max(at, 0)) + 1;
+      // The code of an open fence can be long, and the parser copies it, but for these two characters.
+      const copied = at >= 0 && body > 0 && !/\0|\r(?!\n)/.test(text.slice(at));
+      if (copied && text[at] !== " ") {
         const tail = parse(text, body);
         const last = tail.nodes.at(-1);
         if (!tail.global && last && isFence(text, last) && startOf(last) === at) return tail;
@@ -177,6 +177,8 @@ export function markdownBlocks(
     const start = startOf(nodes[done]!);
     const cut = text.lastIndexOf("\n", start - 1) + 1;
     if (cut === 0 || text.slice(cut, start).trim()) return blocks;
+    // The parser drops a byte order mark at the start of a text.
+    if (text[cut] === "\uFEFF") return blocks;
     // `openFenceEnd` does not count a last block of spaces only, so a fence before it still shows as open.
     if (!text.slice(start).trim()) return blocks;
     // A fence closes itself. Any other block is closed by the first line of the next block, and

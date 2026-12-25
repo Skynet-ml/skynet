@@ -830,7 +830,7 @@ void test("a streaming reply draws only its last blocks again", async () => {
   await show(`${start}Last words.`);
   await show(`${start}Last words.`, false);
   assert.equal(drawn, 0);
-  assert.equal(container.querySelector("p"), first);
+  assert.ok(container.querySelector("p") === first, "the first paragraph mounted again");
   assert.equal(container.querySelectorAll(".md-root > p").length, 3);
   await unmount();
 });
@@ -847,7 +847,7 @@ void test("late syntax that reaches back keeps every element of a streaming repl
     await show(`${start}Three.\n\n${late}\n\nEnd.`, false);
     const after = [...container.querySelectorAll(".md-root > *")];
     assert.ok(before.every((el, i) => el === after[i]), late);
-    assert.equal(container.querySelector("td")!.firstChild, text);
+    assert.ok(container.querySelector("td")!.firstChild === text, late);
     assert.ok(document.querySelector('[role="dialog"] table'), late);
     await unmount();
   }
@@ -884,6 +884,8 @@ void test("a streaming reply looks the same as the same text drawn whole", async
     `${image("a")}\n\nOne\n\n${image("b")} ${image("c")}\n\nTwo\n\nThree\n\n${image("d")}`,
     "$$\nx\n\n+1\n$$\n\nText `a\n\nMore ` text\n\n**bold\n\nEnd",
     "```a``` text\n\n- a\n  ```\nout\n  ```\n\n\u00a0\n\nEnd",
+    "A.\n\nB.\n\n\uFEFF# C\n\nD.\n\nE.",
+    "A\n\n```js\nx\0y\rz\r\n\rw\n",
     "A\n\nB\r\rC\n\nD\r\n\r\nE\n\nF",
     "A\n\n```py\n\nx\n\n\ty\n```\n![i](x)\n\n~~~\rz\r\n\n[^1]: n",
     "A[^1]\n\n---\n```a``` text\n\n[^1]: n\n\n```js\nx\n",
@@ -913,4 +915,22 @@ void test("an edited document looks the same as a new drawing of it", async () =
     await whole.unmount();
     await unmount();
   }
+});
+
+void test("a new block before the footnotes or a table keeps their elements", async () => {
+  const { container, show, unmount } = await stream();
+  const note = "See [^1].\n\n[^1]: The note text.\n\nMore.";
+  await show(note);
+  const item = container.querySelector(".footnotes li");
+  assert.ok(item);
+  await show(`${note}\n\nNext`);
+  await show(`${note}\n\nNext\n\n- list`);
+  assert.ok(container.querySelector(".footnotes li") === item, "the footnote mounted again");
+  await show(`Intro.\n\n${TABLE}\n\nEnd.`, false);
+  const table = container.querySelector("table");
+  await React.act(async () => button(container, "Expand table")!.click());
+  await show(`Intro.\n\nA new paragraph.\n\n${TABLE}\n\nEnd.`, false);
+  assert.ok(container.querySelector("table") === table, "the table mounted again");
+  assert.ok(document.querySelector('[role="dialog"] table'));
+  await unmount();
 });
