@@ -1145,6 +1145,27 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
     }
 
 
+def cached_account(provider_id: str, account_id: str) -> dict[str, str | None] | None:
+    """Return a CLI account's email and plan from its last quota read, without starting a CLI.
+
+    Args:
+        provider_id: The CLI's chat provider.
+        account_id: The account.
+
+    Returns:
+        ``{email, plan}``, or ``None`` when no read gave them.
+    """
+    first_keys = {provider: cli for cli, provider in _ACCOUNT_PROVIDERS.items()}
+    first = account_id == cli_accounts.FIRST
+    key = first_keys.get(provider_id, provider_id) if first else _account_key(provider_id, account_id)
+    with _cache_lock:
+        for cache in (_cache, _last_good):
+            kept = cache.get(key)
+            if kept is not None and kept[1].get("account"):
+                return kept[1]["account"]
+    return None
+
+
 def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
     """Return how many seconds ago a served ``ok`` quota was read from the CLI.
 

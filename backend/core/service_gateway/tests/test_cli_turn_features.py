@@ -455,6 +455,13 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
                 "output_tokens": 40,
                 "reasoning_tokens": None,
                 "cost_usd": None,
+                # The two model calls of the turn: 30 + 60 and 20 + 40.
+                "turn_tokens": {
+                    "input_tokens": 90,
+                    "cached_input_tokens": None,
+                    "output_tokens": 60,
+                    "reasoning_tokens": None,
+                },
             },
         },
     ]
@@ -513,6 +520,7 @@ async def test_a_plan_turn_is_supervised_and_the_next_turn_has_the_chats_mode(
     turn = asyncio.create_task(_turn(tmp_path, [], settings=settings, mode=mode))
     await asyncio.wait_for(started.wait(), 10)
     if end == "stopped":
+        monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.01)
         turn.cancel()
     with contextlib.suppress(ServiceError, asyncio.CancelledError):
         await turn
@@ -1780,7 +1788,9 @@ async def test_a_steer_read_that_fails_after_the_turn_is_not_lost(
         await cli_turn._return_taken(_inbox([], []), take)
         take.set_exception(RuntimeError("store down"))
         del take
-    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    # A late thread of an earlier test can log here too.
+    records = [record for record in caplog.records if record.name == "core.async_tasks"]
+    assert [record.levelname for record in records] == ["WARNING"]
 
 
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

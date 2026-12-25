@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from typing import TypeVar
 
 from .step_log_store import OBJECT_ID, ObjectTooLargeError, StepLogStore
+
+ContentT = TypeVar("ContentT")
 
 TREE_MODES = frozenset({"file", "exec", "symlink", "tree"})
 _BLOB_HEADER = b"blob\0"
@@ -123,6 +126,38 @@ def decode_tree(stored: bytes) -> list[TreeEntry]:
     return [TreeEntry(name, mode, object_id) for name, mode, object_id in json.loads(stored[len(_TREE_HEADER) :])]
 
 
+def _decode_blob(object_id: str, stored: bytes) -> bytes:
+    """Return the file bytes of a stored blob.
+
+    Args:
+        object_id: The blob's object id, for the error.
+        stored: The blob object bytes.
+
+    Returns:
+        The file bytes.
+
+    Raises:
+        ValueError: When the bytes are not a blob object.
+    """
+    if not stored.startswith(_BLOB_HEADER):
+        raise ValueError(f"object {object_id} is not a blob")
+    return stored[len(_BLOB_HEADER) :]
+
+
+def _check_content(object_id: str, stored: bytes) -> None:
+    """Refuse stored bytes that do not hash to their id.
+
+    Args:
+        object_id: The object id.
+        stored: The object bytes, header included.
+
+    Raises:
+        ValueError: When the bytes do not hash to the id.
+    """
+    if object_id_of(stored) != object_id:
+        raise ValueError(f"object {object_id} does not match its content")
+
+
 class TreeStore:
     """Write and read content-addressed blobs and trees through one worker's step log."""
 
@@ -192,11 +227,7 @@ class TreeStore:
             stored = self._get(run_id, object_id, None if max_bytes is None else max_bytes + len(_BLOB_HEADER))
         except ObjectTooLargeError as error:
             raise ObjectTooLargeError(object_id, error.size - len(_BLOB_HEADER)) from None
-        if stored is None:
-            return None
-        if not stored.startswith(_BLOB_HEADER):
-            raise ValueError(f"object {object_id} is not a blob")
-        return stored[len(_BLOB_HEADER) :]
+        return None if stored is None else _decode_blob(object_id, stored)
 
     def get_tree(self, run_id: str, object_id: str) -> list[TreeEntry] | None:
         """Return a tree's entries for a run, from the buffer before its flush.
@@ -214,6 +245,62 @@ class TreeStore:
         stored = self._get(run_id, object_id)
         return None if stored is None else decode_tree(stored)
 
+    def get_blobs(self, run_id: str, object_ids: Iterable[str]) -> Iterator[tuple[str, bytes | None]]:
+        """Return many blobs' file bytes for a run, in the order of the ids, with few queries and GETs.
+
+        Args:
+            run_id: The job that reads the blobs.
+            object_ids: The blobs' object ids; an id can come more than once.
+
+        Returns:
+            An iterator of each id with its file bytes, or with ``None`` when the run cannot see such an object.
+
+        Raises:
+            ValueError: When stored bytes do not match their id or are not a blob.
+        """
+        return self._get_many(run_id, object_ids, _decode_blob)
+
+    def get_trees(self, run_id: str, object_ids: Iterable[str]) -> Iterator[tuple[str, list[TreeEntry] | None]]:
+        """Return many trees' entries for a run, in the order of the ids, with few queries and GETs.
+
+        Args:
+            run_id: The job that reads the trees.
+            object_ids: The trees' object ids; an id can come more than once.
+
+        Returns:
+            An iterator of each id with its entries, or with ``None`` when the run cannot see such an object.
+
+        Raises:
+            ValueError: When stored bytes do not match their id or are not a tree.
+        """
+        return self._get_many(run_id, object_ids, lambda _, stored: decode_tree(stored))
+
+    def _get_many(
+        self, run_id: str, object_ids: Iterable[str], decode: Callable[[str, bytes], ContentT]
+    ) -> Iterator[tuple[str, ContentT | None]]:
+        """Yield many objects' content for a run, each after a check that its stored bytes hash to the id.
+
+        Args:
+            run_id: The job that reads the objects.
+            object_ids: The object ids.
+            decode: Turns an object id and its stored bytes into the content.
+
+        Yields:
+            Each id with its content, or with ``None`` when the run cannot see such an object.
+
+        Raises:
+            ValueError: When stored bytes do not hash to their id or do not decode.
+        """
+        for object_id, stored in self._step_log.get_objects(run_id, object_ids):
+            if stored is None:
+                yield object_id, None
+                continue
+            _check_content(object_id, stored)
+            content = decode(object_id, stored)
+            # The caller can hold the content for long, and a large blob must not stay in memory two times.
+            del stored
+            yield object_id, content
+
     def _get(self, run_id: str, object_id: str, max_bytes: int | None = None) -> bytes | None:
         """Return an object's stored bytes for a run after a check that they hash to the id.
 
@@ -230,6 +317,6 @@ class TreeStore:
             ValueError: When the bytes do not hash to the id.
         """
         stored = self._step_log.get_object(run_id, object_id, max_bytes)
-        if stored is not None and object_id_of(stored) != object_id:
-            raise ValueError(f"object {object_id} does not match its content")
+        if stored is not None:
+            _check_content(object_id, stored)
         return stored

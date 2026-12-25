@@ -16,7 +16,11 @@ registerHooks({
 (globalThis as { React?: typeof React }).React = React;
 const jiti = createJiti(import.meta.url, {
   jsx: true,
-  alias: { "@/": `${path.join(process.cwd(), "src")}/` },
+  alias: {
+    // The bundled packages of scripts/test-preload.cjs.
+    ...JSON.parse(process.env.SKYNET_TEST_ALIASES ?? "{}"),
+    "@/": `${path.join(process.cwd(), "src")}/`,
+  },
 });
 
 const { default: ChatPage } = await jiti.import<{ default: () => React.ReactNode }>("./page");

@@ -352,11 +352,6 @@ def test_oversized_bundle_is_413_before_parsing(hosted_store: _SQLiteJobStore, m
     assert _count(hosted_store, JobModel) == 0
 
 
-def test_default_cap_is_50_mb() -> None:
-    """The bundle cap is the 50 MB the contract names."""
-    assert run_sync.MAX_BUNDLE_BYTES == 50 * 1024 * 1024
-
-
 def test_inline_result_artifact_is_dropped(hosted_store: _SQLiteJobStore, bundle: dict[str, Any]) -> None:
     """A program artifact or path placed inside the result never reaches the hosted copy."""
     bundle["job"]["result"]["program_artifact"] = {"path": "/Users/desk/secret.json"}

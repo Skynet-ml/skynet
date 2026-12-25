@@ -12,6 +12,7 @@ import { JSDOM } from "jsdom";
 import { ApiError } from "@/shared/lib/api";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
+import { setServerMessages } from "@/shared/lib/runtime-messages";
 
 // The picker's skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -38,6 +39,7 @@ console.error = () => {};
 void describe("RepoLookupError", () => {
   void it("names the other host in English", () => {
     setClientLocale("en");
+    setServerMessages(buildActiveCatalog("en"), "en");
     const html = renderToStaticMarkup(<RepoLookupError error={otherHost} />);
     assert.match(html, /role="alert"/);
     assert.match(html, /gitlab\.example\.com is not gitlab\.com/);
@@ -47,6 +49,7 @@ void describe("RepoLookupError", () => {
 
   void it("names the other host in Hebrew, in a dir=auto block", () => {
     setClientLocale("he");
+    setServerMessages(buildActiveCatalog("he"), "he");
     const html = renderToStaticMarkup(<RepoLookupError error={otherHost} />);
     assert.match(html, HEBREW);
     assert.match(html, /<div class="break-words" dir="auto">[֐-׿]/);

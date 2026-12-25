@@ -378,6 +378,9 @@ testpaths = ["core", "tests", "scripts"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 addopts = ["--strict-markers"]
+# The folders of passed tests can take gigabytes, and pytest keeps the last three runs. A test that fails in its body
+# keeps its folder. A test that fails in setup or teardown does not.
+tmp_path_retention_policy = "failed"
 markers = [
     "e2e: full end-to-end tests requiring a live LLM (slow, costs API credits)",
     "slow: tests that take > 30 s to complete",

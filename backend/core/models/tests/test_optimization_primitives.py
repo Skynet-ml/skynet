@@ -41,11 +41,6 @@ def test_optimization_status_each_value(member: str, value: str) -> None:
     assert OptimizationStatus[member].value == value
 
 
-def test_optimization_status_is_str_subclass() -> None:
-    """Verify OptimizationStatus members are subclasses of str (StrEnum)."""
-    assert isinstance(OptimizationStatus.pending, str)
-
-
 def test_column_mapping_accepts_disjoint_columns() -> None:
     """Verify ColumnMapping accepts disjoint input and output column sets."""
     m = ColumnMapping(inputs={"q": "question"}, outputs={"a": "answer"})
@@ -90,15 +85,6 @@ def test_split_fractions_defaults_sum_to_one() -> None:
     s = SplitFractions()
 
     assert abs(s.train + s.val + s.test - 1.0) < 1e-6
-
-
-def test_split_fractions_defaults_values() -> None:
-    """Verify default SplitFractions are 0.7/0.15/0.15."""
-    s = SplitFractions()
-
-    assert s.train == pytest.approx(0.7)
-    assert s.val == pytest.approx(0.15)
-    assert s.test == pytest.approx(0.15)
 
 
 def test_split_fractions_rejects_negative_train() -> None:

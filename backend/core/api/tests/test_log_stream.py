@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -19,16 +20,26 @@ class _Store:
         self.statuses = statuses
         self.on_poll: list[Any] = []
 
-    def get_job_status_fields(self, optimization_id: str) -> dict[str, Any]:
+    def get_jobs_status_by_ids(self, optimization_ids: list[str]) -> dict[str, str]:
         """Return the next status, running any rows queued to appear at this poll."""
         if self.on_poll:
             self.on_poll.pop(0)()
         status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
-        return {"status": status}
+        return {optimization_ids[0]: status}
 
-    def get_logs(self, optimization_id: str, *, after_id: int | None = None, limit: int | None = None):
-        """Return rows past ``after_id`` in id order."""
-        rows = sorted((r for r in self.rows if after_id is None or r["id"] > after_id), key=lambda r: r["id"])
+    def get_logs(
+        self,
+        optimization_id: str,
+        *,
+        after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return rows past ``after_id`` in id order, without the excluded ones."""
+        rows = sorted(
+            (r for r in self.rows if (after_id is None or r["id"] > after_id) and r["id"] not in exclude_ids),
+            key=lambda r: r["id"],
+        )
         return rows[:limit] if limit is not None else rows
 
     def add(self, *ids: int) -> None:
@@ -110,7 +121,9 @@ async def test_missing_run_ends_with_error() -> None:
     """A run deleted mid-stream ends the stream with an error event."""
 
     class _Gone(_Store):
-        def get_job_status_fields(self, optimization_id: str) -> dict[str, Any]:
-            raise KeyError(optimization_id)
+        def get_jobs_status_by_ids(self, optimization_ids: list[str]) -> dict[str, str]:
+            """Return no status, as for a deleted run."""
+            return {}
 
-    assert (await _collect(_Gone(["running"])))[0]["event"] == "error"
+    events = await _collect(_Gone(["running"]))
+    assert events == [{"event": "error", "data": {"error": "Optimization not found"}}]

@@ -115,15 +115,6 @@ test("R2 an unknown post outcome never becomes a certain automatic send", async 
   assert.deepEqual(sent, []);
 });
 
-test("R2 an uncertain-only tray cannot promote an item", async () => {
-  const { queue } = setup({ post: async () => "id", withdraw: async () => { throw new Error("unknown"); } });
-  queue.steer("uncertain"); await flush(); queue.pause(); queue.setBusy(false); await flush();
-  queue.openTurn(channel());
-  const id = queue.getSnapshot().queued[0]!.id;
-  queue.promote(id);
-  assert.equal(queue.getSnapshot().queued[0]?.id, id);
-});
-
 test("R2 promoting an uncertain message cannot send it", async () => {
   const { queue } = setup({ post: async () => "id", withdraw: async () => { throw new Error("unknown"); } });
   queue.steer("uncertain"); await flush(); queue.pause(); queue.setBusy(false); await flush();

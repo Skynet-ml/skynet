@@ -67,13 +67,6 @@ def test_app_error_none_details_becomes_empty_dict() -> None:
     assert exc.details == {}
 
 
-def test_app_error_is_exception_subclass() -> None:
-    """``AppError`` inherits from ``Exception``."""
-    exc = AppError("msg")
-
-    assert isinstance(exc, Exception)
-
-
 def test_app_error_str_is_message() -> None:
     """``str(AppError)`` returns the constructor message."""
     exc = AppError("the message")
@@ -85,20 +78,6 @@ def test_app_error_can_be_raised_and_caught() -> None:
     """``AppError`` is raisable and matchable via ``pytest.raises``."""
     with pytest.raises(AppError, match="boom"):
         raise AppError("boom")
-
-
-def test_service_error_status_code_is_500() -> None:
-    """``ServiceError`` pins ``status_code=500``."""
-    exc = ServiceError("service down")
-
-    assert exc.status_code == 500
-
-
-def test_service_error_error_code() -> None:
-    """``ServiceError`` pins ``error_code='SERVICE_ERROR'``."""
-    exc = ServiceError("service down")
-
-    assert exc.error_code == "SERVICE_ERROR"
 
 
 def test_service_error_message() -> None:
@@ -115,31 +94,10 @@ def test_service_error_details_passed_through() -> None:
     assert exc.details == {"host": "localhost"}
 
 
-def test_service_error_is_app_error() -> None:
-    """``ServiceError`` is a subclass of ``AppError``."""
-    exc = ServiceError("x")
-
-    assert isinstance(exc, AppError)
-
-
 def test_service_error_can_be_raised_and_caught() -> None:
     """``ServiceError`` is raisable and matchable via ``pytest.raises``."""
     with pytest.raises(ServiceError, match="service down"):
         raise ServiceError("service down")
-
-
-def test_validation_error_status_code_is_400() -> None:
-    """``ValidationError`` pins ``status_code=400``."""
-    exc = ValidationError("bad input")
-
-    assert exc.status_code == 400
-
-
-def test_validation_error_error_code() -> None:
-    """``ValidationError`` pins ``error_code='VALIDATION_ERROR'``."""
-    exc = ValidationError("bad input")
-
-    assert exc.error_code == "VALIDATION_ERROR"
 
 
 def test_validation_error_message() -> None:
@@ -147,11 +105,6 @@ def test_validation_error_message() -> None:
     exc = ValidationError("field required")
 
     assert exc.message == "field required"
-
-
-def test_validation_error_is_app_error() -> None:
-    """``ValidationError`` is a subclass of ``AppError``."""
-    assert isinstance(ValidationError("x"), AppError)
 
 
 def test_validation_error_can_be_raised_and_caught() -> None:

@@ -167,3 +167,31 @@ describe("showsCache", () => {
     );
   });
 });
+
+describe("own-key rows", () => {
+  const own = (over: Partial<RunUsageRow>) => row({ billing: "own_key", calls: 1, ...over });
+
+  it("sums the reported cost apart from what Skynet charged", () => {
+    const total = usageTotal([
+      row({ charged_cents: 4, calls: 2 }),
+      own({ own_key_cost_cents: 30, input_tokens: 10 }),
+      own({ own_key_cost_cents: 12 }),
+    ]);
+    assert.equal(total.chargedCents, 4);
+    assert.equal(total.ownKeyCents, 42);
+    assert.equal(total.ownKeyCalls, 2);
+    assert.equal(total.callsWithoutUsage, 0);
+  });
+
+  it("has no cost for a group when one of its calls reported none, in any order", () => {
+    const known = own({ own_key_cost_cents: 30 });
+    const unknown = own({ own_key_cost_cents: null, calls_without_usage: 1 });
+    for (const pair of [
+      [known, unknown],
+      [unknown, known],
+    ]) {
+      assert.equal(usageTotal(pair).ownKeyCents, null);
+      assert.equal(usageTotal(pair).callsWithoutUsage, 1);
+    }
+  });
+});

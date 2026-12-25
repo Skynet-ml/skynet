@@ -2363,10 +2363,10 @@ class ConversationEmbeddingModel(Base):
 
     Mirrors :class:`JobEmbeddingModel` so the search dispatch and the
     backfill / purge plumbing can be lifted from the optimization corpus
-    with a different source table. The ``summary_text`` column holds the
-    exact prose that was embedded — concatenated user turns (and a slice
-    of assistant replies) capped to a budget — so lexical fallback can hit
-    the same text the vector was built from.
+    with a different source table. The ``summary_text`` column holds a
+    ``model: <id>`` line, then the exact prose that was embedded with that
+    model — concatenated user turns (and a slice of assistant replies)
+    capped to a budget — so an embed can tell whether the vector is current.
     """
 
     __tablename__ = "conversation_embeddings"

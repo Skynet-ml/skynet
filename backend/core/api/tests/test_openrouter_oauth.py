@@ -354,13 +354,15 @@ def test_finish_keeps_a_minted_key_the_probe_cannot_check(
 
 
 def test_wallet_serves_the_current_pricing_terms(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The wallet carries the live markup and fees so the client never hardcodes them."""
+    """The wallet carries the live markups and fees so the client never hardcodes them."""
     monkeypatch.setattr(settings, "usage_markup", 1.3)
+    monkeypatch.setattr(settings, "sandbox_markup", 1.2)
     response = client.get("/billing/wallet")
     assert response.status_code == 200
     assert response.json()["pricing"] == {
         "usage_markup": 1.3,
+        "sandbox_markup": 1.2,
         "byok_fee_fraction": 0.0,
-        "purchase_fee_rate": 0.125,
-        "purchase_fee_fixed_cents": 35,
+        "purchase_fee_rate": 0.054,
+        "purchase_fee_fixed_cents": 30,
     }

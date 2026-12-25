@@ -13,7 +13,7 @@ import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 (globalThis as { React?: typeof React }).React = React;
 const { Summary, UsageTabSkeleton } = await import("./UsageTab");
 
-const shape = (patch: { apiRate?: boolean; cache?: boolean } = {}) => ({
+const shape = (patch: { apiRate?: boolean; cache?: boolean; ownKey?: boolean } = {}) => ({
   groupings: ["role" as const],
   grouping: "role" as const,
   rows: 2,
@@ -73,6 +73,17 @@ void describe("UsageTabSkeleton", () => {
     );
     assert.equal(count(cache, /<th\b/g), count(plain, /<th\b/g) + 2);
     assert.equal(count(cache, /<td\b/g), count(plain, /<td\b/g) + 6);
+  });
+
+  void it("draws the column for the cost of an own key that the table showed", () => {
+    const plain = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape()} summary={false} />,
+    );
+    const ownKey = renderToStaticMarkup(
+      <UsageTabSkeleton budgeted={false} shape={shape({ ownKey: true })} summary={false} />,
+    );
+    assert.equal(count(ownKey, /<th\b/g), count(plain, /<th\b/g) + 1);
+    assert.equal(count(ownKey, /<td\b/g), count(plain, /<td\b/g) + 3);
   });
 });
 

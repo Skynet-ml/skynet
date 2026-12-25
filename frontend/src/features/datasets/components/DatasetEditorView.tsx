@@ -46,7 +46,7 @@ import {
   editDatasetRows,
   getDatasetRows,
   listDatasetOptimizations,
-  listDatasets,
+  listDatasetEntries,
   setApiAuthToken,
   unhideSharedItem,
   type DatasetColumnSchema,
@@ -309,7 +309,7 @@ export function DatasetEditorView({
     // that list, so opening the dataset shows it again first.
     unhideSharedItem("datasets", id)
       .catch(() => {})
-      .then(() => listDatasets())
+      .then(() => listDatasetEntries())
       .then((res) => !cancelled && setSummary(res.datasets.find((d) => d.id === id) ?? null))
       .catch(() => {});
     listDatasetOptimizations(id)

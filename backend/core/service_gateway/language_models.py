@@ -9,7 +9,7 @@ import logging
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import dspy
 import dspy.clients.lm as dspy_lm
@@ -270,6 +270,24 @@ class LmUsageTotals:
     reported_cache_write_tokens: int = 0
     reported_reasoning_tokens: int = 0
     model_ms: int = 0
+    # Calls whose provider left the value out. A sum over such calls is only a part of the total.
+    calls_without_cost: int = 0
+    calls_without_cache_read: int = 0
+    calls_without_reasoning: int = 0
+
+    def note_missing(self, usage: object) -> None:
+        """Count the values that one call's provider did not report.
+
+        Args:
+            usage: The call's ``usage`` block, or ``None`` when it has no token counts.
+        """
+        prompt_details = _field(usage, "prompt_tokens_details")
+        completion_details = _field(usage, "completion_tokens_details")
+        self.calls_without_cost += _usage_reported_cost(usage) is None
+        self.calls_without_cache_read += (
+            _field(prompt_details, "cached_tokens") is None and _field(usage, "cache_read_input_tokens") is None
+        )
+        self.calls_without_reasoning += _field(completion_details, "reasoning_tokens") is None
 
     def add_split(self, usage: object, split: tuple[int, int]) -> None:
         """Fold one call's input/output split and its cost evidence into the totals.
@@ -287,6 +305,7 @@ class LmUsageTotals:
         self.output_tokens += split[1]
         self.split_found = True
         self.model_ms += _count(_field(usage, "model_ms"))
+        self.note_missing(usage)
         cost = _usage_reported_cost(usage)
         cache_read, cache_write, reasoning = _usage_token_details(usage)
         if cost is not None:
@@ -604,6 +623,8 @@ class MeteredLM(dspy.LM):
                 totals.total_found = True
             if split is not None:
                 totals.add_split(usage, split)
+            else:
+                totals.note_missing(None)
 
 
 def build_language_model(config: ModelConfig, *, disable_cache: bool = False) -> dspy.LM:
@@ -941,6 +962,53 @@ def model_usages_from_history(*language_models: object) -> list[ModelUsage] | No
     if not found:
         return None
     return [totals.model_usage(model) for model, totals in by_model.items()]
+
+
+class ReportedUsage(NamedTuple):
+    """What the providers reported for all calls of some LMs; ``None`` when one call left the value out."""
+
+    cached_input_tokens: int | None
+    reasoning_tokens: int | None
+    cost_usd: float | None
+
+
+def reported_usage(*language_models: object) -> ReportedUsage:
+    """Total the values that a provider may leave out, without ever showing a part as the total.
+
+    Args:
+        *language_models: LMs whose usage to total; LMs that made no call add nothing.
+
+    Returns:
+        The totals. Every value is ``None`` when no LM made a call.
+    """
+    all_totals: list[LmUsageTotals] = []
+    for language_model in language_models:
+        totals = getattr(language_model, "usage_totals", None)
+        if isinstance(totals, LmUsageTotals) and totals.calls:
+            all_totals.append(totals)
+            continue
+        history = getattr(language_model, "history", None)
+        for entry in history if isinstance(history, list) else ():
+            usage = entry.get("usage") if isinstance(entry, dict) else None
+            split = _usage_in_out_tokens(usage)
+            call = LmUsageTotals(calls=1)
+            if split is None:
+                call.note_missing(None)
+            else:
+                call.add_split(usage, split)
+            all_totals.append(call)
+    if not all_totals:
+        return ReportedUsage(None, None, None)
+    with _USAGE_LOCK:
+        return ReportedUsage(
+            None
+            if any(t.calls_without_cache_read for t in all_totals)
+            else sum(t.cache_read_tokens + t.reported_cache_read_tokens for t in all_totals),
+            None
+            if any(t.calls_without_reasoning for t in all_totals)
+            else sum(t.reasoning_tokens + t.reported_reasoning_tokens for t in all_totals),
+            None if any(t.calls_without_cost for t in all_totals) else sum(t.reported_cost_usd for t in all_totals),
+        )
 
 
 def usage_by_model_from_history(*language_models: object) -> dict[str, tuple[int, int]] | None:

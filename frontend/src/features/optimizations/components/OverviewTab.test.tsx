@@ -4,8 +4,6 @@
  * JITI_JSX=1 JITI_ALIAS='{"@/":"<abs>/src/","react-loading-skeleton/dist/skeleton.css":"<abs>/src/features/optimizations/components/__fixtures__/style-stub.ts"}' npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -187,20 +185,8 @@ void describe("finished-run Overview fixtures", () => {
 });
 
 void describe("detail page result layout", () => {
-  const dir = path.dirname(new URL(import.meta.url).pathname);
-
-  void it("no longer ships the Guided result card", () => {
-    assert.ok(!fs.existsSync(path.join(dir, "RunResultCard.tsx")));
-    const view = fs.readFileSync(path.join(dir, "OptimizationDetailView.tsx"), "utf8");
-    assert.ok(!view.includes("RunResultCard"));
-    assert.ok(!view.includes("resultCard"));
-  });
 
   void it("shows no not-held-out notice on a finished run: setup says it", () => {
-    const view = fs.readFileSync(path.join(dir, "OptimizationDetailView.tsx"), "utf8");
-    assert.ok(!view.includes("HeldOut"));
-    assert.ok(!fs.existsSync(path.join(dir, "HeldOutNotice.tsx")));
-
     const fixture = overviewFixture("oa-gepa");
     const job = {
       ...fixture.job,

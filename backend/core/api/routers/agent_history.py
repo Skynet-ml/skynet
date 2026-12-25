@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, defer
 
 from ...config import settings
 from ...constants import WAKE_MARK
@@ -90,6 +90,7 @@ from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
+from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
@@ -100,6 +101,9 @@ logger = logging.getLogger(__name__)
 
 _WORDS = re.compile(r"\w+")
 _HYPHENATED = re.compile(r"\w+(?:-\w+)+")
+# SQL trims only the space by default. These are all the characters that str.strip() removes;
+# U+3000 is the last one, and a test checks that.
+_WHITESPACE = "".join(char for char in map(chr, range(0x3001)) if char.isspace())
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 MAX_LIST = 100
@@ -611,6 +615,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             default=None,
             description="When set, filter to pinned (true) or unpinned (false) rows only.",
         ),
+        previews: bool = Query(default=True, description="Set to false to leave every ``preview`` null."),
         limit: int = Query(default=DEFAULT_LIST, ge=1, le=MAX_LIST),
         offset: int = Query(default=0, ge=0),
     ) -> list[ConversationSummary]:
@@ -623,12 +628,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             user: Authenticated caller; only their conversations are returned.
             q: Optional case-insensitive substring filter on title.
             pinned: Optional pinned/unpinned filter.
+            previews: Whether to look up the first user message of each chat.
             limit: Page size, clamped to ``MAX_LIST``.
             offset: Number of rows to skip for paging.
 
         Returns:
             A list of ``ConversationSummary`` rows, pinned first then newest.
         """
+        # The saved pane tabs can be large, and no list row shows them.
+        no_tabs = defer(AgentConversationModel.pane_tabs)
         with Session(job_store.engine) as session:
             query_clean = (q or "").strip()
             if query_clean and _can_use_semantic_search(session, user.username):
@@ -642,18 +650,23 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     rows_by_id = {
                         cast(str, row.id): row
                         for row in session.query(AgentConversationModel)
+                        .options(no_tabs)
                         .filter(AgentConversationModel.id.in_(page_ids))
                         .all()
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
-                    previews = _fetch_previews(session, list(rows_by_id.keys()))
+                    texts = _fetch_previews(session, list(rows_by_id.keys())) if previews else {}
                     marks = _start_marks(session, ordered, user.username)
                     schedules = schedule_marks(session, page_ids)
                     return [
-                        _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                        _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
                         for r in ordered
                     ]
-            query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
+            query = (
+                session.query(AgentConversationModel)
+                .options(no_tabs)
+                .filter(AgentConversationModel.username == user.username)
+            )
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
             if query_clean:
@@ -682,12 +695,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             if not rows:
                 return []
             ids = [cast(str, r.id) for r in rows]
-            previews = _fetch_previews(session, ids)
+            texts = _fetch_previews(session, ids) if previews else {}
             marks = _start_marks(session, rows, user.username)
             schedules = schedule_marks(session, [r.id for r in rows])
             return [
-                _row_to_summary(r, previews.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
-                for r in rows
+                _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id)) for r in rows
             ]
 
     @router.get(
@@ -913,6 +925,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.forbidden", status=403)
             msgs = (
                 session.query(AgentMessageModel)
+                .options(*WITHOUT_TRAINING)
                 .filter(AgentMessageModel.conversation_id == source.id)
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
                 .all()
@@ -1289,6 +1302,7 @@ def conversation_detail(
     live = open_late_calls(row.id)
     msgs = (
         session.query(AgentMessageModel)
+        .options(*WITHOUT_TRAINING)
         .filter(AgentMessageModel.conversation_id == row.id)
         .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
         .all()
@@ -1300,6 +1314,7 @@ def conversation_detail(
         lost.pop(len(msgs), None)
     messages = []
     owned = _owns(row, reader)
+    payer = owned or own
     for index, m in enumerate(msgs):
         if index in lost:
             messages.append(_lost_reply(lost[index], msgs[index - 1]))
@@ -1311,7 +1326,7 @@ def conversation_detail(
                 tool_calls=_without_records(with_lost_ends(m.tool_calls, meta, live)),
                 model=cast("str | None", m.model),
                 served_model=meta.get("served_model"),
-                stats=meta.get("stats"),
+                stats=meta.get("stats") if payer else _public_stats(meta.get("stats")),
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
@@ -1321,8 +1336,8 @@ def conversation_detail(
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
-                compaction=without_author(meta.get("compaction")),
-                side_cents=meta.get("side_cents"),
+                compaction=_public_compaction(meta.get("compaction"), payer=payer),
+                side_cents=meta.get("side_cents") if payer else None,
                 media=meta.get("media"),
                 model_tags=meta.get("model_tags"),
                 model_parts=meta.get("model_parts"),
@@ -1363,6 +1378,37 @@ def conversation_detail(
         owned=owned,
     )
     return _for_reader(detail, row, reader)
+
+
+_PRIVATE_STATS = ("account", "cents", "compaction_cents", "own_key_usd", "cost_partial")
+
+
+def _public_stats(stats: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Leave out who paid for a turn, and how much, for a reader who does not own the chat.
+
+    Args:
+        stats: A turn's stored stats.
+
+    Returns:
+        The rest of the stats. ``private`` tells the client that values are left out, not unknown.
+    """
+    if not stats or not any(key in stats for key in _PRIVATE_STATS):
+        return stats
+    return {**{key: value for key, value in stats.items() if key not in _PRIVATE_STATS}, "private": True}
+
+
+def _public_compaction(compaction: dict[str, Any] | None, *, payer: bool) -> dict[str, Any] | None:
+    """Return a stored compaction as a reader sees it.
+
+    Args:
+        compaction: The stored compaction.
+        payer: Whether the reader owns the chat, and so sees its cost.
+
+    Returns:
+        The compaction without its author, and without its cost for another reader.
+    """
+    shown = without_author(compaction)
+    return shown if payer or not isinstance(shown, dict) or "cents" not in shown else {**shown, "cents": None}
 
 
 def _without_records(tool_calls: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
@@ -1809,9 +1855,9 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     """Look up the first user-message text for each conversation, batched.
 
     The list view shows a short preview next to the title so users can tell
-    threads apart before clicking. We pull the *first* user turn per
-    conversation in a single query rather than per-row to keep page latency
-    flat as the list grows.
+    threads apart before clicking. The database trims and cuts the text, and
+    stops at the first message that is not blank, so a poll of the list never
+    loads the full messages.
 
     Args:
         session: Active SQLAlchemy session.
@@ -1823,26 +1869,25 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     """
     if not conversation_ids:
         return {}
-    rows = (
-        session.query(AgentMessageModel)
-        .options(load_only(AgentMessageModel.conversation_id, AgentMessageModel.content))
-        .filter(
-            AgentMessageModel.conversation_id.in_(conversation_ids),
+    trimmed = func.rtrim(func.ltrim(AgentMessageModel.content, _WHITESPACE), _WHITESPACE)
+    # One LIMIT 1 lookup per chat uses the (conversation_id, created_at) index.
+    # A window function would read the text of every message, and one more sort
+    # column would make PostgreSQL also read the next message.
+    preview = (
+        select(func.substr(trimmed, 1, 200))
+        .where(
+            AgentMessageModel.conversation_id == AgentConversationModel.id,
             AgentMessageModel.role == "user",
+            trimmed != "",
         )
-        .order_by(AgentMessageModel.conversation_id, AgentMessageModel.created_at.asc())
-        .all()
+        .order_by(AgentMessageModel.created_at.asc())
+        .limit(1)
+        .scalar_subquery()
     )
-    out: dict[str, str] = {}
-    for row in rows:
-        cid = cast(str, row.conversation_id)
-        if cid in out:
-            continue
-        content = (cast(str, row.content) or "").strip()
-        if not content:
-            continue
-        out[cid] = content[:200]
-    return out
+    rows = session.execute(
+        select(AgentConversationModel.id, preview).where(AgentConversationModel.id.in_(conversation_ids))
+    )
+    return {cid: text_start for cid, text_start in rows if text_start is not None}
 
 
 def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:

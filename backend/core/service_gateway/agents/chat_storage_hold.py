@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -21,7 +22,7 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ...billing.budgets import (
@@ -41,17 +42,26 @@ from ...storage.models import (
     ChatWorkspaceModel,
     ExecutionBudgetModel,
     ExecutionOperationModel,
+    ExecutionUsageEvidenceModel,
 )
 from .chat_box_hold import CHAT_BOX_PROVIDER, LIVE_STATES, BoxHoldError, BoxUnpaidError, write_off
-from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots, forget_image, read_receipt
+from .chat_workspace import SNAPSHOT_DAYS, SnapshotKeeper, VercelSnapshots, end_image, forget_image, read_receipt
 
 logger = logging.getLogger(__name__)
 
 STORAGE_LIFE = timedelta(days=SNAPSHOT_DAYS)
 # A new image gets its hold just before a workspace names it, so a younger image can still get its name.
 _UNNAMED_AFTER = timedelta(minutes=5)
+# The provider counts the expiry from the last use, and no box uses an image that is older than its paid life. So it is
+# gone at this age, also when no delete worked.
+_GONE_AFTER = 2 * STORAGE_LIFE
+# One recovery job runs the deletes one after the other, and a provider that does not answer holds each one for minutes.
+# No delete starts after this time, so the job's other steps go on.
+CLEANUP_SECONDS = 60.0
 # A budget that lost its funding admits no work again, so the next image of the month uses another one.
 _BUDGETS_PER_MONTH = 9
+# The evidence of a hold that has the time when its image became useless.
+_ENDED_KEY = "ended"
 # The wallet refuses an amount with more digits.
 _WALLET_UNIT = Decimal("1e-9")
 
@@ -111,11 +121,14 @@ class PaidSnapshots:
             snapshot: What :meth:`take` returned; ``ended`` is the time when it became useless, if it did before now.
 
         Returns:
-            Whether the charge ended.
+            Whether the charge ended. After a failed delete it goes on, and settle_ended_storage deletes the image.
         """
-        self._keeper.drop(snapshot)
+        snapshot_id, ended = str(snapshot["id"]), _ended_at(snapshot) or datetime.now(UTC)
+        _record_end(self._engine, snapshot_id, ended)
+        if not self._keeper.drop(snapshot):
+            return False
         try:
-            billed = settle_storage(self._engine, str(snapshot["id"]), _ended_at(snapshot))
+            billed = settle_storage(self._engine, snapshot_id, ended)
         except Exception as error:
             # settle_ended_storage ends the hold later.
             logger.warning("The storage of a chat sandbox image was not settled: %s", type(error).__name__)
@@ -190,6 +203,58 @@ def _ended_at(image: Mapping[str, Any] | None) -> datetime | None:
     return datetime.fromisoformat(image["ended"]) if image and "ended" in image else None
 
 
+def _record_end(engine: Any, snapshot_id: str, ended: datetime) -> None:
+    """Keep the end of an image with its hold before the delete, so a later retry does not charge the time after it.
+
+    The first recorded end stays. It also marks the hold as tried.
+
+    Args:
+        engine: The SQLAlchemy engine of the wallet.
+        snapshot_id: The image.
+        ended: When it became useless.
+    """
+    # An image with no hold has no end to keep, and a wallet that does not answer must not stop the delete.
+    with contextlib.suppress(Exception):
+        if (hold := _find_hold(engine, snapshot_id)) and hold.ended is None:
+            BudgetService(engine=engine).mark_pending(
+                hold.id, hold.username, evidence_key=_ENDED_KEY, evidence={"ended": ended.isoformat()}
+            )
+
+
+def _find_hold(engine: Any, snapshot_id: str) -> Any:
+    """Read the hold of an image.
+
+    Args:
+        engine: The SQLAlchemy engine of the wallet.
+        snapshot_id: The image.
+
+    Returns:
+        The hold's id, state, start, owner and recorded end, or None when the image has no hold.
+    """
+    with Session(engine) as session:
+        return session.execute(
+            select(
+                ExecutionOperationModel.id,
+                ExecutionOperationModel.state,
+                ExecutionOperationModel.dispatched_at,
+                ExecutionBudgetModel.username,
+                ExecutionUsageEvidenceModel.evidence["ended"].as_string().label("ended"),
+            )
+            .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
+            .outerjoin(
+                ExecutionUsageEvidenceModel,
+                and_(
+                    ExecutionUsageEvidenceModel.operation_id == ExecutionOperationModel.id,
+                    ExecutionUsageEvidenceModel.evidence_key == _ENDED_KEY,
+                ),
+            )
+            .where(
+                ExecutionOperationModel.operation_key == snapshot_id,
+                ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
+            )
+        ).first()
+
+
 def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -> int:
     """Charge an image for its time until now, and release the rest of its hold.
 
@@ -198,36 +263,26 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
     Args:
         engine: The SQLAlchemy engine of the wallet.
         snapshot_id: The image, which is deleted, expired or useless.
-        now: The end of the charge; the time now by default.
+        now: The end of the charge, unless the hold has an earlier one; the time now by default.
 
     Returns:
         The whole cents that this call took from the wallet; 0 when another call ended the charge, so a cost shows once.
     """
-    with Session(engine) as session:
-        found = session.execute(
-            select(
-                ExecutionOperationModel.id,
-                ExecutionOperationModel.state,
-                ExecutionOperationModel.dispatched_at,
-                ExecutionBudgetModel.username,
-            )
-            .join(ExecutionBudgetModel, ExecutionBudgetModel.id == ExecutionOperationModel.budget_id)
-            .where(
-                ExecutionOperationModel.operation_key == snapshot_id,
-                ExecutionBudgetModel.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX),
-            )
-        ).first()
+    found = _find_hold(engine, snapshot_id)
     if found is None:
         return 0
     billed = 0
-    operation_id, state, started, username = found
+    operation_id, state, started, username, recorded = found
     service = BudgetService(engine=engine)
     if state == "reserved":
         service.release(operation_id, username)
     elif state in LIVE_STATES:
         # SQLite returns naive datetimes; every stored time is UTC.
         started = started if started.tzinfo else started.replace(tzinfo=UTC)
-        stored = min(max((now or datetime.now(UTC)) - started, timedelta(0)), STORAGE_LIFE)
+        end = now or datetime.now(UTC)
+        if recorded is not None:
+            end = min(end, datetime.fromisoformat(recorded))
+        stored = min(max(end - started, timedelta(0)), STORAGE_LIFE)
         part = Decimal(int(stored.total_seconds())) / Decimal(int(STORAGE_LIFE.total_seconds()))
         held = service.get_operation(operation_id, username).max_cents
         settle = partial(
@@ -255,7 +310,14 @@ def settle_storage(engine: Any, snapshot_id: str, now: datetime | None = None) -
 
 
 def settle_ended_storage(engine: Any, now: datetime | None = None, keeper: SnapshotKeeper | None = None) -> int:
-    """End the images that expired, and the ones that no return can use because a process stopped too early.
+    """Delete and settle the images whose paid life ended, and the ones that a stopped process or a failed delete left.
+
+    The provider starts the expiry again at each new box, so it keeps an image that a late box used for longer than the
+    user pays. The delete takes no file from a chat: the saved workspace restores them, and a box that runs keeps its
+    own disk.
+
+    A pass has a time limit and a page, so the images that no pass tried come first. The others come in a random order,
+    so no group of failing images keeps the rest from its turn.
 
     Args:
         engine: The SQLAlchemy engine of the wallet.
@@ -275,6 +337,7 @@ def settle_ended_storage(engine: Any, now: datetime | None = None, keeper: Snaps
             select(
                 ExecutionOperationModel.operation_key,
                 ExecutionOperationModel.price_snapshot,
+                created,
                 ChatWorkspaceModel.id,
                 ChatWorkspaceModel.snapshot,
             )
@@ -292,18 +355,28 @@ def settle_ended_storage(engine: Any, now: datetime | None = None, keeper: Snaps
                     ChatWorkspaceModel.snapshot["ended"].as_string().is_not(None),
                 ),
             )
-            .order_by(created)
+            .order_by(case((ExecutionOperationModel.state == "pending", 1), else_=0), func.random())
             .limit(100)
         ).all()
     keeper = keeper or VercelSnapshots()
     settled = 0
-    for snapshot_id, price, workspace_id, image in found:
+    stop = time.monotonic() + CLEANUP_SECONDS
+    for snapshot_id, price, made, workspace_id, image in found:
+        if time.monotonic() >= stop:
+            break
         ended = _ended_at(image)
+        # SQLite returns naive datetimes; every stored time is UTC.
+        made = made if made.tzinfo else made.replace(tzinfo=UTC)
         try:
-            if ended is not None or workspace_id is None:
-                keeper.drop({"id": snapshot_id, "builder": price["builder"]})
+            if workspace_id is not None and ended is None and not end_image(engine, workspace_id, snapshot_id, at):
+                # The chat took a newer image just now, and it deletes this one.
+                continue
+            _record_end(engine, snapshot_id, ended or at)
+            if not keeper.drop({"id": snapshot_id, "builder": price["builder"]}) and made > at - _GONE_AFTER:
+                # The live operation makes the next run try again.
+                continue
             settle_storage(engine, snapshot_id, ended or at)
-            if ended is not None:
+            if workspace_id is not None:
                 forget_image(engine, workspace_id, snapshot_id)
             settled += 1
         except Exception as error:

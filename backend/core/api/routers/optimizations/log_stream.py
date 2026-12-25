@@ -3,8 +3,9 @@
 The stream resumes from the last row id the client holds, so a reconnect
 backfills exactly what it missed. Row ids come from one sequence shared by
 concurrent writers, so a lower id can commit after a higher one was already
-sent; each poll therefore rereads a window behind the cursor and skips the ids
-it has already sent, instead of trusting ``id > cursor`` alone.
+sent; each poll therefore looks again at a window behind the cursor, instead of
+trusting ``id > cursor`` alone. The query leaves out the ids already sent, so an
+idle poll reads no row back.
 """
 
 from __future__ import annotations
@@ -12,13 +13,14 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
 
 from ..constants import TERMINAL_STATUSES
 
 LOG_STREAM_POLL_SECONDS = 0.5
 LOG_STREAM_BATCH = 500
-# How far behind the cursor each poll rereads to catch late-committed rows.
+# How far behind the cursor each poll looks to catch late-committed rows.
 LOG_STREAM_LOOKBACK_IDS = 300
 _SENT_IDS_KEPT = 10_000
 
@@ -40,24 +42,29 @@ async def stream_job_logs(job_store, optimization_id: str, after_id: int | None)
     sent: set[int] = set()
     sent_order: deque[int] = deque()
     while True:
-        try:
-            raw = await loop.run_in_executor(None, job_store.get_job_status_fields, optimization_id)
-        except KeyError:
+        statuses = await loop.run_in_executor(None, job_store.get_jobs_status_by_ids, [optimization_id])
+        if optimization_id not in statuses:
             yield {"event": "error", "data": {"error": "Optimization not found"}}
             return
+        status = statuses[optimization_id]
         # Read the status before the rows: a run seen as finished here has
         # written its last row already, so the drain below cannot miss one.
-        finished = raw.get("status") in TERMINAL_STATUSES
+        finished = status in TERMINAL_STATUSES
         while True:
-            since = max(0, cursor - LOG_STREAM_LOOKBACK_IDS) if cursor else None
+            # No cursor yet means the first read, which orders by timestamp.
+            since = max(after_id or 0, cursor - LOG_STREAM_LOOKBACK_IDS) if cursor else None
+            sent_in_window = [] if since is None else [i for i in range(since + 1, cursor + 1) if i in sent]
             rows = await loop.run_in_executor(
                 None,
-                lambda since=since: job_store.get_logs(
-                    optimization_id, after_id=since, limit=LOG_STREAM_BATCH + LOG_STREAM_LOOKBACK_IDS
+                partial(
+                    job_store.get_logs,
+                    optimization_id,
+                    after_id=since,
+                    exclude_ids=sent_in_window,
+                    limit=LOG_STREAM_BATCH,
                 ),
             )
-            fresh = [row for row in rows if row["id"] not in sent and (after_id is None or row["id"] > after_id)]
-            fresh = fresh[:LOG_STREAM_BATCH]
+            fresh = [row for row in rows if row["id"] not in sent]
             if not fresh:
                 break
             for row in fresh:
@@ -70,6 +77,6 @@ async def stream_job_logs(job_store, optimization_id: str, after_id: int | None)
             if len(fresh) < LOG_STREAM_BATCH:
                 break
         if finished:
-            yield {"event": "done", "data": {"status": raw.get("status")}}
+            yield {"event": "done", "data": {"status": status}}
             return
         await asyncio.sleep(LOG_STREAM_POLL_SECONDS)

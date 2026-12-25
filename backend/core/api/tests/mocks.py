@@ -13,6 +13,7 @@ Example:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -308,10 +309,29 @@ class _BaseFakeJobStore:
         if username:
             rows = [r for r in rows if r.get("payload_overview", {}).get("username") == username]
         if optimization_type:
-            rows = [r for r in rows if r.get("payload_overview", {}).get("job_type") == optimization_type]
+            rows = [r for r in rows if r.get("payload_overview", {}).get("optimization_type") == optimization_type]
         limit = kwargs.get("limit", len(rows))
         offset = kwargs.get("offset", 0)
         return rows[offset : offset + limit]
+
+    def list_jobs_by_status(
+        self, statuses: Sequence[str], *, username: str | None = None, limit_per_status: int = 100
+    ) -> list[dict]:
+        """Return the jobs in some statuses, by status.
+
+        Args:
+            statuses: Statuses to list, in order.
+            username: Owner filter.
+            limit_per_status: Maximum number of rows for each status.
+
+        Returns:
+            The matching rows.
+        """
+        return [
+            row
+            for status in statuses
+            for row in self.list_jobs(status=status, username=username, limit=limit_per_status)
+        ]
 
     def count_jobs(self, **kwargs: Any) -> int:
         """Count jobs matching the supplied filters.
