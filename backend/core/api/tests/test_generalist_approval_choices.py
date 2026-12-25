@@ -1169,6 +1169,7 @@ async def test_only_auto_gets_the_paid_review(monkeypatch: pytest.MonkeyPatch, m
         locale="en",
         trust_mode=mode,  # type: ignore[arg-type]
         auto_review_send=lambda _body: b"",
+        command_variables=True,
     ):
         pass
     assert len(seen) == 1

@@ -771,7 +771,7 @@ def test_the_advice_for_a_rewritten_branch_works(hosted: RepoChat) -> None:
     assert git(hosted.remote, "diff", "--name-only", "dev", sent["branch"]).split() == ["new.txt"]
     hosted.advance(3600)
     boxes = len(hosted.boxes)
-    assert "mine" in str(old.exec_command("cat repo/new.txt"))
+    assert "mine" in str(old.exec_command("cat repo/new.txt", variables=True))
     assert len(hosted.boxes) == boxes + 1
 
 

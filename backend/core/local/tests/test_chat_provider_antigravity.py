@@ -29,12 +29,13 @@ def _provider(prompt_capabilities: dict[str, bool] | None = None) -> antigravity
 
 
 def test_capabilities() -> None:
-    """agy adds its own review, effort and steer to the ACP base capabilities."""
+    """agy adds its own review, effort, steer and background work to the ACP base capabilities."""
     assert antigravity.PROVIDER.capabilities == AcpChatProvider.capabilities | {
         "todo_list",
         "auto_review",
         "effort",
         "steer",
+        "background_work",
     }
 
 

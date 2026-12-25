@@ -71,9 +71,12 @@ from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruption
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
 from ..models.blackbox import (
+    BLACKBOX_HARNESS_LOCAL_CLI,
     BLACKBOX_LOCAL_HARNESSES,
     BLACKBOX_TARGET_REPO,
+    BOX_LOGIN_RETIRED,
     CLAUDE_CODE_LOCAL_ONLY,
+    LOCAL_CLI_LOCAL_ONLY,
     STORED_PAYLOAD_CONTEXT,
     TARGET_RETIRED,
 )
@@ -87,7 +90,6 @@ from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox import sandbox_log
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
-from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
@@ -236,21 +238,21 @@ def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: s
 
 
 def _reflection_api_bases(
-    engine: Any, username: str, model: ModelConfig, token_source: str, novelty: bool
+    engine: Any, username: str, model: ModelConfig | None, token_source: str, novelty: bool
 ) -> dict[str, str | None]:
     """Resolve the saved reflection endpoint for novelty validation.
 
     Args:
         engine: The job store database engine, if available.
         username: The owner of the provider connection.
-        model: The reflection model settings.
+        model: The reflection model settings; ``None`` when the user's own CLI answers.
         token_source: The run's default token source.
         novelty: Whether novelty is enabled.
 
     Returns:
         The verified provider endpoint, if one is needed and available.
     """
-    if engine is None or not novelty or (model.token_source or token_source) != TOKEN_SOURCE_BYOK:
+    if engine is None or model is None or not novelty or (model.token_source or token_source) != TOKEN_SOURCE_BYOK:
         return {}
     prefix = provider_slug_for_model(model.name)
     provider = model.byok_provider or (byok_provider_for_litellm(prefix) if prefix else "")
@@ -830,8 +832,14 @@ class BackgroundWorker:
                 raise ValueError(TARGET_RETIRED)
             # A stored payload skips the Mac app check (the guest preflight needs that),
             # so an old cloud Claude Code run is refused here before any box starts (SKY-1218).
-            if execution_payload.proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
-                raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
+            proposer = execution_payload.proposer
+            if proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
+                raise ValueError(
+                    LOCAL_CLI_LOCAL_ONLY if proposer.harness == BLACKBOX_HARNESS_LOCAL_CLI else CLAUDE_CODE_LOCAL_ONLY
+                )
+            # A run stored when a box still held the user's sign-in cannot run again.
+            if proposer.uses_box_login:
+                raise ValueError(BOX_LOGIN_RETIRED)
 
             self._update_owned_job(
                 optimization_id,
@@ -999,7 +1007,6 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
-                    login_cli=login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(

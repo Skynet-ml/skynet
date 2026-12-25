@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..local.cli_token_usage import warm_up_once
 from ..storage.models import ApiTokenModel, UserModel
-from .desktop_auth import desktop_sync_route_allowed, resolve_desktop_principal
+from .desktop_auth import desktop_sync_route_allowed, require_live_link, resolve_desktop_principal
 from .errors import DomainError
 from .monthly_active_users import enforce_monthly_active_user_limit
 from .token_hashing import DESKTOP_TOKEN_PREFIX, hash_api_token
@@ -343,7 +343,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
     Raises:
         DomainError: When authentication is missing or invalid, or 401
             ``auth.desktop_token_not_allowed`` for a desktop link token on a
-            route outside the desktop sync allowlist.
+            route outside the desktop sync allowlist, or 401
+            ``desktop.link_revoked`` for a token of a revoked Mac link.
     """
     if not authorization or not authorization.startswith("Bearer "):
         raise DomainError("auth.missing_token", status=401)
@@ -366,6 +367,9 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         # Only this server signs a link into a session token: for the background work of a chat on a linked Mac.
         link_id = payload.get("link")
         linked = isinstance(link_id, str) and link_id != ""
+        if linked:
+            # The token outlives the message by hours, so a revoke must stop it as it stops the Mac's own token.
+            require_live_link(request, link_id)
         user = AuthenticatedUser(
             username=username,
             role="user" if linked else role,

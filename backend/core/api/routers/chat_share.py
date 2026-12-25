@@ -782,7 +782,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     router_metadata=_shared_fork_metadata(m.router_metadata, held, named),
                     created_at=m.created_at,
                 )
-                for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs), strict=True)
+                for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs, held), strict=True)
             )
             session.commit()
             session.refresh(row)

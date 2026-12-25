@@ -32,7 +32,7 @@ A web chat's sandbox can use its own image (SKY-1406). `backend/chat-sandbox/Doc
 4. Add `CHAT_SANDBOX_IMAGE` to the Terraform key list and apply. For one environment, use `app_secret_keys_extra` in `infra/terraform/environments/<environment>/main.tf`. For both, use `backend_only_secret_keys` in `infra/terraform/modules/environment/secrets.tf`; then each environment's secret needs the key first.
 5. For a later digest, change the value in the secret and deploy again. A running task keeps the old value.
 
-The key is not in Terraform now. Without step 4 the backend does not get the value, and a chat uses `VERCEL_SANDBOX_IMAGE` with no error. That image has no Docker and lacks many of the tools.
+Staging lists the key in Terraform. Production does not. Without step 4 the backend does not get the value, and a chat uses `VERCEL_SANDBOX_IMAGE` with no error. That image has no Docker and lacks many of the tools.
 
 A new digest rebuilds each saved environment copy at its next use, because the image is part of the copy's key. PostgreSQL and Redis are installed but do not run. Skynet starts only the Docker daemon.
 

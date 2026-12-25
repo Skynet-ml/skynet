@@ -529,7 +529,7 @@ class _DocsTurn:
         Returns:
             A short note for Pi; the model reads the passages from the messages.
         """
-        query = str(args.get("query") or "").strip()[:MAX_QUERY_CHARS]
+        query = make_storable(str(args.get("query") or "").strip()[:MAX_QUERY_CHARS])
         if name != SEARCH_DOCS_TOOL or not query:
             return ToolOutcome("No search ran.", is_error=True)
         async with self._lock:

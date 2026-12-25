@@ -232,6 +232,7 @@ function LiveBar({
 function SettingsForm({
   reflectionModel,
   local,
+  onCli,
   busy,
   hasScorer,
   onStart,
@@ -241,6 +242,8 @@ function SettingsForm({
 }: {
   reflectionModel: ModelConfig | null;
   local: boolean;
+  /** The user's CLI attacks and judges, so there is no API model to pick. */
+  onCli: boolean;
   busy: boolean;
   hasScorer: boolean;
   onStart: (s: {
@@ -323,18 +326,22 @@ function SettingsForm({
             onChange={setCap}
           />
         </div>
-        <ModelSelect
-          label={t("submit.v2.harden.attacker")}
-          value={pickedAttacker}
-          models={models}
-          onChange={setAttacker}
-        />
-        <ModelSelect
-          label={t("submit.v2.harden.judge")}
-          value={pickedJudge}
-          models={judgeModels}
-          onChange={setJudge}
-        />
+        {!onCli && (
+          <>
+            <ModelSelect
+              label={t("submit.v2.harden.attacker")}
+              value={pickedAttacker}
+              models={models}
+              onChange={setAttacker}
+            />
+            <ModelSelect
+              label={t("submit.v2.harden.judge")}
+              value={pickedJudge}
+              models={judgeModels}
+              onChange={setJudge}
+            />
+          </>
+        )}
         <div className="space-y-1 text-sm sm:col-span-2">
           <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
           <div className="flex gap-2">
@@ -355,7 +362,7 @@ function SettingsForm({
       {!hasScorer && <p className="text-sm text-destructive">{t("submit.v2.harden.no_scorer")}</p>}
       <div className="flex flex-wrap gap-2">
         <Button
-          disabled={busy || !hasScorer || !valid || !pickedAttacker || !pickedJudge}
+          disabled={busy || !hasScorer || !valid || (!onCli && (!pickedAttacker || !pickedJudge))}
           onClick={() =>
             onStart({ rounds, cap, attacker: pickedAttacker, judge: pickedJudge, view })
           }
@@ -554,6 +561,7 @@ export function HardenMetricScreen({
           <SettingsForm
             reflectionModel={reflectionModel}
             local={isLocalMode()}
+            onCli={!!h.cli}
             busy={h.busy}
             hasScorer={h.hasScorer}
             t={t}
@@ -563,8 +571,7 @@ export function HardenMetricScreen({
               void h.start({
                 rounds: s.rounds,
                 round_cap_usd: s.cap,
-                attacker_model: s.attacker,
-                judge_model: s.judge,
+                ...(!h.cli && { attacker_model: s.attacker, judge_model: s.judge }),
                 view: s.view,
               })
             }

@@ -41,6 +41,11 @@ export interface MediaAttachment {
   url: string;
   /** The upload failed, or the stored file could not be fetched. */
   status?: "failed";
+  /** An image's size in pixels when the server knows it, so its frame has the right shape before it loads. */
+  width?: number;
+  height?: number;
+  /** Why the image cannot show, for the reader. */
+  problem?: string;
   /** For a document original: the id of the file card it belongs to (SKY-782). */
   card?: string;
 }
@@ -585,30 +590,53 @@ function AudioTile({ media }: { media: MediaAttachment }) {
   );
 }
 
-/** A media file that did not load: a tile in the danger tint, never a broken image icon. */
-export function FailedTile({ media, className }: { media: MediaAttachment; className?: string }) {
+/**
+ * A media file that did not load: a tile in the danger tint, never a broken image icon.
+ * With `label` it is wider and says that text; `quiet` drops the tint, for a stop that is no error.
+ */
+export function FailedTile({
+  media,
+  label,
+  quiet = false,
+  className,
+}: {
+  media: MediaAttachment;
+  label?: string;
+  quiet?: boolean;
+  className?: string;
+}) {
   const Warning = React.useContext(MediaIconsContext).failed;
   return (
     <span
       role="img"
-      aria-label={msg(
-        media.kind === "video"
-          ? "shared.agent.media_failed_video"
-          : media.kind === "audio"
-            ? "shared.agent.media_failed_audio"
-            : "shared.agent.media_failed_image",
-      )}
+      aria-label={
+        label ??
+        msg(
+          media.kind === "video"
+            ? "shared.agent.media_failed_video"
+            : media.kind === "audio"
+              ? "shared.agent.media_failed_audio"
+              : "shared.agent.media_failed_image",
+        )
+      }
       title={media.name}
       className={cn(
         CARD,
         TILE,
-        "flex flex-col items-center justify-center gap-1.5 border-destructive/30 bg-destructive/10 p-2 text-destructive hover:border-destructive/30",
+        "flex flex-col items-center justify-center gap-1.5 p-2",
+        quiet
+          ? "text-muted-foreground hover:border-border"
+          : "border-destructive/30 bg-destructive/10 text-destructive hover:border-destructive/30",
+        label && "inline-flex w-60 max-w-full px-4 align-bottom",
         className,
       )}
     >
       <Warning className="size-5" aria-hidden />
-      <span dir="auto" className="w-full truncate text-center text-xs">
-        {media.name}
+      <span
+        dir="auto"
+        className={cn("w-full text-center text-xs", label ? "line-clamp-3 text-pretty" : "truncate")}
+      >
+        {label ?? media.name}
       </span>
     </span>
   );
@@ -626,46 +654,145 @@ export function PendingTile({ media }: { media: MediaAttachment }) {
   );
 }
 
-/**
- * A composer image: a pulsing skeleton until the preview decodes, then the
- * picture. An image that cannot decode shows the failed tile instead.
- */
-function DraftImage({ media, onOpen }: { media: MediaAttachment; onOpen: OpenHandler }) {
-  const [state, setState] = React.useState<"loading" | "loaded" | "error">("loading");
-  if (state === "error") return <FailedTile media={media} />;
+/** The most height of an image that shows on its own, not as a tile. */
+const LARGE_PX = 320;
+
+/** The large frame: the image's own shape, never above 320px or the chat's width, so nothing moves when it loads. */
+function largeFrame({ width, height }: { width?: number; height?: number }): React.CSSProperties {
+  const known = width && height ? { width, height } : { width: LARGE_PX, height: LARGE_PX };
+  const ratio = Math.min(4, Math.max(0.4, known.width / known.height));
+  return {
+    width: `min(100%, ${Math.round(Math.min(LARGE_PX, known.height) * ratio)}px)`,
+    aspectRatio: ratio,
+  };
+}
+
+/** The field of dots that stands for an image while an agent makes it. Two soft lights wander over it. */
+function CreatingField({ label }: { label?: string }) {
+  const ref = React.useRef<HTMLSpanElement | null>(null);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      el.toggleAttribute("data-paused", !entry?.isIntersecting);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={msg("shared.agent.media_open", { name: media.name })}
-      title={media.name}
-      className={cn(CARD, TILE, "flex cursor-zoom-in")}
+    <span
+      ref={ref}
+      role={label ? "progressbar" : undefined}
+      aria-label={label}
+      aria-hidden={!label}
+      className="image-creating absolute inset-0"
     >
-      {state === "loading" && (
-        <span
-          role="progressbar"
-          aria-label={msg("shared.agent.media_loading_preview", { name: media.name })}
-          className="absolute inset-0 animate-pulse bg-muted motion-reduce:animate-none"
-        />
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+/**
+ * Every image of a chat: attached, in a reply, from a tool, or made by an agent. It has one
+ * frame, a skeleton until the image decodes, and one failed state. A click opens the viewer.
+ *
+ * Args:
+ *   media: The image. An empty URL is still on its way.
+ *   size: `tile` is the 120px square of a row; `large` keeps the image's own shape.
+ *   alt: What the image shows. A tile needs none: its button has the file's name.
+ *   creating: An agent makes the image now, so `media` only names it.
+ *   reveal: The image was made while the reader looked on, so it appears from the top down.
+ *   onOpen: Opens the viewer. Without it the image is not a button.
+ */
+export function ChatImage({
+  media,
+  size = "tile",
+  alt = "",
+  creating = false,
+  reveal = false,
+  onOpen,
+}: {
+  media: MediaAttachment;
+  size?: "tile" | "large";
+  alt?: string;
+  creating?: boolean;
+  reveal?: boolean;
+  onOpen?: OpenHandler;
+}) {
+  const [state, setState] = React.useState<"loading" | "loaded" | "error">("loading");
+  const [natural, setNatural] = React.useState<{ width: number; height: number } | null>(null);
+  const [revealed, setRevealed] = React.useState(false);
+  const large = size === "large";
+  if (state === "error" || (large && media.status === "failed"))
+    return (
+      <FailedTile
+        media={media}
+        label={large ? (media.problem ?? msg("shared.agent.media_failed_image")) : undefined}
+      />
+    );
+  const loading = state === "loading";
+  const loaded = (el: HTMLImageElement) => {
+    if (el.naturalWidth) setNatural({ width: el.naturalWidth, height: el.naturalHeight });
+    setState("loaded");
+  };
+  const waitLabel = creating
+    ? media.name
+    : msg("shared.agent.media_loading_preview", { name: media.name });
+  return (
+    <span
+      className={cn(CARD, large ? "inline-block max-w-full align-bottom" : cn(TILE, "block"))}
+      style={large ? largeFrame(natural ?? media) : undefined}
+    >
+      {creating || (reveal && !revealed) ? (
+        <CreatingField label={loading ? waitLabel : undefined} />
+      ) : (
+        loading && (
+          <span
+            role="progressbar"
+            aria-label={waitLabel}
+            className="absolute inset-0 animate-pulse bg-muted motion-reduce:animate-none"
+          />
+        )
       )}
       {/* A plain img: object URLs and stored files skip the image optimizer. */}
-      <img
-        src={media.url}
-        alt=""
-        draggable={false}
-        // A cached image can finish before React attaches onLoad (after a
-        // server render), so a mounted image that is already done counts too.
-        ref={(el) => {
-          if (el?.complete) setState(el.naturalWidth ? "loaded" : "error");
-        }}
-        onLoad={() => setState("loaded")}
-        onError={() => setState("error")}
-        className={cn(
-          "size-full object-cover motion-safe:transition-opacity motion-safe:duration-150",
-          state === "loading" && "opacity-0",
-        )}
-      />
-    </button>
+      {media.url && !creating && (
+        <img
+          src={media.url}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          // A cached image can finish before React attaches onLoad (after a
+          // server render), so a mounted image that is already done counts too.
+          ref={(el) => {
+            if (!loading || !el?.complete) return;
+            if (el.naturalWidth) loaded(el);
+            else setState("error");
+          }}
+          onLoad={(e) => loaded(e.currentTarget)}
+          onError={() => setState("error")}
+          onAnimationEnd={() => setRevealed(true)}
+          className={cn(
+            "relative size-full",
+            large ? "object-contain" : "object-cover",
+            reveal
+              ? !loading && !revealed && "image-reveal"
+              : "motion-safe:transition-opacity motion-safe:duration-150",
+            loading && "opacity-0",
+          )}
+        />
+      )}
+      {media.url && !creating && onOpen && (
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={msg("shared.agent.media_open", { name: media.name })}
+          title={media.name}
+          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+        />
+      )}
+    </span>
   );
 }
 
@@ -685,7 +812,7 @@ export function DraftTile({
   const failed = media.status === "failed";
   return (
     <TileFrame name={media.name} onRemove={onRemove}>
-      {media.kind === "image" && <DraftImage media={media} onOpen={onOpen} />}
+      {media.kind === "image" && <ChatImage media={media} onOpen={onOpen} />}
       {media.kind === "video" && (
         <button
           type="button"
@@ -821,6 +948,7 @@ function ZoomImage({
       <img
         src={src}
         alt={alt}
+        referrerPolicy="no-referrer"
         draggable={false}
         // The same cached-image case as the composer tile.
         ref={(el) => {
@@ -1219,7 +1347,15 @@ function NeighbourSlide({ item }: { item: ViewerItem }) {
   if (item.kind === "file") return <Thumb item={item} className="size-24" />;
   if (item.kind === "audio") return <AudioSlide media={item} />;
   if (item.kind === "image")
-    return <img src={item.url} alt="" draggable={false} className={VIEWER_IMAGE} />;
+    return (
+      <img
+        src={item.url}
+        alt=""
+        referrerPolicy="no-referrer"
+        draggable={false}
+        className={VIEWER_IMAGE}
+      />
+    );
   return (
     <video
       src={`${item.url}#t=0.1`}
@@ -1249,6 +1385,7 @@ function Thumb({ item, className }: { item: ViewerItem; className: string }) {
           src={item.url}
           alt=""
           loading="lazy"
+          referrerPolicy="no-referrer"
           draggable={false}
           className="size-full object-cover"
         />
@@ -1565,6 +1702,8 @@ export function MediaViewer({
                     <a
                       href={item.url}
                       download={item.name}
+                      // The browser does not download a file of another site; it must not replace the app.
+                      {...(/^https?:/i.test(item.url) && { target: "_blank", rel: "noreferrer" })}
                       aria-label={msg("shared.agent.media_download_name", { name: item.name })}
                       className={tool}
                     >
