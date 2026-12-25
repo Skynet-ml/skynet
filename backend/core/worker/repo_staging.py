@@ -43,6 +43,7 @@ from ..billing.protected_credentials import (
     resolve_repo_secrets,
 )
 from ..billing.runtime import PaidResult, UsagePendingError
+from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, proposer_hosts
 from ..brand import APP_NAME
 from ..config import settings
@@ -269,7 +270,8 @@ class StagedRepository:
         """Close the parent's scoring boxes; the gateway still stops any that fail to close."""
         scorers, self.scorers[:] = list(self.scorers), []
         for scorer in scorers:
-            with contextlib.suppress(Exception):
+            # The work is over, so a box stop here must not replace its result or skip the closes that follow.
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
 
     def cleanup(self) -> None:

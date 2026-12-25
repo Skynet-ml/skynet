@@ -47,6 +47,7 @@ from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import ChargePolicy, OperationQuote, json_fingerprint
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, PaidResult, ProviderFailedError, generation_operation_key
+from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import Settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
@@ -620,8 +621,8 @@ class RepoHardeningRunner(HardeningRunner):
             )
         finally:
             for lane in lanes:
-                # The gateway still stops a box that fails to close.
-                with contextlib.suppress(Exception):
+                # The gateway still stops a box that fails to close, and a stop here must not lose the paid round.
+                with contextlib.suppress(Exception, BudgetReached):
                     lane.close()
         result = AttackResult(
             candidates=outcome.candidates,
@@ -630,6 +631,8 @@ class RepoHardeningRunner(HardeningRunner):
             sessions=outcome.sessions,
             stopped=should_stop(),
         )
+        if outcome.stop is not None:
+            raise AttackFailedError(result, outcome.stop)
         if outcome.sessions and all(s.status == "failed" for s in outcome.sessions):
             raise AttackFailedError(result)
         return result
@@ -775,7 +778,11 @@ class RepoHardeningRunner(HardeningRunner):
         deterministic, reason = read_noise_decision(reply)
         if deterministic:
             return HardeningNoise(skipped=True, reason=reason), cost
-        scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        try:
+            scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        except (Exception, BudgetReached) as exc:
+            # The model call is paid, so its cost must reach the job.
+            return HardeningNoise(skipped=True, reason=f"The noise check failed: {type(exc).__name__}."), cost
         return HardeningNoise(skipped=False, reason=reason, scores=scores, spread=spread(scores)), cost
 
     def close(self) -> None:
@@ -783,7 +790,7 @@ class RepoHardeningRunner(HardeningRunner):
         scorers, self._scorers = list(self._scorers.values()), {}
         for scorer in scorers:
             # The gateway still stops a box that fails to close.
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
         shutil.rmtree(self._scratch, ignore_errors=True)
 
@@ -1083,7 +1090,7 @@ def open_hardening_runner(
                 scorer.prepare()
             except BaseException:
                 # The caller never gets this scorer, so only this close frees its snapshots and folder.
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(Exception, BudgetReached):
                     scorer.close()
                 raise
             return scorer
@@ -1405,7 +1412,8 @@ def process_next_hardening_job(
         finally:
             stop.set()
             renewer.join()
-        if result.status == "failed" and exhausted.is_set():
+        traffic_stop = result.error in (TRAFFIC_USED, TRAFFIC_UNMEASURED)
+        if result.status == "failed" and exhausted.is_set() and not traffic_stop:
             # The core round budget sees only ``job.spent_usd``, which misses
             # the metric's own model calls, so a spent hold surfaces as a raised
             # error. Running out of money is a clean end, not a failure.

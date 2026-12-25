@@ -29,6 +29,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from ..billing.signals import BudgetReached
 from ..models.hardening import HardeningSession
 from ..service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, run_pi_turn
 from ..service_gateway.agents.pi_react import output_chunk, stop_chunk
@@ -588,6 +589,8 @@ class RoundOutcome:
 
     candidates: list[Candidate] = field(default_factory=list)
     sessions: list[HardeningSession] = field(default_factory=list)
+    # The first box stop of the round, if any; the round cannot go on after it.
+    stop: BudgetReached | None = None
 
 
 def run_sessions(
@@ -605,7 +608,7 @@ def run_sessions(
     """Run one Pi session for each brief, all in parallel, and collect their claims.
 
     A session that raises is marked failed with its error type; the others
-    go on, so one failure does not fail the round.
+    go on, so one failure does not fail the round. A box stop ends them all.
 
     Args:
         briefs: The lead agent's briefs, one for each session.
@@ -619,13 +622,14 @@ def run_sessions(
         run_turn: The Pi turn runner; tests pass a fake.
 
     Returns:
-        The claims and the session records.
+        The claims, the session records and the box stop, if any.
     """
     lock = threading.Lock()
     # Held across the snapshot and its write, so an older snapshot never commits after a newer one.
     write_lock = threading.Lock()
     records = [HardeningSession(index=i + 1, brief=brief) for i, brief in enumerate(briefs)]
     last_write = [0.0]
+    stops: list[BudgetReached] = []
 
     def publish(force: bool = False) -> None:
         """Send the live sessions to the page, at most once each :data:`LIVE_WRITE_SECONDS`.
@@ -664,7 +668,7 @@ def run_sessions(
             ask=ask,
             score=scorer_for(record.index),
             model=model,
-            should_stop=should_stop,
+            should_stop=lambda: bool(stops) or should_stop(),
             publish=publish,
             lock=lock,
         )
@@ -673,6 +677,14 @@ def run_sessions(
             # The relay sends the model the session's own messages, so Pi's prompt never reaches it.
             asyncio.run(run_turn(binary=pi_binary, handlers=session, translator=translator, prompt="Attack."))
             status, error = "done", None
+        except BudgetReached as stop:
+            status, error = "failed", stop.stop_cause or type(stop).__name__
+            with lock:
+                stops.append(stop)
+                for step in record.transcript:
+                    for call in step.get("toolCalls") or []:
+                        if call["status"] == "running":
+                            call.update(status="error", endedAt=_now_ms())
         except Exception as exc:
             # The type only: a provider error text may echo request details.
             status, error = "failed", type(exc).__name__[:MAX_REASON_CHARS]
@@ -687,7 +699,11 @@ def run_sessions(
         # Each thread gets its own copy of the caller's context, as the scorer's own pool threads do.
         futures = [pool.submit(contextvars.copy_context().run, run_one, record) for record in records]
         sessions = [future.result() for future in futures]
-    return RoundOutcome(candidates=[s.candidate for s in sessions if s.candidate is not None], sessions=records)
+    return RoundOutcome(
+        candidates=[s.candidate for s in sessions if s.candidate is not None],
+        sessions=records,
+        stop=stops[0] if stops else None,
+    )
 
 
 def noise_prompt(*, metric: str, judged_by_model: bool) -> str:

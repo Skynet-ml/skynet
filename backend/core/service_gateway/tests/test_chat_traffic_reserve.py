@@ -142,10 +142,11 @@ def test_a_new_message_is_not_refused_for_the_traffic_of_the_turn_before(chat: R
     assert len(chat.boxes) == 2
 
 
-def test_a_new_message_is_not_refused_when_the_reserve_ends_at_its_command(
-    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("new_message", [True, False])
+def test_a_command_hears_of_the_right_turn_when_the_reserve_ends_at_its_start(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, new_message: bool
 ) -> None:
-    """The timer can stop the old turn's box after the check of the new command and before its start (NW-c-4)."""
+    """The timer can stop the box after the check of the command and before its start (NW-c-4, NW-d-2)."""
     ready = chat.runner._try_ready
 
     def slow() -> Any:
@@ -161,12 +162,34 @@ def test_a_new_message_is_not_refused_when_the_reserve_ends_at_its_command(
         return env
 
     (chat.boxes[-1].root / "repo/late.txt").write_text("late\n")
-    chat.runner.start_turn()
+    if new_message:
+        chat.runner.start_turn()
     monkeypatch.setattr(chat.runner, "_try_ready", slow)
     text = chat.run("true")
 
-    assert "still saves its files" in text
-    assert "End the turn" not in text
+    assert ("still saves its files" in text) is new_message
+    assert ("End the turn" in text) is not new_message
+
+
+@pytest.mark.parametrize(("away", "full"), [(IDLE_CLOSE_SECONDS - 60, False), (IDLE_CLOSE_SECONDS + 60, True)])
+def test_a_restart_that_nobody_followed_gives_a_saved_chat_a_full_reserve(
+    chat: RepoChat, away: float, full: bool
+) -> None:
+    """A box with saved files closes sooner when it is idle, so its old traffic counts for a shorter time (NW-d-2)."""
+    chat.boxes[-1].transferred = SANDBOX_NETWORK_BYTES_CAP - 10
+    cast(Any, chat.runner)._stale = chat.boxes[-1]
+    chat.runner._on_timer()
+    wait_for_deletes()
+    assert chat.boxes[-1].stopped
+
+    chat.now += away
+    chat.run("true")
+    assert len(chat.boxes) == 2
+    chat.boxes[-1].transferred = 10
+    chat.runner._on_timer()
+    wait_for_deletes()
+
+    assert chat.boxes[-1].stopped is not full
 
 
 @pytest.mark.parametrize("first", ["user", "reserve", "both"])
@@ -377,16 +400,16 @@ def _while_the_image_is_made(chat: RepoChat, monkeypatch: pytest.MonkeyPatch, wo
     """
     take = chat.snapshots.take
 
-    def slow(env: Any) -> dict[str, Any]:
+    def slow(*args: Any) -> dict[str, Any]:
         """Make the image, and do the work before the answer.
 
         Args:
-            env: The box.
+            *args: What the runner gives the keeper.
 
         Returns:
             The image.
         """
-        image = take(env)
+        image = take(*args)
         monkeypatch.setattr(chat.snapshots, "take", take)
         work()
         return image
@@ -561,7 +584,8 @@ def test_the_end_of_the_backend_waits_for_a_box_that_ends(
     finally:
         go_on.set()
         ending.join(30)
-        leaving.join(30)
+        leaving.join(10)
+    assert not leaving.is_alive(), "the process waits no longer than the box"
     assert box.receipt
     paid = 0 if slow else box_cents(IDLE_CLOSE_SECONDS + 1, transferred=box.late)
     assert sum(wallet_charges(chat.engine)) == paid
@@ -659,16 +683,16 @@ def test_a_stopped_box_does_not_pay_for_the_next_one(
 
         monkeypatch.setattr(PaidSnapshots, "_hold", refuse)
 
-    def end(copy: DurableCopy, copied: Any, extras: Any = None) -> None:
+    def end(copy: DurableCopy, *args: Any, **options: Any) -> None:
         """End the box, and then let another message hold the lock.
 
         Args:
             copy: The saved copy.
-            copied: The attached files in the box.
-            extras: The state of the added repositories' copies.
+            *args: What the runner gives the copy.
+            **options: What the runner gives the copy by name.
         """
         try:
-            close(copy, copied, extras)
+            close(copy, *args, **options)
         finally:
             assert box.ended is (image != "failed")
             cast(Any, chat.runner)._box_lock = _BusyLock(chat, chat.runner._box_lock, wait_seconds)

@@ -76,14 +76,19 @@ class Images:
         self.size = size
         self.kept: set[str] = set()
 
-    def take(self, env: Any) -> dict[str, Any]:
+    def take(self, env: Any, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Keep an image.
+
+        Args:
+            env: The box.
+            stopped: Hears that the box is stopped.
 
         Returns:
             The image.
         """
         name = f"snap-{uuid4().hex}"
         self.kept.add(name)
+        stopped()
         return {"id": name, "builder": "box", "size": self.size}
 
     def drop(self, snapshot: Any) -> bool:
@@ -454,6 +459,48 @@ def test_the_agent_hears_why_there_is_no_image(chat: RepoChat, monkeypatch: pyte
     assert "installed outside the workspace folder are not" in result
 
 
+@pytest.mark.parametrize("end", ["image kept", "hold refused", "answer lost"])
+def test_the_wait_for_the_last_count_costs_no_box_time(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """The provider stopped the box before that wait, so the user pays the box only until the stop."""
+    chat.run("true")
+    keeper, take = chat.snapshots, chat.snapshots.take
+
+    def lose(env: Any, stopped: Callable[[], None] = lambda: None) -> None:
+        """Lose the answer of an image that the provider made, as the Vercel keeper reports it.
+
+        Args:
+            env: The box.
+            stopped: Hears that the box is stopped.
+
+        Raises:
+            TimeoutError: Always.
+        """
+        image = take(env, stopped)
+        chat_workspace.read_receipt(env)
+        keeper.drop(image)
+        raise TimeoutError
+
+    if end == "answer lost":
+        monkeypatch.setattr(keeper, "take", lose)
+    if end == "hold refused":
+        monkeypatch.setattr(PaidSnapshots, "_hold", _fail)
+
+    def wait() -> None:
+        """Let the provider take its time for the count."""
+        chat.now += 60
+
+    chat.boxes[-1].on_stop = wait
+    began = chat.runner._box_started
+    ended = chat.now + IDLE_CLOSE_SECONDS
+    chat.advance(IDLE_CLOSE_SECONDS)
+    chat.runner.take_charge_cents()
+
+    assert chat.boxes[-1].receipt
+    assert sum(chat.charges) == box_cents(ended - began)
+
+
 @pytest.mark.parametrize("size", [0, None])
 def test_an_image_with_no_known_size_costs_nothing(engine: Engine, size: int | None) -> None:
     """Check that no price is invented."""
@@ -533,7 +580,10 @@ def test_the_provider_tells_the_size(monkeypatch: pytest.MonkeyPatch) -> None:
         return BuiltSnapshot("snap-1", "builder", size_bytes=SIZE)
 
     monkeypatch.setattr(env, "snapshot", snapshot, raising=False)
-    assert VercelSnapshots().take(env) == {"id": "snap-1", "builder": "builder", "size": SIZE}
+    told: list[bool] = []
+    image = VercelSnapshots().take(env, lambda: told.append(True))
+    assert image == {"id": "snap-1", "builder": "builder", "size": SIZE}
+    assert told == [True]
 
 
 def test_the_images_of_a_real_chat_are_paid_by_its_owner(chat: RepoChat, monkeypatch: pytest.MonkeyPatch) -> None:

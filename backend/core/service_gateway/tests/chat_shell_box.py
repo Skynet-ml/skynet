@@ -373,11 +373,12 @@ class FolderSnapshots:
         self.size = 0
         self._builders: dict[str, Any] = {}
 
-    def take(self, env: Any) -> dict[str, Any]:
+    def take(self, env: Any, stopped: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Stop a box and copy its files.
 
         Args:
             env: The box.
+            stopped: Hears that the box is stopped.
 
         Returns:
             The snapshot.
@@ -391,6 +392,7 @@ class FolderSnapshots:
         name = f"snap-{len(self.events)}"
         shutil.copytree(env.root, self.root / name, symlinks=True)
         env.stopped = True
+        stopped()
         self._builders[name] = env
         return {"id": name, "builder": "box", "size": self.size}
 

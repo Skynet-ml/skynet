@@ -10,7 +10,7 @@ selected repository's row records commands and the sandbox's image.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, cast
 
 from ...sandbox.environment import ExecResult, SandboxEnvironment
@@ -273,17 +273,20 @@ class CopyGroup:
         if failed:
             raise SaveError(failed.strip())
 
-    def close(self, copied: Iterable[str]) -> None:
+    def close(self, copied: Iterable[str], stopped: Callable[[], None] = lambda: None) -> None:
         """Keep an image of the saved sandbox and stop it.
 
         Args:
             copied: The chat's attached files that the sandbox holds.
+            stopped: Hears that the provider stopped the sandbox, directly after it did.
 
         Raises:
             WorkspaceError: When the sandbox does not hold exactly the saved files.
         """
         self.main.close(
-            copied, {extra.saved.id: {"state": extra.saved.state(), "shape": extra.shape()} for extra in self.extras}
+            copied,
+            {extra.saved.id: {"state": extra.saved.state(), "shape": extra.shape()} for extra in self.extras},
+            stopped,
         )
 
     def forget_snapshot(self) -> None:

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from ....billing.signals import BudgetReached
 from ....constants import HARDENING_DEFAULT_ROUND_CAP_USD, HARDENING_DEFAULT_ROUNDS, HARDENING_UNSURE_CONFIDENCE
 from ....models.hardening import (
     HARDENING_DEFAULT_SESSIONS,
@@ -92,16 +93,18 @@ class AttackResult:
 
 
 class AttackFailedError(RuntimeError):
-    """Every attacker session of a round failed; the error keeps what the round spent and did."""
+    """The attack of a round did not end well; the error keeps what the round spent and did."""
 
-    def __init__(self, result: AttackResult) -> None:
+    def __init__(self, result: AttackResult, stop: BudgetReached | None = None) -> None:
         """Keep the round's result for the job.
 
         Args:
-            result: The cost, the briefs and the failed sessions.
+            result: The cost, the briefs and the sessions.
+            stop: What stopped a box of the round, or None when every session failed.
         """
         super().__init__("Every attacker session failed.")
         self.result = result
+        self.stop = stop
 
 
 class HardeningRunner(Protocol):
@@ -316,6 +319,7 @@ def advance(
     """Do one step of a job that is in preflight or running.
 
     A runner error fails the job with its message; :func:`retry` resumes it.
+    A box stop ends the job too, and the job keeps the round and what it spent.
 
     Args:
         job: The job.
@@ -338,6 +342,15 @@ def advance(
             _preflight(job, runner, exploits_path)
         else:
             _step(job, runner, exploits_path, reference, minimize=minimize)
+    except BudgetReached as stop:
+        if stop.stop_cause:
+            job.status = "failed"
+            job.error = stop.stop_cause
+            _release(job)
+        else:
+            if job.rounds_detail and job.rounds_detail[-1].status in ("running", "failed"):
+                job.rounds_detail[-1].status = "stopped"
+            _budget_stop(job)
     except Exception as exc:
         job.status = "failed"
         job.error = str(exc) or type(exc).__name__
@@ -594,6 +607,8 @@ def _attack_round(job: HardeningJob, runner: HardeningRunner, exploits_path: Pat
                 sessions=list(error.result.sessions),
             )
         )
+        if error.stop is not None:
+            raise error.stop from error
         raise
     _spend(job, attack.cost_usd)
     job.round = round_index
@@ -628,9 +643,10 @@ def _attack_round(job: HardeningJob, runner: HardeningRunner, exploits_path: Pat
             edge_case=candidate.edge_case,
             session=candidate.session,
         )
+        # The judge is paid, so the round keeps its verdict also when the score's box stops.
+        current.exploits.append(exploit)
         exploit.exploit_score = _measure(runner, exploit)
         exploit.edge_case = _measured_tree(exploit.edge_case, exploit.exploit_score, base_score)
-        current.exploits.append(exploit)
     if job.artifact is not None:
         # Views come after every claim is judged, so their cost can never stop a
         # judge, and only claims that wait for the user's verdict get one.
@@ -748,7 +764,7 @@ def _finish(job: HardeningJob, runner: HardeningRunner) -> None:
                 noise, cost = runner.noise_check(model=job.judge_model, budget_usd=budget)
                 _spend(job, cost)
                 job.noise = noise
-            except Exception as exc:
+            except (Exception, BudgetReached) as exc:
                 job.noise = HardeningNoise(skipped=True, reason=f"The noise check failed: {type(exc).__name__}.")
     job.status = "done"
     _release(job)

@@ -33,6 +33,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...api.routers._helpers import sse_from_events
 from ...api.routers.generalist_agent import _wrap_with_persistence
+from ...billing.signals import TRAFFIC_USED, BudgetReached
 from ...config import settings
 from ...models import ModelConfig
 from ...storage.code_state import CodeState, fold_calls, restore_lost_calls
@@ -69,6 +70,7 @@ from ..agents.generalist import (
     approval_key,
 )
 from ..agents.host_shell import HostCommandRunner, host_shell_tools
+from ..agents.pi_bridge import _BridgeApp
 from ..agents.pi_react import run_react_turn_on_pi
 from ..agents.read_only_tools import READ_ONLY_TOOLS
 from ..agents.subagent_runs import SubagentRuns
@@ -1080,6 +1082,41 @@ async def test_a_hidden_call_that_asks_twice_sends_all_its_events(monkeypatch: p
     await driver.call(0, _WRITE, "w")
     await driver.end(value=1)
     assert [e["event"] for e in events if e["data"].get("id") == "w"] == [kind for kind, _ in sent]
+
+
+@pytest.mark.parametrize("left", [False, True])
+async def test_a_stop_in_a_tool_of_a_script_ends_the_turn(monkeypatch: pytest.MonkeyPatch, left: bool) -> None:
+    """The bridge keeps the stop, also of a tool that the turn left, and a script cannot go on after it."""
+    driver = _Driver(_tools(_Log()))
+    await driver.start()
+    stop, started = BudgetReached("stopped", TRAFFIC_USED), asyncio.Event()
+
+    async def run(name: str, args: dict[str, Any]) -> Any:
+        """Stop, at once or only when the turn cancels the call.
+
+        Args:
+            name: The tool.
+            args: Its arguments.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        started.set()
+        try:
+            await asyncio.sleep(60 if left else 0)
+        finally:
+            raise stop
+
+    monkeypatch.setattr(driver.code_mode, "_run_tool", run)
+    app = _BridgeApp(driver.handlers, "token")
+    response = cast(Any, app._answer(driver.call(0, _READ, "a"), lambda error: {"ok": False, "error": str(error)}))
+    if left:
+        await asyncio.wait_for(started.wait(), 5)
+        await app.close()
+    reply = b"".join([chunk async for chunk in response.body_iterator])
+
+    assert json.loads(reply) == {"ok": False, "error": "stopped"}
+    assert app.failure is stop
 
 
 async def test_a_cancelled_call_that_still_runs_gets_its_row_end(monkeypatch: pytest.MonkeyPatch) -> None:
