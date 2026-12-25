@@ -338,9 +338,12 @@ function WorkspaceChangesCard({
   const waiting = React.useRef<(() => void) | null>(null);
   const countBoxes = React.useCallback((change: 1 | -1) => {
     boxes.current += change;
-    if (boxes.current) return;
-    waiting.current?.();
-    waiting.current = null;
+    // One click can close a box and open another, so the count is read after both.
+    queueMicrotask(() => {
+      if (boxes.current) return;
+      waiting.current?.();
+      waiting.current = null;
+    });
   }, []);
   const working = React.useRef(busy);
   // A ref, because it changes with the composer draft on screen, and that must not start a read.
@@ -527,6 +530,8 @@ function WorkspaceChangesCard({
       >
         <DialogContent
           aria-describedby={undefined}
+          // With an open comment box, Escape is for the box.
+          onEscapeKeyDown={(event) => boxes.current && event.preventDefault()}
           className="flex h-[85dvh] flex-col gap-0 overflow-hidden bg-card p-0 max-sm:h-dvh max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none max-sm:border-0 sm:max-w-[min(72rem,92vw)]"
         >
           <CodeAppearanceStyle />

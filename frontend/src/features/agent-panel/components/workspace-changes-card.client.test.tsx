@@ -272,13 +272,18 @@ function typeWords(text: string) {
   });
 }
 
-/** Press a key in the comment box that is open: Enter saves the words, Escape drops them. */
+/** Press a key in the comment box that is open: Enter saves the words, Escape closes an empty box. */
 async function press(key: "Enter" | "Escape") {
   const area = dialog()?.querySelector("textarea");
   assert.ok(area);
   React.act(() => {
     area.dispatchEvent(
-      new dom.window.KeyboardEvent("keydown", { key, metaKey: key === "Enter", bubbles: true }),
+      new dom.window.KeyboardEvent("keydown", {
+        key,
+        metaKey: key === "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
     );
   });
   await settle();
@@ -1087,6 +1092,36 @@ void test("the words in an open comment box stay on their line when a turn moves
   await pickMain();
   assert.equal(typed(), undefined);
   assert.ok(dialog()?.querySelector('[data-changed-file="src/app.py"]'));
+});
+
+void test("a second comment box keeps the diff that the user reads", async () => {
+  const lines = ["alpha", "beta"];
+  const turn = await openFile(added(block(40, ...lines)));
+  await click(button(dialog(), "Comment on line 40"));
+  await turn(added(moved(40, 41, ...lines)));
+  // The newer diff waits, so line 41 still shows "beta".
+  await click(button(dialog(), "Comment on line 41"));
+  typeWords("About beta");
+  await press("Enter");
+  assert.deepEqual(sentLines(), [[42, "beta"]]);
+  assert.deepEqual(places(), [[42, false]]);
+});
+
+void test("another line or Escape does not drop the words in an open comment box", async () => {
+  await openFile(added(block(40, "alpha", "beta")));
+  await click(button(dialog(), "Comment on line 40"));
+  typeWords("About alpha");
+  await click(button(dialog(), "Comment on line 41"));
+  assert.equal(typed(), "About alpha");
+  await press("Escape");
+  assert.equal(typed(), "About alpha");
+  await press("Enter");
+  assert.deepEqual(sentLines(), [[40, "alpha"]]);
+
+  await click(button(dialog(), "Comment on line 41"));
+  await press("Escape");
+  assert.ok(dialog(), "Escape closes the empty box, not the dialog");
+  assert.equal(typed(), undefined);
 });
 
 /** A line of the model knows the record that it belongs to. */
