@@ -69,6 +69,8 @@ _MARKDOWN = (
 # The API sets no length limit on a message, and the parse of hostile text takes quadratic time: 100,000
 # characters of `<!--` take 25 seconds.
 _PROSE_LIMIT = 10_000
+# The text after a name, such as dots or the end of a code span, that can decide if the name counts.
+_AFTER_NAME = 200
 _OVERRIDE_OFF = "off"
 _OVERRIDE_NAME_ONLY = "name-only"
 _OVERRIDE_USER_ONLY = "user-invocable-only"
@@ -823,11 +825,12 @@ def _without_cards(message: str) -> str:
     return "\n\n".join([*kept, message[start:]])
 
 
-def _prose(message: str) -> list[str]:
+def _prose(message: str, longest_name: int) -> list[str]:
     """Take the pieces of a message that the chat shows as text, without code, links and cards.
 
     Args:
         message: The Markdown message.
+        longest_name: The length of the longest skill name.
 
     Returns:
         The pieces in order, from the first ``_PROSE_LIMIT`` characters outside cards. The chat shows HTML as
@@ -835,8 +838,10 @@ def _prose(message: str) -> list[str]:
     """
     text = _without_cards(message)
     if len(text) > _PROSE_LIMIT:
-        # The letter keeps a name that the cut shortens from matching a shorter name.
-        text = f"{text[:_PROSE_LIMIT]}a"
+        # The cut can shorten a name to another skill's name, or hide the end of a code span or link around it.
+        # So no name counts that starts near the cut, with a `$` or an HTML entity.
+        safe = _PROSE_LIMIT - longest_name - _AFTER_NAME
+        text = text[:safe] + re.split("[$&]", text[safe:_PROSE_LIMIT], maxsplit=1)[0]
     pieces = []
     for block in _MARKDOWN.parse(text):
         if block.type == "html_block":
@@ -876,7 +881,7 @@ def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
         for name in sorted(by_name, key=len, reverse=True)
     )
     mention = re.compile(rf"(?:[Hh][Tt]{{2}}[Pp][Ss]?://|[Ww]{{3}}\.)[^\s<]*|(?<![A-Za-z0-9_$])\$({names})")
-    found = [name for piece in _prose(message) for name in mention.findall(piece) if name]
+    found = [name for piece in _prose(message, max(map(len, by_name))) for name in mention.findall(piece) if name]
     return [by_name[name] for name in dict.fromkeys(found)]
 
 
