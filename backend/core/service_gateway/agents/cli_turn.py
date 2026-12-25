@@ -3302,8 +3302,9 @@ def _leaves_session(start: SessionStart, code_mode: bool, message: str, commands
     """
     if not start.code_mode or code_mode:
         return False
-    # A path such as ``/Users/me/notes`` is a normal message.
-    if commands and message.startswith("/") and "/" not in message.split(maxsplit=1)[0][1:]:
+    # The new session would run the message by this same rule. With another rule here, a nested command such as
+    # ``/git/commit`` would leave the session and then run without the chat's history.
+    if commands and message.startswith("/") and _typed_command(message):
         raise ServiceError(
             "This chat started with code mode, so the command did not run. Turn on Code mode and leave Auto mode, "
             "or send a normal message first.",

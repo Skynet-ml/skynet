@@ -445,6 +445,33 @@ async def test_a_message_leaves_only_a_session_that_started_with_code_mode(
     assert _log(chat, "start") == [None, *([None] if leaves else [] if reuses else ["new-0"])]
 
 
+@pytest.mark.parametrize(
+    ("message", "leaves"),
+    [
+        ("hello", True),
+        ("/ review", True),
+        ("/tmp/notes.txt is my file", True),
+        ("/compact", False),
+        ("/git/commit now", False),
+        ("/tmp:commit", False),
+    ],
+)
+def test_a_command_never_leaves_a_code_mode_session(message: str, leaves: bool) -> None:
+    """A nested command stays too: a new session would run it without the chat's history.
+
+    Args:
+        message: The user's message.
+        leaves: Whether the message goes to a new session.
+    """
+    start = cli_turn.SessionStart("s", code_mode=True)
+    if leaves:
+        assert cli_turn._leaves_session(start, False, message, True)
+    else:
+        with pytest.raises(ServiceError) as caught:
+            cli_turn._leaves_session(start, False, message, True)
+        assert caught.value.code == "agent.cli.command_needs_code_mode"
+
+
 @_KEPT
 @_STARTED
 @_NOW
