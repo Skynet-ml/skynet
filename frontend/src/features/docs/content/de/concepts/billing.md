@@ -61,16 +61,16 @@ Skynet erhebt zwei Gebühren zusätzlich zu den Anbieterkosten.
 
 | Gebühr                              | Aktueller Standardwert                       | Gilt für                                                 |
 | ----------------------------------- | -------------------------------------------- | -------------------------------------------------------- |
-| Aufladegebühr                       | 12,5 % des Betrags plus 0,35 $               | Jede Aufladung                                           |
-| Nutzungsaufschlag                   | Anbieterkosten × 1,15 (Kosten plus 15 %)     | Modellaufrufe über Skynets Schlüssel und Sandbox-Rechenzeit |
+| Aufladegebühr                       | 5,4 % des Betrags plus 0,30 $                | Jede Aufladung                                           |
+| Nutzungsaufschlag                   | Anbieterkosten × 1,055 (Kosten plus 5,5 %)   | Modellaufrufe über Skynets Schlüssel                        |
 
 ### Aufladegebühr
 
-Skynet rundet den prozentualen Anteil auf den nächsten Cent auf und addiert dann 0,35 $. Eine Aufladung von 20 $ hat zum Beispiel eine Gebühr von 2,85 $. Der Aufladebildschirm zeigt die Gebühr, bevor Sie bezahlen.
+Skynet rundet den prozentualen Anteil auf den nächsten Cent auf und addiert dann 0,30 $. Eine Aufladung von 20 $ hat zum Beispiel eine Gebühr von 1,38 $. Der Aufladebildschirm zeigt die Gebühr, bevor Sie bezahlen.
 
 ### Nutzungsaufschlag
 
-Skynet multipliziert die Anbieterkosten mit dem Nutzungsaufschlag. Der Aufschlag gilt für Modellaufrufe, die Skynet bezahlt, und für Sandbox-Rechenzeit. Reservierungen, der zum Start nötige Betrag und die Modellpreise in der App enthalten den Aufschlag bereits.
+Skynet multipliziert die Anbieterkosten mit dem Nutzungsaufschlag. Der Aufschlag gilt für Modellaufrufe, die Skynet bezahlt. Sandbox-Rechenzeit wird zu Anbieterkosten ohne Aufschlag berechnet. Reservierungen, der zum Start nötige Betrag und die Modellpreise in der App enthalten den Aufschlag bereits.
 
 Skynet ermittelt die Anbieterkosten eines Modellaufrufs in dieser Reihenfolge:
 
@@ -104,7 +104,7 @@ Ihr Repository-Code und Ihr Scorer laufen in einer Sandbox. Skynet misst die San
 
 1. Bevor eine Sandbox startet, reserviert Skynet einen Betrag aus dem Limit des Durchlaufs.
 2. Wenn die Sandbox fertig ist, berechnet Skynet die endgültige Nutzung, die der Sandbox-Anbieter meldet.
-3. Der Nutzungsaufschlag gilt für Sandbox-Rechenzeit.
+3. Skynet erhebt keinen Aufschlag auf Sandbox-Rechenzeit.
 
 Sandbox-Rechenzeit ist Teil des Ausgabenlimits des Durchlaufs, auch wenn die Modellaufrufe Ihren eigenen Schlüssel verwenden. Sandbox-Nutzung in Einrichtungsprüfungen wird von Ihrem Guthaben bezahlt, außer die Einrichtung zählt zum Limit.
 

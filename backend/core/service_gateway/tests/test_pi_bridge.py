@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import stat
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,7 +22,7 @@ from starlette.requests import Request
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.api.tests.turn_ends import quiet_background
 from core.billing.signals import TRAFFIC_USED, BudgetReached
-from core.service_gateway.agents import generalist, pi_bridge
+from core.service_gateway.agents import code, generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -685,6 +686,187 @@ def test_translator_maps_thinking_tools_and_submit_reply() -> None:
         {"event": "message_patch", "data": {"chunk": "ם"}},
     ]
     assert translator.settled
+
+
+def _submit_deltas(raw: str, size: int) -> list[dict[str, Any]]:
+    """Return the updates of one streamed ``submit`` call.
+
+    Args:
+        raw: The call's JSON arguments, whole or cut off.
+        size: Characters in each streamed delta.
+
+    Returns:
+        The start of the call and its deltas.
+    """
+    return [
+        {"type": "toolcall_start", "contentIndex": 0, "id": "c", "toolName": "submit"},
+        *(
+            {"type": "toolcall_delta", "contentIndex": 0, "delta": raw[at : at + size]}
+            for at in range(0, len(raw), size)
+        ),
+    ]
+
+
+def _chunks(events: list[dict]) -> str:
+    """Return the reply text that the events stream.
+
+    Args:
+        events: The emitted events.
+
+    Returns:
+        The joined text.
+    """
+    return "".join(event["data"]["chunk"] for event in events if event["event"] == "message_patch")
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 10_000])
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("reply_at", [0, 1, 4])
+def test_submit_reply_streams_whole_at_any_chunk_size(size: int, ascii_only: bool, reply_at: int) -> None:
+    """Escapes, emoji and look-alike keys split across deltas still give the exact reply, in any key order.
+
+    Args:
+        size: Characters in each streamed delta.
+        ascii_only: Whether the JSON escapes text outside ASCII.
+        reply_at: The reply's place among the arguments.
+    """
+    reply = 'שלום 😀 "assistant_message": "no" \\ \\u00e9 \t\n{"a": 1}'
+    arguments: list[tuple[str, Any]] = [
+        ("note", 'x "assistant_message": "decoy" \\'),
+        ("inner", {"assistant_message": "nested", "list": [1, {"assistant_message": "deep"}, "]}"]}),
+        ('a "quoted" key 😀', "assistant_message"),
+        ("last", None),
+    ]
+    arguments.insert(reply_at, ("assistant_message", reply))
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(json.dumps(dict(arguments), ensure_ascii=ascii_only), size))
+    assert _chunks(events) == reply
+
+
+@pytest.mark.parametrize("size", [1, 5])
+@pytest.mark.parametrize(
+    ("raw", "streamed"),
+    [
+        (r'{"note": 1 "assistant_message": "hi"}', ""),
+        (r'{"note": nope, "assistant_message": "hi"}', ""),
+        (r'{"note": "\x", "assistant_message": "hi"}', ""),
+        (r'{} {"assistant_message": "hi"}', ""),
+        (r'[{"assistant_message": "hi"}]', ""),
+        (r'{"assistant_message": null, "note": "hi"}', ""),
+        (r'{"assistant\u005fmessage": "hi"}', "hi"),
+        (r'{"assistant_message": "good 1234\ud83d and more text after it"}', "good 1234"),
+        (r'{"assistant_message": "good 1234\u12 and more text after it"}', "good 1234"),
+    ],
+)
+def test_submit_reply_stops_at_damaged_json(raw: str, streamed: str, size: int) -> None:
+    """Damaged arguments stream only the text before the damage, and never another value.
+
+    Args:
+        raw: The call's JSON arguments.
+        streamed: The text that may stream.
+        size: Characters in each streamed delta.
+    """
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(raw, size))
+    assert _chunks(events) == streamed
+
+
+@pytest.mark.parametrize("cut", [r'{"note": "half ', r'{"note": 1, "assis', r'{"assistant_message": "Half \ud83d\ud'])
+def test_submit_reply_restarts_clean_after_a_dropped_stream(cut: str) -> None:
+    """A stream that drops inside a key, a value or an escape leaves nothing behind for the next one.
+
+    Args:
+        cut: The arguments received before the drop.
+    """
+    events: list[dict] = []
+    translator = _translator(events)
+    _feed(translator, *_submit_deltas(cut, 4))
+    dropped = _chunks(events)
+    assert dropped == ("Half " if "Half" in cut else "")
+    events.clear()
+    translator.feed({"type": "turn_start"})
+    _feed(translator, *_submit_deltas(json.dumps({"note": "n", "assistant_message": "Whole 😀"}), 4))
+    assert _chunks(events) == "Whole 😀"
+    assert [event["event"] for event in events].count("message_reset") == bool(dropped)
+
+
+@pytest.mark.parametrize(
+    ("raw", "reply"),
+    [
+        (json.dumps({"assistant_message": "word " * 4000}), "word " * 4000),
+        (json.dumps({"note": "word " * 4000, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"note": '"assistant_message": "' * 800, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"rows": [{"assistant_message": "x"}] * 600, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"word " * 4000: 1, "assistant_message": "hi"}), "hi"),
+        ('{"assistant_message: ' + "word " * 4000, ""),
+        ('{"assistant_message: ' + r"a\n\u00e9" * 2000, ""),
+    ],
+    ids=["reply", "argument", "decoys", "rows", "long key", "open key", "open key with escapes"],
+)
+def test_submit_arguments_are_not_read_again_from_their_start(
+    monkeypatch: pytest.MonkeyPatch, raw: str, reply: str
+) -> None:
+    """The extractor reads each part of long arguments once, so the cost stays linear.
+
+    Args:
+        monkeypatch: Counts the text that reaches the JSON parser and the patterns.
+        raw: The call's JSON arguments.
+        reply: The text that streams.
+    """
+    parsed_bytes = 0
+    scanned = 0
+    parse = code.jiter.from_json
+
+    def counted(data: bytes, **options: Any) -> Any:
+        """Count one parse.
+
+        Args:
+            data: The JSON bytes.
+            **options: The parser options.
+
+        Returns:
+            The parsed value.
+        """
+        nonlocal parsed_bytes
+        parsed_bytes += len(data)
+        return parse(data, **options)
+
+    def counting(find: Callable[..., re.Match[str] | None]) -> Callable[..., re.Match[str] | None]:
+        """Wrap a pattern's method so that it counts the characters it reads.
+
+        Args:
+            find: The pattern's ``match`` or ``search``.
+
+        Returns:
+            The counted method.
+        """
+
+        def run(text: str, at: int = 0) -> re.Match[str] | None:
+            """Count one scan.
+
+            Args:
+                text: The text to scan.
+                at: Where the scan starts.
+
+            Returns:
+                The match.
+            """
+            nonlocal scanned
+            found = find(text, at)
+            scanned += (found.end() if found else len(text)) - at
+            return found
+
+        return run
+
+    monkeypatch.setattr(code, "jiter", SimpleNamespace(from_json=counted))
+    for name in ("_JSON_STRING_BODY", "_JSON_STRING_SKIP", "_JSON_MARK"):
+        pattern = getattr(code, name)
+        monkeypatch.setattr(code, name, SimpleNamespace(match=counting(pattern.match), search=counting(pattern.search)))
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(raw, 4))
+    assert _chunks(events) == reply
+    assert parsed_bytes < 3 * len(raw)
+    assert scanned <= len(raw)
 
 
 def test_translator_takes_back_text_written_beside_a_tool_call() -> None:

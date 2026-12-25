@@ -26,7 +26,7 @@ from core.api.routers import local_cli_usage as local_cli_usage_router
 from core.api.tests.turn_ends import crash_app, quiet_background
 from core.config import settings
 from core.local import cli_login_folders, cli_session, cli_update
-from core.local.chat_providers import acp_registry, kept_clis, registry
+from core.local.chat_providers import acp, acp_registry, kept_clis, registry
 from core.local.chat_providers.base import (
     BackgroundEnded,
     ChatMode,
@@ -413,6 +413,10 @@ def chat(
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(agent_history, "local_workspace", lambda _chat: tmp_path)
+    # ``_held`` ignores the interrupt, so each cut turn waits this long.
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.2)
+    # The fake agent never offers a model, so each Kiro turn waits this long.
+    monkeypatch.setattr(acp, "_LATE_MODEL_OPTION_SECONDS", 0.1)
     if provider_id == "claude-code":
         request.getfixturevalue("fake_cli")
         program = tmp_path / "claude"

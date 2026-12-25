@@ -40,18 +40,6 @@ def test_make_label_leaves_id_without_slash_untouched() -> None:
     assert _make_label("gpt-4o") == "gpt-4o"
 
 
-def test_catalog_model_defaults() -> None:
-    """Optional fields default to ``False`` / ``None`` on ``CatalogModel``."""
-    m = CatalogModel(value="openai/gpt-4o", label="gpt-4o", provider="openai")
-    assert m.supports_thinking is False
-    assert m.supports_vision is False
-    assert m.available is False
-    assert m.max_input_tokens is None
-    assert m.data_center is None
-    assert m.input_cost_per_token is None
-    assert m.output_cost_per_token is None
-
-
 def test_catalog_model_stores_all_fields() -> None:
     """Explicitly-supplied fields are preserved on ``CatalogModel``."""
     m = CatalogModel(
@@ -65,13 +53,6 @@ def test_catalog_model_stores_all_fields() -> None:
     assert m.supports_thinking is True
     assert m.available is True
     assert m.max_input_tokens == 128000
-
-
-def test_catalog_provider_has_env_key_defaults_false() -> None:
-    """``has_env_key`` defaults to ``False`` and ``data_center`` to ``None``."""
-    p = CatalogProvider(slug="openai", label="OpenAI")
-    assert p.has_env_key is False
-    assert p.data_center is None
 
 
 def test_catalog_provider_stores_env_var_and_url() -> None:

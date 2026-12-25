@@ -17,7 +17,6 @@ from ..harness import harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.mini_swe_agent import (
     MINI_SWE_AGENT_CONFIG_FILE,
-    MINI_SWE_AGENT_EFFORTS,
     MINI_SWE_AGENT_HELPER_ENV,
     SPEC,
 )
@@ -50,7 +49,6 @@ esac
 def test_spec_declares_every_skynet_effort_level() -> None:
     """Declare all of Skynet's effort levels, so submit offers and checks exactly these."""
     assert REGISTRY[BLACKBOX_HARNESS_MINI_SWE_AGENT].supported_efforts == REASONING_EFFORTS
-    assert MINI_SWE_AGENT_EFFORTS == REASONING_EFFORTS
 
 
 @pytest.mark.parametrize(("effort", "accepted"), [(None, True), ("max", True), ("none", True), ("ultra", False)])

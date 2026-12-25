@@ -96,8 +96,11 @@ const tree = ts.createSourceFile(
   ts.ScriptKind.TSX,
 );
 
-/** The callback that the panel gives to the hook of the variable `name`, or to the prop `name`, on fakes. */
-function panelCode(name: string, context: Record<string, unknown>) {
+// Each render asks for the same few callbacks, and one search reads the whole panel.
+const compiled = new Map<string, string>();
+
+/** The code of the callback that the panel gives to the hook of the variable `name`, or to the prop `name`. */
+function compile(name: string) {
   const hooks: string[] = [];
   const props: string[] = [];
   const visit = (node: ts.Node) => {
@@ -110,9 +113,15 @@ function panelCode(name: string, context: Record<string, unknown>) {
   visit(tree);
   const found = hooks.length ? hooks : props;
   assert.equal(found.length, 1, name);
-  const code = ts.transpileModule(`(${found[0]})`, {
+  return ts.transpileModule(`(${found[0]})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
+}
+
+/** The panel's callback `name`, on fakes. */
+function panelCode(name: string, context: Record<string, unknown>) {
+  const code = compiled.get(name) ?? compile(name);
+  compiled.set(name, code);
   return new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
 }
 

@@ -794,10 +794,16 @@ class Settings(BaseSettings):
         description="OpenRouter key-management (provisioning) API key. When set, managed runs authenticate with a per-user OpenRouter runtime key whose spend limit is synced to the account's balance before each dispatch, capping upstream spend at the provider itself. Unset (the default) sends managed runs through the shared gateway key. Requires BYOK_VAULT_KEY to encrypt the minted secrets at rest.",
     )
     usage_markup: float = Field(
-        default=1.15,
+        default=1.055,
         ge=1.0,
         alias="USAGE_MARKUP",
-        description="Multiplier applied to the provider cost of every platform-paid metered charge (managed LLM tokens and Vercel sandbox compute) before converting to cents. 1.15 bills cost plus 15%. BYOK model calls carry no Skynet fee. Holds, pre-run estimates and displayed model prices include it.",
+        description="Multiplier applied to the provider cost of managed LLM tokens before converting to cents. 1.055 bills cost plus OpenRouter's 5.5% credit purchase fee. BYOK model calls carry no Skynet fee. Holds, pre-run estimates and displayed model prices include it.",
+    )
+    sandbox_markup: float = Field(
+        default=1.0,
+        ge=1.0,
+        alias="SANDBOX_MARKUP",
+        description="Multiplier applied to the vendor cost of sandbox usage before converting to cents. 1.0 bills the vendor cost, because sandbox vendors add no purchase fee. Holds include it.",
     )
     openrouter_api_key: SecretStr | None = Field(
         default=None,

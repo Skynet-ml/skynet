@@ -1,4 +1,4 @@
-"""Scorer helpers for repository runs: score normalization, code loading and the remote adapter.
+"""Scorer helpers for repository runs: score normalization and the remote adapter.
 
 Every scorer normalizes to the engine contract ``(score, side_info)``,
 carries a ``usage`` ledger the run bills (``None`` for remote scorers, whose
@@ -10,7 +10,6 @@ translating its errors into the worker's ``ServiceError``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
@@ -74,33 +73,6 @@ def normalize_score(raw: Any, *, own_keys: bool = False) -> tuple[float | None, 
                 side_info["scores"] = runner.named_scores(side_info["scores"])
             return None, side_info
         return runner.normalize_score(raw, own_keys=own_keys)
-    except runner.ScorerError as exc:
-        raise ServiceError(str(exc)) from exc
-
-
-def load_scorer_from_code(
-    code: str, *, helpers: dict[str, Any] | None = None, entrypoint: str | None = None
-) -> Callable[..., Any]:
-    """Execute scorer source and return the callable it defines.
-
-    Looks for ``score`` then ``metric``, then falls back to the single
-    function the code defines.
-
-    Args:
-        code: User-authored python source.
-        helpers: Names the scorer may import from ``openascent``; also bound in its namespace.
-        entrypoint: The function that ``[metric] entry`` names. ``None`` and
-            ``score`` keep the lookup above.
-
-    Returns:
-        The scorer callable.
-
-    Raises:
-        ServiceError: When the code fails to compile or load, or defines no
-            unambiguous scorer function.
-    """
-    try:
-        return runner.load_scorer_from_code(code, helpers=helpers, entrypoint=entrypoint)
     except runner.ScorerError as exc:
         raise ServiceError(str(exc)) from exc
 

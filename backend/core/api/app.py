@@ -1545,7 +1545,7 @@ def create_app(
     app.add_middleware(CacheControlMiddleware)
     # Outermost so it compresses the fully-assembled response body. Skips
     # text/event-stream to keep SSE streams flushing incrementally.
-    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024)
+    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024, compresslevel=6)
     if settings.local_mode:
         # DNS rebinding: a web page can point its own hostname at 127.0.0.1 and
         # call this API from the browser, but its Host header keeps naming that
@@ -1715,8 +1715,8 @@ def create_app(
         tags=["Optimizations"],
     )
 
-    # Mount FastMCP AFTER routers so from_fastapi() sees the full route
-    # table. Only endpoints tagged "agent" are projected into tools; every
+    # Mount FastMCP AFTER routers so agent_openapi() sees every agent route.
+    # Only endpoints tagged "agent" are projected into tools; every
     # other REST route is unaffected. The sub-app handles Streamable HTTP
     # at POST /mcp. Tolerated import error so the backend still boots in
     # environments where the dep hasn't been reinstalled yet.

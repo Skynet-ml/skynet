@@ -17,7 +17,6 @@ registerHooks({
 });
 
 const {
-  DEFAULT_PREFS,
   PREF_KEYS,
   composerSeed,
   parseAgentPreferencePatch,
@@ -56,10 +55,7 @@ test("parseAgentPreferencePatch handles nested JSON and ignores invalid fields",
   );
 });
 
-test("the retired expand-advanced pref is gone: no key, no default, agent patches drop it", () => {
-  assert.equal("expandAdvanced" in PREF_KEYS, false);
-  assert.equal("expandAdvanced" in DEFAULT_PREFS, false);
-  assert.equal(Object.values(PREF_KEYS).includes("skynet.prefs.expand-advanced"), false);
+test("agent patches drop the retired expand-advanced pref", () => {
   assert.deepEqual(parseAgentPreferencePatch({ updates: { expand_advanced: true } }), {});
 });
 

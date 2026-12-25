@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
-import ReactMarkdown, {
+import {
   defaultUrlTransform,
   type Components,
   type ExtraProps,
@@ -36,7 +36,6 @@ import {
   INLINE_MATH_MARK,
   codeBlockFileNames,
   codeBlockLabel,
-  endsInOpenFence,
   guessLanguage,
   HEX_COLOR,
   isHexColor,
@@ -44,12 +43,14 @@ import {
   isMathFence,
   isPlainLanguage,
   isSvgFence,
+  openFenceStart,
   parseFilePath,
   prepareMath,
   remoteImageHost,
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
+import { markdownBlocks, type MarkdownBlock, type PlacedImage } from "./markdown-blocks";
 import { fileIcon, fileIconId } from "@/shared/ui/file-icons";
 import {
   FileLinkCode,
@@ -260,6 +261,24 @@ function CodeBlock({
   const root = React.useRef<HTMLDivElement>(null);
   const near = useNearViewport(root);
   const highlighted = useHighlight(language || guessed || "", code, near, open);
+  const tokens = highlighted?.tokens;
+  // One element for all the colored text, so that new text does not draw it again.
+  const colored = React.useMemo(
+    () => (
+      <>
+        {tokens?.map((t, i) =>
+          t.style ? (
+            <span key={i} style={t.style}>
+              {t.text}
+            </span>
+          ) : (
+            t.text
+          ),
+        )}
+      </>
+    ),
+    [tokens],
+  );
   const [showSource, setShowSource] = React.useState(false);
   const previewing = preview != null && !showSource;
   // As in ChatGPT, plain text such as ASCII art never wraps, so its columns stay aligned.
@@ -344,15 +363,7 @@ function CodeBlock({
           <code>
             {highlighted ? (
               <>
-                {highlighted.tokens.map((t, i) =>
-                  t.style ? (
-                    <span key={i} style={t.style}>
-                      {t.text}
-                    </span>
-                  ) : (
-                    t.text
-                  ),
-                )}
+                {colored}
                 {code.slice(highlighted.code.length)}
               </>
             ) : (
@@ -576,6 +587,7 @@ const TAGGED_REMARK_PLUGINS: Options["remarkPlugins"] = [
 
 type HastNode = {
   type: string;
+  position?: { start: { offset?: number } };
   tagName?: string;
   value?: string;
   properties?: Record<string, unknown>;
@@ -655,10 +667,10 @@ function rehypeHexSwatches() {
  * Number each image the reader can see, in order, into `images`, so the viewer can step through them.
  *
  * Args:
- *   images: The list to fill.
+ *   images: The list to add them to.
  *   allowLink: The surface's link check; a remote image it rejects stays out of the viewer too.
  */
-function rehypeGallery(images: ImageGallery["images"], allowLink?: (href: string) => boolean) {
+function rehypeGallery(images: PlacedImage[], allowLink?: (href: string) => boolean) {
   const walk = (node: HastNode) => {
     if (node.type === "element" && node.tagName === "img") {
       const src = node.properties?.src;
@@ -670,15 +682,13 @@ function rehypeGallery(images: ImageGallery["images"], allowLink?: (href: string
         images.push({
           src,
           alt: typeof node.properties.alt === "string" ? node.properties.alt : "",
+          at: node.position?.start.offset ?? 0,
         });
       }
     }
     node.children?.forEach(walk);
   };
-  return () => (tree: HastNode) => {
-    images.length = 0;
-    walk(tree);
-  };
+  return () => (tree: HastNode) => walk(tree);
 }
 
 /** True for a hast paragraph that holds only images, more than one, with nothing but spaces between. */
@@ -1139,9 +1149,20 @@ const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a
 const NO_TAGS: readonly ModelTag[] = [];
 const NO_PLACES: ModelToken[] = [];
 
-// The parse is the slow part of a message, so it runs again only for new text or
-// options, and not each time something around the chat draws.
-const MarkdownBody = React.memo(ReactMarkdown);
+/** One block of a message. A block that did not change does not draw again. */
+const DrawnBlock = React.memo(function DrawnBlock({
+  block: { nodes, source, openFenceEnd },
+  shared,
+}: {
+  block: MarkdownBlock;
+  shared: Omit<MarkdownContextValue, "source" | "openFenceEnd">;
+}) {
+  const ctx = React.useMemo<MarkdownContextValue>(
+    () => ({ ...shared, source, openFenceEnd }),
+    [shared, source, openFenceEnd],
+  );
+  return <MarkdownContext.Provider value={ctx}>{nodes}</MarkdownContext.Provider>;
+});
 
 // A code span ends at a run of as many backticks as it starts with.
 const CODE_SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/gs;
@@ -1191,8 +1212,6 @@ export function MessageMarkdown({
       places: NO_PLACES,
     };
   }, [content, streaming, userTone, modelTags]);
-  const openFenceEnd =
-    streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
   const uiHost = React.useMemo<UiBlockHost>(
     () => ({
@@ -1203,16 +1222,14 @@ export function MessageMarkdown({
     }),
     [allowLink],
   );
-  const ctx = React.useMemo<MarkdownContextValue>(
+  const shared = React.useMemo(
     () => ({
-      source,
       userTone,
-      openFenceEnd,
       uiBlocks: uiBlocks && uiChat && !userTone,
       visualizations: visualizations && !userTone,
       uiHost,
     }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
+    [userTone, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
   const chatTools = React.useContext(ToolNamesContext);
@@ -1223,22 +1240,10 @@ export function MessageMarkdown({
   );
   const skillHover = useSkillHover(hoverCards);
   const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
-  const galleryImages = React.useMemo<ImageGallery["images"]>(() => [], []);
+  const galleryImages = React.useMemo<PlacedImage[]>(() => [], []);
   const gallery = React.useMemo<ImageGallery>(
     () => ({ images: galleryImages, open: setViewerIndex }),
     [galleryImages],
-  );
-  const rehypePlugins = React.useMemo(
-    () => [
-      ...REHYPE_PLUGINS,
-      rehypeHexSwatches,
-      rehypeGallery(galleryImages, allowLink),
-      // Before the skills, so that no other step cuts a marked tag in two.
-      ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
-      ...(userTone && skills.length > 0 ? [rehypeSkillTokens(skills.map((s) => s.name))] : []),
-      ...(toolLookup ? [rehypeToolNames(toolLookup, Boolean(streaming))] : []),
-    ],
-    [userTone, skills, places, galleryImages, allowLink, toolLookup, streaming],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
@@ -1277,34 +1282,57 @@ export function MessageMarkdown({
         }
       : base;
   }, [allowLink, headingLevelOffset]);
+  const drawBlocks = React.useMemo(
+    () =>
+      markdownBlocks(
+        (live) => ({
+          remarkPlugins: places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS,
+          rehypePlugins: [
+            ...REHYPE_PLUGINS,
+            rehypeHexSwatches,
+            rehypeGallery(galleryImages, allowLink),
+            // Before the skills, so that no other step cuts a marked tag in two.
+            ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
+            ...(userTone && skills.length > 0 ? [rehypeSkillTokens(skills.map((s) => s.name))] : []),
+            ...(toolLookup ? [rehypeToolNames(toolLookup, live)] : []),
+          ],
+          components,
+          urlTransform,
+          remarkRehypeOptions: footnoteIds,
+        }),
+        galleryImages,
+      ),
+    [userTone, skills, places, galleryImages, allowLink, toolLookup, components, footnoteIds],
+  );
+  // The parse is the slow part of a message, so it runs again only for new text or
+  // options, and not each time something around the chat draws.
+  const blocks = React.useMemo(() => {
+    const live = Boolean(streaming);
+    return drawBlocks(source, live, live && !userTone ? openFenceStart(source) : null);
+  }, [drawBlocks, source, streaming, userTone]);
   return (
-    <MarkdownContext.Provider value={ctx}>
-      <ImageGalleryContext.Provider value={gallery}>
-        {/* React hoists this into the head once, however many messages render. */}
-        <style href="skynet-message-markdown" precedence="default">
-          {MARKDOWN_CSS}
-        </style>
-        <div
-          dir="auto"
-          className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
-          style={codeStyle}
-          onPointerOver={skillHover.onPointerOver}
-          onPointerOut={skillHover.onPointerOut}
-          onDoubleClick={selectSnippet}
-        >
-          <MarkdownBody
-            remarkPlugins={places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS}
-            rehypePlugins={rehypePlugins}
-            components={components}
-            urlTransform={urlTransform}
-            remarkRehypeOptions={footnoteIds}
-          >
-            {source}
-          </MarkdownBody>
-          {skillHover.card}
-        </div>
-        <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
-      </ImageGalleryContext.Provider>
-    </MarkdownContext.Provider>
+    <ImageGalleryContext.Provider value={gallery}>
+      {/* React hoists this into the head once, however many messages render. */}
+      <style href="skynet-message-markdown" precedence="default">
+        {MARKDOWN_CSS}
+      </style>
+      <div
+        dir="auto"
+        className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
+        style={codeStyle}
+        onPointerOver={skillHover.onPointerOver}
+        onPointerOut={skillHover.onPointerOut}
+        onDoubleClick={selectSnippet}
+      >
+        {blocks.map((block, i) => (
+          <React.Fragment key={i}>
+            {i > 0 && "\n"}
+            <DrawnBlock block={block} shared={shared} />
+          </React.Fragment>
+        ))}
+        {skillHover.card}
+      </div>
+      <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
+    </ImageGalleryContext.Provider>
   );
 }

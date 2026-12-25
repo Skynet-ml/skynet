@@ -44,6 +44,8 @@ _PERCENT_ESCAPE = re.compile(r"%[0-9A-F]{2}")
 _REDACTED = REDACTED_CREDENTIAL.encode()
 _DESKTOP_LINK_TOKEN = re.compile(DESKTOP_LINK_TOKEN_RE.pattern.encode())
 CONNECTOR_COST_KIND = "tool"
+# The usage markup covers OpenRouter's credit fee. Skynet pays these vendors directly, so a call costs its list price.
+_CONNECTOR_POLICY = ChargePolicy("managed_model", model_markup=Decimal(1))
 # Payload key listing the owner's OAuth MCP connections, by name, that a run asks for.
 CONNECTORS_KEY = "env_connectors"
 # Payload key carrying each connector's scoped route; only the parent gateway writes it.
@@ -158,7 +160,7 @@ def tool_meter(
             "source": connector.price_source,
             "price_version": CONNECTOR_PRICE_VERSION,
         }
-        policy = ChargePolicy("managed_model")
+        policy = _CONNECTOR_POLICY
         quote = operation_quote(
             {"connector": connector.name, "tool": tool, "arguments": dict(arguments)}, price, policy, evidence
         )
@@ -815,7 +817,7 @@ def _relay(
 
         tool, arguments = call
         if tool in CONNECTORS[host].tools:
-            policy = ChargePolicy("managed_model")
+            policy = _CONNECTOR_POLICY
             state.cost_usd = float(policy.convert(CONNECTORS[host].tools[tool]).total * policy.cent_usd)
         answer = tool_meter(runtime, CONNECTORS[host])(tool, arguments, ToolCall(run))["body"]
     return mask.redact(answer) if isinstance(answer, bytes) else mask.stream(answer)

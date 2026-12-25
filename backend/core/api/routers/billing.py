@@ -30,7 +30,7 @@ from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
 from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
-from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
+from ...billing.pricing import BYOK_FEE_FRACTION, sandbox_markup, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
     CUSTOM_CENTS_MIN,
@@ -348,7 +348,8 @@ class UsageEntryResponse(BaseModel):
 class PricingTermsResponse(BaseModel):
     """The platform's live pricing terms, so client estimates never hardcode them."""
 
-    usage_markup: float = Field(description="Multiplier on provider cost for platform-paid tokens and sandbox compute.")
+    usage_markup: float = Field(description="Multiplier on provider cost for platform-paid model tokens.")
+    sandbox_markup: float = Field(description="Multiplier on vendor cost for sandbox usage.")
     byok_fee_fraction: float = Field(
         description="Skynet model fee for BYOK calls, as a fraction of provider cost; currently zero."
     )
@@ -361,10 +362,11 @@ def _pricing_terms() -> PricingTermsResponse:
     """Snapshot the current pricing terms from the billing modules.
 
     Returns:
-        The current markup, BYOK fee fraction (zero), and top-up fee.
+        The current markups, BYOK fee fraction (zero), and top-up fee.
     """
     return PricingTermsResponse(
         usage_markup=usage_markup(),
+        sandbox_markup=sandbox_markup(),
         byok_fee_fraction=BYOK_FEE_FRACTION,
         purchase_fee_rate=PURCHASE_FEE_RATE,
         purchase_fee_fixed_cents=PURCHASE_FEE_FIXED_CENTS,

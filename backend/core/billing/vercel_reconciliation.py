@@ -4,15 +4,26 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from .budgets import BudgetConflictError, BudgetError, BudgetService, OperationSnapshot
+from .budgets import BudgetConflictError, BudgetError, BudgetService, OperationSnapshot, ReconciliationSnapshot
 from .operation_pricing import json_fingerprint
 from .runtime import UsagePendingError
-from .vercel_usage import _SESSION_FIELDS, settlement_evidence, vercel_actual_usd, vercel_charge_policy
+from .vercel_usage import (
+    _SESSION_FIELDS,
+    settle_vercel_snapshot,
+    settlement_evidence,
+    vercel_actual_usd,
+    vercel_charge_policy,
+)
+
+# After these ends no worker of the run starts a box again. A budget limit or a pause is not here, because the run's
+# own worker can still finish its open work with the snapshot.
+_FINAL_CLOSES = frozenset({"job_failed", "job_deleted", "user_cancelled"})
 
 
 @dataclass(frozen=True)
@@ -112,14 +123,20 @@ class VercelSessionUsageClient:
 class VercelUsageReconciler:
     """Settle stopped provider sessions using their original immutable admission."""
 
-    def __init__(self, service: BudgetService, fetch_session: Callable[[str], Mapping[str, Any]]) -> None:
+    def __init__(
+        self,
+        service: BudgetService,
+        fetch_session: Callable[[str], Mapping[str, Any]],
+        delete_snapshot: Callable[[str], Mapping[str, Any]] | None = None,
+    ) -> None:
         """Bind the ledger to a trusted exact-session metadata reader.
 
         Args:
             service: Authoritative shared budget ledger.
             fetch_session: Authenticated control-plane reader; must never resume or create.
+            delete_snapshot: Deletes one run snapshot and returns its final state; None leaves snapshots alone.
         """
-        self.service, self.fetch_session = service, fetch_session
+        self.service, self.fetch_session, self.delete_snapshot = service, fetch_session, delete_snapshot
 
     def reconcile(self, operation_id: str, username: str) -> OperationSnapshot:
         """Recover final billing from durable evidence or one exact-session read.
@@ -143,6 +160,8 @@ class VercelUsageReconciler:
             return operation
         if operation.state not in {"dispatched", "pending"}:
             raise UsagePendingError("Only dispatched Vercel attempts require provider reconciliation.")
+        if prices.get("resource") == "snapshot":
+            return self._end_snapshot(record, username)
         session_id = operation.provider_request_id
         if not session_id:
             raise UsagePendingError("Vercel creation did not return an exact session identity; retain coverage.")
@@ -185,6 +204,43 @@ class VercelUsageReconciler:
             actual_cents=charge.total,
             actual_wallet_cents=charge.wallet,
             evidence=settlement_evidence(sanitized, usd, prices),
+        )
+
+    def _end_snapshot(self, record: ReconciliationSnapshot, username: str) -> OperationSnapshot:
+        """Delete and settle a run snapshot whose server stopped before it did.
+
+        Args:
+            record: The snapshot's hold.
+            username: The owner of the hold.
+
+        Returns:
+            The settled operation.
+
+        Raises:
+            UsagePendingError: When the run can still use the snapshot, or its delete is uncertain.
+            BudgetError: When the evidence breaks the reserved bounds.
+        """
+        operation, budget, prices = record.operation, record.operation.budget, record.price_snapshot
+        snapshot_id = operation.provider_request_id
+        if self.delete_snapshot is None or not snapshot_id:
+            raise UsagePendingError("The run snapshot has no known identity or no way to delete it; retain coverage.")
+        # A new generation starts no work before this hold ends, and no box may use a snapshot past its retention.
+        unused = (
+            operation.generation < budget.generation
+            or (budget.state == "closed" and budget.blocked_reason in _FINAL_CLOSES)
+            or datetime.now(UTC) >= record.created_at + timedelta(milliseconds=prices["request"]["retention_ms"])
+        )
+        if not unused:
+            raise UsagePendingError("The run can still use its snapshot; its worker deletes it.")
+        try:
+            snapshot = self.delete_snapshot(snapshot_id)
+        except Exception as error:
+            # The error text can hold provider details, so name only the failure kind.
+            raise UsagePendingError(
+                f"The run snapshot was not deleted ({type(error).__name__}); its reservation is retained."
+            ) from error
+        return settle_vercel_snapshot(
+            self.service, operation.id, username, snapshot, snapshot_id=snapshot_id, price_snapshot=prices
         )
 
     def sweep(self, *, limit: int = 100, after_id: str | None = None) -> ReconciliationPage:

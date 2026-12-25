@@ -64,8 +64,10 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
 from ..routers.agent_history import (
+    _WHITESPACE,
     ConversationWorkspace,
     ExtraRepository,
+    _fetch_previews,
     _fork_metadata,
     create_agent_history_router,
     ends_on_question,
@@ -2206,3 +2208,119 @@ def test_a_new_chat_keeps_the_repositories_of_its_first_message() -> None:
 
     stored = client.get(f"/agent/conversations/{chat_id}").json()["extra_repositories"]
     assert stored == [{"repository": "octo/lib", "repo_branch": None}]
+
+
+def _check_previews(engine: Engine) -> None:
+    """Check that each preview equals ``content.strip()[:200]`` and that the full text stays in the database.
+
+    Args:
+        engine: A database that has the chat tables.
+    """
+    spaces = "".join(char for char in map(chr, range(sys.maxunicode + 1)) if char.isspace())
+    assert spaces == _WHITESPACE
+    chats: dict[str, list[tuple[str, str]]] = {
+        "long": [("user", "x" * 5000), ("user", "later")],
+        "space-at-cut": [("user", " " + "a" * 199 + " tail")],
+        "emoji": [("user", "\U0001f600" * 250)],
+        "blank-first": [("assistant", "reply"), ("user", ""), ("user", spaces), ("user", "real")],
+        "blank-only": [("user", spaces)],
+        "no-user": [("assistant", "reply")],
+        "inner": [("user", "a\u200b \n b\u200b")],
+        "empty": [],
+        **{f"space-{ord(char):x}": [("user", f"{char} text{char}{char}")] for char in spaces},
+    }
+    ids = {name: str(uuid4()) for name in chats}
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.add_all(AgentConversationModel(id=chat, username="alice", title="t") for chat in ids.values())
+        session.flush()
+        for name, turns in chats.items():
+            for place, (role, content) in reversed(list(enumerate(turns))):
+                session.add(
+                    AgentMessageModel(
+                        conversation_id=ids[name],
+                        role=role,
+                        content=content,
+                        created_at=now + timedelta(seconds=place),
+                    )
+                )
+                session.flush()
+        statements: list[str] = []
+        loaded: list[str] = []
+
+        def note_statement(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+            """Keep each statement that the lookup sends."""
+            statements.append(statement)
+
+        def note_load(message: AgentMessageModel, _context: object) -> None:
+            """Keep each full message that the lookup loads."""
+            loaded.append(message.content)
+
+        session.expunge_all()
+        event.listen(engine, "before_cursor_execute", note_statement)
+        event.listen(AgentMessageModel, "load", note_load)
+        try:
+            previews = _fetch_previews(session, list(ids.values()))
+        finally:
+            event.remove(AgentMessageModel, "load", note_load)
+            event.remove(engine, "before_cursor_execute", note_statement)
+        session.rollback()
+
+    expected = {
+        ids[name]: next(text.strip()[:200] for role, text in turns if role == "user" and text.strip())
+        for name, turns in chats.items()
+        if any(role == "user" and text.strip() for role, text in turns)
+    }
+    assert previews == expected
+    assert len(statements) == 1
+    assert loaded == []
+
+
+def test_previews_are_trimmed_and_cut_by_the_database() -> None:
+    """The list's preview lookup loads no full message and trims as Python does."""
+    _, store = _client(_ALICE)
+    _check_previews(store._engine)
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_previews_are_trimmed_and_cut_by_postgres() -> None:
+    """PostgreSQL gives the same previews as SQLite and Python."""
+    db_url = app_env("APP_TEST_DB_URL")
+    assert db_url is not None
+    migrate_test_db(db_url)
+    engine = create_engine(db_url)
+    try:
+        _check_previews(engine)
+    finally:
+        engine.dispose()
+
+
+def test_a_list_without_previews_reads_no_message() -> None:
+    """``previews=false`` skips the message lookup, and no list reads the saved pane tabs."""
+    client, store = _client(_ALICE)
+    chat = str(uuid4())
+    with Session(store._engine) as session:
+        session.add(AgentConversationModel(id=chat, username="alice", title="t", pane_tabs={"tabs": []}))
+        session.flush()
+        session.add(AgentMessageModel(conversation_id=chat, role="user", content="first"))
+        session.commit()
+    statements: list[str] = []
+
+    def note_statement(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Keep each statement that a list sends."""
+        statements.append(statement)
+
+    event.listen(store._engine, "before_cursor_execute", note_statement)
+    (full,) = client.get("/agent/conversations").json()
+    with_previews = statements.copy()
+    statements.clear()
+    (short,) = client.get("/agent/conversations", params={"previews": False}).json()
+
+    assert full["preview"] == "first"
+    assert short == {**full, "preview": None}
+    assert len(statements) == len(with_previews) - 1
+    assert not any("agent_messages" in sql for sql in statements)
+    assert not any("pane_tabs" in sql for sql in with_previews + statements)

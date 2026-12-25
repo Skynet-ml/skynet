@@ -54,8 +54,8 @@ BROWSERBASE = "mcp.browserbase.com"
 
 @pytest.fixture(autouse=True)
 def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Configure every connector key and pin the usage markup to 1.0."""
-    monkeypatch.setattr(settings, "usage_markup", 1.0)
+    """Configure every connector key and set a usage markup that no connector price may include."""
+    monkeypatch.setattr(settings, "usage_markup", 1.5)
     monkeypatch.setattr(settings, "google_maps_api_key", SecretStr(MAPS_KEY))
     monkeypatch.setattr(settings, "browserbase_api_key", SecretStr(BROWSERBASE_KEY))
 
