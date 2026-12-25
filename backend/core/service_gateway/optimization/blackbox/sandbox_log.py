@@ -26,7 +26,7 @@ import logging
 import re
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from typing import Any
 
 from .... import run_log
@@ -67,7 +67,7 @@ _chunk: contextvars.ContextVar[dict[_RecordWriter, list[logging.LogRecord]] | No
 
 
 @contextlib.contextmanager
-def _one_write() -> Iterator[None]:
+def _one_write() -> Generator[None]:
     """Give each writer the records of the block in one call, when the block ends or raises.
 
     Yields:
