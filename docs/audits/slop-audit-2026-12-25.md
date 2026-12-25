@@ -30,7 +30,6 @@ For copied logic, the count is the lines saved after a merge into one shared hel
 | Second agent: slop | 2,749 |
 | Second agent: needed (removed from this report) | 303 |
 | Second agent: not sure (removed from this report) | 129 |
-
 | Third agent: finding stands | 1,396 |
 | Third agent: refuted or not sure (removed from this report) | 27 |
 | Third agent did not check (small, low-risk copies, repeated tests and comments) | 1,326 |
