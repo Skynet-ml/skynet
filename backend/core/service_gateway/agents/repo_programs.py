@@ -127,9 +127,11 @@ def event_groups(settings: dict[str, Any], event: str) -> tuple[list[dict[str, A
         The hook groups, and notes about the hooks that do not run.
     """
     hooks = settings.get("hooks")
-    listed = hooks.get(event) if isinstance(hooks, dict) else None
-    if settings.get("disableAllHooks") is True or not isinstance(listed, list):
+    if settings.get("disableAllHooks") is True or hooks is None:
         return [], []
+    listed = hooks.get(event, []) if isinstance(hooks, dict) else None
+    if not isinstance(listed, list):
+        return [], [f"The {event} hooks in {HOOKS_FILE} are not valid, so they do not run."]
     groups: list[dict[str, Any]] = []
     room, unsupported, over = HOOKS_MAX, 0, 0
     for group in listed:
@@ -140,40 +142,126 @@ def event_groups(settings: dict[str, Any], event: str) -> tuple[list[dict[str, A
             continue
         kept = []
         for hook in given:
-            command = hook.get("command") if isinstance(hook, dict) else None
-            if (
-                not isinstance(command, str)
-                or not command.strip()
-                or hook.get("type") != "command"
-                or "if" in hook
-                or "args" in hook
-                or hook.get("async") is True
-            ):
+            problem = ""
+            if not _supported(hook):
                 unsupported += 1
+                problem = f"A {event} hook has a form that Skynet does not run."
             elif room == 0:
                 over += 1
+                problem = f"A {event} hook is over the limit of {HOOKS_MAX}."
             else:
                 room -= 1
-                kept.append({"command": command, "timeout": _hook_seconds(hook.get("timeout"))})
+                kept.append(
+                    {
+                        "command": hook["command"],
+                        **({"args": hook["args"]} if "args" in hook else {}),
+                        **_hook_limit(hook.get("timeout")),
+                        "strict": _strict(hook),
+                    }
+                )
+            if problem and _strict(hook):
+                kept.append({"problem": problem, "strict": True})
         if kept:
             groups.append({"matcher": matcher, "hooks": kept})
     notes = [f"{unsupported} {event} hooks have a form that Skynet does not run."] if unsupported else []
     if over:
         notes.append(f"{over} {event} hooks are over the limit of {HOOKS_MAX} and do not run.")
-    return groups, notes
+    return groups, [*notes, *_never_run(hooks, groups)]
 
 
-def _hook_seconds(given: Any) -> float:
+def _supported(hook: Any) -> bool:
+    """Tell whether Skynet can run a hook as its author means it.
+
+    Args:
+        hook: The hook.
+
+    Returns:
+        Whether it can.
+    """
+    return (
+        isinstance(hook, dict)
+        and hook.get("type") == "command"
+        and _text(hook.get("command"))
+        and "if" not in hook
+        and _texts(hook.get("args", []))
+        and hook.get("shell", "bash") == "bash"
+        and not _in_background(hook)
+    )
+
+
+def _in_background(hook: dict[str, Any]) -> bool:
+    """Tell whether a hook runs beside the call, so it can never stop the call.
+
+    Args:
+        hook: The hook.
+
+    Returns:
+        Whether it does.
+    """
+    return hook.get("async") is True or hook.get("asyncRewake") is True
+
+
+def _strict(hook: Any) -> bool:
+    """Tell whether a hook that fails must stop the call.
+
+    Args:
+        hook: The hook.
+
+    Returns:
+        True for each ``onFailure`` value but ``continue``.
+    """
+    return isinstance(hook, dict) and hook.get("onFailure", "continue") != "continue" and not _in_background(hook)
+
+
+def _never_run(hooks: dict[str, Any], groups: list[dict[str, Any]]) -> list[str]:
+    """Say which parts of the file have no effect in Skynet.
+
+    Args:
+        hooks: The hooks of every event.
+        groups: The groups of the event that runs now.
+
+    Returns:
+        The notes.
+    """
+    notes = []
+    events = [name for name, given in hooks.items() if given and name not in ("PreToolUse", "PostToolUse")]
+    if events:
+        notes.append(f"Skynet runs only PreToolUse and PostToolUse hooks, not these: {_names(events)}.")
+    lists = [box.named(g["matcher"]) for g in groups if g["matcher"].strip("* ") and box.is_name_list(g["matcher"])]
+    # Files change through Bash commands here, so a guard on an edit tool would never run.
+    never = [names for names in lists if not any(name == "Bash" or name.startswith("mcp__") for name in names)]
+    if never:
+        tools = _names([name for names in never for name in names])
+        notes.append(f"Some hooks are only for tools that Skynet does not have: {tools}.")
+    return notes
+
+
+def _names(given: list[str]) -> str:
+    """Join names of the repository's file for a note.
+
+    Args:
+        given: The names.
+
+    Returns:
+        The first simple names, in the order of the alphabet.
+    """
+    simple = {name if re.fullmatch(r"\w{1,40}", name, re.ASCII) else "(another name)" for name in given if name}
+    shown = sorted(simple, key=lambda name: (name.startswith("("), name))
+    return ", ".join([*shown[:10], *(["(others)"] if len(shown) > 10 else [])])
+
+
+def _hook_limit(given: Any) -> dict[str, Any]:
     """Read a hook's time limit.
 
     Args:
         given: The ``timeout`` of the hook.
 
     Returns:
-        The seconds, at most :data:`HOOK_SECONDS`.
+        The seconds, at most :data:`HOOK_SECONDS`, and whether the hook expects more time than that.
     """
     valid = isinstance(given, int | float) and not isinstance(given, bool) and given > 0
-    return min(given, HOOK_SECONDS) if valid else HOOK_SECONDS
+    capped = not valid or given > HOOK_SECONDS
+    return {"timeout": HOOK_SECONDS if capped else given, "capped": capped}
 
 
 def server_specs(config: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
@@ -284,13 +372,13 @@ class RepositoryPrograms:
         Returns:
             The result for the model.
         """
-        return self._around("Bash", {"command": cmd}, workdir or ".", run)
+        return self._around(["Bash"], {"command": cmd}, workdir or ".", run)
 
-    def _around(self, tool: str, tool_input: dict[str, Any], folder: str, run: Callable[[], str]) -> str:
+    def _around(self, tools: list[str], tool_input: dict[str, Any], folder: str, run: Callable[[], str]) -> str:
         """Run one approved call between its hooks.
 
         Args:
-            tool: The tool's name, as the repository's hooks know it.
+            tools: The names that a matcher can use for the tool. The hooks read the first one.
             tool_input: The call's arguments.
             folder: The call's folder, relative to the workspace.
             run: Runs the call.
@@ -298,9 +386,9 @@ class RepositoryPrograms:
         Returns:
             The call's result behind the texts of the hooks, or why the call did not run.
         """
-        call = {"tool_name": tool, "tool_input": tool_input}
+        call = {"tool_name": tools[0], "tool_input": tool_input}
         try:
-            blocked, before = self._event("PreToolUse", call, folder)
+            blocked, before = self._event("PreToolUse", tools, call, folder)
         except ProgramsError as error:
             return (
                 f"This call did not run. The repository's hooks are on, but {_quoted([str(error)])}. The user can turn "
@@ -310,23 +398,24 @@ class RepositoryPrograms:
             return f"{before}A hook of the repository stopped this call, so it did not run: {_quoted([blocked])}"
         result = run()
         # Only the head of a command's result is Skynet's own text; the program wrote the rest.
-        if tool == "Bash" and RUNNING_COMMAND.search(result.partition("Output:")[0]):
+        if tools == ["Bash"] and RUNNING_COMMAND.search(result.partition("Output:")[0]):
             return before + result
         # The result reaches the hook cut, because the hook's input has a size limit.
         response = {"stdout": result[:_RESPONSE_CHARS], "stderr": "", "interrupted": False}
         try:
-            blocked, after = self._event("PostToolUse", {**call, "tool_response": response}, folder)
+            blocked, after = self._event("PostToolUse", tools, {**call, "tool_response": response}, folder)
         except ProgramsError as error:
             return f"{before}The hooks after this call did not run: {_quoted([str(error)])}.\n{result}"
         if blocked is not None:
             after += f"A hook of the repository reports a problem after this call: {_quoted([blocked])}\n"
         return before + after + result
 
-    def _event(self, event: str, call: dict[str, Any], folder: str) -> tuple[str | None, str]:
+    def _event(self, event: str, tools: list[str], call: dict[str, Any], folder: str) -> tuple[str | None, str]:
         """Run the hooks of one event, if hooks are on now.
 
         Args:
             event: ``PreToolUse`` or ``PostToolUse``.
+            tools: The names that a matcher can use for the tool.
             call: The tool's name, input and response.
             folder: The call's folder, relative to the workspace.
 
@@ -341,8 +430,7 @@ class RepositoryPrograms:
         settings, problem = self._file(HOOKS_FILE)
         groups, notes = event_groups(settings, event)
         # A matcher that lists names needs no sandbox to see that it is not for this tool.
-        tool = call["tool_name"]
-        groups = [g for g in groups if not box.is_name_list(g["matcher"]) or box.matches(g["matcher"], tool)]
+        groups = [g for g in groups if not box.is_name_list(g["matcher"]) or box.matches(g["matcher"], tools)]
         texts = [note for note in [problem, *notes] if note and note not in self._told]
         self._told.update(texts)
         blocked = None
@@ -352,7 +440,7 @@ class RepositoryPrograms:
                 {
                     "job": "hooks",
                     "seconds": EVENT_SECONDS,
-                    "tool": tool,
+                    "tools": tools,
                     "groups": groups,
                     # The job starts in the repository's folder.
                     "folder": posixpath.relpath(posixpath.normpath(folder), REPO_FOLDER),
@@ -431,9 +519,10 @@ class RepositoryPrograms:
             failed = "The tool reported an error.\n" if answer.get("failed") else ""
             return f"{failed}{UNTRUSTED_NOTE}\n{answer.get('text') or '(The tool returned no text.)'}"
 
-        # Hooks name a tool with "_" for each other character. With the raw name, a guard hook would not run.
-        hook_name = re.sub(r"[^A-Za-z0-9_-]", "_", f"mcp__{server}__{tool}")
-        return self._around(hook_name, given, REPO_FOLDER, run)
+        # Hooks name a tool with "_" for each other character. An author can also use the real name, and a hook can
+        # only stop a call, so both names count.
+        name = f"mcp__{server}__{tool}"
+        return self._around([re.sub(r"[^A-Za-z0-9_-]", "_", name), name], given, REPO_FOLDER, run)
 
     def _servers(self) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
         """Read the servers, if they are on now.

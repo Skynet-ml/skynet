@@ -75,6 +75,8 @@ def _turn_off(engine: Engine, row_id: str) -> None:
         session.commit()
 
 
+_real_folder_names = github.folder_names
+
 # The only folder that a chat with ``acme/shop`` may list.
 _SHOP_SKILLS = ("acme/shop", "a" * 40, ".claude/skills")
 
@@ -397,6 +399,50 @@ def test_each_repository_and_commit_has_its_own_skills(monkeypatch: pytest.Monke
         [skill] = web_skills.repo_skills(lambda: None, chat_repo.RepoChoice(name, "dev", "ok", commit))
         assert f"From {name} {commit}." in skill.body
     assert reads == places
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["symlink", "submodule", "file"])
+@pytest.mark.parametrize("linked", [".claude", ".claude/skills", None])
+async def test_a_linked_skills_folder_is_said_and_never_a_silent_miss(
+    engine: Engine, repo_files: _RepoFiles, monkeypatch: pytest.MonkeyPatch, linked: str | None, kind: str
+) -> None:
+    """Check the note for a link in place of a folder, and no note for a repository without skills."""
+
+    def get_json(url: str, **_options: Any) -> Any:
+        """Answer as GitHub does for a path of the commit.
+
+        Args:
+            url: The address of the path.
+
+        Returns:
+            The entries of a folder, or the entry that is no folder.
+
+        Raises:
+            DomainError: For a path that is not there or is behind a link.
+        """
+        path = url.partition("/contents")[2].strip("/")
+        if linked and path == linked:
+            return {"type": kind, "path": path}
+        if path == "" or (path == ".claude" and linked):
+            return [{"type": "dir", "name": ".claude"}]
+        raise DomainError("connectors.not_found", status=404, provider="GitHub")
+
+    monkeypatch.setattr(github, "folder_names", _real_folder_names)
+    monkeypatch.setattr(github, "get_json", get_json)
+    system, _last = await _turn(engine, state=_REPO_STATE)
+    assert (".claude/skills is not a regular folder in the selected commit" in system) is bool(linked)
+
+
+def test_the_note_finds_a_repository_with_capital_letters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the note uses the same key as the read, and that the note itself asks GitHub nothing."""
+    choice = chat_repo.RepoChoice("Acme/Shop", "dev", "ok", "a" * 40)
+    monkeypatch.setattr(github, "folder_names", lambda *_args: [])
+    monkeypatch.setattr(github, "config_file_at", lambda *_args: {"not_a_file": True})
+    monkeypatch.setattr(web_skills, "_cache", type(web_skills._cache)())
+    assert web_skills.repo_skills_note(choice) == ""
+    assert web_skills.repo_skills(lambda: None, choice) == []
+    assert "not a regular folder" in web_skills.repo_skills_note(choice)
 
 
 def test_a_repository_description_adds_no_line_to_the_prompt(repo_files: _RepoFiles) -> None:

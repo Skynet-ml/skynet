@@ -464,6 +464,7 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
             the path being absent.
     """
     owner, name = _split_repo(full_name)
+    missing = {"content": None, "size": None, "missing": True, "too_large": False}
     try:
         body = get_json(
             _contents_url(owner, name, path.strip("/")),
@@ -474,10 +475,9 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
     except DomainError as exc:
         if exc.code != "connectors.not_found":
             raise
-        body = None
+        return missing
     if not isinstance(body, dict) or body.get("type") != "file":
-        missing = {"content": None, "size": None, "missing": True, "too_large": False}
-        return missing if body is None else {**missing, "not_a_file": True}
+        return {**missing, "not_a_file": True}
     size = body.get("size") if isinstance(body.get("size"), int) else None
     if size is not None and size > max_bytes:
         return {"content": None, "size": size, "missing": False, "too_large": True}
@@ -498,6 +498,55 @@ def file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: i
     if len(content) > max_bytes:
         return {"content": None, "size": len(content), "missing": False, "too_large": True}
     return {"content": content, "size": len(content), "missing": False, "too_large": False}
+
+
+def config_file_at(token: str | None, full_name: str, ref: str, path: str, max_bytes: int) -> dict[str, Any]:
+    """Read one file as :func:`file_at` does, and find out why a missing file is missing.
+
+    GitHub answers "not found" for a path behind a linked folder and for a
+    repository that the token can no longer read. A guard of the repository must
+    not go away without a word, so this looks at each folder above the file.
+    It never follows a link.
+
+    Args:
+        token: Bearer token with read access to the repository; ``None`` for
+            an anonymous read of a public repository.
+        full_name: The repository as ``owner/name``.
+        ref: Commit id, branch or tag; empty for the default branch.
+        path: File path inside the repository.
+        max_bytes: Files larger than this are reported but not read.
+
+    Returns:
+        The answer of :func:`file_at`. ``"not_a_file": True`` also stands for a
+        path with a link, submodule or file in place of a folder above it.
+
+    Raises:
+        DomainError: When GitHub does not say whether the path is there.
+    """
+    found = file_at(token, full_name, ref, path, max_bytes)
+    if not found["missing"] or found.get("not_a_file"):
+        return found
+    owner, name = _split_repo(full_name)
+    parts = path.strip("/").split("/")
+    # The root comes first: it is always there, so "not found" for it is a lost access.
+    for depth in range(len(parts)):
+        try:
+            entry = get_json(
+                _contents_url(owner, name, "/".join(parts[:depth])),
+                provider=PROVIDER,
+                headers=_headers(token),
+                params={"ref": ref} if ref else None,
+            )
+        except DomainError as exc:
+            if depth == 0 or exc.code != "connectors.not_found":
+                raise
+            return found
+        if isinstance(entry, list):
+            continue
+        if depth and isinstance(entry, dict) and entry.get("type") in ("symlink", "submodule", "file"):
+            return {**found, "not_a_file": True}
+        raise DomainError("connectors.provider_error", status=502, provider=label(PROVIDER), status_code=200)
+    return found
 
 
 def clean_file_path(raw: str) -> str:

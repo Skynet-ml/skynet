@@ -4316,6 +4316,8 @@
   "agent.approval.kind.file_change": "ファイルを変更",
   "agent.approval.kind.file_read": "ファイルを読み取る",
   "agent.approval.kind.mcp_tool": "ツールを使う",
+  "agent.approval.mcp_server": "サーバー",
+  "agent.approval.mcp_tool": "ツール",
   "agent.approval.kind.other": "操作を許可",
   "agent.approval.note_label": "エージェントが代わりにすべきこと",
   "agent.approval.note_placeholder": "例: 代わりに名前を変更する",

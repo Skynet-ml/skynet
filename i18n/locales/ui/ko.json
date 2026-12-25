@@ -4316,6 +4316,8 @@
   "agent.approval.kind.file_change": "파일 변경",
   "agent.approval.kind.file_read": "파일 읽기",
   "agent.approval.kind.mcp_tool": "도구 사용",
+  "agent.approval.mcp_server": "서버",
+  "agent.approval.mcp_tool": "도구",
   "agent.approval.kind.other": "작업 허용",
   "agent.approval.note_label": "에이전트가 대신 해야 할 일",
   "agent.approval.note_placeholder": "예: 대신 이름을 바꿔 주세요",

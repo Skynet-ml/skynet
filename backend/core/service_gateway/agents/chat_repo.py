@@ -253,7 +253,7 @@ def _choice(github_token: GithubToken | None, username: str, repository: str, re
                 f"Your GitHub connection cannot read {repository} now. Check its access or select another repository."
             )
         return RepoChoice(repository, ref, "refused", problem=problem)
-    read = partial(github.file_at, token, repository, commit)
+    read = partial(github.config_file_at, token, repository, commit)
     return RepoChoice(repository, ref, "ok", commit=commit, fetch=fetch, gaps=gaps, read=read)
 
 

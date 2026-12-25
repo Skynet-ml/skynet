@@ -43,6 +43,8 @@
   "agent.approval.kind.file_change": "Change files",
   "agent.approval.kind.file_read": "Read files",
   "agent.approval.kind.mcp_tool": "Use a tool",
+  "agent.approval.mcp_server": "Server",
+  "agent.approval.mcp_tool": "Tool",
   "agent.approval.kind.other": "Allow an action",
   "agent.approval.note_label": "What the agent should do instead",
   "agent.approval.note_placeholder": "For example: rename it instead",

@@ -739,3 +739,23 @@ void test("a folder request shows hidden characters of its path and its reason",
   assert.ok(container.textContent?.includes("a\\u202eb"), container.innerHTML);
   await React.act(async () => root.unmount());
 });
+
+for (const denied of [false, true]) {
+  void test(`a call of a repository's server names the server and the tool${denied ? " after a denial" : ""}`, async () => {
+    const { container, root } = await mount({
+      tool: "repository_mcp_call",
+      ...(denied && { auto_review: { denied: true } }),
+      arguments: { server: hidden(0x202e), tool: `<b>x</b>${"y".repeat(500)}`, arguments: {} },
+    });
+    const names = container.querySelector('[data-testid="approval-mcp-call"]');
+    assert.ok(names, container.innerHTML);
+    assert.equal(names.closest("details, [hidden]"), null);
+    const text = names.textContent ?? "";
+    assert.match(text, /Server/);
+    assert.ok(text.includes("a\\u202eb"), text);
+    assert.ok(text.includes("<b>x</b>yyy"), text);
+    assert.ok(text.includes("…") && text.length < 300, String(text.length));
+    for (const name of names.querySelectorAll("bdi")) assert.equal(name.getAttribute("dir"), "ltr");
+    await React.act(async () => root.unmount());
+  });
+}

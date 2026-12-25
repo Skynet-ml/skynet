@@ -62,7 +62,7 @@ _REPO_READS_AT_ONCE = 8
 # The skills of one commit never change, so the next turns do not read them again.
 _CACHED_COMMITS = 64
 _CACHED_TEXT_MAX_CHARS = 500_000
-_cache: OrderedDict[tuple[str, str], list[tuple[str, str]]] = OrderedDict()
+_cache: OrderedDict[tuple[str, str], tuple[list[tuple[str, str]], bool]] = OrderedDict()
 _cache_lock = threading.Lock()
 
 # The folder of the account skills in a chat's sandbox. A saved workspace leaves out names that start this way.
@@ -538,7 +538,7 @@ def skill_archives(
     return live, read()
 
 
-def _read_repo_skills(token: str | None, choice: RepoChoice) -> list[tuple[str, str]]:
+def _read_repo_skills(token: str | None, choice: RepoChoice) -> tuple[list[tuple[str, str]], bool]:
     """Read the skill files of a repository at its pinned commit.
 
     Args:
@@ -546,17 +546,23 @@ def _read_repo_skills(token: str | None, choice: RepoChoice) -> list[tuple[str, 
         choice: The repository, which the caller can read now.
 
     Returns:
-        Each skill's name and file text.
+        Each skill's name and file text, and whether a link, submodule or file is in place of the skills folder or of
+        a folder above it.
     """
     try:
         folders = github.folder_names(token, choice.repository, choice.commit, REPO_SKILLS_FOLDER)
     except DomainError as error:
-        if error.code == "connectors.not_found":
-            return []
-        raise
+        if error.code != "connectors.not_found":
+            raise
+        folders = []
+    if not folders:
+        # GitHub gives no reason, and a linked folder must not look like a repository without skills.
+        path = f"{REPO_SKILLS_FOLDER}/{SKILL_FILE}"
+        read = github.config_file_at(token, choice.repository, choice.commit, path, MAX_SKILL_BYTES)
+        return [], bool(read.get("not_a_file"))
     names = sorted(name for name in folders if is_skill_name(name))[:REPO_SKILLS_MAX]
 
-    def read(name: str) -> str | None:
+    def read_skill(name: str) -> str | None:
         """Read one skill file.
 
         Args:
@@ -575,14 +581,68 @@ def _read_repo_skills(token: str | None, choice: RepoChoice) -> list[tuple[str, 
         return None if cut else content.replace("\0", "")
 
     with ThreadPoolExecutor(max_workers=_REPO_READS_AT_ONCE, thread_name_prefix="repo-skills") as pool:
-        texts = list(pool.map(read, names))
+        texts = list(pool.map(read_skill, names))
     found, total = [], 0
     for name, content in zip(names, texts, strict=True):
         if content is None or total + len(content) > _REPO_TEXT_MAX_CHARS:
             continue
         total += len(content)
         found.append((name, content))
+    return found, False
+
+
+def _repo_texts(github_token: Any, choice: RepoChoice | None) -> tuple[list[tuple[str, str]], bool]:
+    """Read the skills folder of the repository that a chat selected, once for each commit.
+
+    Args:
+        github_token: Returns the caller's GitHub token, or None.
+        choice: The repository, as this turn's access check left it.
+
+    Returns:
+        The same as :func:`_read_repo_skills`; nothing when the caller cannot read the repository now, or on a failed
+        read.
+    """
+    if choice is None or choice.state != "ok" or not choice.repository:
+        return [], False
+    key = (choice.repository.lower(), choice.commit)
+    with _cache_lock:
+        found = _cache.get(key)
+    if found is None:
+        try:
+            found = _read_repo_skills(load_token(github_token).token, choice)
+        except Exception as error:
+            # The chat works without these skills, and the next turn reads them again.
+            logger.warning("Could not read the skills of a chat's repository: %s", type(error).__name__)
+            return [], False
+        if sum(len(content) for _name, content in found[0]) <= _CACHED_TEXT_MAX_CHARS:
+            with _cache_lock:
+                _cache[key] = found
+                while len(_cache) > _CACHED_COMMITS:
+                    _cache.popitem(last=False)
     return found
+
+
+def repo_skills_note(choice: RepoChoice | None) -> str:
+    """Tell the agent when the skills folder of the selected repository is there but Skynet does not use it.
+
+    Call it after :func:`repo_skills`: it only looks at what that call found, so it never asks GitHub again.
+
+    Args:
+        choice: The repository, as this turn's access check left it.
+
+    Returns:
+        The note, or an empty string.
+    """
+    if choice is None or choice.state != "ok":
+        return ""
+    with _cache_lock:
+        found = _cache.get((choice.repository.lower(), choice.commit))
+    if found is None or not found[1]:
+        return ""
+    return (
+        f"{REPO_SKILLS_FOLDER} is not a regular folder in the selected commit, so Skynet does not use it. The "
+        "repository's skills are not listed. Tell the user when they ask for one."
+    )
 
 
 def repo_skills(github_token: Any, choice: RepoChoice | None) -> list[Skill]:
@@ -595,26 +655,9 @@ def repo_skills(github_token: Any, choice: RepoChoice | None) -> list[Skill]:
     Returns:
         The skills by name; empty when the caller cannot read the repository now, or on a failed read.
     """
-    if choice is None or choice.state != "ok" or not choice.repository:
-        return []
-    key = (choice.repository.lower(), choice.commit)
-    with _cache_lock:
-        texts = _cache.get(key)
-    if texts is None:
-        try:
-            texts = _read_repo_skills(load_token(github_token).token, choice)
-        except Exception as error:
-            # The chat works without these skills, and the next turn reads them again.
-            logger.warning("Could not read the skills of a chat's repository: %s", type(error).__name__)
-            return []
-        if sum(len(content) for _name, content in texts) <= _CACHED_TEXT_MAX_CHARS:
-            with _cache_lock:
-                _cache[key] = texts
-                while len(_cache) > _CACHED_COMMITS:
-                    _cache.popitem(last=False)
     skills = [
         parse_skill(name, PurePosixPath(REPO_FOLDER, REPO_SKILLS_FOLDER, name, SKILL_FILE), content)
-        for name, content in texts
+        for name, content in _repo_texts(github_token, choice)[0]
     ]
     return [replace(skill, description=_one_line(skill.description)) for skill in skills]
 
@@ -655,6 +698,7 @@ __all__ = [
     "load_account_skill",
     "read_upload",
     "repo_skills",
+    "repo_skills_note",
     "skill_archives",
     "store_skill",
     "too_large",

@@ -287,7 +287,7 @@ from .subagents import (
 from .tagged_models import TaggedModels
 from .todo_tools import TODO_WRITE_TOOL, TodoState, todo_tool
 from .tool_output import ToolOutputStream, tool_stream
-from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files
+from .web_skills import SKILL_WORKSPACE_PROMPT, WEB_SKILLS_PROMPT, chat_skills, has_skill_files, repo_skills_note
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
     EDIT_FILE_TOOL,
@@ -6939,6 +6939,8 @@ async def _drive_generalist_agent(
                     github_token,
                     skills_repo,
                 )
+                if note := repo_skills_note(skills_repo):
+                    files_prompt = f"{files_prompt}\n\n{note}"
                 load_skill = chat_skill_loader(
                     feedback_target.engine, feedback_target.username, feedback_target.conversation_id
                 )

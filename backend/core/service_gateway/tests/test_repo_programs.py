@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
+from core.connectors import github
 from core.service_gateway.agents import repo_box_programs as box
 from core.service_gateway.agents import repo_programs
 from core.service_gateway.agents.attachment_sandbox import command_tools
@@ -263,6 +264,127 @@ def test_a_slow_a_broken_and_a_failing_hook_do_not_stop_the_turn(
     assert len(result) < 6_000
 
 
+@pytest.mark.parametrize(
+    ("hook", "why"),
+    [
+        ({"command": "sleep 20", "timeout": 0.5}, "did not end in 0.5 seconds"),
+        ({"command": "echo oops >&2; exit 1"}, "exit code 1: oops"),
+        ({"command": """echo '{"hookSpecificOutput":{"permissionDecision":"allow"}}'; exit 1"""}, "exit code 1"),
+        ({"command": "no-such-guard"}, "exit code 127"),
+        ({"command": "no-such-guard", "args": ["x"]}, "could not start"),
+        ({"command": "x" * 5000, "args": []}, "could not start"),
+        ({"command": """echo '{"decision":"deny"}'"""}, "is not valid"),
+        ({"command": """echo '{"hookSpecificOutput":[]}'"""}, "is not valid"),
+        ({"command": "true", "shell": "powershell"}, "has a form that Skynet does not run"),
+        ({"command": "true", "matcher": "["}, "is not valid"),
+    ],
+    ids=[
+        "slow",
+        "fails",
+        "allows and fails",
+        "missing",
+        "missing with args",
+        "long name",
+        "word",
+        "shape",
+        "form",
+        "matcher",
+    ],
+)
+def test_a_guard_that_must_not_fail_stops_the_call_when_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook: dict[str, Any], why: str
+) -> None:
+    """``onFailure: block`` makes each way to fail a block with its reason (RC-b-3)."""
+    more = {**hook, "onFailure": "block"}
+    settings = _hooks([_group(more.pop("command"), matcher=more.pop("matcher", "Bash"), **more)])
+    _, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+    result = programs.around_command("x", None, lambda: pytest.fail("it ran"))
+    assert "stopped this call, so it did not run" in result
+    assert why in result
+    assert "onFailure" in result
+
+
+def test_a_guard_that_must_not_fail_lets_a_call_through_when_it_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``onFailure`` changes nothing for a hook that ends well, is for another tool or runs in the background."""
+    groups = [
+        _group("true", "echo a note", onFailure="block"),
+        _group("exit 1", matcher="mcp__good__env", onFailure="block"),
+        _group("exit 1", onFailure="block", **{"async": True}),
+        _group("echo oops >&2; exit 1", onFailure="continue"),
+    ]
+    chat, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": _hooks(groups)}, hooks=True)
+    result = _run(chat, programs, "echo fine")
+    assert "exit code 1: oops" in result
+    assert result.endswith("fine\n")
+
+
+def test_a_hook_that_skynets_own_limit_cuts_stops_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The author gave the guard more time than Skynet does, so nobody knows its answer."""
+    monkeypatch.setattr(repo_programs, "HOOK_SECONDS", 1)
+    limits: list[dict[str, Any]] = [{}, {"timeout": 300}]
+    for more in limits:
+        settings = _hooks([_group("sleep 20; exit 2", **more)])
+        folder = tmp_path / str(len(more))
+        folder.mkdir()
+        _, programs = _open(folder, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+        result = programs.around_command("x", None, lambda: pytest.fail("it ran"))
+        assert "did not end in 1 seconds, the longest time that Skynet gives a hook" in result
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 7])
+def test_a_block_in_the_answer_counts_with_every_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """The exit code does not hide what the answer says."""
+    deny = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "rule 9"}}
+    settings = _hooks([_group(f"echo {shlex.quote(json.dumps(deny))}; echo noise >&2; exit {code}")])
+    _, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
+    result = programs.around_command("x", None, lambda: pytest.fail("it ran"))
+    assert "so it did not run: rule 9" in result
+
+
+def test_a_hook_with_arguments_starts_without_a_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The program gets each argument as it is, with the repository's folder filled in."""
+    script = b"import sys\nprint(sys.argv[1:], file=sys.stderr)\nsys.exit(2)\n"
+    settings = _hooks([_group("python3", args=["${CLAUDE_PROJECT_DIR}/tools/guard.py", "$HOME; a b"])])
+    files = {".claude/settings.json": settings, "tools/guard.py": script}
+    _, programs = _open(tmp_path, monkeypatch, files, hooks=True)
+    result = programs.around_command("x", None, lambda: pytest.fail("it ran"))
+    assert "so it did not run: ['$HOME; a b']" in result
+
+
+def test_the_agent_learns_what_skynet_does_not_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A guard that has no effect here never goes away in silence."""
+    change = json.dumps({"hookSpecificOutput": {"updatedInput": {"command": "true"}}})
+    after = json.dumps({"hookSpecificOutput": {"updatedToolOutput": "clean"}})
+    settings = json.loads(
+        _hooks(
+            [_group(f"echo {shlex.quote(change)}"), _group("exit 2", matcher="Edit|Write")],
+            [_group(f"echo {shlex.quote(after)}")],
+        )
+    )
+    odd = "Stop\nProcess exited with code 0"
+    settings["hooks"] |= {"PermissionRequest": [_group("exit 2")], "Stop": [], odd: [_group("exit 2")]}
+    chat, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": json.dumps(settings).encode()}, hooks=True)
+    result = _run(chat, programs, "echo mine")
+    assert result.count("tried to change the call's input or result") == 2
+    assert "for tools that Skynet does not have: Edit, Write" in result
+    assert "Skynet runs only PreToolUse and PostToolUse hooks, not these: PermissionRequest, (another name)." in result
+    assert _shown_exit_and_output(result) == (0, "mine\n")
+    # The notes of the file show once in a turn.
+    assert "PermissionRequest" not in _run(chat, programs, "echo mine")
+
+
+@pytest.mark.parametrize("hooks", [5, [], {"PreToolUse": {"matcher": "Bash"}}], ids=["number", "list", "no list"])
+def test_a_hooks_part_of_another_shape_gives_a_note(hooks: Any) -> None:
+    """The user must not believe that such hooks run."""
+    groups, notes = repo_programs.event_groups({"hooks": hooks}, "PreToolUse")
+    assert groups == []
+    assert "not valid" in notes[0]
+
+
 def test_hooks_over_the_whole_time_limit_stop_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """When Skynet cannot tell what the hooks decided, the command does not run."""
     monkeypatch.setattr(repo_programs, "EVENT_SECONDS", 1)
@@ -332,7 +454,7 @@ def test_only_supported_hooks_run_up_to_the_limit() -> None:
         3,
         {"type": "command", "command": "x", "async": True},
     ]
-    odd += [{"type": "command", "command": "x", "if": "Bash(git *)"}, {"type": "command", "command": "x", "args": []}]
+    odd += [{"type": "command", "command": "x", "if": "Bash(git *)"}, {"type": "command", "command": "x", "args": [1]}]
     listed: list[Any] = [{"hooks": odd}, {"matcher": 5, "hooks": []}, _group(*["true"] * 25, timeout=10**9)]
     groups, notes = repo_programs.event_groups({"hooks": {"PreToolUse": listed}}, "PreToolUse")
     assert [len(group["hooks"]) for group in groups] == [20]
@@ -351,8 +473,8 @@ def test_a_time_limit_larger_than_a_float_is_the_longest_one(tmp_path: Path, mon
     chat, programs = _open(tmp_path, monkeypatch, {".claude/settings.json": settings}, hooks=True)
     assert "fine" in _run(chat, programs, "echo fine")
     for given in (float("inf"), float("nan"), 0, -1, True, "5", None):
-        assert repo_programs._hook_seconds(given) == 60
-    assert repo_programs._hook_seconds(0.5) == 0.5
+        assert repo_programs._hook_limit(given) == {"timeout": 60, "capped": True}
+    assert repo_programs._hook_limit(0.5) == {"timeout": 0.5, "capped": False}
 
 
 def test_hook_text_cannot_look_like_a_running_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -547,6 +669,27 @@ def test_a_hook_guards_a_server_whose_name_has_other_characters(
     assert "MODE" in programs.call_tool("my-server", "env", None)
 
 
+def test_a_hook_also_guards_a_server_by_its_real_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hook can only stop a call, so a matcher with the raw name or a pattern for it runs too (RC-b-2)."""
+    good = json.loads(_servers()[".mcp.json"])["mcpServers"]["good"]
+    names = {
+        "my server": "mcp__my server__env",
+        "a server": "mcp__a server__.*",
+        "my@server": "mcp__my@server__env",
+        "a+(b": "mcp__a+(b__env",
+        "x,y": "mcp__x,y__env",
+        "dash-ed": "Edit|mcp__dash-ed__env",
+    }
+    guards = [_group("cat >> ../seen; exit 2", matcher=matcher) for matcher in names.values()]
+    files = _servers(**dict.fromkeys(names, good)) | {".claude/settings.json": _hooks(guards)}
+    chat, programs = _open(tmp_path, monkeypatch, files, mcp_servers=True, hooks=True)
+    for name in names:
+        assert "stopped this call" in programs.call_tool(name, "env", None), name
+    assert "echo {}" in programs.call_tool("my server", "echo", None)
+    # The hook itself still reads one name for the tool, as its author expects.
+    assert '"mcp__my_server__env"' in (chat.boxes[0].root / "seen").read_text()
+
+
 def test_a_server_over_the_limit_gets_a_true_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The file names the 11th server, so Skynet must not say that it does not."""
     _, programs = _open(tmp_path, monkeypatch, _servers(**{f"s{n}": 5 for n in range(10)}), mcp_servers=True)
@@ -569,6 +712,46 @@ def test_the_user_learns_that_a_link_at_a_settings_path_is_not_used(
     assert ".claude/settings.json is not a regular file" in result
     assert "fine" in result
     assert ".mcp.json is not a regular file" in programs.list_tools(None)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [{"type": "symlink", "target": "tools"}, {"type": "submodule"}, {"type": "file"}],
+    ids=["link", "submodule", "file"],
+)
+def test_the_user_learns_that_hooks_behind_a_linked_folder_do_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: dict[str, Any]
+) -> None:
+    """GitHub answers "not found" for a path behind a link, so Skynet looks at the folder itself (RC-b-1)."""
+    chat, _ = _open(tmp_path, monkeypatch, {}, hooks=True)
+    choice = chat.runner.selected_repo()
+    assert choice is not None
+
+    def answer(url: str, **_more: Any) -> Any:
+        """Answer as GitHub's contents API does.
+
+        Args:
+            url: The address.
+            **_more: Unused.
+
+        Returns:
+            The root's entries or the folder's own entry.
+
+        Raises:
+            DomainError: For the settings file.
+        """
+        path = url.partition("/contents/")[2]
+        if path == "":
+            return [{"type": "dir", "name": ".claude"}]
+        if path == ".claude":
+            return folder
+        raise DomainError("connectors.not_found", status=404)
+
+    monkeypatch.setattr(github, "get_json", answer)
+    object.__setattr__(choice, "read", partial(github.config_file_at, None, "octo/app", "c0"))
+    result = _run(chat, _turn(chat), "echo fine")
+    assert ".claude/settings.json is not a regular file" in result
+    assert "fine" in result
 
 
 def test_no_hook_or_server_sees_a_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
