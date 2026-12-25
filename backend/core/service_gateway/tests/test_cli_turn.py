@@ -39,7 +39,7 @@ from core.local.chat_providers.base import (
 )
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, deferred_tools, generalist
-from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
 from core.service_gateway.agents.approval_choices import ApprovalChoice
 from core.service_gateway.agents.generalist import (
     SUBAGENT_EXCLUDED_TOOLS,
@@ -1526,3 +1526,94 @@ async def test_a_cli_without_a_search_finds_and_calls_tools_by_proxy(
     assert seen["child_found"].startswith("No tool matches.")
     assert seen["child_refused"].startswith("Unknown tool: request_secret.")
     assert seen["child_called"] == "list_jobs"
+
+
+@pytest.mark.parametrize("pause", [False, True], ids=["one-patch", "two-patches"])
+@pytest.mark.parametrize("kind", [TextDelta, ReasoningDelta], ids=["text", "reasoning"])
+async def test_a_character_that_a_cli_cuts_in_two_arrives_whole(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: Any, pause: bool
+) -> None:
+    """A CLI can cut an emoji between two deltas, and the browser gets no half of it (SM-i-1).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        kind: The delta's type.
+        pause: Whether the text buffer goes out between the two deltas.
+    """
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Send an emoji in two deltas, with a subagent's delta between them, then half an emoji."""
+        yield kind("ok \ud83d")
+        yield kind("sub \ud83d", parent_call_id="p")
+        if pause:
+            await asyncio.sleep(cli_turn._TEXT_FLUSH_SECONDS * 3)
+        yield kind("\ude00 end \ud83d")
+        yield kind(" x")
+        yield kind("\ude01", parent_call_id="p")
+        if kind is ReasoningDelta:
+            yield TextDelta("Done.")
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    reply = await _turn(_program(), tmp_path, events)
+    name = "message_patch" if kind is TextDelta else "reasoning_patch"
+    data = [event["data"] for event in events if event["event"] == name]
+    texts = {
+        parent: "".join(part["chunk"] for part in data if part.get("parent_id") == parent) for parent in (None, "p")
+    }
+    assert texts["p"] == "sub 😁"
+    assert texts[None].removesuffix("Done.") == "ok 😀 end ? x"
+    assert reply == ("ok 😀 end ? x" if kind is TextDelta else "Done.")
+
+
+async def test_a_correction_of_a_cut_character_takes_back_only_the_text_that_was_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The browser never got the half that waits, so a correction must not count it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            TextDelta("keep ab\ud83d"),
+            TextDelta("cd", replaces="ab\ud83d"),
+            TurnCompleted(resume_id="s", stop_reason="end_turn"),
+        ),
+    )
+    events: list[dict[str, Any]] = []
+    assert await _turn(_program(), tmp_path, events) == "keep cd"
+    patches = [event["data"] for event in events if event["event"] == "message_patch"]
+    assert patches == [{"chunk": "keep ab"}, {"chunk": "cd", "replace": 2}]
+
+
+async def test_a_cli_tool_call_holds_no_half_character(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI sends half a character as an ASCII escape, and an answer with a half cannot go back to it.
+
+    Args:
+        monkeypatch: Makes the call the main agent's.
+    """
+    got: list[str] = []
+
+    def echo(q: str) -> str:
+        """Keep the text and answer with half a character.
+
+        Args:
+            q: The text.
+
+        Returns:
+            The answer.
+        """
+        got.append(q)
+        return "found \ud83d"
+
+    tool = dspy.Tool(echo, name="echo")
+    server = cli_turn._ToolServer(AgentProgram("user_message -> assistant_message", tools=[tool]), "token")
+    monkeypatch.setattr(server, "_subagent", lambda: None)
+    result = await server._run_tool("echo", {"q": "a \ud83d\ude00 \ud83d"})
+    assert got == ["a 😀 ?"]
+    assert "found ?" in result.model_dump_json()

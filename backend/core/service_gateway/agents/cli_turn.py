@@ -124,6 +124,7 @@ from ...local.chat_providers.kept_clis import (
 from ...local.cli_accounts import FIRST, AccountError
 from ...local.cli_login_folders import claude_login_token
 from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
+from ...storage.artifacts import HalfCharacterJoiner, make_well_formed
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import local_workspace, path_name
 from .browser_tools import CONCURRENT_BROWSER_TOOLS
@@ -506,6 +507,7 @@ class _ToolServer:
                 return _result(search_text(self._deferred.search(args, self._hidden(subagent)), schemas=True))
             if name == CALL_TOOL:
                 name, args = proxied_call(args)
+        name, args = make_well_formed(name), make_well_formed(args)
         async with self._place(name):
             served = self._served(subagent)
             if name not in served:
@@ -586,7 +588,9 @@ def _result(text: str, *, is_error: bool = False, images: tuple[tuple[str, str],
     Returns:
         The result.
     """
-    content: list[types.TextContent | types.ImageContent] = [types.TextContent(type="text", text=text)]
+    content: list[types.TextContent | types.ImageContent] = [
+        types.TextContent(type="text", text=make_well_formed(text))
+    ]
     content += [types.ImageContent(type="image", data=data, mimeType=mime) for mime, data in images]
     return types.CallToolResult(content=list(content), isError=is_error)
 
@@ -1735,6 +1739,26 @@ def get_subagent_stops() -> SubagentStops:
     return _subagent_stops
 
 
+def _whole_characters(event: ProviderEvent, joiner: HalfCharacterJoiner) -> ProviderEvent:
+    """Repair a text or reasoning delta that holds half a character.
+
+    Args:
+        event: The provider's event.
+        joiner: Keeps the half that waits for the next delta of the same text.
+
+    Returns:
+        The event with whole characters; any other event unchanged.
+    """
+    if not isinstance(event, TextDelta | ReasoningDelta):
+        return event
+    key = (event.type, getattr(event, "phase", None), event.parent_call_id)
+    replaces = event.replaces
+    if replaces:
+        # The browser did not get the half that waits, so it is not in the text to take back.
+        replaces = make_well_formed(replaces.removesuffix(joiner.take(key)))
+    return dataclasses.replace(event, text=joiner.join(key, event.text), replaces=replaces)
+
+
 async def _pump(provider: ChatProvider, config: SessionConfig, prompt: str, queue: asyncio.Queue) -> None:
     """Move the provider's events into a queue, so a stopped turn can still read its end.
 
@@ -1744,9 +1768,10 @@ async def _pump(provider: ChatProvider, config: SessionConfig, prompt: str, queu
         prompt: The user message for the CLI.
         queue: Gets each event, then ``None`` when the stream ends.
     """
+    joiner = HalfCharacterJoiner()
     try:
         async for event in provider.run_turn(config, prompt):
-            queue.put_nowait(event)
+            queue.put_nowait(_whole_characters(event, joiner))
             if isinstance(event, TurnCompleted):
                 return
     finally:
