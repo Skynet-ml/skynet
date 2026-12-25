@@ -87,8 +87,6 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cli_turn_runner, "cli_env", lambda: dict(env))
     monkeypatch.setattr(cli_turn_runner, "mac_signed_in", lambda: True)
     monkeypatch.setattr(cli_turn_runner, "claude_login_token", lambda _settings: None)
-    # The turn finds a child through its parent, so it must look while the fake still works.
-    monkeypatch.setattr(cli_turn_runner, "_GROUPS_SECONDS", 0.2)
     monkeypatch.setattr(claude, "claude_env", lambda: dict(env))
     monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", root / "no-managed-settings")
     return workdir

@@ -11702,6 +11702,7 @@ def test_a_metric_that_names_a_model_gets_its_answer_from_the_cli(call: str) -> 
     scorer = {"metric_code": f"from openascent import llm\n{call}", "timeout_seconds": 60}
     gateway = repo_staging._cli_model_gateway(scorer, routes, "claude", None)
     client = runner._gateway_client(gateway.runner_payload())
+    assert client is not None
     sent: list[dict[str, Any]] = []
 
     def answer(data: bytes) -> dict[str, Any]:
