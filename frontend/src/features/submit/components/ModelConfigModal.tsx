@@ -21,7 +21,7 @@ import { Separator } from "@/shared/ui/primitives/separator";
 import { ModelPicker, modelSupportsThinking } from "./ModelPicker";
 import { effortsFor, unpickedEffort } from "@/shared/lib/model-efforts";
 import { NumberInput } from "@/shared/ui/number-input";
-import { Disclosure } from "./Disclosure";
+import { Disclosure } from "@/shared/ui/disclosure";
 import { cnGrid } from "./blackbox/shared";
 import { ReasoningEffortControl } from "./ReasoningEffortControl";
 import { startingParams, temperatureMax } from "../lib/model-config";

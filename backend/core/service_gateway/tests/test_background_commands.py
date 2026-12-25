@@ -219,7 +219,8 @@ def test_a_command_that_ends_after_its_call_stores_its_end(
         else _LocalFilesRunner(tmp_path / "work", lambda _held: (set(), []))
     )
     ends = saved_ends(runner)
-    text = called(runner, "call-1", lambda: runner.exec_command(command, yield_time_ms=10))
+    options: Any = {} if kind == "folder" else {"variables": True}
+    text = called(runner, "call-1", lambda: runner.exec_command(command, yield_time_ms=10, **options))
     assert "Process running with session ID 1" in text
     wait(lambda: "call-1" in ends)
     end = ends["call-1"]
@@ -253,7 +254,7 @@ def test_a_web_command_stores_its_end(result: ExecResult, expected: dict[str, An
     """A web command that outlives its call stores its end, and its time limit is a loss with a reason."""
     runner = web_runner(Box(result))
     ends = saved_ends(runner)
-    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10))
+    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10, variables=True))
     wait(lambda: "call-1" in ends)
     assert expected.items() <= ends["call-1"].items()
     assert "listening" in ends["call-1"]["backgroundOutput"]
@@ -357,7 +358,7 @@ def _left_running(runner: SandboxCommandRunner) -> runner_module.CommandSession:
     Returns:
         The command's session.
     """
-    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=50))
+    called(runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=50, variables=True))
     session = runner.find_call("call-1")
     assert session is not None
     return session
@@ -437,7 +438,7 @@ def test_the_end_of_an_old_box_spares_the_new_one(monkeypatch: pytest.MonkeyPatc
     assert timers
     assert runner.stop_and_wait(session, STOPPED_BY_USER)
     monkeypatch.setattr(attachment_sandbox, "sandbox_lifetime_seconds", lambda: 300)
-    called(runner, "call-2", lambda: runner.exec_command("serve", yield_time_ms=50))
+    called(runner, "call-2", lambda: runner.exec_command("serve", yield_time_ms=50, variables=True))
     for timer in timers:
         timer.join(5)
     assert [box.stopped for box in boxes] == [True, False]
@@ -813,7 +814,9 @@ async def test_a_stop_through_another_web_worker_ends_the_command(
     runner = web_runner(box)
     _share_stops(runner, this_worker)
     ends = saved_ends(runner)
-    await asyncio.to_thread(called, runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10))
+    await asyncio.to_thread(
+        called, runner, "call-1", lambda: runner.exec_command("serve", yield_time_ms=10, variables=True)
+    )
 
     assert await other_worker.stop_elsewhere("call-1", "someone-else") is False
     assert "call-1" not in ends
@@ -906,7 +909,7 @@ def test_quit_ends_every_command_and_keeps_the_workspace(
     host, files = HostCommandRunner(host_folder), _LocalFilesRunner(files_folder, lambda _held: (set(), []))
     ends = saved_ends(host)
     called(host, "call-1", lambda: host.exec_command(command, yield_time_ms=10))
-    files.exec_command(command, yield_time_ms=10)
+    files.exec_command(command, yield_time_ms=10, variables=True)
     pids = [started_pid(host_folder / "pid"), started_pid(files_folder / "pid")]
     assert all(lives(pid) for pid in pids)
     quit_commands()
@@ -937,7 +940,7 @@ def _tools(kind: str, folder: Path, box: Box) -> tuple[SessionTable, list[Any]]:
         runner = HostCommandRunner(folder)
         return runner, host_shell_tools(runner)
     files = _LocalFilesRunner(folder, lambda _held: (set(), [])) if kind == "attachments" else web_runner(box)
-    return files, command_tools(files)
+    return files, command_tools(files, variables=True)
 
 
 @pytest.mark.parametrize("kind", ["folder", "attachments", "web"])
@@ -1190,7 +1193,7 @@ def test_a_full_table_ends_the_oldest_web_command_as_lost(monkeypatch: pytest.Mo
     runner = web_runner(Box())
     ends = saved_ends(runner)
     for number in range(3):
-        called(runner, f"call-{number}", lambda: runner.exec_command("serve", yield_time_ms=10))
+        called(runner, f"call-{number}", lambda: runner.exec_command("serve", yield_time_ms=10, variables=True))
     wait(lambda: "call-0" in ends)
     assert (ends["call-0"]["backgroundEnd"], ends["call-0"]["backgroundReason"]) == ("lost", "too_many")
     runner.close()

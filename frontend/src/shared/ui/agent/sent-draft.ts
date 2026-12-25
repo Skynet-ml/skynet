@@ -39,7 +39,9 @@ export function sentDraft(message: AgentMessage): {
     tags: typedTags(message.content, message.modelTags),
     parts: typedParts(message.content, message.modelParts),
     draft: joinPastes({ ...split, files }),
-    comments,
+    // The turns after the message can move a line. Only a changes card gives a comment a quote,
+    // and its newer diffs cannot place a comment that comes back without its origin.
+    comments: comments.map((c) => (c.quote === undefined ? c : { ...c, changed: true })),
     media,
   };
 }

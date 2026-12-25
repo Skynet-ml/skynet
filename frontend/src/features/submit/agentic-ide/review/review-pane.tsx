@@ -898,7 +898,7 @@ export function ReviewPane({
               tabView(tabFile)
             ) : !changed.length && !draftDeleted.length ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
-                <h2 className="text-[14px] font-medium text-foreground">
+                <h2 className="text-[14px]! font-medium! text-foreground">
                   {msg("submit.agentic_ide.review.turn_empty")}
                 </h2>
                 <button
@@ -1106,7 +1106,7 @@ function NewTabPage({ showList, onShowList }: { showList: boolean; onShowList: (
   return (
     <div className="flex h-full min-h-72 flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
       <Folders className="mb-2 size-7 text-muted-foreground/70" />
-      <h2 className="text-[14px] font-medium text-foreground">
+      <h2 className="text-[14px]! font-medium! text-foreground">
         {msg("submit.agentic_ide.review.open_file")}
       </h2>
       <p className="text-[13px] text-muted-foreground">

@@ -80,6 +80,7 @@ from ..billing.mcp_oauth_client import (
     serves_client_documents,
 )
 from ..config import settings
+from . import cli_settings
 from .cli_mcp_import import CliServers, FoundServer, config_files, find_servers, place_mark
 from .keychain import SecretStore, secret_name, store_key
 from .server_icons import IconSubject, find_icon
@@ -1117,7 +1118,10 @@ class LocalMcpManager:
         """
         if self.cli_home is None:
             return
-        stamps = [_modified(path) for _, path, _, _ in config_files(self.cli_home, self.environ)]
+        # The user can move a CLI's folder in its settings, so its servers come from there.
+        folders = {name: cli_settings.folder_for(name) for name in cli_settings.FOLDER_IDS}
+        environ = {**self.environ, **{name: folder for name, folder in folders.items() if folder}}
+        stamps = [_modified(path) for _, path, _, _ in config_files(self.cli_home, environ)]
         if stamps == self._cli_stamps:
             return
         record = self.store.directory / IMPORTED_FILE
@@ -1127,7 +1131,7 @@ class LocalMcpManager:
             seen = _read_record(record)
             servers, unknown_names = self.store.read_to_change()
             before = (set(seen), list(servers))
-            cli = find_servers(self.cli_home, self.environ)
+            cli = find_servers(self.cli_home, environ)
             old_marks = {entry for entry in seen if ":" not in entry}
             self._note_doubts(seen, servers, cli, old_marks)
             for found in cli.servers:
