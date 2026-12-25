@@ -73,6 +73,12 @@ _PROSE_LIMIT = 10_000
 _OPEN_ESCAPE_RE = re.compile(r"(?:\\|&#?\w{0,40})\Z")
 # Text that can start a code span, a link or an HTML tag. The parser leaves it as text when nothing closes it.
 _OPEN_MARK_RE = re.compile(r"[`\[<]")
+# The start of a link definition, up to its title or the end of the block. The label can still be open. The address
+# follows the parser: `\>` does not end `<...>`, and a backslash takes a tab into the address.
+_DEFINITION_RE = re.compile(
+    r"""\[(?:\\.|[^\\\[\]])*+(?:\\?\Z|\]:[ \t\n]*+(?:<(?:\\.|[^\\<>\n])*+>?|(?!<)(?:\\[^ \n]|[^ \t\n])*+)[ \t\n]*+(?:["'(]|\Z))""",
+    re.DOTALL,
+)
 # Text that reads differently in a table header: a cell end, a code span, or HTML at the start of the line.
 _TABLE_MARK_RE = re.compile(r"[|`]|\A[^\w$]*<")
 # A `*`, `~` or `_` that can start or end emphasis. A `_` between two letters cannot.
@@ -841,9 +847,8 @@ def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
 
     Returns:
         The pieces in order, from the first ``_PROSE_LIMIT`` characters, each with the index where a name must end
-        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows a link or an
-        open mark in its block, which later text can change. No name counts that the text after the cut can
-        continue.
+        to count. The chat shows HTML as text, so it counts. After a cut, no name counts that follows an open mark
+        in its block, which later text can close. No name counts that the text after the cut can continue.
     """
     cut = len(text) > _PROSE_LIMIT
     if cut:
@@ -852,23 +857,47 @@ def _prose(text: str, longest_name: int) -> list[tuple[str, int]]:
         text = _OPEN_ESCAPE_RE.sub("", text[:_PROSE_LIMIT]).rstrip("-:|> \t\r\n")
         line = max(text.rfind("\n"), text.rfind("\r")) + 1
         if mark := _TABLE_MARK_RE.search(text[line:]):
-            text = text[: line + mark.start()]
+            text = text[: line + mark.start()].rstrip("-:|> \t\r\n")
     # An open mark can also take the end of an emphasis, so after a cut the `*` and `_` stay in the text.
     as_text = {"text", "text_special", *(_EMPHASIS if cut else ())}
     pieces = []
-    for block in _MARKDOWN.parse(text):
+    lines = re.split(r"\r\n?|\n", text)
+    ends = set()
+    open_until = 0
+    if cut:
+        env = {}
+        _MARKDOWN.block.parse("\n".join(lines), _MARKDOWN, env, [])
+        maps = [found["map"] for found in [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]]
+        ends = {end for _, end in maps}
+        # Text after the cut can undo a link definition in the last line. It must not make links in the text before.
+        text = "\n".join(lines[: min((start for start, end in maps if end == len(lines)), default=len(lines))])
+    for block in _MARKDOWN.parse(text, {}):
+        start = block.map[0] if block.map else 0
+        # The cut can hide the end of a link definition, or of its title on the next line. Its text is no prose, and
+        # it can take each line up to an empty one, also lines that are other blocks here.
+        if (
+            cut
+            and block.type == "inline"
+            and start >= open_until
+            and (_DEFINITION_RE.match(block.content) or (block.content.startswith(('"', "'", "(")) and start in ends))
+        ):
+            open_until = next((n for n in range(start, len(lines)) if not lines[n].strip(" \t")), len(lines))
+        in_definition = start < open_until
         if block.type == "html_block":
-            pieces.append((block.content, len(block.content)))
-        in_link = in_mark = False
+            pieces.append((block.content, 0 if in_definition else len(block.content)))
+        in_link = after_link = False
+        in_mark = in_definition
         for kind, tokens in groupby(
             block.children or [], lambda token: "text" if token.type in as_text else token.type
         ):
             if kind in ("link_open", "link_close"):
                 in_link = kind == "link_open"
-                # The definition of a link can be a line that the cut shortens.
-                in_mark = cut
+                # The cut can hide the `)` of `[r](u)`, whose `[r]` is then a link of its own.
+                after_link = cut and not in_link
             elif kind in ("text", "html_inline"):
                 piece = "".join(token.content or token.markup for token in tokens)
+                in_mark = in_mark or (after_link and piece.startswith("("))
+                after_link = False
                 end = 0 if in_mark else len(piece)
                 if cut and kind == "text" and (mark := _OPEN_MARK_RE.search(piece)):
                     end = min(end, mark.start())
