@@ -229,6 +229,29 @@ def _seed_turns(store: _MemStore, conversation_id: str, turns: list[tuple[str, s
         session.commit()
 
 
+def test_reload_marks_a_message_sent_into_a_running_turn() -> None:
+    """The to-do list view needs the mark: such a message starts no turn."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [("user", None), ("user", {"steer": True}), ("assistant", {"stats": {"cents": 1}})]
+    with store._session_factory() as session:
+        session.add_all(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role=role,
+                content="text",
+                router_metadata=meta,
+                created_at=start + timedelta(seconds=index),
+            )
+            for index, (role, meta) in enumerate(rows)
+        )
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+    assert [m["steer"] for m in messages] == [None, True, None]
+
+
 def test_reload_names_only_the_tools_that_the_chat_text_mentions() -> None:
     """A shared chat must not list the owner's other connectors, so an unnamed tool stays out."""
     client, store = _client(_ALICE)

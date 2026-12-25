@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { TodoStep } from "@/shared/ui/agent/types";
+import type { AgentMessage, TodoStep } from "@/shared/ui/agent/types";
 
 import {
+  cutTodos,
+  listTurn,
   todoAllDone,
   todoCurrentIndex,
   todoRowState,
@@ -70,4 +72,24 @@ test("with no running step the window anchors on the first open step, and never 
   assert.equal(view.start, 4);
   assert.equal(view.visible.at(-1)?.step, "w");
   assert.equal(todoWindow(steps.map((s) => ({ ...s, status: "completed" as const }))).start, 4);
+});
+
+const user = (content: string, extra: Partial<AgentMessage> = {}): AgentMessage => ({ role: "user", content, ...extra });
+const reply = (extra: Partial<AgentMessage> = {}): AgentMessage => ({ role: "assistant", content: "", ...extra });
+const plan = { explanation: "", steps: [running("Run tests"), waiting("Ship")] };
+
+test("a message sent during a turn, or written by the app, does not end the turn of the list", () => {
+  const turn = [user("go"), user("also", { steer: true }), reply({ todos: plan }), user("wake", { hidden: true }), reply()];
+  assert.deepEqual(listTurn([user("before"), reply(), ...turn, user("next"), reply()]), turn);
+  assert.deepEqual(listTurn([user("go"), reply()]), []);
+});
+
+test("a stop cuts the list of the running turn only", () => {
+  const cut = { ...plan, cutShort: true };
+  const live = [user("go"), reply({ todos: plan }), user("also", { steer: true }), reply()];
+  assert.deepEqual(cutTodos(live).map((m) => m.todos), [undefined, cut, undefined, undefined]);
+  for (const next of [user("next"), user("wake", { hidden: true })]) {
+    const messages = [user("go"), reply({ todos: plan }), next, reply()];
+    assert.equal(cutTodos(messages), messages);
+  }
 });

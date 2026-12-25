@@ -103,6 +103,7 @@ interface RawMessage {
   media?: unknown;
   model_tags?: unknown;
   scheduled?: { title?: unknown } | null;
+  steer?: boolean | null;
   model_parts?: unknown;
   id?: number | null;
   created_at: string;
@@ -186,6 +187,7 @@ function toMessage(raw: RawMessage): AgentMessage {
     ...(role === "user" && typeof raw.scheduled?.title === "string"
       ? { scheduled: { title: raw.scheduled.title } }
       : {}),
+    ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };

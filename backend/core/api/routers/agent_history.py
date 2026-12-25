@@ -238,6 +238,8 @@ class ConversationMessage(BaseModel):
     commentary: str | None = None
     # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
     scheduled: dict[str, str] | None = None
+    # True for a user message sent into a running turn, from router_metadata.
+    steer: bool | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
     narration: list[dict[str, Any]] | None = None
     todos: dict[str, Any] | None = None
@@ -1223,6 +1225,7 @@ def conversation_detail(
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
                 scheduled=meta.get("scheduled"),
+                steer=is_steer(m) or None,
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),
                 thinking=meta.get("thinking"),

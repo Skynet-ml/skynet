@@ -39,9 +39,10 @@ const stubs: Record<string, string> = {
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
-  "@/shared/lib/runtime-env": "export const isLocalMode = () => true;",
+  "@/shared/lib/runtime-env": "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
-    "export const webPicked = () => false;" +
+    "export const webPicked = () => false; export const hostedRunsAvailable = () => false;" +
+    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
     "export const postAgentSteer = async () => null;" +
     "export const withdrawAgentSteers = async () => null;",
   "../lib/stream":
@@ -101,7 +102,9 @@ registerHooks({
 const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import(
   "./use-generalist-agent.ts"
 );
-const { BACKGROUND_WAKE } = await import("../lib/screen-agent.ts");
+const { BACKGROUND_WAKE, SCREEN_KICKOFF, hideKickoffs } = await import("../lib/screen-agent.ts");
+const { listTurn, planState } = await import("../lib/todo-view.ts");
+const { getConversation } = await import("../lib/conversation-api.ts");
 const { withLatePicks } = await import("../lib/user-input.ts");
 const { partsFromWire } = await import("../../../shared/ui/agent/model-parts.ts");
 const { show, written } = await import("../../../shared/ui/agent/__fixtures__/written.ts");
@@ -375,6 +378,147 @@ for (const end of ["stop", "stop with a call", "error", "done"] as const) {
       const todos = agent().messages.at(-1)?.todos;
       assert.deepEqual(todos?.steps, steps);
       assert.equal(todos?.cutShort ?? false, end !== "done");
+    } finally {
+      await unmount();
+    }
+  });
+}
+
+type TodoSteps = NonNullable<Agent["messages"][number]["todos"]>["steps"];
+type ChatStep =
+  | ["send" | "hidden" | "steer" | "late steer", text: string]
+  | ["edit", index: number, text: string]
+  | ["list", TodoSteps]
+  | ["task", id: string]
+  | ["retry" | "done" | "stop" | "error"];
+
+/** The rows that the server stores for the steps of a chat, as `_do_persist` and `_ended_todos` write them. */
+function storedRows(chat: readonly ChatStep[]): Record<string, unknown>[] {
+  let rows: Record<string, unknown>[] = [];
+  let calls: Record<string, unknown>[] = [];
+  let todos: { explanation: string; steps: TodoSteps } | null = null;
+  const ask = (content: string, steer?: true) => rows.push({ role: "user", content, steer });
+  for (const [kind, value, text] of chat) {
+    if (kind === "send" || kind === "hidden") ask(value);
+    else if (kind === "steer") ask(value, true);
+    // The reply is stored first here, but its row is newer than the steer.
+    else if (kind === "late steer") rows.splice(-1, 0, { role: "user", content: value, steer: true });
+    else if (kind === "edit") {
+      rows = rows.slice(0, value);
+      ask(text);
+    } else if (kind === "retry") {
+      const at = rows.findLastIndex((row) => row.role === "user");
+      const { content } = rows[at]!;
+      rows = rows.slice(0, at);
+      ask(content as string);
+    } else if (kind === "list") todos = { explanation: "", steps: value };
+    else if (kind === "task") calls.push({ id: value, tool: "exec_command", status: "done", payload: {} });
+    else {
+      const open = todos?.steps.filter((s) => s.status !== "completed") ?? [];
+      const last = todos?.steps.at(-1);
+      const ended =
+        kind !== "done"
+          ? { ...todos, cut_short: true }
+          : open.length === 1 && open[0] === last && last?.status === "in_progress"
+            ? { ...todos, steps: [...todos!.steps.slice(0, -1), { ...last, status: "completed" }] }
+            : todos;
+      rows.push({ role: "assistant", content: "", tool_calls: calls, todos: todos && ended });
+      calls = [];
+      todos = null;
+    }
+  }
+  return rows.map((row, i) => ({ ...row, id: i + 1, created_at: time(i) }));
+}
+
+const [stepDone, stepRuns, stepWaits] = (["completed", "in_progress", "pending"] as const).map(
+  (status) => ({ step: status, status }),
+) as TodoSteps as [TodoSteps[number], TodoSteps[number], TodoSteps[number]];
+const LONE_LAST: TodoSteps = [stepDone, stepRuns];
+const OPEN: TodoSteps = [stepRuns, stepWaits];
+/** What the plan shows: the statuses, then "note" for an older turn's list, "spin" while the agent works, and the count. */
+const FINISHED = ["completed completed"];
+const CUT = ["in_progress pending"];
+
+// Each chat runs in one tab, then a second tab opens the stored rows. Both must show the same plan.
+const planCases: Array<[name: string, chat: ChatStep[], tasksRun: string[], shown: string[] | null, next?: ChatStep]> = [
+  ["a normal end", [["send", "go"], ["list", LONE_LAST], ["done"]], [], null],
+  ["a normal end with open steps", [["send", "go"], ["list", OPEN], ["done"]], [], null],
+  ["a stop", [["send", "go"], ["list", OPEN], ["stop"]], [], CUT],
+  ["a stop on the lone last step", [["send", "go"], ["list", LONE_LAST], ["stop"]], [], ["completed in_progress"]],
+  ["a stop after the last step", [["send", "go"], ["list", [stepDone, stepDone]], ["stop"]], [], null],
+  ["an error", [["send", "go"], ["list", OPEN], ["error"]], [], CUT],
+  ["a stop of a turn with no list", [["send", "go"], ["list", OPEN], ["done"], ["send", "b"], ["stop"]], ["t1"], null],
+  ["a hidden turn after a normal end", [["send", "go"], ["list", LONE_LAST], ["done"]], [], [...FINISHED, "spin"], ["hidden", SCREEN_KICKOFF]],
+  ["a hidden turn after a stop", [["send", "go"], ["list", OPEN], ["stop"]], [], [...CUT, "spin"], ["hidden", SCREEN_KICKOFF]],
+  ["a hidden turn that ended", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["done"]], [], null],
+  ["a stop of a hidden turn", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["stop"]], [], null],
+  ["a task of the turn", [["send", "go"], ["task", "t1"], ["list", LONE_LAST], ["done"]], ["t1"], [...FINISHED, "1"]],
+  ["a task of the turn that ended", [["send", "go"], ["task", "t1"], ["list", LONE_LAST], ["done"]], [], null],
+  ["a task that a hidden turn started", [["send", "go"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["task", "t1"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a task of an earlier turn", [["send", "a"], ["task", "t1"], ["done"], ["send", "b"], ["list", OPEN], ["done"]], ["t1"], null],
+  ["tasks of both turns", [["send", "a"], ["task", "t1"], ["done"], ["send", "b"], ["list", OPEN], ["task", "t2"], ["done"]], ["t1", "t2"], [...CUT, "1"]],
+  ["a task, a message during the turn, then a list", [["send", "go"], ["task", "t1"], ["steer", "also"], ["list", LONE_LAST], ["done"]], ["t1"], [...FINISHED, "1"]],
+  ["a list, a message during the turn, then a task", [["send", "go"], ["list", OPEN], ["steer", "also"], ["task", "t1"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a list, a message during the turn, then a stop", [["send", "go"], ["list", OPEN], ["steer", "also"], ["task", "t1"], ["stop"]], [], CUT],
+  ["a list, two messages during the turn, then an error", [["send", "go"], ["list", OPEN], ["steer", "one"], ["steer", "two"], ["error"]], [], CUT],
+  ["a message during the turn, a list, then an error", [["send", "go"], ["steer", "also"], ["list", OPEN], ["error"]], [], CUT],
+  ["a message during a hidden turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["done"], ["hidden", SCREEN_KICKOFF], ["steer", "also"], ["done"]], ["t1"], [...CUT, "1"]],
+  ["a message that the app shows after the end", [["send", "go"], ["task", "t1"], ["list", OPEN], ["done"], ["late steer", "also"]], ["t1"], [...CUT, "1"]],
+  ["a retry of a stopped turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["stop"], ["retry"], ["done"]], ["t1"], null],
+  ["a retry that makes a new list", [["send", "go"], ["list", OPEN], ["error"], ["retry"], ["task", "t2"], ["list", LONE_LAST], ["done"]], ["t2"], [...FINISHED, "1"]],
+  ["a retry of a message during a turn", [["send", "go"], ["task", "t1"], ["list", OPEN], ["steer", "also"], ["stop"], ["retry"], ["done"]], ["t1"], null],
+  ["an edit of a stopped turn", [["send", "go"], ["list", OPEN], ["stop"], ["edit", 0, "go on"], ["list", LONE_LAST], ["stop"]], [], ["completed in_progress"]],
+  ["an edit of the message after the list", [["send", "a"], ["task", "t1"], ["list", OPEN], ["done"], ["send", "b"], ["done"], ["edit", 2, "c"], ["done"]], ["t1"], null],
+  ["the next message", [["send", "go"], ["list", OPEN], ["done"]], [], [...CUT, "note", "spin"], ["send", "next"]],
+  ["the next message after a finished list", [["send", "go"], ["list", LONE_LAST], ["done"]], [], null, ["send", "next"]],
+];
+for (const [name, chat, tasksRun, shown, next] of planCases) {
+  test(`the plan is the same in the tab of the turn and in a second tab: ${name}`, async () => {
+    const { agent, calls, act, unmount } = await mount();
+    let steers = 0;
+    const play = async ([kind, value, text]: ChatStep) => {
+      const h = calls.at(-1)?.handlers;
+      if (kind === "send") await act(() => agent().send(value));
+      else if (kind === "hidden") await act(() => agent().send(value, undefined, { hidden: true }));
+      else if (kind === "edit") await act(() => void agent().editAndResend(value, text));
+      else if (kind === "retry") await act(() => agent().retry());
+      else if (kind === "stop") await act(() => agent().stop());
+      else if (kind === "error") await act(() => h!.onError!("socket closed"));
+      else if (kind === "done") await act(() => h!.onDone!({ ...done, assistant_message: "" }));
+      else if (kind === "list") await act(() => h!.onTodoUpdate!({ explanation: "", steps: value }));
+      else if (kind === "task") {
+        await act(() => h!.onToolStart!({ id: value, tool: "exec_command", arguments: {} }));
+        await act(() => h!.onToolEnd!({ id: value, tool: "exec_command", status: "ok", result: "" }));
+      } else await act(() => h!.onSteerApplied!({ ids: [`s${++steers}`], text: value }));
+      if (kind === "send" || kind === "hidden") {
+        await act(() => calls.at(-1)!.handlers.onConversationMeta!({ conversation_id: "c1", title: "go" }));
+      }
+    };
+    const plan = () => {
+      const { messages, status } = agent();
+      const started = listTurn(messages).flatMap((m) => m.toolCalls ?? []);
+      const tasks = started.filter((call) => tasksRun.includes(call.id)).length;
+      const state = planState(messages, status === "streaming", tasks);
+      if (!state) return null;
+      return [
+        state.todos.steps.map((s) => s.status).join(" "),
+        ...(state.stale ? ["note"] : []),
+        ...(state.working ? ["spin"] : []),
+        ...(tasks ? [String(tasks)] : []),
+      ];
+    };
+    try {
+      for (const step of chat) await play(step);
+      if (next) await play(next);
+      const live = plan();
+      if (next) await play(["stop"]);
+      Object.assign(globalThis, {
+        storedChat: { id: "c1", title: "go", created_at: time(0), updated_at: time(0), messages: storedRows(chat) },
+      });
+      const saved = await getConversation("c1");
+      await act(() => agent().openConversation("c1", hideKickoffs(saved!.messages)));
+      if (next) await play(next);
+      assert.deepEqual({ live, reloaded: plan() }, { live: shown, reloaded: shown });
     } finally {
       await unmount();
     }
