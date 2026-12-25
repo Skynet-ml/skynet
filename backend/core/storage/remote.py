@@ -1683,6 +1683,40 @@ class RemoteDBJobStore(ImageBuildStore):
         finally:
             session.close()
 
+    def get_job_and_payload_username(
+        self, optimization_id: str, *, include_result: bool = True
+    ) -> tuple[JobRecord, Any]:
+        """Retrieve a job without its payload, plus the one payload member the access rules read.
+
+        Args:
+            optimization_id: ID of the job to fetch.
+            include_result: When ``False``, the (potentially multi-MB)
+                ``result`` also stays in the database and is reported as ``None``.
+
+        Returns:
+            The ``JobRecord`` with ``payload`` as ``None``, and the decoded
+            ``payload["username"]``, or ``None`` when the payload has none.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            deferred = (
+                [defer(JobModel.payload)] if include_result else [defer(JobModel.payload), defer(JobModel.result)]
+            )
+            row = (
+                session.query(JobModel, JobModel.payload["username"])
+                .options(*deferred)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return self._job_to_dict(row[0], include_payload=False, include_result=include_result), row[1]
+        finally:
+            session.close()
+
     def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> JobRecord:
         """Retrieve only the live-polling fields for a job.
 
