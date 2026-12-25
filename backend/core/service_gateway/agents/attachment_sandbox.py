@@ -1839,7 +1839,9 @@ class SandboxCommandRunner(SessionTable):
             # A box that stopped early fails every later command, so the next one opens a new box.
             # This runs on the bridge's loop thread, which must never wait on
             # ``_box_lock`` or ``sync_bridge.run``, so the drop runs in its own thread.
-            self._broken = call.env
+            if self._env is call.env:
+                # A late failure of a replaced box must not hide the failure of the open one.
+                self._broken = call.env
             self._drop_later(partial(self._drop_box, call.env))
         elif result is not None:
             exit_code = self._show_result(session, result, streamed)

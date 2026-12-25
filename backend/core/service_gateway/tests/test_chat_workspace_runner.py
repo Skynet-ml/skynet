@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import shutil
 import threading
@@ -19,6 +20,7 @@ from vercel.sandbox import SandboxApiError
 
 from core.service_gateway.agents import attachment_sandbox, chat_workspace
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
+from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_workspace import (
     IDLE_CLOSE_SECONDS,
     DurableCopy,
@@ -807,7 +809,7 @@ def test_a_failed_box_that_no_thread_drops_is_dropped_before_the_next_command(
     assert old.stopped
 
 
-@pytest.mark.parametrize("drop_thread", ["cannot start", "runs late"])
+@pytest.mark.parametrize("drop_thread", ["cannot start", "runs late", "runs late, and no other starts"])
 def test_a_command_right_after_a_failure_never_uses_the_failed_box(
     chat: RepoChat, monkeypatch: pytest.MonkeyPatch, drop_thread: str
 ) -> None:
@@ -823,18 +825,24 @@ def test_a_command_right_after_a_failure_never_uses_the_failed_box(
         start = threading.Thread.start
 
         def start_late(thread: threading.Thread) -> None:
-            """Keep the first drop thread back, as a busy process can.
+            """Keep the first drop thread back, as a busy process can, and maybe start no second one.
 
             Args:
                 thread: The thread.
+
+            Raises:
+                RuntimeError: For a second drop thread, when the process is at its thread limit.
             """
             if thread.name == "chat-sandbox-drop" and not late:
                 late.append(thread)
+            elif thread.name == "chat-sandbox-drop" and drop_thread != "runs late":
+                raise RuntimeError("can't start new thread")
             else:
                 start(thread)
 
         monkeypatch.setattr(threading.Thread, "start", start_late)
     old.lost = True
+    chat.now += 60
     ended, chose = threading.Event(), threading.Event()
     held: list[bool] = []
     finish = CommandSession.finish
@@ -890,6 +898,90 @@ def test_a_command_right_after_a_failure_never_uses_the_failed_box(
     _wait(lambda: old.stopped)
     assert chat.open_boxes == [chat.boxes[-1]]
     assert len(chat.boxes) == 2
+    # Only the new sandbox still holds money, and the user paid the old one once.
+    _wait(lambda: open_holds(chat.engine) == 1)
+    assert chat.charges == [box_cents(60)]
+
+
+def test_a_late_failure_of_an_old_box_does_not_hide_the_failure_of_the_new_one(
+    chat: RepoChat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End a command of a replaced sandbox after the new sandbox failed, while no drop thread runs yet."""
+    chat.runner = chat.open_runner(storage=False)
+    chat.runner.set_workspace(None)
+    chat.run("true")
+    first = chat.boxes[-1]
+    fail_now, failed_late = threading.Event(), threading.Event()
+    drops: list[threading.Thread] = []
+    stops: list[ShellBox] = []
+    settled: list[BoxHold] = []
+    start, stop, end = threading.Thread.start, ShellBox.stop, BoxHold.end
+
+    def start_late(thread: threading.Thread) -> None:
+        """Keep each drop thread back, as a busy process can.
+
+        Args:
+            thread: The thread.
+        """
+        if thread.name != "chat-sandbox-drop":
+            start(thread)
+            return
+        drops.append(thread)
+        if fail_now.is_set():
+            failed_late.set()
+
+    async def count_stop(box: ShellBox) -> None:
+        """Note the stop of a sandbox.
+
+        Args:
+            box: The sandbox.
+        """
+        stops.append(box)
+        await stop(box)
+
+    def count_end(hold: BoxHold, live_seconds: float) -> None:
+        """Note the last settle of a sandbox.
+
+        Args:
+            hold: The sandbox's wallet hold.
+            live_seconds: How long the sandbox lived.
+        """
+        settled.append(hold)
+        end(hold, live_seconds)
+
+    async def fail_late(*_: Any, **__: Any) -> Any:
+        """Fail when the test says so.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        await asyncio.to_thread(fail_now.wait, 10)
+        raise ConnectionError("no such sandbox")
+
+    monkeypatch.setattr(threading.Thread, "start", start_late)
+    monkeypatch.setattr(ShellBox, "stop", count_stop)
+    monkeypatch.setattr(BoxHold, "end", count_end)
+    with monkeypatch.context() as slow:
+        slow.setattr(first, "exec", fail_late)
+        assert "session ID" in chat.runner.exec_command("true", None, 250)
+    first.lost = True
+    assert "failed in the workspace" in chat.run("true")
+    chat.run("true")
+    second = chat.boxes[-1]
+    second.lost = True
+    assert "failed in the workspace" in chat.run("true")
+    fail_now.set()
+    assert failed_late.wait(10)
+
+    assert "hi" in chat.run("echo hi")
+    for thread in drops:
+        thread.run()
+
+    assert stops == [first, second]
+    assert len(settled) == len(set(map(id, settled))) == 2
+    assert chat.open_boxes == [chat.boxes[-1]]
+    assert len(chat.boxes) == 3
+    assert open_holds(chat.engine) == 1
 
 
 def test_a_command_that_ended_with_its_box_is_not_called_unknown(
