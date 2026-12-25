@@ -606,7 +606,7 @@ class RepoChat:
         Returns:
             What the agent reads.
         """
-        result = str(self.runner.exec_command(command))
+        result = str(self.runner.exec_command(command, variables=True))
         wait_for_deletes()
         return result
 

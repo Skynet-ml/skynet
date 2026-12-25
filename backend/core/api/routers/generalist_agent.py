@@ -5878,8 +5878,15 @@ def create_generalist_agent_router(
             late_turn: LateTurn | None = None
             if subagents is not None and conversation_id and engine is not None and _rewinds(req):
                 await asyncio.to_thread(forget_deleted_turns, engine, conversation_id)
-            # A scheduled run ends with its turn, so it waits for its subagents.
-            if subagents is not None and conversation_id and engine is not None and schedule is None:
+            # A scheduled run ends with its turn, so it waits for its subagents. A follow-up turn starts none, and
+            # its model and rights must not replace those of the owner's latest message.
+            if (
+                subagents is not None
+                and conversation_id
+                and engine is not None
+                and schedule is None
+                and follow_up is None
+            ):
                 late_turn = LateTurn(conversation_id, current_user.username, owner)
                 late_turn.token_source = metering_token_source(model_config)
                 late_turn.wake = ResultWake(
@@ -6071,6 +6078,9 @@ def create_generalist_agent_router(
             if follow_up is not None:
                 # Its quotes are this turn's own, and the follow-up decided what they show.
                 own_text = agent_message
+            elif schedule is not None or req.user_message == _WAKE_MARK:
+                # No user started this turn and it has the owner's tools, so no text of another person may steer it.
+                texts = [hide_quotes(text) for text in texts]
             # Other people wrote a quoted text, so a turn that reads one runs no command with a saved variable, also
             # when the user saves the first one while the turn runs. The next turn reads no quote then.
             command_variables = follow_up is None and not any(hide_quotes(text) != text for text in [*texts, own_text])

@@ -215,7 +215,7 @@ class CommandRunner(Protocol):
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Start a command and wait a short time for its output.
 
@@ -818,7 +818,7 @@ class SandboxCommandRunner(SessionTable):
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Start a command in the chat's box and wait a short time for its output.
 
@@ -2881,7 +2881,8 @@ class _LocalFilesRunner(LocalCommandRunner):
             return
         self._repo.held = key
 
-    def exec_command(
+    # ``variables`` is required, as in the web runner, so a caller that forgets it fails on the Mac too.
+    def exec_command(  # ty: ignore[incompatible-method-override]
         self,
         cmd: str,
         workdir: str | None = None,
@@ -2889,7 +2890,7 @@ class _LocalFilesRunner(LocalCommandRunner):
         max_output_tokens: int | None = None,
         wrap: Callable[[list[str]], list[str]] | None = None,
         *,
-        variables: bool = True,
+        variables: bool,
     ) -> str:
         """Write the chat's new files, then start the command and wait a short time for its output.
 
@@ -3234,7 +3235,7 @@ def command_tools(
     runner: CommandRunner,
     around: Callable[[str, str | None, Callable[[], str]], str] | None = None,
     *,
-    variables: bool = True,
+    variables: bool,
 ) -> list[dspy.Tool]:
     """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools.
 
@@ -3349,7 +3350,7 @@ def chat_command_tools(
     if not has_files:
         return None, []
     runner = chat_runner(engine, username, conversation_id)
-    return runner, command_tools(runner)
+    return runner, command_tools(runner, variables=True)
 
 
 __all__: Iterable[str] = (

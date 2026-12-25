@@ -7958,7 +7958,7 @@ async def run_generalist_agent(
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
     follow_up: FollowedPull | None = None,
-    command_variables: bool = True,
+    command_variables: bool,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 

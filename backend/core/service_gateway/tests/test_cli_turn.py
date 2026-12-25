@@ -1343,6 +1343,7 @@ async def test_a_host_cli_turn_builds_no_lm_and_meters_nothing(monkeypatch: pyte
             model_config=ModelConfig(name="fake/m1"),
             usage_sink=sink,
             trust_mode="yolo",
+            command_variables=True,
         )
     ]
     assert sink == []
