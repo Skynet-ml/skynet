@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ...connectors.github_publish import merge_base
-from ...connectors.github_repo import commit_files, git_turn, github_token
+from ...connectors.github_repo import RepoFetchError, commit_files, commit_readable, git_turn, github_token
 from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES
 from .chat_repo_publish import (
@@ -324,6 +324,41 @@ def _read(
     return base_commit, len(entries) + len(changed) - len(compared), entries
 
 
+def load_saved(engine: Any, username: str, conversation_id: str, repository: str, ref: str) -> SavedWorkspace | None:
+    """Read the saved state of a chat's repository copy.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The chat's owner.
+        conversation_id: The chat.
+        repository: ``owner/name``.
+        ref: The branch that the chat selects; empty for the default branch.
+
+    Returns:
+        The state, or None when there is none.
+    """
+    store = workspace_store(engine, username, conversation_id)
+    return store.load(repository, ref) if store else None
+
+
+def may_still_read(engine: Any, username: str, saved: SavedWorkspace) -> bool:
+    """Check that the owner's GitHub connection can read the base commit now.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        username: The chat's owner.
+        saved: The saved workspace.
+
+    Returns:
+        False for any failure. Only :func:`read_changes` finds its cause.
+    """
+    try:
+        token = github_token(engine, username)
+    except RepoFetchError:
+        return False
+    return commit_readable(token, saved.repository, saved.commit)
+
+
 def read_changes(
     engine: Any, username: str, conversation_id: str, repository: str, ref: str, against: str = ""
 ) -> dict[str, Any]:
@@ -338,7 +373,8 @@ def read_changes(
         against: Another branch to compare with, or empty for the chat's own one.
 
     Returns:
-        The totals, the first files with their changed lines, and the commit of the base.
+        The totals, the first files with their changed lines, and the commit of the base. ``saved`` is the state that
+        was compared, or None when nothing was downloaded.
 
     Raises:
         RepoFetchError: When GitHub is not connected, or another view of the user takes too long.
@@ -353,6 +389,7 @@ def read_changes(
         "removed": 0,
         "uncounted": 0,
         "files": [],
+        "saved": None,
     }
     store = workspace_store(engine, username, conversation_id)
     # One view of a user at a time holds the archives in memory. A pull request does not wait for it.
@@ -380,7 +417,8 @@ def read_changes(
         "removed": sum(entry["removed"] or 0 for entry in entries),
         "uncounted": count - sum(entry["added"] is not None for entry in entries),
         "files": entries[:MAX_SHOWN_FILES],
+        "saved": saved,
     }
 
 
-__all__ = ["MAX_FILE_BYTES", "MAX_FILE_LINES", "MAX_SHOWN_FILES", "read_changes"]
+__all__ = ["MAX_FILE_BYTES", "MAX_FILE_LINES", "MAX_SHOWN_FILES", "load_saved", "may_still_read", "read_changes"]
