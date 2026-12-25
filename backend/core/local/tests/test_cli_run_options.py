@@ -74,9 +74,10 @@ def test_an_opencode_turn_shares_only_the_sign_in(home: Path) -> None:
     data = Path(env["XDG_DATA_HOME"]) / "opencode"
     assert data == home / "temp/data/opencode"
     assert Path(env["OPENCODE_DB"]).parent == data
-    real.write_text("{}")
-    assert (data / "auth.json").read_text() == "{}"
-    assert [path.name for path in data.iterdir()] == ["auth.json"]
+    for name in ("auth.json", "mcp-auth.json"):
+        real.with_name(name).write_text("{}")
+        assert (data / name).read_text() == "{}"
+    assert sorted(path.name for path in data.iterdir()) == ["auth.json", "mcp-auth.json"]
 
 
 def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
@@ -89,15 +90,20 @@ def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
     real.parent.mkdir(parents=True)
     oauth = {"type": "oauth", "access": "a", "refresh": "r", "expires": 5, "metadata": {"server": "s"}}
     key = {"type": "key", "key": "k"}
+    copilot = {"type": "oauth", "access": "g", "refresh": "g", "expires": 0}
     with closing(sqlite3.connect(real)) as user, user:
         user.execute("CREATE TABLE migration (id TEXT PRIMARY KEY)")
         user.execute("CREATE TABLE credential (id TEXT PRIMARY KEY, value TEXT NOT NULL, active INTEGER)")
         user.execute("CREATE TABLE message (id TEXT PRIMARY KEY)")
         user.execute("CREATE INDEX message_id ON message (id)")
+        user.execute("CREATE VIRTUAL TABLE session_search USING fts5(text)")
+        user.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+        user.execute("INSERT INTO kv VALUES ('wellknown:sources', '[]'), ('other', 'x')")
         user.execute("INSERT INTO migration VALUES ('m1')")
         user.execute("INSERT INTO message VALUES ('chat')")
         user.executemany(
-            "INSERT INTO credential VALUES (?, ?, ?)", [("1", json.dumps(oauth), 1), ("2", json.dumps(key), 0)]
+            "INSERT INTO credential VALUES (?, ?, ?)",
+            [("1", json.dumps(oauth), 1), ("2", json.dumps(key), 0), ("3", json.dumps(copilot), 1)],
         )
     before = real.read_bytes()
     with closing(sqlite3.connect(_options("opencode", home).env["OPENCODE_DB"])) as turn:
@@ -105,7 +111,9 @@ def test_an_opencode_turn_gets_the_sign_ins_of_the_database(home: Path) -> None:
         assert [(name, json.loads(value), active) for name, value, active in rows] == [
             ("1", {**oauth, "refresh": ""}, 1),
             ("2", key, 0),
+            ("3", copilot, 1),
         ]
+        assert turn.execute("SELECT key, value FROM kv").fetchall() == [("wellknown:sources", "[]")]
         assert turn.execute("SELECT id FROM migration").fetchall() == [("m1",)]
         assert turn.execute("SELECT id FROM message").fetchall() == []
     assert real.read_bytes() == before

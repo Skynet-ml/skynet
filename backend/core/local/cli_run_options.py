@@ -75,7 +75,9 @@ def run_options(cli: str, *, setup: CliSetup | None, tools: bool, workdir: Path,
         data = temp / "data/opencode"
         data.mkdir(parents=True, exist_ok=True)
         usual = Path.home() / ".local/share/opencode"
-        (data / "auth.json").symlink_to(usual / "auth.json")
+        # The second file holds the sign-ins of the user's MCP servers in OpenCode 1.
+        for name in ("auth.json", "mcp-auth.json"):
+            (data / name).symlink_to(usual / name)
         _copy_opencode_sign_ins(usual / "opencode.db", data / "opencode.db")
         return RunOptions(env={"XDG_DATA_HOME": str(data.parent), "OPENCODE_DB": str(data / "opencode.db")}, note=note)
     # The other CLIs have no proven flag against tools; OpenCode gets the rule from ``SessionConfig.tools`` too.
@@ -101,16 +103,22 @@ def _copy_opencode_sign_ins(source: Path, target: Path) -> None:
         if not {"credential", "migration"} <= {name for name, _ in schema}:
             return
         rows = {name: user.execute(f"SELECT * FROM {name}").fetchall() for name in ("migration", "credential")}
+        if "kv" in {name for name, _ in schema}:
+            # The servers that give a company's provider config. The copied migrations do not fill this in again.
+            rows["kv"] = user.execute("SELECT * FROM kv WHERE key = 'wellknown:sources'").fetchall()
     with closing(sqlite3.connect(target)) as turn, turn:
         for name, sql in schema:
-            if not name.startswith("sqlite_"):
+            # OpenCode makes its search index again. SQLite cannot copy the inner tables of one.
+            if not name.startswith(("sqlite_", "session_search")):
                 turn.execute(sql)
         for name, found in rows.items():
             if found:
                 turn.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(found[0]))})", found)
         # A server can accept a renewal token only once, so a renewal in the turn could sign the user out.
+        # A sign-in that never ends (``expires`` is 0) is not renewed: GitHub Copilot uses this value as its key.
         turn.execute(
-            "UPDATE credential SET value = json_set(value, '$.refresh', '') WHERE value ->> '$.type' = 'oauth'"
+            "UPDATE credential SET value = json_set(value, '$.refresh', '')"
+            " WHERE value ->> '$.type' = 'oauth' AND value ->> '$.expires' IS NOT 0"
         )
 
 
