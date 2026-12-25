@@ -80,6 +80,14 @@ function running(more: Record<string, unknown> = {}) {
   };
 }
 
+/** A version from the account that needs an approval. */
+function version(id: string, name: string, more: Record<string, unknown> = {}) {
+  return { id, name, digest: `d-${id}`, source: "mac", replaces: "", ...more };
+}
+
+/** A name as the sentences show it, apart from their direction. */
+const iso = (name: string) => `\u2068${name}\u2069`;
+
 // eslint-disable-next-line no-restricted-syntax -- a skill name is user content, not interface text
 const HEBREW = "פריסה";
 let state: Record<string, unknown> = { on: false };
@@ -88,11 +96,17 @@ let preview: { status: number; body: unknown } = {
   body: { send: [skill("deploy"), skill(HEBREW, true)], skipped: [] },
 };
 let stateStatus = 200;
+/** The files of each version, by its id. */
+let files: Record<string, unknown> = {};
+/** Holds the answer of the next request that is not a read, until the test releases it. */
+let gate: Promise<void> | null = null;
+/** The answer of a change that the server refuses. */
+let refusal: { status: number; body: unknown } | null = null;
 const requests: Array<{ call: string; body: unknown }> = [];
 /** The changes, without the reads. */
 const changes = () => requests.filter(({ call }) => !call.startsWith("GET"));
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const { pathname } = new URL(String(input));
+  const { pathname, search } = new URL(String(input));
   const method = init?.method ?? "GET";
   const answer = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
@@ -100,11 +114,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       headers: { "Content-Type": "application/json" },
     });
   requests.push({
-    call: `${method} ${pathname}`,
+    call: `${method} ${pathname}${search}`,
     body: init?.body ? JSON.parse(String(init.body)) : null,
   });
   if (!pathname.startsWith("/local/skills-sync")) throw new Error(`unexpected ${pathname}`);
+  if (gate && (method !== "GET" || pathname.endsWith("/preview"))) await gate;
   if (pathname.endsWith("/preview")) return answer(preview.body, preview.status);
+  if (pathname.includes("/files/")) {
+    const found = files[pathname.split("/").at(-1)!];
+    return found ? answer(found) : answer({ detail: "gone" }, 409);
+  }
+  if (method !== "GET" && refusal) return answer(refusal.body, refusal.status);
   if (method === "PUT")
     state = (JSON.parse(String(init!.body)) as { on: boolean }).on ? running() : { on: false };
   return answer(state, method === "GET" ? stateStatus : 200);
@@ -121,7 +141,7 @@ const { ToastContainer } = await import("react-toastify");
 const { LocaleProvider } = await import("@/shared/providers");
 const { msg } = await import("@/shared/lib/messages");
 const { SkillsSync } = await import("./SkillsSync");
-const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { forgetResource, useResourceAccount } = await import("@/shared/hooks/use-cached-resource");
 after(() => dom.window.close());
 
 const settle = () => React.act(async () => new Promise((done) => setTimeout(done, 0)));
@@ -140,10 +160,26 @@ const SWITCH = msg("settings.skills.sync.label");
 const CONFIRM = msg("settings.skills.sync.turn_on");
 const checked = () => button(SWITCH)!.getAttribute("aria-checked");
 
+let switchAccount: (account: string) => void = () => {};
+/** The settings of one account, which start new for the next one. */
+function Account() {
+  const [account, setAccount] = React.useState("first");
+  switchAccount = setAccount;
+  return <SkillsSync key={useResourceAccount(account)} />;
+}
+
 /** Mount the row with a first state, run `body`, and unmount it. */
-async function withSync(first: Record<string, unknown>, body: () => Promise<void>, status = 200) {
+async function withSync(
+  first: Record<string, unknown>,
+  body: () => Promise<void>,
+  status = 200,
+  versions: Record<string, unknown> = {},
+) {
   state = first;
   stateStatus = status;
+  files = { w1: added(), c2: { ...added(), replaces: "mine" }, ...versions };
+  gate = null;
+  refusal = null;
   requests.length = 0;
   forgetResource("local:skills-sync");
   const container = document.createElement("div");
@@ -153,7 +189,7 @@ async function withSync(first: Record<string, unknown>, body: () => Promise<void
     await React.act(async () =>
       root.render(
         <LocaleProvider initialLocale="en">
-          <SkillsSync />
+          <Account />
           <ToastContainer />
         </LocaleProvider>,
       ),
@@ -165,6 +201,15 @@ async function withSync(first: Record<string, unknown>, body: () => Promise<void
     container.remove();
   }
 }
+
+/** The answer for a version that this Mac does not have. */
+const added = (text = "hello") => ({
+  replaces: "",
+  files: [{ path: "SKILL.md", change: "added", text }],
+});
+/** Wait longer than one poll. */
+const poll = () => React.act(async () => new Promise((done) => setTimeout(done, 3200)));
+const reads = () => requests.filter(({ call }) => call === "GET /local/skills-sync").length;
 
 void test("the switch shows the list and sends nothing before the user confirms", () =>
   withSync({ on: false }, async () => {
@@ -210,12 +255,11 @@ void test("each waiting version is approved alone, with its exact digest", () =>
     running({
       waiting: [
         { name: "deploy", digest: "d1", side: "mac" },
-        { name: HEBREW, digest: "d2", side: "web" },
+        { ...version("w1", HEBREW, { digest: "d2" }), side: "web" },
       ],
     }),
     async () => {
-      assert.match(text(), /deploy was not sent/);
-      assert.match(text(), /Another device changed/);
+      assert.ok(text().includes(`${iso("deploy")} was not sent`));
       const waiting = state;
       await click("Send deploy anyway");
       assert.deepEqual(changes().at(-1)!.body, {
@@ -224,6 +268,7 @@ void test("each waiting version is approved alone, with its exact digest", () =>
       });
       state = waiting;
       await React.act(async () => new Promise((done) => setTimeout(done, 3200)));
+      await settle();
       await click(`Add ${HEBREW} to this Mac`);
       assert.deepEqual(changes().at(-1)!.body, {
         on: true,
@@ -256,12 +301,11 @@ void test("errors, skipped skills and kept copies are shown, and a copy comes ba
     async () => {
       assert.match(text(), /Last sync: /);
       assert.ok(text().includes(msg("settings.skills.sync.offline")));
-      assert.match(text(), /one is off in the web chat, so it was not added/);
-      assert.match(text(), /two is off only in the web chat. It is still active on this Mac/);
-      assert.match(text(), /three did not sync/);
+      assert.match(text(), /one\u2069 is off in the web chat, so it was not added/);
+      assert.match(text(), /two\u2069 is off only in the web chat. It is still active on this Mac/);
+      assert.match(text(), /three\u2069 did not sync/);
       assert.match(text(), /From the web, /);
       await click("Restore old");
-      assert.ok(!/Another device changed/.test(text()));
       assert.deepEqual(changes().at(-1), {
         call: "POST /local/skills-sync/copies/c1/restore",
         body: {},
@@ -274,17 +318,15 @@ void test("a kept version of another device shows the warning and sends its exac
     running({
       copies: [
         {
-          id: "c2",
-          name: "deploy",
+          ...version("c2", "deploy", { digest: "d2", replaces: "mine" }),
           side: "web",
-          digest: "d2",
           trusted: false,
           kept_at: new Date().toISOString(),
         },
       ],
     }),
     async () => {
-      assert.match(text(), /Another device changed deploy/);
+      assert.ok(text().includes(`${iso("deploy")} is different from the version on this Mac.`));
       assert.ok(!button("Restore deploy"));
       await click("Add deploy to this Mac");
       assert.deepEqual(changes().at(-1), {
@@ -307,3 +349,240 @@ void test("a state that cannot be read shows a retry and no usable switch", () =
     },
     500,
   ));
+
+void test("a waiting version shows its source, its files and their texts as plain text", () =>
+  withSync(
+    running({ waiting: [{ ...version("v-text", "deploy", { replaces: "mine" }), side: "web" }] }),
+    async () => {
+      const row = document.querySelector("li")!;
+      assert.ok(text().includes(`${iso("deploy")} is different from the version on this Mac.`));
+      assert.ok(text().includes(msg("settings.skills.sync.source_mac")));
+      assert.match(text(), /commands that an agent runs on this Mac/);
+      const parts = [...row.querySelectorAll("li")].map((node) => node.textContent);
+      assert.deepEqual(parts, [
+        "Added <b>x</b>.sh<img src=x>\nrm",
+        "Changed logo.binBinary file, not shown",
+        "Removed old.md",
+      ]);
+      assert.equal(row.querySelectorAll("img, b").length, 0);
+      assert.ok(!row.querySelectorAll("li")[2]!.querySelector("details"));
+      // The files belong to the digest that the button approves.
+      assert.ok(
+        requests.some(({ call }) => call === "GET /local/skills-sync/files/v-text?digest=d-v-text"),
+      );
+      await click("Add deploy to this Mac");
+      assert.deepEqual(changes().at(-1)!.body, {
+        on: true,
+        approved: [{ name: "deploy", digest: "d-v-text", side: "web" }],
+      });
+    },
+    200,
+    {
+      "v-text": {
+        replaces: "mine",
+        files: [
+          { path: "<b>x</b>.sh", change: "added", text: "<img src=x>\nrm" },
+          { path: "logo.bin", change: "changed", text: null },
+          { path: "old.md", change: "removed", text: null },
+        ],
+      },
+    },
+  ));
+
+void test("a version cannot be approved before its files are on the screen", () =>
+  withSync(
+    running({
+      waiting: [
+        { ...version("v-gone", "gone"), side: "web" },
+        { ...version("v-moved", "moved"), side: "web" },
+        { ...version("v-link", "linked", { replaces: null }), side: "web" },
+      ],
+    }),
+    async () => {
+      for (const name of ["gone", "moved", "linked"])
+        assert.ok(button(`Add ${name} to this Mac`)!.disabled, name);
+      const failure = msg("settings.skills.sync.review_failed");
+      assert.equal(text().split(failure).length, 3, "the failed read and the other folder state");
+      assert.ok(!text().includes("moved text"));
+      files["v-gone"] = added();
+      await click(msg("settings.retry"));
+      assert.ok(!button("Add gone to this Mac")!.disabled);
+    },
+    200,
+    {
+      "v-moved": { ...added("moved text"), replaces: "other" },
+      "v-link": { ...added(), replaces: null },
+    },
+  ));
+
+void test("each source and each state of this Mac has its own true text", () =>
+  withSync(
+    running({
+      waiting: [
+        { ...version("s1", "one"), side: "web" },
+        { ...version("s2", "two", { source: "this_mac", replaces: "mine" }), side: "web" },
+        { ...version("s3", "three", { source: "api_token", replaces: null }), side: "web" },
+      ],
+      copies: [
+        {
+          ...version("s4", "four", { source: "later", replaces: "d-s4" }),
+          side: "web",
+          trusted: false,
+          kept_at: new Date().toISOString(),
+        },
+      ],
+    }),
+    async () => {
+      const rows = ["one", "two", "three", "four"].map(
+        (name) => button(`Add ${name} to this Mac`)!.closest("li")!.textContent!,
+      );
+      const risk = msg("settings.skills.sync.review_risk");
+      const expected = [
+        ["one\u2069 is not on this Mac.", "source_mac", true],
+        ["two\u2069 is different from the version on this Mac.", "source_this_mac", true],
+        ["three\u2069 cannot be added: an item with this name", "source_api_token", true],
+        ["four\u2069 has the same files as on this Mac.", "source_unknown", false],
+      ] as const;
+      expected.forEach(([state_, source, warns], index) => {
+        assert.ok(rows[index]!.includes(state_), rows[index]);
+        assert.ok(rows[index]!.includes(msg(`settings.skills.sync.${source}`)), rows[index]);
+        assert.equal(rows[index]!.includes(risk), warns, rows[index]);
+      });
+    },
+  ));
+
+void test("an approval after an off in another window shows that the sync is off", () =>
+  withSync(running({ waiting: [{ name: "deploy", digest: "d1", side: "mac" }] }), async () => {
+    state = { on: false };
+    refusal = { status: 409, body: { detail: "The skills sync is off." } };
+    await click("Send deploy anyway");
+    assert.equal(changes().length, 1);
+    assert.equal(checked(), "false");
+    assert.ok(!text().includes("deploy"));
+    assert.ok(document.querySelector('[role="alert"]'));
+  }));
+
+void test("one action at a time: every button, the switch and the poll wait for the answer", () =>
+  withSync(
+    running({
+      waiting: [
+        { name: "deploy", digest: "d1", side: "mac" },
+        { ...version("w1", "web"), side: "web" },
+      ],
+      copies: [
+        { id: "c1", name: "old", side: "mac", trusted: true, kept_at: new Date().toISOString() },
+        {
+          ...version("c2", "kept", { replaces: "mine" }),
+          side: "web",
+          trusted: false,
+          kept_at: new Date().toISOString(),
+        },
+      ],
+    }),
+    async () => {
+      const labels = [
+        "Send deploy anyway",
+        "Add web to this Mac",
+        "Restore old",
+        "Add kept to this Mac",
+        SWITCH,
+      ];
+      for (const label of labels) assert.ok(!button(label)!.disabled, label);
+      let release = () => {};
+      gate = new Promise((done) => (release = done));
+      await click("Send deploy anyway");
+      for (const label of labels) assert.ok(button(label)!.disabled, label);
+      const before = reads();
+      await poll();
+      assert.equal(reads(), before, "no poll while an action runs");
+      release();
+      gate = null;
+      await settle();
+      assert.ok(!button(SWITCH)!.disabled);
+      await poll();
+      assert.ok(reads() > before, "the poll runs again");
+    },
+  ));
+
+void test("the dialog waits for the answer, and a sync that is off is not polled", () =>
+  withSync({ on: false }, async () => {
+    const before = reads();
+    await poll();
+    assert.equal(reads(), before);
+    await click(SWITCH);
+    let release = () => {};
+    gate = new Promise((done) => (release = done));
+    await click(CONFIRM);
+    assert.ok(button(CONFIRM)!.disabled);
+    assert.ok(button(msg("settings.security.macs.cancel"))!.disabled);
+    release();
+    gate = null;
+    await settle();
+    assert.equal(checked(), "true");
+  }));
+
+void test("an answer for the former account shows nothing", () =>
+  withSync(running({ waiting: [{ name: "deploy", digest: "d1", side: "mac" }] }), async () => {
+    let release = () => {};
+    gate = new Promise((done) => (release = done));
+    refusal = { status: 503, body: { detail: "A secret of the former account" } };
+    await click("Send deploy anyway");
+    await React.act(async () => switchAccount("second"));
+    release();
+    gate = null;
+    await settle();
+    assert.ok(!text().includes("former account"));
+    assert.ok(!document.querySelector('[role="alert"]'));
+  }));
+
+void test("the preview shows skills that cannot be sent, also without a skill to send", () =>
+  withSync({ on: false }, async () => {
+    const good = preview;
+    preview = { status: 200, body: { send: [], skipped: [{ name: "big", reason: "too_large" }] } };
+    await click(SWITCH);
+    preview = good;
+    assert.ok(text().includes(msg("settings.skills.sync.none")));
+    assert.ok(text().includes(`${iso("big")} did not sync: it is too large`));
+  }));
+
+for (const [error, key] of [
+  ["offline", "settings.skills.sync.offline"],
+  ["failed", "settings.skills.sync.failed"],
+  ["folder", "settings.skills.sync.folder"],
+] as const)
+  void test(`the error "${error}" has its own text`, () =>
+    withSync(running({ error }), async () => {
+      assert.ok(text().includes(msg(key)));
+      assert.ok(text().includes(msg("settings.skills.sync.never")));
+    }));
+
+void test("each skip reason and a running sync have their own text", () => {
+  const reasons = {
+    link: "it is a link or holds one",
+    too_large: "it is too large",
+    full: "no room for more skills",
+    unreadable: "its files cannot be read",
+    other: "is not allowed",
+    off: "was not added to this Mac",
+    web_off: "is off only in the web chat",
+  };
+  const skipped = Object.keys(reasons).map((reason) => ({ name: `n-${reason}`, reason }));
+  return withSync(running({ syncing: true, skipped }), async () => {
+    assert.ok(text().includes(msg("settings.skills.sync.running")));
+    const rows = [...document.querySelectorAll("li")].map((row) => row.textContent!);
+    Object.entries(reasons).forEach(([reason, part], index) => {
+      assert.ok(rows[index]!.startsWith(iso(`n-${reason}`)), rows[index]);
+      assert.ok(rows[index]!.includes(part), rows[index]);
+    });
+  });
+});
+
+void test("the folder path keeps its direction in the right-to-left languages", () => {
+  for (const locale of ["he", "ar", "fa"] as const)
+    assert.ok(
+      buildActiveCatalog(locale)["settings.skills.sync.description"]!.includes(
+        "(\u2066~/.claude/skills\u2069)",
+      ),
+      locale,
+    );
+});

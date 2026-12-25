@@ -37,6 +37,7 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -90,6 +91,9 @@ _SECRET_TEXT = re.compile(
     r"|(?i:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[:=]\s*"
     r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]*\d)[^\s\"'<>{}$()\[\]]{8,})"
 )
+
+# Who wrote a hosted version, in the words of the server. The web session's versions need no approval.
+_WRITERS = frozenset({"web", "this_mac", "mac", "api_token"})
 
 # The two sides and the actions of one step.
 Side = Literal["mac", "web"]
@@ -545,6 +549,18 @@ def decide(
     return "push" if edited_at > hosted.updated_at else "pull"
 
 
+def _source(hosted: HostedSkill) -> str:
+    """Name who wrote a version, for the user who must approve it.
+
+    Args:
+        hosted: The skill.
+
+    Returns:
+        The writer that the server gave, or ``unknown`` for a missing or a new value.
+    """
+    return hosted.writer if isinstance(hosted.writer, str) and hosted.writer in _WRITERS else "unknown"
+
+
 class _Run:
     """One pass over the skills of one account."""
 
@@ -565,7 +581,7 @@ class _Run:
         self.sent: dict[str, str] = state["sent"]
         self.account = account
         self.root = skills_root()
-        self.waiting: list[dict[str, str]] = []
+        self.waiting: list[dict[str, Any]] = []
         self.skipped: list[dict[str, str]] = []
 
     def state(self) -> Any:
@@ -707,6 +723,7 @@ class _Run:
             "web",
             lambda folder: _write_files(folder, files),
             trusted=self.trusts(key, hosted, pair),
+            source=_source(hosted),
         )
 
     def push(self, key: str, local: LocalSkill, hosted: HostedSkill | None, pair: Mapping[str, Any] | None) -> None:
@@ -743,7 +760,8 @@ class _Run:
             pair: The state at the last sync.
         """
         if not self.trusts(key, hosted, pair):
-            self.waiting.append({"name": hosted.name, "digest": hosted.digest, "side": "web"})
+            row = {"name": hosted.name, "digest": hosted.digest, "side": "web"}
+            self.waiting.append({**row, "id": hosted.id, "source": _source(hosted)})
             return
         files = self.download(hosted)
         if local is not None:
@@ -952,7 +970,16 @@ def _copies(account: str) -> list[dict[str, Any]]:
     return sorted(found, key=lambda copy: str(copy.get("kept_at")), reverse=True)
 
 
-def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Path], object], *, trusted: bool) -> None:
+def _keep(
+    account: str,
+    name: str,
+    digest: str,
+    side: Side,
+    write: Callable[[Path], object],
+    *,
+    trusted: bool,
+    source: str,
+) -> None:
     """Keep a copy of a version that the sync replaces or deletes.
 
     Args:
@@ -962,6 +989,7 @@ def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Pat
         side: Where the version was.
         write: Writes the files into a folder that does not exist yet.
         trusted: False for files that the user must approve before they come to this Mac.
+        source: Who wrote the version.
     """
     if any(copy.get("name") == name and copy.get("digest") == digest for copy in _copies(account)):
         return
@@ -977,6 +1005,7 @@ def _keep(account: str, name: str, digest: str, side: Side, write: Callable[[Pat
                 "digest": digest,
                 "side": side,
                 "trusted": trusted,
+                "source": source,
                 "kept_at": datetime.now(UTC).isoformat(),
             },
         )
@@ -1000,6 +1029,7 @@ def _keep_local(account: str, root: Path, local: LocalSkill) -> None:
         "mac",
         lambda folder: shutil.copytree(root / local.name, folder, symlinks=True),
         trusted=True,
+        source="this_mac",
     )
     # The copy must be the version that the run read, or it would hide a newer change.
     _check_unchanged(root, local)
@@ -1180,7 +1210,10 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
         state = _load(engine, username)
         if state is not None:
             for row in approved:
-                if row in state["waiting"]:
+                if any(
+                    all(row[name] == waiting[name] for name in ("name", "digest", "side"))
+                    for waiting in state["waiting"]
+                ):
                     state["agreed"][row["side"]][_name_key(row["name"])] = row["digest"]
             _write_json(_base() / "state.json", state)
             return
@@ -1212,6 +1245,20 @@ def turn_off() -> None:
         _turn_off()
 
 
+def _held_digest(local: Mapping[str, LocalSkill], name: Any) -> str | None:
+    """Tell what a version would replace on this Mac.
+
+    Args:
+        local: The skills on the Mac.
+        name: The skill's name.
+
+    Returns:
+        The digest of the files on this Mac, an empty text without the skill, or ``None`` when an entry is in the way.
+    """
+    held = local.get(_name_key(str(name)))
+    return "" if held is None else held.digest if held.refusal is None else None
+
+
 def status(engine: Engine, username: str) -> dict[str, Any]:
     """Describe the sync for the settings.
 
@@ -1220,7 +1267,8 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
         username: The local user.
 
     Returns:
-        The switch, the last sync, the skills that wait or cannot sync, and the kept copies.
+        The switch, the last sync, the skills that wait or cannot sync, and the kept copies. A version that needs
+        an approval has its ``source`` and, in ``replaces``, the answer of :func:`_held_digest` at this moment.
     """
     state = _load(engine, username)
     if state is None:
@@ -1230,10 +1278,105 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
         {
             **{name: copy.get(name) for name in ("id", "name", "side", "digest", "kept_at")},
             "trusted": copy.get("trusted") is True,
+            "source": copy.get("source", "unknown"),
         }
         for copy in _copies(state["account"])
     ]
+    foreign = [row for row in fields["waiting"] if row["side"] == "web"] + [row for row in copies if not row["trusted"]]
+    # Only these rows need the folder, and most states have none.
+    local = (local_skills() or {}) if foreign else {}
+    for row in foreign:
+        row["replaces"] = _held_digest(local, row["name"])
     return {"on": True, "syncing": _run_lock.locked(), "copies": copies, **fields}
+
+
+def _visible(text: str) -> str:
+    """Show the characters that hide or reorder text, because another device wrote it.
+
+    Args:
+        text: A file's text or path.
+
+    Returns:
+        The text, with each such character as ``\\u{...}``. The two joiners stay, because words and emojis use them.
+    """
+    return "".join(
+        f"\\u{{{ord(char):x}}}"
+        if (unicodedata.category(char) in {"Cc", "Cf", "Co", "Zl", "Zp"} and char not in "\n\t\u200c\u200d")
+        or 0xE0100 <= ord(char) <= 0xE01EF
+        else char
+        for char in text.replace("\r\n", "\n")
+    )
+
+
+def _shown_text(data: bytes) -> str | None:
+    """Return the text of a file for the user.
+
+    Args:
+        data: The file.
+
+    Returns:
+        The text, or ``None`` when the file is not text.
+    """
+    try:
+        return _visible(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+
+
+def version_files(engine: Engine, username: str, version_id: str, digest: str) -> dict[str, Any]:
+    """Compare a version that needs an approval with this Mac, without a change on any side.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        version_id: The ``id`` of a version of the web in ``waiting``, or of a kept copy.
+        digest: The digest that the user would approve. The answer is always about these exact files.
+
+    Returns:
+        ``replaces`` as in :func:`status`, and ``files`` with the ``path``, the ``change`` and the ``text`` of each
+        file that is added, changed or removed.
+
+    Raises:
+        DomainError: 404 without the version. 409 when the sync is off, or the files are no longer these.
+    """
+    state = _load(engine, username)
+    if state is None:
+        raise DomainError("agent.skill.sync_off", status=409)
+    waiting = next((row for row in state["waiting"] if (row.get("id"), row["digest"]) == (version_id, digest)), None)
+    copies = _copies(state["account"])
+    version = waiting or next(
+        (copy for copy in copies if (copy["id"], copy.get("digest")) == (version_id, digest)), None
+    )
+    if version is None:
+        raise DomainError("agent.skill.not_found", status=404)
+    try:
+        if waiting:
+            run = _Run(engine, username, state, _Account(state["account"], {}, {}, 0.0))
+            files = run.download(HostedSkill(version_id, version["name"], digest, 0.0, enabled=True, writer=None))
+        else:
+            files = _read(_walk(_copies_folder(state["account"]) / version_id / "files")[0])
+            if _checked(version["name"], files).digest != digest:
+                raise _MovedError
+        held = (local_skills() or {}).get(_name_key(version["name"]))
+        readable = held is not None and held.refusal is None
+        old = dict(_read(_walk(skills_root() / held.name)[0])) if held is not None and readable else {}
+    except _StoppedError as exc:
+        raise DomainError("agent.skill.sync_off", status=409) from exc
+    except (_MovedError, _RefusedError, OSError) as exc:
+        raise DomainError("agent.skill.changed", status=409) from exc
+    new = dict(files)
+    return {
+        "replaces": "" if held is None else held.digest if readable else None,
+        "files": [
+            {
+                "path": _visible(path),
+                "change": "removed" if path not in new else "changed" if path in old else "added",
+                "text": _shown_text(new[path]) if path in new else None,
+            }
+            for path in sorted({*old, *new})
+            if old.get(path) != new.get(path)
+        ],
+    }
 
 
 def restore(engine: Engine, username: str, copy_id: str, approved: str | None = None) -> None:

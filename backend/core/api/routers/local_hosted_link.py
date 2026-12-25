@@ -14,7 +14,7 @@ import re
 import subprocess
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Response
 from pydantic import BaseModel, Field
 
 from ...config import settings
@@ -295,6 +295,24 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             The answer of :func:`core.local.skills_sync.preview`.
         """
         return skills_sync.preview(engine, user.username)
+
+    @router.get("/local/skills-sync/files/{version_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def skills_sync_files(
+        version_id: str, digest: str, user: AuthenticatedUserDep, response: Response
+    ) -> dict[str, Any]:
+        """Show the files of a version that needs an approval, as a difference from this Mac.
+
+        Args:
+            version_id: The id of the version.
+            digest: The digest that the user would approve.
+            user: The signed-in local user.
+            response: The answer, marked as not cacheable.
+
+        Returns:
+            The answer of :func:`core.local.skills_sync.version_files`.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return skills_sync.version_files(engine, user.username, version_id, digest)
 
     @router.put("/local/skills-sync", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def update_skills_sync(

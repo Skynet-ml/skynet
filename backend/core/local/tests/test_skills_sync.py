@@ -593,6 +593,111 @@ def test_two_macs(mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkey
     _same(other, web)
 
 
+def _digest_here(name: str) -> str:
+    """Read the digest of a skill on this Mac.
+
+    Args:
+        name: The skill's name.
+
+    Returns:
+        The digest.
+    """
+    return (skills_sync.local_skills() or {})[name].digest
+
+
+def _asked(status: dict[str, Any]) -> list[dict[str, str]]:
+    """Reduce the rows that wait to what an approval names.
+
+    Args:
+        status: The status.
+
+    Returns:
+        The name, the digest and the side of each row.
+    """
+    return [{name: row[name] for name in ("name", "digest", "side")} for row in status["waiting"]]
+
+
+@pytest.mark.parametrize(
+    ("writer", "source"), [("dl_another", "mac"), ("this", "this_mac"), ("api_token", "api_token"), ("", "unknown")]
+)
+@pytest.mark.parametrize("held", [True, False])
+def test_a_waiting_row_says_where_it_came_from_and_what_it_replaces(
+    mac: Mac, web: Web, writer: str, source: str, held: bool
+) -> None:
+    """The user must know the source, and if the version is new or changed. The kept copy says the same."""
+    if held:
+        mac.write("greet", "base")
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    web.put("greet", "planted", age=2 * _HOUR, writer=mac.link if writer == "this" else writer)
+    [row] = mac.sync()["waiting"]
+    mine = _digest_here("greet") if held else ""
+    assert (row["id"], row["source"], row["replaces"]) == (web._id("greet")[0], source, mine)
+    mac.write("greet", "mine", age=_HOUR)
+    if not held:
+        # Without a pair, an edit after the version of the web wins too.
+        _set_time(mac.root / "greet" / "SKILL.md", _HOUR)
+    [copy] = mac.sync()["copies"]
+    mine = _digest_here("greet")
+    assert (copy["source"], copy["trusted"], copy["replaces"]) == (source, False, mine)
+    mac.remove("greet")
+    assert mac.status()["copies"][0]["replaces"] == ""
+    (mac.root / "greet").symlink_to(mac.config)
+    assert mac.status()["copies"][0]["replaces"] is None
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_the_files_of_a_version_can_be_read_before_the_approval(mac: Mac, web: Web, kept: bool) -> None:
+    """The answer is the difference from this Mac, for the exact digest that the button approves."""
+    mac.write("greet", "base", extra={"same.md": b"same", "old.sh": b"old", "run.sh": b"#!/bin/sh\nls\n"})
+    mac.on()
+    mac.age_pairs(5 * _HOUR)
+    hidden = "a\u202eb\u2066c\u200bd\U000e0041e\x1bf\rg\r\n\tשלום 👨\u200d👩 می\u200cشود\n"
+    extra = {"same.md": b"same", "run.sh": hidden.encode(), "new/logo.bin": b"\xff\x00"}
+    web.put("greet", "base", age=2 * _HOUR, extra=extra, writer="dl_another")
+    if kept:
+        mac.write("greet", "base", age=_HOUR, extra={"local.md": b"mine"})
+        [row] = mac.sync()["copies"]
+    else:
+        [row] = mac.sync()["waiting"]
+    before = mac.skills()
+    web.calls.clear()
+    answer = skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
+    shown = "a\\u{202e}b\\u{2066}c\\u{200b}d\\u{e0041}e\\u{1b}f\\u{d}g\n\tשלום 👨\u200d👩 می\u200cشود\n"
+    assert answer["replaces"] == _digest_here("greet")
+    assert answer["files"] == [
+        *([{"path": "local.md", "change": "removed", "text": None}] if kept else []),
+        {"path": "new/logo.bin", "change": "added", "text": None},
+        {"path": "old.sh", "change": "removed", "text": None},
+        {"path": "run.sh", "change": "changed", "text": shown},
+    ]
+    assert mac.skills() == before
+    assert {method for method, _path in web.calls} <= {"GET"}
+    for wrong in ((row["id"], "0" * 64), ("nope", row["digest"])):
+        with pytest.raises(DomainError) as refused:
+            skills_sync.version_files(mac.engine, _USER, *wrong)
+        assert refused.value.status_code == 404
+    if kept:
+        [folder] = (mac.state_dir / "skills-sync" / "copies").glob(f"*/{row['id']}")
+        (folder / "files" / "run.sh").write_text("other")
+    else:
+        web.put("greet", "newer", writer="dl_another")
+    with pytest.raises(DomainError) as refused:
+        skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
+    assert (refused.value.status_code, refused.value.code) == (409, "agent.skill.changed")
+    skills_sync.turn_off()
+    with pytest.raises(DomainError) as refused:
+        skills_sync.version_files(mac.engine, _USER, row["id"], row["digest"])
+    assert refused.value.code == "agent.skill.sync_off"
+
+
+def test_a_skill_that_waits_to_be_sent_is_not_a_version_of_the_web(mac: Mac, web: Web) -> None:
+    """A row for the other direction has no source, and its files are already on this Mac."""
+    mac.write("greet", "hi", extra={".env": b"x"})
+    [row] = mac.on()["waiting"]
+    assert row == {"name": "greet", "digest": row["digest"], "side": "mac"}
+
+
 def test_a_skill_of_another_mac_waits_for_an_approval(
     mac: Mac, web: Web, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -606,7 +711,7 @@ def test_a_skill_of_another_mac_waits_for_an_approval(
     assert status["copies"] == []
     assert not any(path.endswith("/files") for _method, path in web.calls)
     first = web._id("greet")[1]
-    assert status["waiting"] == [{"name": "greet", "digest": first, "side": "web"}]
+    assert _asked(status) == [{"name": "greet", "digest": first, "side": "web"}]
 
     seen = status["waiting"]
     status = other.on(seen)
@@ -617,7 +722,7 @@ def test_a_skill_of_another_mac_waits_for_an_approval(
     mac.sync()
     status = other.on(seen)
     assert other.skills()["greet"]["SKILL.md"] == _text("one")
-    assert status["waiting"] == [{"name": "greet", "digest": web._id("greet")[1], "side": "web"}]
+    assert _asked(status) == [{"name": "greet", "digest": web._id("greet")[1], "side": "web"}]
     other.approve_all(status)
     _same(other, web, greet="two")
 
@@ -742,7 +847,7 @@ def test_an_approval_does_not_bring_an_old_version_back(mac: Mac, web: Web, move
     assert _shape(mac, web)[0] == _shape(mac, web)[1]
     mac.age_pairs(_HOUR)
     web.put("greet", "one", writer=mac.link)
-    assert mac.sync()["waiting"] == status["waiting"]
+    assert _asked(mac.sync()) == _asked(status)
     assert mac.skills() == before
 
 
@@ -754,7 +859,7 @@ def test_a_consent_to_send_is_no_consent_to_add(mac: Mac, web: Web) -> None:
     files = mac.skills()["greet"]
     web.put("greet", "hi", extra={".env": files[".env"]}, writer="dl_another")
     mac.remove("greet")
-    assert mac.sync()["waiting"] == [{**status["waiting"][0], "side": "web"}]
+    assert _asked(mac.sync()) == [{**_asked(status)[0], "side": "web"}]
     assert mac.skills() == {}
 
 
@@ -766,7 +871,7 @@ def test_a_consent_to_add_is_no_consent_to_send(mac: Mac, web: Web) -> None:
     skills_sync.turn_on(mac.engine, _USER, status["waiting"])
     web.delete("greet")
     mac.write("greet", "hi", extra={".env": b"x"})
-    assert mac.sync()["waiting"] == [{**status["waiting"][0], "side": "mac"}]
+    assert _asked(mac.sync()) == [{**_asked(status)[0], "side": "mac"}]
     assert web.skills() == {}
 
 
@@ -775,13 +880,13 @@ def test_only_a_version_that_waits_can_be_approved(mac: Mac, web: Web) -> None:
     mac.on()
     web.put("greet", "one", writer="dl_another")
     row = {"name": "greet", "digest": web._id("greet")[1], "side": "web"}
-    assert mac.on([row])["waiting"] == [row]
-    assert mac.on([{**row, "side": "mac"}])["waiting"] == [row]
+    assert _asked(mac.on([row])) == [row]
+    assert _asked(mac.on([{**row, "side": "mac"}])) == [row]
     web.put("greet", "two", writer="dl_another")
-    [newer] = mac.sync()["waiting"]
+    [newer] = _asked(mac.sync())
     mac.on([row])
     web.put("greet", "one", writer="dl_another")
-    assert mac.sync()["waiting"] == [row]
+    assert _asked(mac.sync()) == [row]
     assert newer != row
     assert mac.skills() == {}
 
@@ -810,7 +915,7 @@ def test_a_failed_placement_keeps_the_approval_for_the_retry_only(
     mac.sync()
     mac.age_pairs(_HOUR)
     web.put("greet", "one", writer="dl_another")
-    assert mac.sync()["waiting"] == status["waiting"]
+    assert _asked(mac.sync()) == _asked(status)
     assert mac.skills()["greet"]["SKILL.md"] == _text("two")
 
 
@@ -827,7 +932,7 @@ def test_a_failed_placement_keeps_the_approval_only_while_the_version_is_offered
     web.put("greet", "two", writer="dl_another")
     mac.sync()
     web.put("greet", "one", writer="dl_another")
-    assert mac.sync()["waiting"] == status["waiting"]
+    assert _asked(mac.sync()) == _asked(status)
     assert mac.skills() == {}
 
 
@@ -847,7 +952,7 @@ def test_a_stop_after_the_placement_uses_the_approval_up_in_the_next_pass(
     mac.sync()
     _same(mac, web)
     web.put("greet", "one", writer="dl_another")
-    assert mac.sync()["waiting"] == status["waiting"]
+    assert _asked(mac.sync()) == _asked(status)
     assert mac.skills() == {}
 
 
@@ -878,7 +983,7 @@ def test_an_old_state_file_keeps_the_sync_on_and_drops_its_approvals(mac: Mac, w
         state.pop("agreed", None)
         state["approved"] = {"greet": status["waiting"][0]["digest"]}
     before = mac.skills(), web.skills()
-    assert mac.sync()["waiting"] == status["waiting"]
+    assert _asked(mac.sync()) == _asked(status)
     assert (mac.skills(), web.skills()) == before
     assert mac.approve_all(status)["waiting"] == []
     assert set(mac.skills()) == set(web.skills()) == {"greet"}
@@ -1559,6 +1664,12 @@ def test_local_routes(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> No
     [row] = mac.sync()["waiting"]
     unnamed = {name: row[name] for name in ("name", "digest")}
     assert client.put("/local/skills-sync", json={"on": True, "approved": [unnamed]}).status_code == 422
+    files = f"/local/skills-sync/files/{row['id']}"
+    answer = client.get(files, params={"digest": row["digest"]})
+    assert answer.headers["cache-control"] == "no-store"
+    assert [(file["path"], file["change"]) for file in answer.json()["files"]] == [("SKILL.md", "added")]
+    assert client.get(files).status_code == 422
+    assert client.get(files, params={"digest": "0" * 64}).status_code == 404
     assert client.put("/local/skills-sync", json={"on": True, "approved": [row]}).status_code == 200
     _same(mac, web, greet="planted", new="one")
     assert client.put("/local/skills-sync", json={"on": False}).json() == {"on": False}
