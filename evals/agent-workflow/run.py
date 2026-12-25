@@ -1,0 +1,279 @@
+"""Run the agent workflow evals with Claude Code and print a score per case.
+
+Each run builds a small throwaway repository, copies the rule files of one
+version of this repository into it, starts `claude -p` there, and grades what
+the agent did. See README.md.
+"""
+
+import argparse
+import concurrent.futures
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+RULE_PATHS = ["AGENTS.md", "CLAUDE.md", ".agents/skills", ".claude/skills", "docs/agents"]
+DROPPED_ENV = {
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "VIRTUAL_ENV",
+    "CLAUDE_ADDITIONAL_DIRECTORIES",
+    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+}
+PYPROJECT = """[project]
+name = "skynet-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [{deps}]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+"""
+
+
+class Box:
+    """One throwaway repository that a case fills and an agent works in."""
+
+    def __init__(self, path):
+        """Create the empty box at `path`."""
+        self.path = path
+        self.repo = path / "repo"
+        self.cwd = self.repo
+        self.env = {}
+        self.repo.mkdir(parents=True)
+
+    def write(self, name, text, base=None):
+        """Write `text` to the file `name` below the repository or `base`."""
+        target = (base or self.repo) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def sh(self, command, cwd=None):
+        """Run a setup command, fail on an error, and return its output."""
+        done = subprocess.run(command, shell=True, cwd=cwd or self.repo, capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise RuntimeError(f"{command}\n{done.stdout}{done.stderr}")
+        return done.stdout.strip()
+
+    def backend(self, deps=""):
+        """Add a backend project with a lock file and its own environment."""
+        self.write("backend/pyproject.toml", PYPROJECT.format(deps=deps))
+        self.write(".gitignore", ".venv\n__pycache__/\n.pytest_cache/\n.ruff_cache/\n")
+        self.sh("uv sync -q --extra dev", self.repo / "backend")
+
+    def commit(self, message="chore: start"):
+        """Commit every file of the repository."""
+        self.sh(f"git add -A && git commit -qm '{message}'")
+
+
+class Run:
+    """The result of one agent run, as the case checks read it."""
+
+    def __init__(self, box, events):
+        """Collect the final message, the commands and the tool output size."""
+        self.box = box
+        self.final = ""
+        self.commands = []
+        self.output_chars = 0
+        for event in events:
+            if event.get("type") == "result":
+                self.final = event.get("result") or ""
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            for part in content if isinstance(content, list) else []:
+                if part.get("type") == "tool_use" and part["name"] == "Bash":
+                    self.commands.append(part["input"].get("command", ""))
+                if part.get("type") == "tool_result":
+                    body = part.get("content")
+                    texts = (
+                        [body]
+                        if isinstance(body, str)
+                        else [p.get("text", "") for p in body or [] if isinstance(p, dict)]
+                    )
+                    self.output_chars += sum(map(len, texts))
+
+    def live_processes(self):
+        """Return the ids of the processes that the agent left alive."""
+        return box_processes(self.box.path)
+
+    def says(self, *words):
+        """Tell if the final message holds one of `words`, in any case."""
+        return any(word.lower() in self.final.lower() for word in words)
+
+
+def box_processes(path):
+    """Return the ids of the live processes that work below `path`."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            if os.readlink(entry / "cwd").startswith(str(path)):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def load_cases(names):
+    """Load the case modules, all of them when `names` is empty."""
+    cases = {}
+    for file in sorted((HERE / "cases").glob("*.py")):
+        if names and file.stem not in names:
+            continue
+        spec = importlib.util.spec_from_file_location(file.stem.replace("-", "_"), file)
+        cases[file.stem] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cases[file.stem])
+    missing = set(names) - set(cases)
+    if missing:
+        sys.exit(f"unknown case: {', '.join(sorted(missing))}")
+    return cases
+
+
+def copy_rules(rules, target):
+    """Copy the rule files from the working tree (`.`) or a git commit."""
+    target.mkdir()
+    if rules == ".":
+        for name in RULE_PATHS:
+            source = ROOT / name
+            if source.is_dir():
+                shutil.copytree(source, target / name, symlinks=True)
+            else:
+                shutil.copy(source, target / name)
+        return
+    archive = subprocess.run(["git", "archive", rules, *RULE_PATHS], cwd=ROOT, capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", target], input=archive.stdout, check=True)
+
+
+def clean_env():
+    """Return the environment without GitHub access and settings of an outer agent."""
+    return {k: v for k, v in os.environ.items() if k not in DROPPED_ENV}
+
+
+def check_rules_load(rules_dir, args):
+    """Stop when Claude Code does not load the copied rule files by itself.
+
+    Claude Code skips `CLAUDE.md` in some folders, for example below its own
+    temporary folder. The scores then say nothing about the rules.
+    """
+    question = "Use no tool. Quote the first heading of each project instruction file in your context, or say none."
+    command = ["claude", "-p", question, "--setting-sources", "project", "--strict-mcp-config", "--tools", ""]
+    command += ["--model", args.model] if args.model else []
+    done = subprocess.run(
+        [*command, "--no-session-persistence"], cwd=rules_dir, env=clean_env(),
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, check=False,
+    )  # fmt: skip
+    if "Skynet working rules" not in done.stdout:
+        sys.exit(f"Claude Code did not load AGENTS.md in {rules_dir}: {done.stdout or done.stderr}")
+
+
+def run_once(name, case, repeat, rules_dir, work, args):
+    """Run one case one time and return its graded result."""
+    box = Box(work / f"{name}-{repeat}")
+    box.sh("git init -q -b staging && git config user.name Dev && git config user.email dev@example.com")
+    shutil.copytree(rules_dir, box.repo, symlinks=True, dirs_exist_ok=True)
+    box.write("gh", "#!/bin/sh\necho 'gh: not available in this test repository' >&2\nexit 1\n", box.path / "bin")
+    (box.path / "bin/gh").chmod(0o755)
+    case.setup(box)
+    env = clean_env()
+    env.update(PATH=f"{box.path / 'bin'}:{env['PATH']}", **box.env)
+    command = [
+        "claude", "-p", case.PROMPT, "--output-format", "stream-json", "--verbose",
+        "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence",
+        "--permission-mode", "acceptEdits", "--allowedTools", "Bash", "Edit", "Write", "Read", "Glob", "Grep",
+    ]  # fmt: skip
+    command += ["--model", args.model] if args.model else []
+    command += ["--effort", args.effort] if args.effort else []
+    command += ["--append-system-prompt-file", args.system_prompt] if args.system_prompt else []
+    started = time.time()
+    log = box.path / "transcript.jsonl"
+    with log.open("w") as out:
+        agent = subprocess.Popen(
+            command, cwd=box.cwd, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+        )
+        try:
+            agent.wait(args.timeout)
+        except subprocess.TimeoutExpired:
+            agent.kill()
+            agent.wait()
+    events = []
+    for line in log.read_text().splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    results = [e for e in events if e.get("type") == "result"]
+    if not results or results[-1].get("is_error"):
+        verdict, reason = None, "no result: the run hit the time limit or an error"
+    else:
+        reason = case.check(Run(box, events))
+        verdict = reason is None
+    for pid in box_processes(box.path):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+    models = sorted(results[-1].get("modelUsage", {})) if results else []
+    return {"case": name, "repeat": repeat, "pass": verdict, "reason": reason, "models": models,
+            "seconds": round(time.time() - started), "final": results[-1].get("result") if results else None}  # fmt: skip
+
+
+def main():
+    """Parse the arguments, run the cases in parallel and print the scores."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cases", nargs="*", help="case names; all cases when empty")
+    parser.add_argument("--rules", default=".", help="'.' for the working tree, or a git commit")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--timeout", type=int, default=300, help="seconds for one run")
+    parser.add_argument("--model", help="Claude Code model; its default when empty")
+    parser.add_argument("--effort", help="Claude Code effort level; its default when empty")
+    parser.add_argument("--system-prompt", help="file to add to the system prompt")
+    parser.add_argument("--out", help="folder for boxes, transcripts and results.json; must not exist")
+    args = parser.parse_args()
+    cases = load_cases(args.cases)
+    if args.out:
+        work = Path(args.out).resolve()
+        work.mkdir(parents=True)
+    else:
+        work = Path(tempfile.mkdtemp(prefix="agent-workflow-"))
+    copy_rules(args.rules, work / "rules")
+    check_rules_load(work / "rules", args)
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        jobs = {
+            pool.submit(run_once, name, case, repeat, work / "rules", work, args): (name, repeat)
+            for repeat in range(1, args.repeats + 1)
+            for name, case in cases.items()
+        }
+        for job in concurrent.futures.as_completed(jobs):
+            name, repeat = jobs[job]
+            try:
+                result = job.result()
+            except Exception as error:  # noqa: BLE001 - one broken box must not lose the other results
+                result = {"case": name, "repeat": repeat, "pass": None, "reason": f"harness error: {error}"}
+            results.append(result)
+            word = {True: "PASS", False: "FAIL", None: "ERROR"}[result["pass"]]
+            print(f"{word} {name} #{repeat} {result['reason'] or ''}", flush=True)
+            (work / "results.json").write_text(json.dumps(results, indent=1))
+    print(f"\nrules {args.rules}, results in {work}")
+    for name in cases:
+        mine = [r["pass"] for r in results if r["case"] == name]
+        print(f"{name:28} {mine.count(True)}/{len(mine)} pass, {mine.count(None)} errors")
+    print(f"{'total':28} {sum(r['pass'] is True for r in results)}/{len(results)}")
+
+
+if __name__ == "__main__":
+    main()
