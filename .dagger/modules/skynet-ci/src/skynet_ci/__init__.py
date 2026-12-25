@@ -96,6 +96,13 @@ rm -r "$lists"
 # Where frontend_unit puts react-profiling-off.cjs, which explains itself.
 REACT_PROFILING_OFF = "/opt/react-profiling-off.cjs"
 
+SITE_PACKAGES = "/opt/venv/lib/python3.12/site-packages"
+# An import of the backend creates many objects that stay. With the default
+# threshold of 700 new objects, the garbage collector walks them again and again,
+# which is about a fifth of the import time. Many tests start a process that
+# imports the backend. The collector stays on, only less often.
+GC_THRESHOLDS = "import gc; gc.set_threshold(10_000, 10, 10)\n"
+
 # The tests that only root can run. The core shards run all other core tests.
 ROOT_TESTS = [
     "core/billing/tests/test_model_gateway_transport.py::test_the_root_cleanup_leaves_a_folder_that_another_user_owns_alone",
@@ -225,6 +232,8 @@ class SkynetCi:
                     "--compile-bytecode",
                 ]
             )
+            # Python loads this file at each start.
+            .with_new_file(f"{SITE_PACKAGES}/skynet-ci-gc.pth", GC_THRESHOLDS)
             .with_directory("/src", self.source)
             .with_exec(["uv", "sync", "--extra", "dev", "--frozen"])
             .with_exec(["bash", "-c", WARM_BYTECODE])
