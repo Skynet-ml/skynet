@@ -127,13 +127,16 @@ export function sentCommand(
   );
 }
 
-/** Whether the menu lists a command for the typed start of a name. A CLI's aliases count, as they have no other row. */
+/** The names that the menu finds a CLI's command by. Its aliases count, as they have no other row. */
+function menuNames(command: SlashCommand): string[] {
+  // An agent can list a skill as "$name".
+  return [command.name, ...(command.aliases ?? [])].map((n) => n.replace(/^\$/, "").toLowerCase());
+}
+
+/** Whether the menu lists a command for the typed start of a name. */
 function startsWith(command: SlashCommand, typed: string): boolean {
   if (!command.cli) return command.name.startsWith(typed);
-  // An agent can list a skill as "$name".
-  return [command.name, ...(command.aliases ?? [])].some((n) =>
-    n.replace(/^\$/, "").toLowerCase().startsWith(typed),
-  );
+  return menuNames(command).some((name) => name.startsWith(typed));
 }
 
 /**
@@ -267,9 +270,10 @@ export interface Highlight {
 }
 
 /**
- * The highlight for the rows that show now. New rows keep it on its item. Typed text keeps it
- * only when the user moved it and the text does not name another item in full. In all other cases
- * (another menu, an item that is gone) it goes to the item that the text names, else the first row.
+ * The highlight for the rows that show now. New rows keep it on its item, unless the text names
+ * another item in full and the user did not move it. Typed text keeps it only when the user moved it
+ * and the text does not name another item in full. In all other cases (another menu, an item that is
+ * gone) it goes to the item that the text names, else the first row.
  */
 export function nextHighlight(
   prev: Highlight | null,
@@ -279,9 +283,10 @@ export function nextHighlight(
 ): Highlight | null {
   if (!rows.length) return null;
   const held = prev?.menu === menu ? rows.find((row) => row.key === prev.key) : undefined;
-  if (prev && held && prev.query === query) return prev;
   const named = rows.find((row) => row.exact);
-  if (prev?.moved && held && (held.exact || !named)) return { ...prev, query };
+  const stays = held?.exact || !named;
+  if (prev && held && prev.query === query && (prev.moved || stays)) return prev;
+  if (prev?.moved && held && stays) return { ...prev, query };
   return { menu, query, key: (named ?? rows[0]!).key, moved: false };
 }
 
@@ -292,11 +297,15 @@ export const commandKey = (command: SlashCommand) =>
 /** The rows of a menu for the highlight; `typed` is the "/name" or the text that filters the options. */
 export function slashRows(menu: SlashMenu, typed: string): HighlightRow[] {
   const query = squash(typed);
-  if (menu.kind === "commands")
+  if (menu.kind === "commands") {
+    const isNamed = (c: SlashCommand) => `/${c.name.toLowerCase()}` === query;
+    const named = menu.items.some(isNamed);
     return menu.items.map((c) => ({
       key: commandKey(c),
-      exact: `/${c.name.toLowerCase()}` === query,
+      // As the menu: an alias counts only for a CLI's command, and an exact name wins over it.
+      exact: named ? isNamed(c) : !!c.cli && menuNames(c).some((name) => `/${name}` === query),
     }));
+  }
   return menu.items.map((o) => ({
     key: o.value,
     exact:

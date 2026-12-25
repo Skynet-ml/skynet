@@ -320,6 +320,7 @@ class LiveCommands:
         """Start with no list."""
         self.rows: list[CliCommand] = []
         self._changed = asyncio.Event()
+        self._stopped = False
 
     def take(self, rows: Iterable[object]) -> None:
         """Keep a new list in place of the old one.
@@ -330,8 +331,13 @@ class LiveCommands:
         self.rows = clean(rows)
         self._changed.set()
 
+    def stop(self) -> None:
+        """End each wait for a list at once, because the user stopped the turn."""
+        self._stopped = True
+        self._changed.set()
+
     async def wait(self, seconds: float, name: str = "") -> list[CliCommand]:
-        """Wait until the agent sent a list.
+        """Wait until the agent sent a list or the user stopped the turn.
 
         Args:
             seconds: The longest wait.
@@ -342,7 +348,7 @@ class LiveCommands:
         """
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(seconds):
-                while not (find_command(self.rows, name) if name else self.rows):
+                while not (self._stopped or (find_command(self.rows, name) if name else self.rows)):
                     self._changed.clear()
                     await self._changed.wait()
         return self.rows

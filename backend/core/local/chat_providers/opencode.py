@@ -32,9 +32,9 @@ import signal
 import socket
 import tempfile
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import httpx
 
@@ -82,6 +82,7 @@ _START_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # T3 aborts with a 10 s budget.
 _ABORT_TIMEOUT_SECONDS = 10.0
+_T = TypeVar("_T")
 # Both server versions compact by a request, and no command list has it.
 _COMPACT = "compact"
 # The names that OpenCode 2 lists before it loads the user's config, and Skynet's own one.
@@ -843,12 +844,13 @@ class OpenCodeSession:
             variant: The effort that the user chose, or ``""``.
 
         Returns:
-            The model entry, or ``None`` when the read fails or the model is unknown.
+            The model entry, or ``None`` when the read fails, the user stops the turn or the model is unknown.
         """
         try:
-            if self._v2:
-                return await asyncio.wait_for(self._v2.catalog_model(model, variant), _ABORT_TIMEOUT_SECONDS)
-            listing = await asyncio.wait_for(self._call("GET", "/provider"), _ABORT_TIMEOUT_SECONDS)
+            async with asyncio.timeout(_ABORT_TIMEOUT_SECONDS):
+                if self._v2:
+                    return await self._until_stopped(self._v2.catalog_model(model, variant))
+                listing = await self._until_stopped(self._call("GET", "/provider"))
         except (OpenCodeError, TimeoutError):
             return None
         for provider in (listing or {}).get("all") or []:
@@ -1107,11 +1109,22 @@ class OpenCodeSession:
         Returns:
             The command rows, and whether the list is full.
         """
-        read = asyncio.create_task(self._read_until(prompt, cwd))
+        return await self._until_stopped(self._read_until(prompt, cwd)) or ((), False)
+
+    async def _until_stopped(self, work: Coroutine[Any, Any, _T]) -> _T | None:
+        """Run a read of the server that ends at once when the user stops the turn.
+
+        Args:
+            work: The read.
+
+        Returns:
+            The answer, or ``None`` after a Stop.
+        """
+        read = asyncio.create_task(work)
         stopped = asyncio.create_task(self._stopped.wait())
         try:
             await asyncio.wait({read, stopped}, return_when=asyncio.FIRST_COMPLETED)
-            return read.result() if read.done() else ((), False)
+            return read.result() if read.done() else None
         finally:
             read.cancel()
             stopped.cancel()

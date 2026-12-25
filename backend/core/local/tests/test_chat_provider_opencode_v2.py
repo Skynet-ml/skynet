@@ -1138,6 +1138,72 @@ async def test_an_unknown_command_is_refused_after_a_bounded_wait(
     assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
 
 
+async def test_a_server_that_does_not_answer_the_models_does_not_hold_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read of the models has a limit of its own.
+
+    Args:
+        monkeypatch: Makes the limit short.
+    """
+    monkeypatch.setattr(opencode_v2, "_READ_TIMEOUT_SECONDS", 0.05)
+
+    async def call(_method: str, path: str) -> dict[str, Any]:
+        """Answer the plugins only.
+
+        Args:
+            _method: Not used.
+            path: The route.
+
+        Returns:
+            The plugins.
+        """
+        if path == "/api/model":
+            await asyncio.Event().wait()
+        return {"data": ["core"]}
+
+    read = asyncio.create_task(opencode_v2.OpenCodeV2(call).models())
+    done, _ = await asyncio.wait({read}, timeout=5)
+    read.cancel()
+    assert done
+    with pytest.raises(TimeoutError):
+        await read
+
+
+async def test_a_stop_ends_the_read_of_the_model_at_once(
+    session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn while the server does not answer about its model.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        monkeypatch: Makes the read never end.
+    """
+    monkeypatch.setattr(opencode, "_ABORT_TIMEOUT_SECONDS", 600.0)
+    waits = asyncio.Event()
+
+    async def hang(_server: opencode_v2.OpenCodeV2, _model: dict[str, str], _variant: str = "") -> None:
+        """Tell the test about the read and never answer.
+
+        Args:
+            _server: Not used.
+            _model: Not used.
+            _variant: Not used.
+        """
+        waits.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(opencode_v2.OpenCodeV2, "catalog_model", hang)
+    turn = asyncio.create_task(_collect(session, _config(tmp_path, "text"), "hi"))
+    async with asyncio.timeout(15):
+        await waits.wait()
+        await session.interrupt()
+        events = await turn
+    assert events[-1] == TurnCompleted("ses_new", "interrupted")
+    assert _sent(tmp_path, "POST", "/api/session/ses_new/prompt") == []
+
+
 async def test_a_stop_ends_the_wait_for_a_late_command_at_once(
     session: opencode.OpenCodeSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

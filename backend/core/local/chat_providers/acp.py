@@ -2154,7 +2154,7 @@ class AcpChatProvider:
             prompt, known = await self._commands.resolve(prompt, _COMMANDS_SECONDS)
             # A listed `$name` skill is a command too, so it also goes out with no text around it.
             typed = known == "command" or (prompt.startswith("/") and not (planning and known == "text"))
-            if planning and typed and not enforced and known != "unknown":
+            if planning and typed and not enforced and known != "unknown" and not self._interrupting:
                 raise AcpError(
                     "this agent has no plan mode, so a command could change files. Turn plan mode off to run it"
                 )
@@ -2399,6 +2399,7 @@ class AcpChatProvider:
         if self._interrupting:
             return
         self._interrupting = True
+        self._commands.stop()
         if not self._prompting:
             return
         pending, self._pending = self._pending, {}

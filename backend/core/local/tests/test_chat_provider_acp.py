@@ -2049,6 +2049,43 @@ async def test_an_agent_never_gets_an_unknown_command(
     assert _requests(tmp_path, "session/prompt")[-1]["prompt"][0]["text"] == "/gone x"
 
 
+@pytest.mark.parametrize("mode", ["default", "plan"])
+async def test_a_stop_ends_the_wait_for_the_command_list_at_once(
+    mode: str, agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn during the wait, and then the command gives no error, also in plan mode."""
+    monkeypatch.setattr(acp, "_COMMANDS_SECONDS", 600.0)
+    provider = kiro.PROVIDER._session_class(str(agent))
+    waits = asyncio.Event()
+    resolve = provider._commands.resolve
+
+    async def tell(prompt: str, seconds: float) -> tuple[str, Any]:
+        """Tell the test when the turn starts to wait.
+
+        Args:
+            prompt: The message.
+            seconds: The longest wait.
+
+        Returns:
+            As the real method.
+        """
+        waits.set()
+        return await resolve(prompt, seconds)
+
+    monkeypatch.setattr(provider._commands, "resolve", tell)
+    config = _config(tmp_path, env=_fake_env(), interaction_mode=mode)
+    turn = asyncio.create_task(_turn(provider, config, "/deploy"))
+    try:
+        async with asyncio.timeout(20):
+            await waits.wait()
+            await provider.interrupt()
+            events = await turn
+    finally:
+        await provider.close()
+    assert events[-1] == TurnCompleted("s1", "interrupted")
+    assert _requests(tmp_path, "session/prompt") == []
+
+
 async def test_antigravity_keeps_the_commands_of_a_model_listing(
     agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

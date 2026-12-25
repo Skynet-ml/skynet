@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import type { SlashCommand } from "./slash-commands";
 
 // The effort rules read messages only for their labels; node has no "@/" alias.
 const stubs: Record<string, string> = {
@@ -219,6 +220,14 @@ test("nextHighlight follows the item, not its place", () => {
   const named = [...rows("a", "b"), { key: "c", exact: true }, { key: "d", exact: true }];
   assert.equal(nextHighlight(moved, "m", "q", named)?.key, "c");
   assert.equal(nextHighlight({ ...moved, key: "d" }, "m", "q", named)?.key, "d");
+  // New rows for the same text: the user's own choice stays, else the whole name wins.
+  const kept = { ...moved, query: "q" };
+  assert.equal(nextHighlight(kept, "m", "q", named), kept);
+  const first = { ...kept, moved: false };
+  assert.equal(nextHighlight(first, "m", "q", named)?.key, "c");
+  assert.equal(nextHighlight(first, "m", "q", rows("a", "b")), first);
+  const last = { ...first, key: "d" };
+  assert.equal(nextHighlight(last, "m", "q", named), last);
 });
 
 test("slashRows names a row by its CLI and value, and marks the one typed in full", () => {
@@ -238,6 +247,18 @@ test("slashRows names a row by its CLI and value, and marks the one typed in ful
   // The values of a labels-only menu are hidden, so a typed one names no row.
   const fork = { name: "fork", description: "", labelsOnly: true, options: [{ value: "1", label: "1 a" }] };
   assert.deepEqual(exact(optionsMenu(fork, "1"), "1"), [false]);
+});
+
+test("slashRows marks a CLI command typed by its alias, after an exact name", () => {
+  const cli = { description: "", cli: "Muse", send: true };
+  const reviewer = { ...cli, name: "reviewer" };
+  const restart = { ...cli, name: "restart", aliases: ["Re"] };
+  const exact = (typed: string, ...list: SlashCommand[]) =>
+    slashRows(slashMenu(typed, list)!, typed).map((row) => row.exact);
+  assert.deepEqual(exact("/re", reviewer, restart), [false, true]);
+  assert.deepEqual(exact("/re", restart, { ...cli, name: "re" }), [false, true]);
+  assert.deepEqual(exact("/re", reviewer, { ...cli, name: "$re" }), [false, true]);
+  assert.deepEqual(exact("/r", reviewer, restart), [false, false]);
 });
 
 test("completeSlash fills a command or its picked option", () => {

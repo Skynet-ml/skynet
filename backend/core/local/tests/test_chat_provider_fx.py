@@ -633,6 +633,47 @@ async def test_a_stop_during_the_setup_sends_no_prompt(tmp_path: Path, fake_fx: 
     assert _calls(tmp_path, "session/prompt") == []
 
 
+async def test_a_stop_ends_the_wait_for_the_command_list_at_once(
+    tmp_path: Path, fake_fx: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user can stop the turn while it waits for fx's commands.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable, which sends no list.
+        monkeypatch: Makes the wait much longer than the test.
+    """
+    monkeypatch.setattr(fx, "_COMMANDS_SECONDS", 600.0)
+    session = fx.FxChatSession(str(fake_fx))
+    waits = asyncio.Event()
+    resolve = session._commands.resolve
+
+    async def tell(prompt: str, seconds: float) -> tuple[str, Any]:
+        """Tell the test when the turn starts to wait.
+
+        Args:
+            prompt: The message.
+            seconds: The longest wait.
+
+        Returns:
+            As the real method.
+        """
+        waits.set()
+        return await resolve(prompt, seconds)
+
+    monkeypatch.setattr(session._commands, "resolve", tell)
+    turn = asyncio.create_task(_run(session, _config(tmp_path, "text"), prompt="/deploy"))
+    try:
+        async with asyncio.timeout(20):
+            await waits.wait()
+            await session.interrupt()
+            events = await turn
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("sess-1", "interrupted")]
+    assert _calls(tmp_path, "session/prompt") == []
+
+
 async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> None:
     """A JSON-RPC error on ``session/prompt`` ends the turn with that error.
 

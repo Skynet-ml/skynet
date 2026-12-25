@@ -459,6 +459,27 @@ async def test_an_acp_agent_can_send_a_longer_list_later() -> None:
     assert seen == [(["alpha"], False), (["alpha", "beta"], False), (["alpha", "beta"], True)]
 
 
+async def test_a_slow_first_list_leaves_the_whole_time_for_the_next_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time limit starts again at the first list, so a CLI that starts slowly still gives its full list."""
+    monkeypatch.setattr(cli_commands, "LIST_READ_SECONDS", 1.0)
+
+    async def lists(_env: object) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Give each of two lists after more than half of the limit.
+
+        Args:
+            _env: Not used.
+
+        Yields:
+            The lists.
+        """
+        for full in (False, True):
+            await asyncio.sleep(0.6)
+            yield [CliCommand("alpha")], full
+
+    provider: Any = SimpleNamespace(list_commands=lists)
+    assert [full async for _, full in cli_commands._answers(provider, {})] == [False, True]
+
+
 async def test_an_update_outside_skynet_shows_at_the_next_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A changed program file is a new version, so the fresh list of the old one does not count."""
     provider, folder = _install(tmp_path, monkeypatch, "claude-code")
@@ -636,6 +657,17 @@ async def test_a_running_agent_can_send_its_list_late() -> None:
     assert await waiting == ("/deploy now", "command")
     live.take([{"name": "other"}])
     assert await live.resolve("/deploy", 0) == ("/deploy", "unknown")
+
+
+async def test_a_stop_ends_the_wait_for_the_list_of_a_running_agent() -> None:
+    """After a Stop no message waits for the list, neither the one that waits now nor a later one."""
+    live = LiveCommands()
+    waiting = asyncio.create_task(live.resolve("/deploy", 600))
+    await asyncio.sleep(0)
+    live.stop()
+    async with asyncio.timeout(5):
+        assert await waiting == ("/deploy", "unlisted")
+        assert await live.resolve("/deploy", 600) == ("/deploy", "unlisted")
 
 
 @pytest.mark.parametrize("name", ["no-such-root/commit", "tmp/commit"])
