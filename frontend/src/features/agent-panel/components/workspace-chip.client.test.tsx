@@ -84,11 +84,13 @@ const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Br
 function Controlled({
   sent,
   allowFolder,
+  start,
 }: {
   sent: Array<ChatWorkspace | null>;
   allowFolder: boolean;
+  start: ChatWorkspace | null;
 }) {
-  const [value, setValue] = React.useState<ChatWorkspace | null>(null);
+  const [value, setValue] = React.useState(start);
   return (
     <WorkspaceChip
       value={value}
@@ -109,10 +111,15 @@ function Controlled({
  *   bridge: The desktop bridge; none is a plain browser.
  *   localMode: Whether the page is the local app; false is the web app.
  *   allowFolder: False for a chat on the web account.
+ *   start: The workspace that the chat has at first.
  */
 async function mount(
   bridge: Bridge | undefined,
-  { localMode = true, allowFolder = true }: { localMode?: boolean; allowFolder?: boolean } = {},
+  {
+    localMode = true,
+    allowFolder = true,
+    start = null,
+  }: { localMode?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
 ) {
   win.__APP_ENV__ = localMode ? { localMode } : {};
   win.skynetDesktop = bridge;
@@ -120,7 +127,7 @@ async function mount(
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} />));
+  await React.act(async () => root.render(<Controlled sent={sent} allowFolder={allowFolder} start={start} />));
   const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Project for this chat"]')!;
   await React.act(async () => chip().click());
   const item = (label: string) =>
@@ -303,5 +310,45 @@ void test("a new chat keeps the cost notice, and other places have none", async 
     assert.equal(view.text(), "");
   } finally {
     await view.unmount();
+  }
+});
+
+void test("the user adds a repository to a web chat, and removes it again", async () => {
+  const repo = (full_name: string) => ({ full_name, default_branch: "main", private: false, description: null });
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    return Response.json(
+      url.includes("branches")
+        ? { branches: ["main", "dev"], default_branch: "main" }
+        : url.includes("repos")
+          ? { repositories: [repo("acme/app"), repo("acme/site")] }
+          : { connected: true, can_read_repos: true, username: "ann" },
+    );
+  }) as typeof fetch;
+  const view = await mount(undefined, { localMode: false, allowFolder: false, start: REPO });
+  const settle = () => React.act(async () => new Promise<void>((done) => setTimeout(done, 60)));
+  const last = () => view.sent.at(-1);
+  try {
+    await React.act(async () => view.item("Add another repository…")!.click());
+    await settle();
+    const row = [...document.querySelectorAll<HTMLElement>("[role=dialog] button, [role=dialog] [role=option]")].find(
+      (el) => el.textContent?.includes("acme/site"),
+    );
+    assert.ok(row, document.querySelector("[role=dialog]")?.textContent ?? "no dialog");
+    await React.act(async () => row.click());
+    await settle();
+    assert.deepEqual(last(), { ...REPO, extras: [{ repository: "acme/site", branch: null }] });
+
+    const chip = () => document.querySelector<HTMLButtonElement>('button[aria-label^="acme/site"]')!;
+    await React.act(async () => chip().click());
+    await React.act(async () => view.item("dev")!.click());
+    assert.deepEqual(last()?.extras, [{ repository: "acme/site", branch: "dev" }]);
+    await React.act(async () => chip().click());
+    await React.act(async () => view.item("Remove from this chat")!.click());
+    assert.deepEqual(last(), REPO);
+  } finally {
+    await view.unmount();
+    globalThis.fetch = real;
   }
 });

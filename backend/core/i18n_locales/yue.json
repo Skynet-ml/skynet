@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "應用程式建立失敗。將記錄傳畀助理去修正。",
     "artifacts.runtime.image_build_failed": "應用程式嘅映像建立失敗。將記錄傳畀助理去修正。",
     "artifacts.runtime.image_unsupported": "呢部伺服器唔可以為應用程式建立自訂映像。",
-    "artifacts.runtime.network_unsupported": "呢部伺服器唔可以俾應用程式上網。"
+    "artifacts.runtime.network_unsupported": "呢部伺服器唔可以俾應用程式上網。",
+    "agent.changes.branch": "無法將變更同分支「{branch}」比較。請檢查名稱。",
+    "agent.changes.github": "GitHub 冇提供 {repository} 嘅檔案。請檢查 GitHub 連線，然後再試。",
+    "agent.changes.failed": "無法比較已變更嘅檔案。請再試。",
+    "agent.conversation.extra_needs_github": "加入另一個儲存庫之前，請先將對話連接到一個 GitHub 儲存庫。",
+    "agent.conversation.extra_twice": "每個儲存庫只可以加入一次。{repository} 已經喺呢個對話入面。",
+    "agent.follow_up.busy": "呢個對話有另一輪正在執行。",
+    "agent.follow_up.message": "{repository} 嘅 pull request #{number} 有新情況。請睇吓，有需要就修正程式碼。",
+    "agent.follow_up.shared": "其他人可以或者以前可以喺呢個對話寫嘢，所以跟進會保持關閉。"
   }
 }

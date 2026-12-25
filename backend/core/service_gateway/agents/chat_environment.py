@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 
 from ...connectors.env_file import parse_env
@@ -240,7 +240,8 @@ def new_default(username: str) -> ChatEnvironmentModel:
 def environment_of_chat(engine: Engine, username: str, conversation_id: str) -> ChatEnvironment:
     """Load the environment that a chat's next sandbox starts with.
 
-    An archived environment still serves the chats that use it.
+    An archived environment still serves the chats that use it. A chat whose
+    sandbox can get variables is marked for good before it gets them.
 
     Args:
         engine: The engine that holds the chat.
@@ -262,7 +263,36 @@ def environment_of_chat(engine: Engine, username: str, conversation_id: str) -> 
             or owned_environment(session, username, None)
             or new_default(username)
         )
-        return loaded_environment(row)
+        environment = loaded_environment(row)
+        if environment.variables:
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == conversation_id, AgentConversationModel.had_variables.is_(False))
+                .values(had_variables=True)
+            )
+            session.commit()
+        return environment
+
+
+def had_variables(engine: Any, username: str, conversation_id: str) -> bool:
+    """Tell whether a file of the chat's sandbox can hold a saved variable of its owner.
+
+    Args:
+        engine: The engine that holds the chat.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        True when the chat has variables now, or had them at any time before.
+    """
+    if environment_of_chat(engine, username, conversation_id).variables:
+        return True
+    with Session(engine) as session:
+        return bool(
+            session.scalar(
+                select(AgentConversationModel.had_variables).where(AgentConversationModel.id == conversation_id)
+            )
+        )
 
 
 def loaded_environment(row: ChatEnvironmentModel) -> ChatEnvironment:

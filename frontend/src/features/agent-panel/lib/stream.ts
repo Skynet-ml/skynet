@@ -18,7 +18,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { ModelTag, StartStep } from "@/shared/ui/agent/types";
-import type { RawWorkspace } from "./chat-workspace";
+import type { RawExtraRepository, RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
 import { CONNECTION_LOST } from "./pending-tool-calls";
@@ -88,6 +88,8 @@ export interface GeneralistAgentRequest {
   workspace?: RawWorkspace;
   /** The environment a new web chat runs in; absent for the user's default one. */
   environment_id?: string;
+  /** The repositories that the user added to a new web chat's own one. */
+  extra_repositories?: RawExtraRepository[];
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
 }

@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "O build do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
     "artifacts.runtime.image_build_failed": "O build da imagem do aplicativo falhou. Envie o log ao agente para corrigi-lo.",
     "artifacts.runtime.image_unsupported": "Este servidor não consegue criar uma imagem personalizada para o aplicativo.",
-    "artifacts.runtime.network_unsupported": "Este servidor não consegue dar acesso à rede ao aplicativo."
+    "artifacts.runtime.network_unsupported": "Este servidor não consegue dar acesso à rede ao aplicativo.",
+    "agent.changes.branch": "Não foi possível comparar as alterações com o ramo “{branch}”. Verifique o nome.",
+    "agent.changes.github": "O GitHub não forneceu os ficheiros de {repository}. Verifique a sua ligação ao GitHub e tente novamente.",
+    "agent.changes.failed": "Não foi possível comparar os ficheiros alterados. Tente novamente.",
+    "agent.conversation.extra_needs_github": "Ligue a conversa a um repositório do GitHub antes de adicionar outro.",
+    "agent.conversation.extra_twice": "Só pode adicionar cada repositório uma vez. {repository} já está nesta conversa.",
+    "agent.follow_up.busy": "Outro turno deste chat está em andamento.",
+    "agent.follow_up.message": "Algo aconteceu no pull request #{number} de {repository}. Verifique e corrija o código, se necessário.",
+    "agent.follow_up.shared": "Outra pessoa pode escrever neste chat, ou podia antes, por isso o acompanhamento continua desativado."
   }
 }

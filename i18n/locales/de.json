@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "Der Build der App ist fehlgeschlagen. Senden Sie das Protokoll an den Agenten, damit er ihn behebt.",
     "artifacts.runtime.image_build_failed": "Der Build des App-Images ist fehlgeschlagen. Senden Sie das Protokoll an den Agenten, damit er ihn behebt.",
     "artifacts.runtime.image_unsupported": "Dieser Server kann kein eigenes Image für die App bauen.",
-    "artifacts.runtime.network_unsupported": "Dieser Server kann der App keinen Netzwerkzugriff geben."
+    "artifacts.runtime.network_unsupported": "Dieser Server kann der App keinen Netzwerkzugriff geben.",
+    "agent.changes.branch": "Die Änderungen konnten nicht mit dem Branch „{branch}“ verglichen werden. Prüfe den Namen.",
+    "agent.changes.github": "GitHub hat die Dateien von {repository} nicht geliefert. Prüfe deine GitHub-Verbindung und versuche es erneut.",
+    "agent.changes.failed": "Die geänderten Dateien konnten nicht verglichen werden. Versuche es erneut.",
+    "agent.conversation.extra_needs_github": "Verbinde den Chat mit einem GitHub-Repository, bevor du ein weiteres hinzufügst.",
+    "agent.conversation.extra_twice": "Du kannst jedes Repository nur einmal hinzufügen. {repository} ist bereits in diesem Chat.",
+    "agent.follow_up.busy": "In diesem Chat läuft gerade ein anderer Durchgang.",
+    "agent.follow_up.message": "Beim Pull Request #{number} von {repository} ist etwas passiert. Sieh es dir an und korrigiere den Code, falls nötig.",
+    "agent.follow_up.shared": "Eine andere Person kann in diesem Chat schreiben oder konnte es früher, deshalb bleibt die Nachverfolgung aus."
   }
 }

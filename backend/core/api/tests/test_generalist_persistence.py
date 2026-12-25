@@ -4338,17 +4338,18 @@ async def test_a_chat_deleted_during_the_turns_setup_runs_no_agent(
     chat = running_chat
     command_tools = agent_mod.chat_command_tools
 
-    def delete_then_tools(*args: Any) -> Any:
+    def delete_then_tools(*args: Any, **options: Any) -> Any:
         """Delete the chat, then make the turn's command tools.
 
         Args:
             *args: The tools' arguments.
+            **options: The tools' options.
 
         Returns:
             The runner and its tools.
         """
         chat.delete_now()
-        return command_tools(*args)
+        return command_tools(*args, **options)
 
     monkeypatch.setattr(agent_mod, "chat_command_tools", delete_then_tools)
     await _finished(asyncio.create_task(chat.send("slow")))

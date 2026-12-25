@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "La compilación de la aplicación falló. Envía el registro al agente para que la corrija.",
     "artifacts.runtime.image_build_failed": "La compilación de la imagen de la aplicación falló. Envía el registro al agente para que la corrija.",
     "artifacts.runtime.image_unsupported": "Este servidor no puede compilar una imagen personalizada para la aplicación.",
-    "artifacts.runtime.network_unsupported": "Este servidor no puede dar acceso a la red a la aplicación."
+    "artifacts.runtime.network_unsupported": "Este servidor no puede dar acceso a la red a la aplicación.",
+    "agent.changes.branch": "No se pudieron comparar los cambios con la rama «{branch}». Comprueba el nombre.",
+    "agent.changes.github": "GitHub no entregó los archivos de {repository}. Comprueba tu conexión con GitHub e inténtalo de nuevo.",
+    "agent.changes.failed": "No se pudieron comparar los archivos modificados. Inténtalo de nuevo.",
+    "agent.conversation.extra_needs_github": "Conecta el chat a un repositorio de GitHub antes de añadir otro.",
+    "agent.conversation.extra_twice": "Solo puedes añadir cada repositorio una vez. {repository} ya está en este chat.",
+    "agent.follow_up.busy": "Otro turno de este chat está en curso.",
+    "agent.follow_up.message": "Ha pasado algo en el pull request #{number} de {repository}. Revísalo y corrige el código si hace falta.",
+    "agent.follow_up.shared": "Otra persona puede escribir en este chat, o podía antes, así que el seguimiento sigue desactivado."
   }
 }

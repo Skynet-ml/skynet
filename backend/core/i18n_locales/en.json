@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "The app build failed. Send the log to the agent to fix it.",
     "artifacts.runtime.image_build_failed": "The app image build failed. Send the log to the agent to fix it.",
     "artifacts.runtime.image_unsupported": "This server cannot build a custom image for the app.",
-    "artifacts.runtime.network_unsupported": "This server cannot give the app network access."
+    "artifacts.runtime.network_unsupported": "This server cannot give the app network access.",
+    "agent.changes.branch": "Skynet could not compare the changes with the branch “{branch}”. Check the name.",
+    "agent.changes.github": "GitHub did not give the files of {repository}. Check your GitHub connection and try again.",
+    "agent.changes.failed": "Skynet could not compare the changed files. Try again.",
+    "agent.conversation.extra_needs_github": "Connect the chat to a GitHub repository before you add another one.",
+    "agent.conversation.extra_twice": "You can add each repository only once. {repository} is already in this chat.",
+    "agent.follow_up.busy": "Another turn of this chat runs now.",
+    "agent.follow_up.message": "Something happened on pull request #{number} of {repository}. Look at it and fix the code if needed.",
+    "agent.follow_up.shared": "Another person can write in this chat, or could before, so follow-up stays off."
   }
 }

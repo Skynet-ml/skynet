@@ -66,6 +66,22 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
   );
 });
 
+test("toSummary reads the repositories that the user added, only next to a GitHub repository (SKY-1409)", () => {
+  const extra_repositories = [
+    { repository: "acme/site", repo_branch: "dev" },
+    { repository: "Acme/Ranker", repo_branch: null },
+    { repository: " " },
+    null,
+  ];
+  const github = { repo_provider: "github", repository: "acme/ranker", repo_path: null };
+  assert.deepEqual(toSummary({ ...ROW, workspace: github, extra_repositories }).workspace?.extras, [
+    { repository: "acme/site", branch: "dev" },
+  ]);
+  const local = { repo_provider: "local", repository: null, repo_path: "/Users/me/ranker" };
+  assert.equal(toSummary({ ...ROW, workspace: local, extra_repositories }).workspace?.extras, undefined);
+  assert.equal(toSummary({ ...ROW, workspace: null, extra_repositories }).workspace, null);
+});
+
 test("toSummary reads the mark of a sandbox start, and an older server's row has none", () => {
   assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
   assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);

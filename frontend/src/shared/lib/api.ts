@@ -2405,6 +2405,95 @@ export async function runChatEnvironmentSetup(id: string) {
   return request<ChatEnvironment>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/setup`, { method: "POST" });
 }
 
+/** One changed file of a web chat's repository copy (SKY-1409). */
+export interface ChatChangedFile {
+  path: string;
+  /** Its path before a rename. */
+  old_path: string | null;
+  change: "added" | "edited" | "removed" | "renamed";
+  /** Null when the file is too large to compare. */
+  added: number | null;
+  removed: number | null;
+  /** Why there are no lines to show. */
+  note: "too_large" | "binary" | "link" | "mode" | null;
+  /** Some changed lines are left out. */
+  cut: boolean;
+  /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
+  hunks: Array<{ old_start: number; new_start: number; lines: string[] }>;
+}
+
+/** What a web chat changed since its copy left its branch. */
+export interface ChatChanges {
+  repository: string | null;
+  /** The repository's folder in the sandbox. */
+  folder: string;
+  /** The chat's branch; null is the default branch. */
+  branch: string | null;
+  commit: string | null;
+  /** All changed files; `files` holds only the first ones. */
+  file_count: number;
+  added: number;
+  removed: number;
+  /** Changed files that are in no total. */
+  uncounted: number;
+  max_files: number;
+  max_lines: number;
+  files: ChatChangedFile[];
+}
+
+/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+export function getChatChanges(
+  chatId: string,
+  repository: string,
+  against: string,
+  source: ApiSource,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
+  return request<ChatChanges>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
+    { signal },
+    source,
+  );
+}
+
+/** A pull request that a web chat opened. */
+export interface ChatPullRequest {
+  id: string;
+  repository: string;
+  number: number;
+  url: string;
+  branch: string;
+  /** Whether failed checks and review comments start turns that push to `branch`. */
+  follow_up: boolean;
+  /** Why Skynet turned follow-up off, or null. */
+  stopped: string | null;
+}
+
+/** What the follow-up turns of a pull request run with. */
+export interface FollowUpOptions {
+  model?: string;
+  reasoning_effort?: string;
+  locale: string;
+}
+
+/** List the pull requests that the chat opened, the newest first. */
+export function getChatPullRequests(chatId: string, signal?: AbortSignal) {
+  return request<{ items: ChatPullRequest[] }>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/pull-requests`,
+    { signal },
+  );
+}
+
+/** Turn follow-up on, which approves later pushes to the pull request's branch, or off. */
+export function setPullRequestFollowUp(id: string, followUp: boolean, options: FollowUpOptions) {
+  return request<ChatPullRequest>(`/agent/pull-requests/${encodeURIComponent(id)}/follow-up`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ follow_up: followUp, ...options }),
+  });
+}
+
 /** One recent commit of a repository branch, for the commit picker. */
 export interface RepoCommit {
   sha: string;

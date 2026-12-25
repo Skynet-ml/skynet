@@ -65,6 +65,7 @@ from ...storage.models import (
     BillingProviderKeyModel,
     ChatEnvironmentModel,
     ChatMediaModel,
+    ChatPullRequestModel,
     ChatScheduleModel,
     ChatWorkspaceModel,
     ContinuousCycleModel,
@@ -614,6 +615,48 @@ def test_export_carries_each_chat_feedback_reports(harness: SimpleNamespace) -> 
         "the score is wrong",
         "Expected 1, got 0.",
     )
+
+
+def test_export_carries_the_pull_requests_of_each_chat(harness: SimpleNamespace) -> None:
+    """The user sees which pull requests may get pushes without a question, and nobody else's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    for username in (_EMAIL, _OTHER):
+        _seed_feedback_report(harness.engine, username)
+        with Session(harness.engine) as session:
+            session.add(
+                ChatPullRequestModel(
+                    id=f"pull-{username}",
+                    conversation_id=f"chat-{username}",
+                    repository="acme/shop",
+                    ref="dev",
+                    commit="a" * 40,
+                    number=7,
+                    url="https://github.com/acme/shop/pull/7",
+                    branch="skynet/fix",
+                    base="dev",
+                    head_sha="b" * 40,
+                    follow_up=True,
+                )
+            )
+            session.commit()
+
+    [chat] = harness.client.get("/account/export").json()["agent_conversations"]
+
+    [pull] = chat["pull_requests"]
+    assert pull.pop("created_at")
+    assert pull == {
+        "repository": "acme/shop",
+        "number": 7,
+        "url": "https://github.com/acme/shop/pull/7",
+        "branch": "skynet/fix",
+        "follow_up": True,
+    }
+    assert harness.client.post("/account/delete").status_code == 200
+    with Session(harness.engine) as session:
+        assert session.scalars(select(ChatPullRequestModel.id)).all() == [f"pull-{_OTHER}"]
 
 
 def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace) -> None:

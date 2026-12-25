@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "ساخت برنامک ناموفق بود. گزارش را برای عامل بفرستید تا آن را درست کند.",
     "artifacts.runtime.image_build_failed": "ساخت ایمیج برنامک ناموفق بود. گزارش را برای عامل بفرستید تا آن را درست کند.",
     "artifacts.runtime.image_unsupported": "این سرور نمی‌تواند ایمیج سفارشی برای برنامک بسازد.",
-    "artifacts.runtime.network_unsupported": "این سرور نمی‌تواند به برنامک دسترسی شبکه بدهد."
+    "artifacts.runtime.network_unsupported": "این سرور نمی‌تواند به برنامک دسترسی شبکه بدهد.",
+    "agent.changes.branch": "مقایسهٔ تغییرات با شاخهٔ «{branch}» ممکن نشد. نام را بررسی کنید.",
+    "agent.changes.github": "GitHub فایل‌های {repository} را نداد. اتصال GitHub را بررسی کنید و دوباره تلاش کنید.",
+    "agent.changes.failed": "مقایسهٔ فایل‌های تغییرکرده ممکن نشد. دوباره تلاش کنید.",
+    "agent.conversation.extra_needs_github": "پیش از افزودن مخزن دیگر، گفتگو را به یک مخزن GitHub وصل کنید.",
+    "agent.conversation.extra_twice": "هر مخزن را فقط یک بار می‌توانید اضافه کنید. {repository} از قبل در این گفتگو است.",
+    "agent.follow_up.busy": "نوبت دیگری از این گفتگو در حال اجراست.",
+    "agent.follow_up.message": "در pull request ‎#{number} از {repository} اتفاقی افتاده است. آن را بررسی کنید و در صورت نیاز کد را اصلاح کنید.",
+    "agent.follow_up.shared": "شخص دیگری می‌تواند در این گفتگو بنویسد، یا قبلاً می‌توانست، بنابراین پیگیری خاموش می‌ماند."
   }
 }

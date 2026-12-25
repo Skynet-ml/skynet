@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -17,7 +19,7 @@ from core.api.errors import DomainError
 from core.connectors import github_publish, github_repo
 from core.connectors.github_repo import RepoFetchError
 from core.sandbox.environment import NetworkPolicy
-from core.service_gateway.agents import chat_repo_publish, chat_workspace, repo_browser
+from core.service_gateway.agents import chat_repo_changes, chat_repo_publish, chat_workspace, repo_browser
 from core.service_gateway.agents.attachment_sandbox import SandboxCommandRunner
 from core.service_gateway.agents.chat_box_hold import BoxHold
 from core.service_gateway.agents.chat_repo_publish import approved_change, prepare_change, pull_request_tool
@@ -168,6 +170,9 @@ class RepoChat:
         self.remote = tmp_path / "remote.git"
         git(tmp_path, "clone", "--quiet", "--bare", str(source), str(self.remote))
         git(self.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        # Every repository on the fake GitHub, and the added ones of the chat with their first commits.
+        self.remotes = {"acme/shop": self.remote, "acme/other": self.remote}
+        self.added: dict[str, str] = {}
         self.chat_id = "chat-1"
         # GitHub's error for the comparison of two commits.
         self.compare_error: DomainError | None = None
@@ -220,15 +225,20 @@ class RepoChat:
             self.timers.append(FakeTimer(self.now + seconds, callback))
             return self.timers[-1]
 
-        def download(*_args: Any, **_kwargs: Any) -> tuple[bytes, bool]:
-            """Give the tarball.
+        def download(url: str, **_kwargs: Any) -> tuple[bytes, bool]:
+            """Give the tarball of the commit in the address.
+
+            Args:
+                url: GitHub's address of the archive.
 
             Returns:
                 Its bytes, and whether it was cut at the size cap.
             """
             self.downloads += 1
-            archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{self.commit}/", self.commit]
-            return subprocess.run(archive, cwd=self.remote, capture_output=True, check=True).stdout, self.too_large
+            commit = url.rsplit("/", 1)[1] if re.search(r"/[0-9a-f]{40}$", url) else self.commit
+            archive = ["git", "archive", "--format=tar.gz", f"--prefix=acme-shop-{commit}/", commit]
+            remote = next(path for name, path in self.remotes.items() if f"/repos/{name}/" in url)
+            return subprocess.run(archive, cwd=remote, capture_output=True, check=True).stdout, self.too_large
 
         def token(_engine: Any, username: str) -> str:
             """Give the owner's token.
@@ -253,14 +263,16 @@ class RepoChat:
             Raises:
                 DomainError: During an outage, or when the head has no commit that the base lacks.
             """
-            assert (method, url) == ("POST", "https://api.github.com/repos/acme/shop/pulls")
+            repository = url.removeprefix("https://api.github.com/repos/").removesuffix("/pulls")
+            assert (method, url) == ("POST", f"https://api.github.com/repos/{repository}/pulls")
             status = 500 if self.pulls_down else 0
-            if not status and not git(self.remote, "rev-list", f"{json['base']}..{json['head']}"):
+            if not status and not git(self.remotes[repository], "rev-list", f"{json['base']}..{json['head']}"):
                 status = 422
             if status:
                 raise DomainError("connectors.provider_error", status=502, provider="GitHub", status_code=status)
             number = len(self.pulls) + 1
             pull = {**json, "number": number, "state": "open", "html_url": f"https://github.test/pull/{number}"}
+            pull["repository"] = repository
             self.pulls.append(pull)
             return httpx.Response(201, json=pull)
 
@@ -277,17 +289,23 @@ class RepoChat:
             Raises:
                 DomainError: For a comparison during an outage, or of commits with no common history.
             """
-            if "/compare/" in url:
-                return {"status": self._compare(url.removeprefix("https://api.github.com/repos/acme/shop/compare/"))}
+            owner, name, *rest = url.removeprefix("https://api.github.com/repos/").split("/", 2)
+            repository, endpoint = f"{owner}/{name}", "".join(rest)
+            if endpoint.startswith("compare/"):
+                pair = unquote(endpoint.removeprefix("compare/"))
+                status = self._compare(repository, pair)
+                shared = git(self.remotes[repository], "merge-base", *pair.split("...")).strip()
+                return {"status": status, "merge_base_commit": {"sha": shared}}
             if params is None:
-                assert url == "https://api.github.com/repos/acme/shop"
+                assert not endpoint
+                assert repository in self.remotes
                 return {"default_branch": self.default_branch}
-            assert url == "https://api.github.com/repos/acme/shop/pulls"
+            assert endpoint == "pulls"
             return [
                 pull
                 for pull in self.pulls
-                if (pull["state"], f"acme:{pull['head']}", pull["base"])
-                == (params["state"], params["head"], params["base"])
+                if (pull["repository"], pull["state"], f"acme:{pull['head']}", pull["base"])
+                == (repository, params["state"], params["head"], params["base"])
             ]
 
         def open_runner(*, storage: bool = True, environment: Any = None) -> SandboxCommandRunner:
@@ -318,30 +336,57 @@ class RepoChat:
         self.runner = open_runner()
         monkeypatch.setattr(chat_workspace, "_CALL_WAIT_SECONDS", 0)
         monkeypatch.setattr(repo_browser.transport, "download", download)
-        monkeypatch.setattr(
-            chat_repo_publish,
-            "workspace_store",
-            lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
-        )
+        for module in (chat_repo_publish, chat_repo_changes):
+            monkeypatch.setattr(
+                module,
+                "workspace_store",
+                lambda _engine, username, cid: WorkspaceStore(self.engine, self.objects, username, cid),
+            )
+            monkeypatch.setattr(module, "github_token", token)
         monkeypatch.setattr(
             chat_repo_publish, "held_chat_runner", lambda cid: self.runner if cid == self.chat_id else None
         )
-        monkeypatch.setattr(chat_repo_publish, "github_token", token)
         monkeypatch.setattr(chat_repo_publish, "resolve_commit", self._resolve)
-        monkeypatch.setattr(
-            chat_repo_publish, "push_edits", partial(github_publish.push_edits, remote=self.remote.as_uri())
-        )
-        monkeypatch.setattr(
-            repo_browser, "commit_files", partial(github_repo.commit_files, remote=self.remote.as_uri())
-        )
+
+        def push(repository: str, *arguments: Any, onto: str | None = None) -> str:
+            """Push to the local stand-in of a repository.
+
+            Args:
+                repository: ``owner/name``.
+                *arguments: The other arguments of ``push_edits``.
+                onto: The commit that the branch holds now, for a push to it.
+
+            Returns:
+                The new commit.
+            """
+            remote = self.remotes[repository].as_uri()
+            return github_publish.push_edits(repository, *arguments, onto=onto, remote=remote)
+
+        def files_of(repository: str, commit: str, token: str | None) -> dict[str, tuple[str, str]]:
+            """List a commit of the local stand-in of a repository.
+
+            Args:
+                repository: ``owner/name``.
+                commit: The commit.
+                token: The user's token.
+
+            Returns:
+                Each file's mode and object id.
+            """
+            return github_repo.commit_files(repository, commit, token, remote=self.remotes[repository].as_uri())
+
+        monkeypatch.setattr(chat_repo_publish, "push_edits", push)
+        for module in (repo_browser, chat_repo_changes):
+            monkeypatch.setattr(module, "commit_files", files_of)
         monkeypatch.setattr(github_publish, "request", request)
         monkeypatch.setattr(github_publish, "get_json", get_json)
         self.select("dev")
 
-    def _resolve(self, _token: str, _repository: str, ref: str) -> str:
+    def _resolve(self, _token: str, repository: str, ref: str) -> str:
         """Find a branch or a commit as GitHub does.
 
         Args:
+            repository: ``owner/name``.
             ref: ``heads/<branch>`` or a commit id.
 
         Returns:
@@ -351,14 +396,15 @@ class RepoChat:
             RepoFetchError: When the repository has none of this name.
         """
         try:
-            return git(self.remote, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip()
+            return git(self.remotes[repository], "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").strip()
         except subprocess.CalledProcessError as error:
-            raise RepoFetchError(f"GitHub could not find acme/shop at '{ref}'.") from error
+            raise RepoFetchError(f"GitHub could not find {repository} at '{ref}'.") from error
 
-    def _compare(self, pair: str) -> str:
+    def _compare(self, repository: str, pair: str) -> str:
         """Compare two commits as GitHub does.
 
         Args:
+            repository: ``owner/name``.
             pair: ``<base>...<head>``.
 
         Returns:
@@ -371,7 +417,7 @@ class RepoChat:
             raise self.compare_error
         base, head = pair.split("...")
         try:
-            common = git(self.remote, "merge-base", base, head).strip()
+            common = git(self.remotes[repository], "merge-base", base, head).strip()
         except subprocess.CalledProcessError as error:
             raise DomainError("connectors.not_found", status=404, provider="GitHub") from error
         if base == head:
@@ -402,6 +448,28 @@ class RepoChat:
         git(source, "push", "--quiet", "--force", str(self.remote), "dev")
         return git(source, "rev-parse", "HEAD").strip()
 
+    def add_repository(self, name: str, files: dict[str, bytes]) -> None:
+        """Make another repository with the branch ``dev``, and add it to the chat.
+
+        Args:
+            name: ``owner/name``.
+            files: Its files.
+        """
+        source = self.remote.parent / f"source-{len(self.remotes)}"
+        source.mkdir()
+        git(source, "init", "--quiet", "-b", "dev")
+        for path, data in files.items():
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_bytes(data)
+        git(source, "add", "--all")
+        git(source, "commit", "--quiet", "-m", "first")
+        remote = source.with_suffix(".git")
+        git(self.remote.parent, "clone", "--quiet", "--bare", str(source), str(remote))
+        git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.remotes[name] = remote
+        self.added[name] = git(source, "rev-parse", "HEAD").strip()
+        self.select("dev")
+
     def start_chat(self, chat_id: str) -> None:
         """Open another chat of the same user on the newest commit of ``dev``.
 
@@ -417,7 +485,14 @@ class RepoChat:
         self.runner = self.open_runner()
         self.select("dev")
 
-    def select(self, ref: str, repository: str = "acme/shop", state: Any = "ok", problem: str = "") -> None:
+    def select(
+        self,
+        ref: str,
+        repository: str = "acme/shop",
+        state: Any = "ok",
+        problem: str = "",
+        added: dict[str, Any] | None = None,
+    ) -> None:
         """Select a branch for the turn, as the agent does.
 
         Args:
@@ -425,6 +500,30 @@ class RepoChat:
             repository: The repository.
             state: GitHub's answer about the user's access.
             problem: What the agent reads when the copy cannot open.
+            added: GitHub's answer for each added repository; None is "ok" for all of them.
+        """
+        commit = self.commit if state == "ok" else ""
+        states = dict.fromkeys(self.added, "ok") if added is None else added
+        self.runner.set_workspace(
+            self.choice(repository, ref, state, commit, problem),
+            [
+                self.choice(name, "dev", answer, self.added[name] if answer == "ok" else "", f"No access to {name}.")
+                for name, answer in states.items()
+            ],
+        )
+
+    def choice(self, repository: str, ref: str, state: Any, commit: str, problem: str) -> RepoChoice:
+        """Make the choice of one repository.
+
+        Args:
+            repository: ``owner/name``.
+            ref: The branch.
+            state: GitHub's answer about the user's access.
+            commit: The branch's newest commit.
+            problem: What the agent reads when the copy cannot open.
+
+        Returns:
+            The choice.
         """
 
         def fetch(commit: str) -> bytes:
@@ -450,10 +549,7 @@ class RepoChat:
             """
             return repo_browser.checkout_gaps(archive, TOKEN, repository, commit, "alice")
 
-        commit = self.commit if state == "ok" else ""
-        self.runner.set_workspace(
-            RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem)
-        )
+        return RepoChoice(repository, ref, state, commit=commit, fetch=fetch, gaps=gaps, problem=problem)
 
     def advance(self, seconds: float, *, wait: bool = True) -> None:
         """Move the clock, and call each timer when its time comes.
@@ -517,7 +613,7 @@ class RepoChat:
         """
         token = approved_change.set(change)
         try:
-            return asyncio.run(cast(Any, pull_request_tool(None, "alice").func)(title="Other", body="Other"))
+            return asyncio.run(cast(Any, pull_request_tool(self.engine, "alice").func)(title="Other", body="Other"))
         finally:
             approved_change.reset(token)
 

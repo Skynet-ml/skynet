@@ -66,6 +66,7 @@ test("hostedRouteOpen closes keys, payments, protected settings and account acti
     "/billing/subscription",
     "/agent/protected-settings",
     "/agent/environments",
+    "/agent/pull-requests/pr-1/follow-up",
     "/agent/skills",
     "/account/delete",
     "/account/export",

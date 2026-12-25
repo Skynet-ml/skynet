@@ -63,8 +63,20 @@ from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
-from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
+from ..routers.agent_history import (
+    ConversationWorkspace,
+    ExtraRepository,
+    _fork_metadata,
+    create_agent_history_router,
+    ends_on_question,
+    row_workspace,
+)
+from ..routers.generalist_agent import (
+    _change_chat_environment,
+    _chat_environment,
+    _ensure_conversation,
+    _plain_chat_state,
+)
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -1531,6 +1543,73 @@ def test_fork_keeps_the_workspace() -> None:
     assert fork.json()["workspace"] == _REPO
 
 
+def _added(client: TestClient, *names: str, **fields: object) -> Any:
+    """Set the added repositories of chat ``c-1``.
+
+    Args:
+        client: The signed-in client.
+        *names: Each ``owner/name``.
+        **fields: Other fields of the request.
+
+    Returns:
+        The response.
+    """
+    extras = [{"repository": name, "repo_branch": None} for name in names]
+    return client.patch("/agent/conversations/c-1", json={"extra_repositories": extras, **fields})
+
+
+def test_added_repositories_are_stored_kept_and_copied_by_a_fork() -> None:
+    """An absent field keeps the list, a fork takes it, and an empty list clears it."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    want = [{"repository": "octo/lib", "repo_branch": None}]
+
+    assert _added(client, "octo/lib", workspace=_REPO).json()["extra_repositories"] == want
+    client.patch("/agent/conversations/c-1", json={"title": "Renamed"})
+    assert _listed(client)["c-1"]["extra_repositories"] == want
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 0}).json()
+    assert fork["extra_repositories"] == want
+    assert _added(client).json()["extra_repositories"] is None
+
+
+def test_added_repositories_have_limits() -> None:
+    """Four at most, each one once, and only next to a GitHub repository of the chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    alone = _added(client, "octo/lib")
+    assert (alone.status_code, alone.json()["code"]) == (400, "agent.conversation.extra_needs_github")
+    client.patch("/agent/conversations/c-1", json={"workspace": _REPO})
+    for names in (("octo/lib", "Octo/Lib"), ("OCTO/app",)):
+        twice = _added(client, *names)
+        assert (twice.status_code, twice.json()["code"]) == (400, "agent.conversation.extra_twice")
+    for names in (tuple(f"octo/lib{number}" for number in range(5)), ("../secrets",), ("octo/..",), ("octo/a/b",)):
+        assert _added(client, *names).status_code == 422, names
+    assert client.get("/agent/conversations/c-1").json()["extra_repositories"] is None
+
+
+def test_a_new_selection_takes_an_added_repository_out_of_the_list() -> None:
+    """The selected one is never there twice, and a chat with no GitHub repository keeps no added one."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _added(client, "octo/lib", "octo/web", workspace=_REPO)
+
+    lib = {**_REPO, "repository": "octo/lib"}
+    moved = client.patch("/agent/conversations/c-1", json={"workspace": lib}).json()
+    assert [extra["repository"] for extra in moved["extra_repositories"]] == ["octo/web"]
+    assert client.patch("/agent/conversations/c-1", json={"workspace": None}).json()["extra_repositories"] is None
+
+
+def test_another_account_cannot_add_a_repository() -> None:
+    """The list belongs to the owner."""
+    alice, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    alice.patch("/agent/conversations/c-1", json={"workspace": _REPO})
+    bob, _ = _client(AuthenticatedUser(username="bob", role="user", groups=()), store._engine)
+    assert _added(bob, "bob/lib").status_code in (403, 404)
+    assert alice.get("/agent/conversations/c-1").json()["extra_repositories"] is None
+
+
 def _set_row(store: _MemStore, conversation_id: str, **values: object) -> None:
     """Write column values on one seeded conversation row.
 
@@ -2073,3 +2152,34 @@ def test_the_search_embedding_skips_the_hidden_wake_row() -> None:
     _seed_turns(store, "woken", [("user", "hi"), ("assistant", "ok"), ("user", WAKE_MARK), ("assistant", "done")])
     with Session(store.engine) as session:
         assert _load_conversation_text(session, "woken") == ("alice", "user: hi\nassistant: ok\nassistant: done")
+
+
+def test_a_new_chat_keeps_the_repositories_of_its_first_message() -> None:
+    """The first turn stores them; a later turn of the chat does not change them."""
+    client, store = _client(_ALICE)
+    lib, web = (ExtraRepository(repository=name, repo_branch=None) for name in ("octo/lib", "octo/web"))
+
+    def turn(chat_id: str | None, *extras: ExtraRepository) -> str:
+        """Start one turn.
+
+        Args:
+            chat_id: The chat, or None for a new one.
+            *extras: The repositories that the request names.
+
+        Returns:
+            The chat's id.
+        """
+        return _ensure_conversation(
+            store,
+            conversation_id=chat_id,
+            username="alice",
+            user_message="hi",
+            workspace=ConversationWorkspace.model_validate(_REPO),
+            extra_repositories=extras,
+        )[0]
+
+    chat_id = turn(None, lib)
+    turn(chat_id, web)
+
+    stored = client.get(f"/agent/conversations/{chat_id}").json()["extra_repositories"]
+    assert stored == [{"repository": "octo/lib", "repo_branch": None}]

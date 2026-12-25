@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..api.errors import DomainError
 from ..brand import APP_NAME
@@ -163,6 +164,34 @@ def history_holds(token: str, repository: str, tip: str, commit: str) -> bool | 
     return status in ("identical", "behind")
 
 
+def merge_base(token: str, repository: str, branch: str, commit: str) -> str:
+    """Ask GitHub for the newest commit that a branch and a commit share.
+
+    Args:
+        token: GitHub token.
+        repository: ``owner/name``.
+        branch: The branch.
+        commit: The commit.
+
+    Returns:
+        The shared commit.
+
+    Raises:
+        RepoPublishError: When there is none, or GitHub gives no answer.
+    """
+    pair = f"{quote(branch, safe='')}...{commit}"
+    try:
+        answer = get_json(f"{API_URL}/repos/{repository}/compare/{pair}", provider=PROVIDER, headers=_headers(token))
+    except DomainError as error:
+        refusal = f"GitHub could not compare {repository} with the branch '{branch}'."
+        raise RepoPublishError(failure_text(error, refusal, f"compare {repository}")) from error
+    shared = answer.get("merge_base_commit") if isinstance(answer, dict) else None
+    sha = shared.get("sha") if isinstance(shared, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RepoPublishError("GitHub did not compare the commits.")
+    return sha
+
+
 def push_version(
     repository: str,
     commit: str,
@@ -280,7 +309,15 @@ def _push_failure(error: RepoFetchError) -> str:
 
 
 def push_edits(
-    repository: str, commit: str, patch: str, branch: str, message: str, token: str | None, *, remote: str | None = None
+    repository: str,
+    commit: str,
+    patch: str,
+    branch: str,
+    message: str,
+    token: str | None,
+    *,
+    onto: str | None = None,
+    remote: str | None = None,
 ) -> str:
     """Commit a chat's patch on top of ``commit`` and push it to GitHub as a new branch, within fixed limits.
 
@@ -297,13 +334,15 @@ def push_edits(
         branch: The new branch's name.
         message: The commit message.
         token: GitHub token; ``None`` for a local remote.
+        onto: The commit that ``branch`` holds now. The branch then gets one more commit on top of it, with
+            ``commit`` plus ``patch`` as its content. ``None`` makes a new branch.
         remote: Push URL override, used by tests with a local repository.
 
     Returns:
         The commit id on the branch.
 
     Raises:
-        BranchConflictError: When the branch already holds other content.
+        BranchConflictError: When the branch already holds other content, or no longer points to ``onto``.
         BaseGoneError: When no ref of the repository holds ``commit`` now.
         RepoPublishError: When the fetch, the patch or the push fails.
     """
@@ -340,15 +379,20 @@ def push_edits(
             if tree == git("rev-parse", f"{base}^{{tree}}"):
                 raise RepoPublishError("The change does not apply to the commit it started from.")
             existing = dict(line.split("\t")[::-1] for line in git("ls-remote", "origin", ref).splitlines()).get(ref)
+            if onto is not None and existing != onto:
+                raise BranchConflictError(f"The branch '{branch}' changed on GitHub or is gone.")
             if existing is not None:
                 git("fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref)
-                if git("rev-parse", "FETCH_HEAD^{tree}") != tree:
+                if git("rev-parse", "FETCH_HEAD^{tree}") == tree:
+                    return existing
+                if onto is None:
                     raise BranchConflictError(f"The branch '{branch}' already holds other content.")
-                return existing
-            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", base, "-m", message)
+            head = git(*COMMIT_AUTHOR, "commit-tree", tree, "-p", onto or base, "-m", message)
             # A push knows only the branch tips of GitHub. When the base moved on, it would download each file of
             # the repository and send it again, so git first asks whether GitHub has the base commit.
-            git("-c", "push.negotiate=true", "push", "--quiet", "origin", f"{head}:{ref}")
+            # The lease makes git refuse the push when someone else pushed to the branch since the check above.
+            lease = [f"--force-with-lease={ref}:{onto}"] if onto else []
+            git("-c", "push.negotiate=true", "push", "--quiet", *lease, "origin", f"{head}:{ref}")
             return head
         except RepoShallowPushError as error:
             raise BaseGoneError("No branch on GitHub holds the commit that the edits started from.") from error

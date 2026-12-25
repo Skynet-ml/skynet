@@ -34,6 +34,7 @@ from ...service_gateway.agents.chat_environment import (
     VariablesError,
     default_environment_id,
     environment_of_chat,
+    had_variables,
     read_variables,
 )
 from ...service_gateway.agents.chat_environment_setup import COPY_LIFE, SetupFailedError
@@ -344,6 +345,24 @@ def test_a_fork_keeps_the_environment(app: SimpleNamespace) -> None:
 
     assert fork.status_code == 200, fork.text
     assert environment_of_chat(app.engine, _ALICE, fork.json()["id"]).id == environment_id
+
+
+def test_a_chat_remembers_that_its_box_had_variables(app: SimpleNamespace) -> None:
+    """A command can have written a variable to a file, so the mark stays when the variables go; a fork keeps it."""
+    environment_id = _create(app, variables="TOKEN=1")["id"]
+    chat = _chat(app, _ALICE, None)
+
+    assert not had_variables(app.engine, _ALICE, chat)
+    assert app.client.patch(f"/agent/conversations/{chat}", json={"environment_id": environment_id}).status_code == 200
+    assert had_variables(app.engine, _ALICE, chat)
+    with Session(app.engine) as session:
+        session.get_one(ChatEnvironmentModel, environment_id).variables = None
+        session.add(AgentMessageModel(conversation_id=chat, role="user", content="hi"))
+        session.commit()
+    fork = app.client.post(f"/agent/conversations/{chat}/fork", json={"user_turns": 1})
+
+    assert had_variables(app.engine, _ALICE, chat)
+    assert had_variables(app.engine, _ALICE, fork.json()["id"])
 
 
 def test_an_archived_environment_serves_its_chats_but_no_new_one(app: SimpleNamespace) -> None:

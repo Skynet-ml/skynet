@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "アプリのビルドに失敗しました。ログをエージェントに送って修正してもらってください。",
     "artifacts.runtime.image_build_failed": "アプリのイメージのビルドに失敗しました。ログをエージェントに送って修正してもらってください。",
     "artifacts.runtime.image_unsupported": "このサーバーはアプリ用のカスタムイメージをビルドできません。",
-    "artifacts.runtime.network_unsupported": "このサーバーはアプリにネットワークアクセスを与えられません。"
+    "artifacts.runtime.network_unsupported": "このサーバーはアプリにネットワークアクセスを与えられません。",
+    "agent.changes.branch": "変更をブランチ「{branch}」と比較できませんでした。名前を確認してください。",
+    "agent.changes.github": "GitHub から {repository} のファイルを取得できませんでした。GitHub の接続を確認して、もう一度お試しください。",
+    "agent.changes.failed": "変更されたファイルを比較できませんでした。もう一度お試しください。",
+    "agent.conversation.extra_needs_github": "別のリポジトリを追加する前に、チャットを GitHub リポジトリに接続してください。",
+    "agent.conversation.extra_twice": "各リポジトリは一度だけ追加できます。{repository} はすでにこのチャットにあります。",
+    "agent.follow_up.busy": "このチャットの別のターンが実行中です。",
+    "agent.follow_up.message": "{repository} のプルリクエスト #{number} で動きがありました。確認して、必要ならコードを修正してください。",
+    "agent.follow_up.shared": "ほかの人がこのチャットに書き込める、または以前書き込めたため、フォローアップはオフのままです。"
   }
 }

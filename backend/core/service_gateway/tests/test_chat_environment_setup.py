@@ -468,6 +468,21 @@ def test_the_script_runs_as_root_and_gets_no_variable(tmp_path: Path) -> None:
     runner.close()
 
 
+def test_a_command_can_run_without_the_variables(tmp_path: Path) -> None:
+    """A follow-up turn asks for this, also in a box whose earlier commands had them."""
+    rig = Rig(tmp_path, script="")
+    rig.edit(variables=seal_variables(f'TOKEN="{VALUE}"'))
+    runner = rig.runner()
+    show = 'printf "[%s]" "$TOKEN"'
+
+    assert "[]" in runner.exec_command(show, yield_time_ms=20_000, variables=False)
+    assert f"[{VALUE}]" in run(runner, show)
+    assert "[]" in runner.exec_command(show, yield_time_ms=20_000, variables=False)
+
+    assert len(rig.boxes) == 1
+    runner.close()
+
+
 @pytest.mark.parametrize(
     ("change", "runs"),
     [

@@ -1,0 +1,374 @@
+/*
+ * Mounts the web chat's changes card in jsdom: the counts, the diff, the limits
+ * and the comments on a line. workspace-changes-card.render.test.ts runs this
+ * file through jiti inside `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+import type { ChatChangedFile, ChatChanges } from "@/shared/lib/api";
+
+// The repository picker's skeleton imports a stylesheet, which Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  customElements: dom.window.customElements,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // next-auth's channel keeps the process alive after the last test.
+  BroadcastChannel: undefined,
+  // The branch chip's tooltip measures its trigger; jsdom has no ResizeObserver.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+// The provider icons read a media query on import; jsdom has none.
+const matchMedia = () => ({
+  matches: false,
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+});
+Object.assign(globalThis, { matchMedia });
+Object.assign(dom.window, { matchMedia });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const { SessionProvider } = await import("next-auth/react");
+const { WizardStateProvider, useWizardStateOptional } = await import("../hooks/use-wizard-state");
+const { WorkspaceChanges } = await import("./WorkspaceChangesCard");
+const { joinLineComments, splitLineComments } = await import("@/shared/ui/agent/line-comments");
+
+// jsdom has no layout, so it cannot scroll.
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+
+after(() => dom.window.close());
+
+const FILE: ChatChangedFile = {
+  path: "src/app.py",
+  old_path: null,
+  change: "edited",
+  added: 1,
+  removed: 1,
+  note: null,
+  cut: false,
+  hunks: [
+    { old_start: 10, new_start: 12, lines: [" keep", "-old line", "+new line", " tail"] },
+    { old_start: 90, new_start: 92, lines: ["+far line"] },
+  ],
+};
+const changes = (over: Partial<ChatChanges> = {}): ChatChanges => ({
+  repository: "acme/shop",
+  folder: "repo",
+  branch: "dev",
+  commit: "a".repeat(40),
+  file_count: 1,
+  added: 2,
+  removed: 1,
+  uncounted: 0,
+  max_files: 50,
+  max_lines: 400,
+  files: [FILE],
+  ...over,
+});
+
+/** Answer the changes route and the branch list, and keep the called addresses. */
+function serve(answer: (against: string, repository: string) => [unknown, number?]) {
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "https://example.test");
+    const isChanges = url.pathname.endsWith("/changes");
+    if (isChanges) calls.push(url.pathname.replace(/^.*\/agent/, "/agent") + url.search);
+    const [value, status] = isChanges
+      ? answer(url.searchParams.get("against") ?? "", url.searchParams.get("repository") ?? "")
+      : [{ branches: ["main", "dev"], default_branch: "main" }];
+    return new Response(JSON.stringify(value), {
+      status: status ?? 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  return calls;
+}
+
+let wizard: ReturnType<typeof useWizardStateOptional> = null;
+function Probe() {
+  wizard = useWizardStateOptional();
+  return null;
+}
+
+const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 30)));
+
+async function mount() {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const render = async (props: { chatId?: string; busy?: boolean; extras?: string[] } | null) => {
+    React.act(() =>
+      root.render(
+        <SessionProvider session={null}>
+          <WizardStateProvider>
+            <Probe />
+            {props && (
+              <WorkspaceChanges
+                key={props.chatId ?? "chat-1"}
+                chatId={props.chatId ?? "chat-1"}
+                repositories={["acme/shop", ...(props.extras ?? [])].map((repository) => ({
+                  repository,
+                  branch: null,
+                }))}
+                busy={!!props.busy}
+              />
+            )}
+          </WizardStateProvider>
+        </SessionProvider>,
+      ),
+    );
+    await settle();
+  };
+  const unmount = () => {
+    React.act(() => root.unmount());
+    host.remove();
+  };
+  return { host, render, unmount };
+}
+
+const card = () => document.querySelector<HTMLElement>("[data-testid=chat-changes-card]");
+const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
+const click = async (el: Element | null | undefined) => {
+  assert.ok(el);
+  React.act(() => (el as HTMLElement).click());
+  await settle();
+};
+const button = (root: ParentNode | null, name: string) =>
+  [...(root?.querySelectorAll<HTMLElement>("button") ?? [])].find(
+    (el) => el.textContent?.trim() === name || el.getAttribute("aria-label")?.startsWith(name),
+  );
+
+/** Write a comment on the first line of the open diff. */
+async function comment(text: string) {
+  await click(button(dialog(), "Comment on line 13") ?? button(dialog(), "Comment"));
+  const area = dialog()?.querySelector("textarea");
+  assert.ok(area);
+  React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+      area,
+      text,
+    );
+    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  React.act(() => {
+    area.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+    );
+  });
+  await settle();
+}
+
+void test("the card counts the changes, and reads them again only when a turn ends", async () => {
+  const calls = serve(() => [changes()]);
+  const view = await mount();
+  await view.render({ busy: true });
+  assert.equal(calls.length, 0);
+  assert.equal(card(), null);
+  await view.render({ busy: false });
+  assert.deepEqual(calls, ["/agent/conversations/chat-1/changes?repository=acme%2Fshop"]);
+  assert.match(card()?.textContent ?? "", /Changed files: 1/);
+  await view.render({ busy: true });
+  assert.equal(calls.length, 1);
+  await view.render({ busy: false });
+  assert.equal(calls.length, 2);
+  view.unmount();
+});
+
+void test("a chat with no changes shows no card", async () => {
+  serve(() => [changes({ file_count: 0, files: [] })]);
+  const view = await mount();
+  await view.render({});
+  assert.equal(card(), null);
+  view.unmount();
+});
+
+void test("the diff shows the server's line numbers, and code stays left to right in Hebrew", async () => {
+  document.documentElement.dir = "rtl";
+  serve(() => [changes()]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  const code = [...(dialog()?.querySelectorAll<HTMLElement>(".ide-code") ?? [])];
+  assert.equal(code.length, 2);
+  for (const part of code) assert.equal(part.getAttribute("dir"), "ltr");
+  assert.match(code[0]?.textContent ?? "", /old line[\s\S]*new line/);
+  assert.match(code[0]?.textContent ?? "", /13/);
+  assert.match(code[1]?.textContent ?? "", /92/);
+  const name = dialog()?.querySelector<HTMLElement>("[data-changed-file] bdi");
+  assert.equal(name?.getAttribute("dir"), "ltr");
+  assert.equal(name?.title, "src/app.py");
+  document.documentElement.dir = "";
+  view.unmount();
+});
+
+void test("the view names everything that it leaves out", async () => {
+  const bare = { added: null, removed: null, hunks: [] };
+  const files: ChatChangedFile[] = [
+    { ...FILE, cut: true },
+    { ...FILE, ...bare, path: "big.txt", note: "too_large" },
+    { ...FILE, ...bare, path: "logo.png", note: "binary" },
+    { ...FILE, ...bare, path: "to", note: "link" },
+    { ...FILE, ...bare, path: "run.sh", note: "mode" },
+    { ...FILE, path: "new.py", old_path: "old.py", change: "renamed" },
+  ];
+  serve(() => [changes({ files, file_count: 60, uncounted: 1 })]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  const text = dialog()?.textContent ?? "";
+  assert.match(text, /Only the first 6 of 60 changed files are shown/);
+  assert.match(text, /not in the line totals: 1/);
+  assert.match(text, /This file has more changed lines/);
+  assert.match(text, /Old name: old\.py/);
+  assert.match(text, /This is a link/);
+  assert.match(text, /Only the file's permissions changed/);
+  view.unmount();
+});
+
+void test("a comment on a line reaches the next message with its file and line", async () => {
+  serve(() => [changes()]);
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await comment("Use a constant");
+  const list = wizard?.lineComments ?? [];
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.path, "src/app.py");
+  assert.equal(list[0]?.text, "Use a constant");
+  const line = list[0]?.line;
+  assert.ok(line);
+  const sent = joinLineComments("Please fix", [...list]);
+  assert.match(sent, new RegExp(`path="src/app\\.py" line="${line}"`));
+  assert.equal(splitLineComments(sent).comments.length, 1);
+
+  // The next chat must not get this chat's comments.
+  await view.render({ chatId: "chat-2" });
+  assert.equal(wizard?.lineComments.length, 0);
+  view.unmount();
+});
+
+void test("another branch gives another diff, and a failure hides the old one", async () => {
+  let down = false;
+  const calls = serve((against) => {
+    if (down) return [{ detail: "GitHub could not compare acme/shop." }, 409];
+    return [against ? changes({ files: [{ ...FILE, path: "other.py" }] }) : changes()];
+  });
+  const view = await mount();
+  await view.render({});
+  await click(card());
+  await click(button(dialog(), "Compare with"));
+  const pick = [
+    ...document.querySelectorAll<HTMLElement>("button,[role=option],[role=menuitemradio]"),
+  ].find((el) => el.textContent?.trim() === "main");
+  await click(pick);
+  assert.equal(calls.at(-1), "/agent/conversations/chat-1/changes?repository=acme%2Fshop&against=main");
+  assert.ok(dialog()?.querySelector('[data-changed-file="other.py"]'));
+  down = true;
+  await view.render({ busy: true });
+  await view.render({ busy: false });
+  assert.match(
+    dialog()?.querySelector("[role=alert]")?.textContent ?? "",
+    /could not compare acme\/shop/,
+  );
+  assert.equal(dialog()?.querySelector("[data-changed-file]"), null);
+  down = false;
+  await click(button(dialog(), "Try again"));
+  assert.ok(dialog()?.querySelector('[data-changed-file="other.py"]'));
+  view.unmount();
+});
+
+void test("the card gives the composer's comment chips a place to open, and takes it back", async () => {
+  serve(() => [changes()]);
+  const view = await mount();
+  await view.render({});
+  assert.ok(wizard?.viewChanges);
+  React.act(() => wizard?.viewChanges?.("src/app.py"));
+  await settle();
+  assert.ok(dialog());
+  await view.render(null);
+  assert.equal(wizard?.viewChanges, null);
+
+  const pane = () => undefined;
+  React.act(() => wizard?.setViewChanges(pane));
+  await view.render({});
+  assert.equal(wizard?.viewChanges, pane);
+  view.unmount();
+});
+
+void test("each repository has its own card, and a comment names the added repository's folder", async () => {
+  const folder = "added-repos/acme__site/repo";
+  const calls = serve((_against, repository) => [
+    repository === "acme/site" ? changes({ repository, folder }) : changes(),
+  ]);
+  const view = await mount();
+  await view.render({ extras: ["acme/site"] });
+  const cards = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-testid=chat-changes-card]"),
+  ];
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    cards().map((el) => el.querySelector("bdi")?.textContent),
+    ["acme/shop", "acme/site"],
+  );
+
+  // Both repositories changed a file with the same path, so the chip must open the right one.
+  React.act(() => wizard?.viewChanges?.(`${folder}/src/app.py`));
+  await settle();
+  assert.ok(dialog()?.querySelector(`[data-changed-file="${folder}/src/app.py"]`));
+  await comment("Second");
+  assert.equal(wizard?.lineComments[0]?.path, `${folder}/src/app.py`);
+
+  // A repository that leaves the chat takes its comments with it.
+  await view.render({});
+  assert.equal(cards().length, 1);
+  assert.equal(wizard?.lineComments.length, 0);
+  React.act(() => wizard?.viewChanges?.("src/app.py"));
+  await settle();
+  assert.ok(dialog()?.querySelector('[data-changed-file="src/app.py"]'));
+  view.unmount();
+});

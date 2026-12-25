@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "La construction de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
     "artifacts.runtime.image_build_failed": "La construction de l’image de l’application a échoué. Envoyez le journal à l’agent pour la corriger.",
     "artifacts.runtime.image_unsupported": "Ce serveur ne peut pas construire d’image personnalisée pour l’application.",
-    "artifacts.runtime.network_unsupported": "Ce serveur ne peut pas donner accès au réseau à l’application."
+    "artifacts.runtime.network_unsupported": "Ce serveur ne peut pas donner accès au réseau à l’application.",
+    "agent.changes.branch": "Impossible de comparer les modifications avec la branche « {branch} ». Vérifiez le nom.",
+    "agent.changes.github": "GitHub n’a pas fourni les fichiers de {repository}. Vérifiez votre connexion GitHub et réessayez.",
+    "agent.changes.failed": "Impossible de comparer les fichiers modifiés. Réessayez.",
+    "agent.conversation.extra_needs_github": "Connectez la discussion à un dépôt GitHub avant d’en ajouter un autre.",
+    "agent.conversation.extra_twice": "Vous ne pouvez ajouter chaque dépôt qu’une seule fois. {repository} est déjà dans cette discussion.",
+    "agent.follow_up.busy": "Un autre tour de cette discussion est en cours.",
+    "agent.follow_up.message": "Il s’est passé quelque chose sur la pull request #{number} de {repository}. Regardez et corrigez le code si nécessaire.",
+    "agent.follow_up.shared": "Une autre personne peut écrire dans cette discussion, ou le pouvait auparavant, le suivi reste donc désactivé."
   }
 }

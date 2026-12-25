@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import dspy
@@ -18,12 +18,17 @@ from core.service_gateway.agents import chat_repo, pi_react, repo_browser, works
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT, SandboxCommandRunner, command_tools
 from core.service_gateway.agents.chat_network_request import ALLOW_HOST_PROMPT, ALLOW_HOST_TOOL
+from core.service_gateway.agents.chat_pull_requests import FollowedPull
 from core.service_gateway.agents.chat_repo import CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL
+from core.service_gateway.agents.chat_repo_publish import FOLLOW_UP_PUSH_TOOL
 from core.service_gateway.agents.chat_workspace import RepoChoice
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState, _repo_checkout
 from core.service_gateway.agents.local_command_runner import SessionTable
+from core.service_gateway.agents.skills import Skill
 from core.service_gateway.agents.subagents import get_subagent_stops
+from core.service_gateway.agents.todo_tools import TODO_WRITE_TOOL
+from core.service_gateway.agents.web_skills import WEB_SKILLS_PROMPT
 
 from .chat_repo_rig import RepoChat
 from .test_pi_react import _simulated_pi
@@ -86,7 +91,7 @@ class _Runner:
         """
         self.repos.append((key, fetch))
 
-    def exec_command(self, *_args: Any) -> str:
+    def exec_command(self, *_args: Any, **_options: Any) -> str:
         """Answer every command.
 
         Returns:
@@ -111,6 +116,20 @@ class _PlainRunner(SandboxCommandRunner):
         super().__init__("chat-1", lambda _skip: (set(), []))
         self.repos: list[tuple[str | None, Any]] = []
         self.choices: list[RepoChoice | None] = []
+        # Whether each command got the variables of the chat's environment.
+        self.variables: list[bool] = []
+
+    def exec_command(self, *_args: Any, variables: bool = True, **_options: Any) -> str:
+        """Record a command.
+
+        Args:
+            variables: Whether it gets the variables.
+
+        Returns:
+            A fixed output.
+        """
+        self.variables.append(variables)
+        return "ok"
 
     def set_repo(self, key: str | None, fetch: Any) -> None:
         """Record a setup checkout.
@@ -121,22 +140,32 @@ class _PlainRunner(SandboxCommandRunner):
         """
         self.repos.append((key, fetch))
 
-    def set_workspace(self, choice: RepoChoice | None) -> None:
+    def set_workspace(self, choice: RepoChoice | None, extras: Iterable[RepoChoice] = ()) -> None:
         """Record the selected repository.
 
         Args:
             choice: The selection.
+            extras: The added repositories.
         """
         self.choices.append(choice)
 
 
-async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stored: bool = True) -> _ScriptedLM:
+async def _drive(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    *,
+    stored: bool = True,
+    follow_up: FollowedPull | None = None,
+    calls: Iterable[tuple[str, dict[str, Any]]] = (),
+) -> _ScriptedLM:
     """Run one turn that only replies.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         state: The wizard state.
         stored: False for a turn with no stored chat of its own, as a guest's.
+        follow_up: The pull request whose events started the turn.
+        calls: The tools that the model calls first.
 
     Returns:
         The LM, with its recorded requests.
@@ -154,7 +183,7 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stor
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_mcp_tool))
-    lm = _ScriptedLM([("submit", {"assistant_message": "I looked. Which test counts?"})])
+    lm = _ScriptedLM([*calls, ("submit", {"assistant_message": "I looked. Which test counts?"})])
     reply = await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
         wizard_state=WizardState(**state),
@@ -167,6 +196,7 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *, stor
         reply_language="English",
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None) if stored else None,
         github_token=lambda: "gh-token",
+        follow_up=follow_up,
     )
     assert reply == "I looked. Which test counts?"
     return lm
@@ -184,6 +214,19 @@ def _system(lm: _ScriptedLM) -> str:
     return next(m["content"] for m in lm.requests[0]["messages"] if m["role"] == "system")
 
 
+_PULL = FollowedPull(
+    id="pull-1",
+    username="alice",
+    conversation_id="chat-1",
+    repository="acme/shop",
+    ref="dev",
+    commit="a" * 40,
+    number=1,
+    branch="skynet/fix",
+    head_sha="b" * 40,
+    seen=frozenset(),
+    options={},
+)
 _METRIC = {"wizard_screen": "metric", "job_name": "Faster tests", "task_objective": "Make tests faster"}
 
 
@@ -352,6 +395,8 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(chat_repo, "chat_runner", lambda *_args: runner)
     monkeypatch.setattr(chat_repo, "held_chat_runner", lambda _cid: runner)
+    # These turns have no database.
+    monkeypatch.setattr(chat_repo, "_added_repos", lambda *_args: [])
 
     @asynccontextmanager
     async def no_github_tools(_binary: str, _token: str | None) -> AsyncGenerator[list[Any]]:
@@ -364,6 +409,41 @@ def plain_runner(monkeypatch: pytest.MonkeyPatch) -> _PlainRunner:
 
     monkeypatch.setattr(generalist_module, "github_repo_tools", no_github_tools)
     return runner
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_turn_has_the_sandbox_and_the_one_push_only(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner
+) -> None:
+    """Other people wrote the text of this turn, so no tool of it reaches a setting, a connector or a new branch."""
+    lm = await _drive(monkeypatch, _PLAIN, follow_up=_PULL, calls=[("exec_command", {"cmd": "env"})])
+    assert plain_runner.variables == [False]
+    allowed = {"exec_command", "write_stdin", "stop_command", FOLLOW_UP_PUSH_TOOL, TODO_WRITE_TOOL, "submit"}
+    assert {"exec_command", "write_stdin", FOLLOW_UP_PUSH_TOOL} <= set(_tools(lm)) <= allowed
+    assert FOLLOW_UP_PUSH_TOOL in _system(lm)
+    assert PULL_REQUEST_TOOL not in _system(lm)
+    assert "gh-token" not in _system(lm)
+    assert ALLOW_HOST_PROMPT not in _system(lm)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("followed", [True, False])
+async def test_a_follow_up_turn_gets_no_skill_and_no_variable_in_a_skills_box(
+    monkeypatch: pytest.MonkeyPatch, plain_runner: _PlainRunner, followed: bool
+) -> None:
+    """The text of other people must not pick a skill, and the box for skill files is the chat's own box."""
+    skill = Skill(name="deploy", description="Deploy the shop", path=PurePosixPath("/s/deploy/SKILL.md"), body="Go.")
+    monkeypatch.setattr(generalist_module, "choose_chat_repo", lambda *_args: None)
+    monkeypatch.setattr(generalist_module, "chat_runner", lambda *_args: plain_runner)
+    monkeypatch.setattr(generalist_module, "has_skill_files", lambda *_args: True)
+    monkeypatch.setattr(generalist_module, "chat_skills", lambda *_args: [skill])
+    monkeypatch.setattr(generalist_module, "chat_skill_loader", lambda *_args: lambda picked: picked)
+    lm = await _drive(
+        monkeypatch, _PLAIN, follow_up=_PULL if followed else None, calls=[("exec_command", {"cmd": "env"})]
+    )
+    assert plain_runner.variables == [not followed]
+    assert ("Deploy the shop" in _system(lm)) is not followed
+    assert (WEB_SKILLS_PROMPT in _system(lm)) is not followed
 
 
 @pytest.mark.asyncio
@@ -669,6 +749,7 @@ async def test_a_choice_of_the_same_repository_changes_nothing(
 ) -> None:
     """The sandbox already holds this branch, so the command runs."""
     chat = RepoChat(tmp_path, monkeypatch)
+    monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", lambda *_args: chat.commit)
     same = {"kind": "repository", "target": "acme/shop", "branch": "dev"}
     events = await _switch(monkeypatch, chat, [("set_environment", same), _EDIT])
     assert _ended(events, "exec_command")["status"] == "ok"

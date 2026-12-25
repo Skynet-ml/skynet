@@ -64,7 +64,7 @@ def charges(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
-    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, conversation_id: (_RUNNER, ["tool"]))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: (_RUNNER, ["tool"]))
     calls: list[dict[str, Any]] = []
 
     def charge(runner: object) -> int:
@@ -205,7 +205,7 @@ def test_a_long_setup_does_not_block_other_requests(
 ) -> None:
     """The box lock is held for minutes, so a new message must not wait for it on the event loop."""
     runner = SandboxCommandRunner("chat", lambda _held: (set(), []))
-    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args: (runner, ["tool"]))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: (runner, ["tool"]))
 
     async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Give a one-reply turn.

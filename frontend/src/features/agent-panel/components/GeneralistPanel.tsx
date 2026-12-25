@@ -196,8 +196,10 @@ import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { CloudCostNotice } from "./CloudCostNotice";
+import { PullRequestFollowUps } from "./PullRequestFollowUps";
+import { WorkspaceChanges } from "./WorkspaceChangesCard";
 import { WorkspaceChip } from "./WorkspaceChip";
-import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
+import { parseWorkspace, withExtras, workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
 import { ChatGreeting } from "./ChatGreeting";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
@@ -709,7 +711,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     workspace: ChatWorkspace | null;
   } | null>(null);
   React.useEffect(() => {
-    environmentChangedRef.current = (id, workspace) => {
+    environmentChangedRef.current = (id, chosen) => {
+      // The agent chose the chat's own repository; the added ones stay.
+      const row = store.conversations.find((c) => c.id === id);
+      const workspace = withExtras(chosen, row?.workspace?.extras);
       store.noteWorkspace(id, workspace);
       setWorkspaceOverride({ id, workspace });
     };
@@ -3096,6 +3101,36 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <CloudCostNotice key={agentConversationId} chatId={agentConversationId} workspace={shownWorkspace} />
         </div>
       )}
+      {webChat &&
+        !setupChat &&
+        agentConversationId !== null &&
+        shownWorkspace?.provider === "github" &&
+        shownWorkspace.repository && (
+          <div className={CHAT_COLUMN}>
+            <WorkspaceChanges
+              key={agentConversationId}
+              chatId={agentConversationId}
+              repositories={[
+                { repository: shownWorkspace.repository, branch: shownWorkspace.branch ?? null },
+                ...(shownWorkspace.extras ?? []),
+              ]}
+              busy={activeBusy}
+            />
+            {/* The switch approves pushes, and the web account link of the Mac app is closed for that. */}
+            {!isLocalMode() && (
+              <PullRequestFollowUps
+                key={`follow-up-${agentConversationId}`}
+                chatId={agentConversationId}
+                busy={activeBusy}
+                options={{
+                  model: savedModel ?? undefined,
+                  reasoning_effort: liveEffort(agent.reasoningEffort) ?? undefined,
+                  locale,
+                }}
+              />
+            )}
+          </div>
+        )}
       <Composer
         // Claude's composer dock: the chat column's box, with no rule above it.
         className={cn(CHAT_COLUMN, "border-t-0")}

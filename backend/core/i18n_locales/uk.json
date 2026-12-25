@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "Збирання застосунку не вдалося. Надішліть журнал агенту, щоб він його виправив.",
     "artifacts.runtime.image_build_failed": "Збирання образу застосунку не вдалося. Надішліть журнал агенту, щоб він його виправив.",
     "artifacts.runtime.image_unsupported": "Цей сервер не може зібрати власний образ для застосунку.",
-    "artifacts.runtime.network_unsupported": "Цей сервер не може надати застосунку доступ до мережі."
+    "artifacts.runtime.network_unsupported": "Цей сервер не може надати застосунку доступ до мережі.",
+    "agent.changes.branch": "Не вдалося порівняти зміни з гілкою «{branch}». Перевірте назву.",
+    "agent.changes.github": "GitHub не передав файли {repository}. Перевірте підключення GitHub і спробуйте ще раз.",
+    "agent.changes.failed": "Не вдалося порівняти змінені файли. Спробуйте ще раз.",
+    "agent.conversation.extra_needs_github": "Підключіть чат до репозиторію GitHub, перш ніж додавати інший.",
+    "agent.conversation.extra_twice": "Кожен репозиторій можна додати лише один раз. {repository} уже є в цьому чаті.",
+    "agent.follow_up.busy": "Зараз виконується інший хід цього чату.",
+    "agent.follow_up.message": "У pull request #{number} репозиторію {repository} щось сталося. Перегляньте та за потреби виправте код.",
+    "agent.follow_up.shared": "Інша людина може або раніше могла писати в цьому чаті, тому відстеження залишається вимкненим."
   }
 }

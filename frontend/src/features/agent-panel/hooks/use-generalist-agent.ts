@@ -93,7 +93,7 @@ import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
 import { noteTools } from "../lib/known-tools";
-import { rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
+import { rawExtras, rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   CHAT_DELETED,
   dropPendingToolCalls,
@@ -1373,6 +1373,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               : {}),
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
+            ...(!saved && run.workspace?.extras
+              ? { extra_repositories: rawExtras(run.workspace) }
+              : {}),
             ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
           },
           {

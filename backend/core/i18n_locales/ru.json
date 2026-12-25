@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "Сборка приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
     "artifacts.runtime.image_build_failed": "Сборка образа приложения не удалась. Отправьте журнал агенту, чтобы он её исправил.",
     "artifacts.runtime.image_unsupported": "Этот сервер не может собрать собственный образ для приложения.",
-    "artifacts.runtime.network_unsupported": "Этот сервер не может дать приложению доступ к сети."
+    "artifacts.runtime.network_unsupported": "Этот сервер не может дать приложению доступ к сети.",
+    "agent.changes.branch": "Не удалось сравнить изменения с веткой «{branch}». Проверьте имя.",
+    "agent.changes.github": "GitHub не передал файлы {repository}. Проверьте подключение GitHub и повторите попытку.",
+    "agent.changes.failed": "Не удалось сравнить изменённые файлы. Повторите попытку.",
+    "agent.conversation.extra_needs_github": "Подключите чат к репозиторию GitHub, прежде чем добавлять другой.",
+    "agent.conversation.extra_twice": "Каждый репозиторий можно добавить только один раз. {repository} уже есть в этом чате.",
+    "agent.follow_up.busy": "Сейчас выполняется другой ход этого чата.",
+    "agent.follow_up.message": "В pull request #{number} репозитория {repository} что-то произошло. Посмотрите и при необходимости исправьте код.",
+    "agent.follow_up.shared": "Другой человек может или раньше мог писать в этом чате, поэтому отслеживание остаётся выключенным."
   }
 }

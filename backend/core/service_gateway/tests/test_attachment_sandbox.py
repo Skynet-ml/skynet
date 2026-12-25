@@ -907,6 +907,8 @@ class _EchoRunner:
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Record the thread and echo the command.
 
@@ -915,6 +917,7 @@ class _EchoRunner:
             workdir: Not used.
             yield_time_ms: Not used.
             max_output_tokens: Not used.
+            variables: Not used.
 
         Returns:
             A text that names the command.

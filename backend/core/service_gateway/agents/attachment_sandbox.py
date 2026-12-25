@@ -88,6 +88,7 @@ from .chat_workspace import (
     tag_command,
     workspace_store,
 )
+from .chat_workspace_group import CopyGroup, FolderBox, extra_folder
 from .folder_workspace import close_workspace
 from .host_shell import stop_host_runner
 from .local_command_runner import (
@@ -211,6 +212,8 @@ class CommandRunner(Protocol):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Start a command and wait a short time for its output.
 
@@ -219,6 +222,7 @@ class CommandRunner(Protocol):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            variables: Whether the command gets the variables of the chat's environment and the network secrets.
 
         Returns:
             The result text for the model.
@@ -608,7 +612,7 @@ class _BoxCall:
         env: SandboxEnvironment,
         session: CommandSession,
         output: _CommandOutput,
-        copy: DurableCopy | None = None,
+        copy: CopyGroup | None = None,
         command_id: str = "",
     ) -> None:
         """Keep the command's box and session.
@@ -625,6 +629,8 @@ class _BoxCall:
         self.output = output
         self.copy = copy
         self.command_id = command_id
+        # False for a command that gets no saved value of the user.
+        self.variables = True
         # Runs on the loop when a stop came before the command started.
         self.unstarted: Callable[[], None] = lambda: None
         # True while a thread saves the files of the ended command; that thread also ends the session.
@@ -743,6 +749,8 @@ class SandboxCommandRunner(SessionTable):
         self._spent: SandboxEnvironment | None = None
         self._turn = 0
         self._spent_turn = -1
+        # The open box sends no network secret, because a command that may use none runs or ran last.
+        self._no_secrets = False
         # The failed tries to give the open box its network settings.
         self._network_failures = 0
         self._copied: set[str] = set()
@@ -759,11 +767,12 @@ class SandboxCommandRunner(SessionTable):
         self._late: deque[Callable[[], None]] = deque()
         # The workspace that a plain chat edits, and the open copy of it (SKY-1403). None saves no files.
         self._choice: RepoChoice | None = None
-        self._copy: DurableCopy | None = None
+        self._extras: tuple[RepoChoice, ...] = ()
+        self._copy: CopyGroup | None = None
         self._active = 0.0
         self._notice = ""
         # A commit above a size limit, and why; no turn downloads it again.
-        self._unfit: tuple[str, str, str] | None = None
+        self._unfit: dict[tuple[str, str], str] = {}
         self._closed = False
         self._shutdown = False
         # Shows the start of a workspace's first box in the turn; a later box replaces it with no word.
@@ -784,6 +793,8 @@ class SandboxCommandRunner(SessionTable):
         workdir: str | None = None,
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Start a command in the chat's box and wait a short time for its output.
 
@@ -792,6 +803,7 @@ class SandboxCommandRunner(SessionTable):
             workdir: The directory to run in, relative to the workspace.
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
+            variables: Whether the command gets the variables of the chat's environment and the network secrets.
 
         Returns:
             The result text for the model.
@@ -811,11 +823,13 @@ class SandboxCommandRunner(SessionTable):
         # The braces keep every part of a command such as ``a; b`` behind the cd,
         # so nothing runs in the wrong folder when the workdir does not exist.
         command = cmd if folder == "." else f"cd -- {shlex.quote(folder)} && {{\n{cmd}\n}}"
-        problem = self._launch(env, session, cmd, command, output)
+        problem = self._launch(env, session, cmd, command, output, variables=variables)
         if problem == _CLOSED_FIRST and self._choice is not None:
             # An idle close, or a newer box of the chat, came first. Nothing ran yet, so a new box can take the command.
             env = self._try_ready()
-            problem = env if isinstance(env, str) else self._launch(env, session, cmd, command, output)
+            problem = (
+                env if isinstance(env, str) else self._launch(env, session, cmd, command, output, variables=variables)
+            )
         if problem:
             session.finish(1)
             session.append(problem)
@@ -931,6 +945,8 @@ class SandboxCommandRunner(SessionTable):
         cmd: str,
         command: str,
         output: _CommandOutput,
+        *,
+        variables: bool = True,
     ) -> str:
         """Send a command to the box.
 
@@ -940,6 +956,7 @@ class SandboxCommandRunner(SessionTable):
             cmd: The model's command, to name it if the box is lost.
             command: The shell command to run.
             output: Takes the output.
+            variables: Whether the command gets the variables of the chat's environment and the network secrets.
 
         Returns:
             Why the command did not start, or an empty string.
@@ -951,6 +968,9 @@ class SandboxCommandRunner(SessionTable):
                 return _CLOSED_FIRST
             if self._spent is env:
                 return _SPENT_REFUSAL
+            self._no_secrets = not variables or any(
+                call.running and not call.variables for call in self._calls.values()
+            )
             if problem := self._follow_network(env):
                 return problem
             copy = self._copy
@@ -968,12 +988,13 @@ class SandboxCommandRunner(SessionTable):
                         "Could not record a chat command for %s: %s", self._conversation_id, type(error).__name__
                     )
                     return "Error: the storage did not answer, so the command did not run. Try again later."
-            if self._environment is not None:
+            if self._environment is not None and variables:
                 command = self._environment.command(command)
             if copy is not None:
                 command = tag_command(command, command_id)
             self._active = self._clock()
             call = self._calls[session.id] = _BoxCall(env, session, output, copy, command_id)
+            call.variables = variables
             call.unstarted = partial(self._unstarted, call)
             # A stop that came before the call was listed did not reach it.
             if session.reason is not None:
@@ -1034,14 +1055,16 @@ class SandboxCommandRunner(SessionTable):
         self._choice = None
         self._repo.choose(key, fetch)
 
-    def set_workspace(self, choice: RepoChoice | None) -> None:
+    def set_workspace(self, choice: RepoChoice | None, extras: Iterable[RepoChoice] = ()) -> None:
         """Choose the workspace whose files the agent edits and that outlive the box.
 
         Args:
             choice: The chat's repository; None when it has none.
+            extras: The other repositories that the user added to it.
         """
         self._repo.choose(None, None)
         self._choice = choice or NO_REPOSITORY
+        self._extras = tuple(extras) if choice is not None else ()
 
     def set_step_listener(self, listener: StepListener | None) -> None:
         """Choose where the steps of a first start go in this turn.
@@ -1072,6 +1095,18 @@ class SandboxCommandRunner(SessionTable):
             The last :meth:`set_workspace` choice, or None without a repository.
         """
         return None if self._choice is NO_REPOSITORY else self._choice
+
+    def repo_folders(self) -> dict[str, RepoChoice]:
+        """List the repositories that the chat edits now, the selected one first.
+
+        Returns:
+            Each one by its folder from the workspace.
+        """
+        choice = self.selected_repo()
+        if choice is None:
+            return {}
+        added = {f"{extra_folder(extra.repository)}/{REPO_FOLDER}": extra for extra in self._extras}
+        return {REPO_FOLDER: choice, **added}
 
     def save_workspace(self) -> tuple[str, ...]:
         """Save the open box's files now, for a reader of the saved state.
@@ -1174,9 +1209,11 @@ class SandboxCommandRunner(SessionTable):
                 # Such a chat worked before its files were saved, so it still does on a server without storage.
                 choice = None
             if self._env is not None and not (
-                self._copy.matches(choice) if self._copy is not None and choice is not None else self._copy is choice
+                self._copy.matches(choice, self._extras)
+                if self._copy is not None and choice is not None
+                else self._copy is choice
             ):
-                self._leave_box()
+                self._leave_box(choice)
             if choice is not None:
                 return self._ready_copy(choice)
             age = self._clock() - self._box_started
@@ -1412,8 +1449,11 @@ class SandboxCommandRunner(SessionTable):
         self._settle_ended()
         return env
 
-    def _leave_box(self) -> None:
+    def _leave_box(self, choice: RepoChoice | None) -> None:
         """Close the box because the chat uses another workspace now; the caller holds ``_box_lock``.
+
+        Args:
+            choice: The repository that the chat selects now.
 
         Raises:
             WorkspaceError: When the old workspace's last changes cannot be saved.
@@ -1421,7 +1461,10 @@ class SandboxCommandRunner(SessionTable):
         copy = self._copy
         if copy is not None:
             lost, back = "", "selects that repository again"
-            if not copy.saved.repository:
+            same = choice is not None and copy.main.matches(choice)
+            if same:
+                back = "puts the chat's added repositories back as they were"
+            elif not copy.saved.repository:
                 back = "removes the selected repository"
             try:
                 copy.save()
@@ -1436,7 +1479,9 @@ class SandboxCommandRunner(SessionTable):
                 # A lost box has nothing more to save, and the last command's save holds.
                 lost = _unsaved_note(copy)
             self._notice = lost + (
-                f"Note: the selected repository changed, so this is a new sandbox. The edits in {copy.saved.name} "
+                "Note: the chat's added repositories changed, so this is a new sandbox with the saved edits.\n\n"
+                if same
+                else f"Note: the selected repository changed, so this is a new sandbox. The edits in {copy.saved.name} "
                 f"are saved and come back when the user {back}.\n\n"
             )
         else:
@@ -1476,7 +1521,7 @@ class SandboxCommandRunner(SessionTable):
         self._sync_files(env)
         return env
 
-    def _check_copy(self, env: SandboxEnvironment, copy: DurableCopy, *, can_reopen: bool) -> None:
+    def _check_copy(self, env: SandboxEnvironment, copy: CopyGroup, *, can_reopen: bool) -> None:
         """Leave a box that stopped or that is near its end; the caller holds ``_box_lock``.
 
         Args:
@@ -1515,9 +1560,27 @@ class SandboxCommandRunner(SessionTable):
         if self._store is None:
             raise WorkspaceError("This server has no storage for the files of a chat, so the repository cannot open.")
         box_id = uuid4().hex
-        copy = DurableCopy(self._store, choice, box_id, self._snapshots)
+        copy = CopyGroup(DurableCopy(self._store, choice, box_id, self._snapshots), self._extras)
+        wanted = {extra.repository: extra for extra in self._extras}
+        for extra in self._extras:
+            if extra.state == "outage":
+                raise WorkspaceError(extra.problem)
+            if extra.state == "refused":
+                copy.tell(extra.repository, f"it is not in this sandbox. {extra.problem}")
+                continue
+            try:
+                added = DurableCopy(self._store, extra, box_id, self._snapshots)
+            except SupersededError:
+                raise
+            except WorkspaceError as error:
+                copy.tell(extra.repository, f"it is not in this sandbox. {error}")
+                continue
+            if problem := self._unfit.get((extra.repository, added.saved.commit)):
+                copy.tell(extra.repository, f"it is not in this sandbox. {problem}")
+            else:
+                copy.add(added)
         self._begin_steps(copy.saved.fresh, repository=bool(choice.repository))
-        if image := copy.saved.image:
+        if image := copy.image():
             try:
                 self._fill_box(copy, lambda _env: copy.resume(), str(image["id"]))
                 self._copied = {str(media_id) for media_id in image.get("files", [])}
@@ -1531,48 +1594,82 @@ class SandboxCommandRunner(SessionTable):
                     raise
                 logger.info("A chat sandbox image did not open for %s: %s", self._conversation_id, type(error).__name__)
                 copy.forget_snapshot()
+        elif copy.saved.image:
+            copy.forget_snapshot()
         if not choice.repository:
             self._fill_box(copy, lambda _env: copy.restore())
             return
+        self._step("repository", "active")
+        # Before the box starts, so the user pays no box time for the downloads. The added ones wait on the disk,
+        # because five archives at once could fill the backend's memory.
+        with tempfile.TemporaryDirectory(prefix="skynet-chat-repos-") as folder:
+            archive = self._download(choice, copy.main)
+            for added in list(copy.extras):
+                name = added.saved.repository
+                try:
+                    (Path(folder) / added.saved.id).write_bytes(self._download(wanted[name], added))
+                except WorkspaceError as error:
+                    if (name, added.saved.commit) not in self._unfit:
+                        raise WorkspaceError(f"{name}: {error}") from error
+                    # Another try gives the same answer, and it must not take the other repositories away.
+                    copy.extras.remove(added)
+                    copy.tell(name, f"it is not in this sandbox. {error}")
+            self._step("repository", "done")
+
+            def restore(env: SandboxEnvironment) -> None:
+                """Put the commits and then the saved changes into the box.
+
+                Args:
+                    env: The new box.
+                """
+                self._put_archive(env, archive, REPO_FOLDER, _REPO_TEMP)
+                for added in copy.extras:
+                    inside = cast(SandboxEnvironment, FolderBox(env, extra_folder(added.saved.repository)))
+                    archived = (Path(folder) / added.saved.id).read_bytes()
+                    self._put_archive(inside, archived, REPO_FOLDER, _REPO_TEMP)
+                copy.restore()
+
+            self._fill_box(copy, restore, archive=archive)
+
+    def _download(self, choice: RepoChoice, copy: DurableCopy) -> bytes:
+        """Download the files of a copy's commit.
+
+        Args:
+            choice: The repository.
+            copy: Its saved copy, which gets the note about paths that the archive leaves out.
+
+        Returns:
+            The archive.
+
+        Raises:
+            WorkspaceError: When it cannot be copied; ``_unfit`` holds the reason when no other try can work.
+        """
         key = (choice.repository, copy.saved.commit)
-        if self._unfit is not None and self._unfit[:2] == key:
-            raise WorkspaceError(self._unfit[2])
+        if problem := self._unfit.get(key):
+            raise WorkspaceError(problem)
         if choice.fetch is None:
             raise WorkspaceError(choice.problem)
-        self._step("repository", "active")
         try:
-            # Before the box starts, so the user pays no box time for the download.
             archive = choice.fetch(copy.saved.commit)
         except RepoCheckoutError as error:
             problem = f"The repository could not be copied: {error}"
             if error.permanent:
-                self._unfit = (*key, problem)
+                self._unfit[key] = problem
             raise WorkspaceError(problem) from error
         if choice.gaps is not None:
             try:
                 copy.tell_gaps(choice.gaps(copy.saved.commit, archive))
             except RepoTooLargeError as error:
-                self._unfit = (*key, f"The repository could not be copied: {error}")
-                raise WorkspaceError(self._unfit[2]) from error
+                self._unfit[key] = f"The repository could not be copied: {error}"
+                raise WorkspaceError(self._unfit[key]) from error
             except RepoFetchError as error:
                 # The pull request checks this again, so the agent can work without the list.
                 logger.info("No list of missing paths for %s: %s", self._conversation_id, type(error).__name__)
-        self._step("repository", "done")
-
-        def restore(env: SandboxEnvironment) -> None:
-            """Put the commit and then the saved changes into the box.
-
-            Args:
-                env: The new box.
-            """
-            self._put_archive(env, archive, REPO_FOLDER, _REPO_TEMP)
-            copy.restore()
-
-        self._fill_box(copy, restore, archive=archive)
+        return archive
 
     def _fill_box(
         self,
-        copy: DurableCopy,
+        copy: CopyGroup,
         fill: Callable[[SandboxEnvironment], None],
         snapshot_id: str | None = None,
         archive: bytes | None = None,
@@ -1657,7 +1754,7 @@ class SandboxCommandRunner(SessionTable):
         stop()
         return False
 
-    def _close_idle(self, env: SandboxEnvironment, copy: DurableCopy | None) -> tuple[Callable[[], None] | None, float]:
+    def _close_idle(self, env: SandboxEnvironment, copy: CopyGroup | None) -> tuple[Callable[[], None] | None, float]:
         """Save and close a box that no command uses, so the user does not pay for it; the caller holds ``_box_lock``.
 
         Args:
@@ -1701,7 +1798,7 @@ class SandboxCommandRunner(SessionTable):
         # A command whose kill is not confirmed may still write, so an image could differ from the saved files.
         return self._end_box(env, copy if kept and not self._calls else None), 0
 
-    def _cover(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None] | None:
+    def _cover(self, env: SandboxEnvironment, copy: CopyGroup | None) -> Callable[[], None] | None:
         """Hold the box's next minutes when the last ones end soon, and stop it at its reserved traffic.
 
         The caller holds ``_box_lock``.
@@ -1762,9 +1859,7 @@ class SandboxCommandRunner(SessionTable):
         self._notice += "Tell the user to add credit.\n\n"
         return self._end_box(env, copy if kept else None)
 
-    def _stop_spent(
-        self, env: SandboxEnvironment, copy: DurableCopy | None, hold: BoxHold
-    ) -> Callable[[], None] | None:
+    def _stop_spent(self, env: SandboxEnvironment, copy: CopyGroup | None, hold: BoxHold) -> Callable[[], None] | None:
         """Stop the work of a box that used its reserved traffic, and save its files; the caller holds ``_box_lock``.
 
         Args:
@@ -1823,7 +1918,7 @@ class SandboxCommandRunner(SessionTable):
         if self._environment is None or env in (self._refused, self._spent):
             return ""
         try:
-            policy, environment = self._environment.network()
+            policy, environment = self._environment.network(secrets=not self._no_secrets)
         except Exception as error:
             logger.warning(
                 "The network settings of a chat sandbox were not read for %s: %s",
@@ -1894,7 +1989,7 @@ class SandboxCommandRunner(SessionTable):
                 logger.warning("The network of a chat sandbox stays on: %s", type(error).__name__)
         return self._cut is env
 
-    def _end_box(self, env: SandboxEnvironment, copy: DurableCopy | None) -> Callable[[], None]:
+    def _end_box(self, env: SandboxEnvironment, copy: CopyGroup | None) -> Callable[[], None]:
         """Settle the open box; the caller holds ``_box_lock``.
 
         Args:
@@ -2208,7 +2303,7 @@ class SandboxCommandRunner(SessionTable):
     def _finish_saved(
         self,
         call: _BoxCall,
-        copy: DurableCopy,
+        copy: CopyGroup,
         result: ExecResult | None,
         failure: Exception | None,
     ) -> None:
@@ -2356,7 +2451,7 @@ class SandboxCommandRunner(SessionTable):
             self._settle_ended()
 
 
-def _unsaved_note(copy: DurableCopy) -> str:
+def _unsaved_note(copy: CopyGroup) -> str:
     """Tell the agent about changes that ended with a box, because every try to save them failed.
 
     Args:
@@ -2373,7 +2468,7 @@ def _unsaved_note(copy: DurableCopy) -> str:
     )
 
 
-def _network_on_note(copy: DurableCopy) -> str:
+def _network_on_note(copy: CopyGroup) -> str:
     """Tell the agent about a box that ended with no last save, because its network did not go off.
 
     Args:
@@ -2601,6 +2696,8 @@ class _LocalFilesRunner(LocalCommandRunner):
         yield_time_ms: int | None = None,
         max_output_tokens: int | None = None,
         wrap: Callable[[list[str]], list[str]] | None = None,
+        *,
+        variables: bool = True,
     ) -> str:
         """Write the chat's new files, then start the command and wait a short time for its output.
 
@@ -2610,6 +2707,7 @@ class _LocalFilesRunner(LocalCommandRunner):
             yield_time_ms: The longest wait for output.
             max_output_tokens: The token budget of the output.
             wrap: Changes the command line before it starts, for example to put it in a sandbox.
+            variables: Not used; the Mac has no chat environment.
 
         Returns:
             The result text for the model.
@@ -2940,11 +3038,12 @@ def charge_chat_sandbox(runner: CommandRunner) -> int:
     return runner.take_charge_cents() if isinstance(runner, SandboxCommandRunner) else 0
 
 
-def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
+def command_tools(runner: CommandRunner, *, variables: bool = True) -> list[dspy.Tool]:
     """Build the chat's ``exec_command``, ``write_stdin`` and ``stop_command`` tools.
 
     Args:
         runner: The chat's command runner.
+        variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
         The tools.
@@ -2966,7 +3065,9 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
         Returns:
             The result text for the model.
         """
-        return await run_command_call(lambda: runner.exec_command(cmd, workdir, yield_time_ms, max_output_tokens))
+        return await run_command_call(
+            lambda: runner.exec_command(cmd, workdir, yield_time_ms, max_output_tokens, variables=variables)
+        )
 
     async def write_stdin(
         session_id: int,
@@ -3028,7 +3129,7 @@ def command_tools(runner: CommandRunner) -> list[dspy.Tool]:
 
 
 def chat_command_tools(
-    engine: Any, username: str, conversation_id: str | None
+    engine: Any, username: str, conversation_id: str | None, *, variables: bool = True
 ) -> tuple[CommandRunner | None, list[dspy.Tool]]:
     """Build the file tools of a stored chat.
 
@@ -3036,6 +3137,7 @@ def chat_command_tools(
         engine: The SQLAlchemy engine of ``chat_media``, or None.
         username: The chat's owner.
         conversation_id: The stored chat, or None for a chat that is not stored.
+        variables: Whether the commands get the variables of the chat's environment.
 
     Returns:
         The chat's runner and its tools, or ``(None, [])`` when the chat holds no files.
@@ -3051,7 +3153,7 @@ def chat_command_tools(
     if not has_files:
         return None, []
     runner = chat_runner(engine, username, conversation_id)
-    return runner, command_tools(runner)
+    return runner, command_tools(runner, variables=variables)
 
 
 __all__: Iterable[str] = (

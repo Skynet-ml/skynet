@@ -17,7 +17,14 @@ import { msg } from "@/shared/lib/messages";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
+import {
+  parseExtras,
+  parseWorkspace,
+  rawWorkspace,
+  withExtras,
+  type ChatWorkspace,
+  type RawExtraRepository,
+} from "./chat-workspace";
 import { parseCompaction } from "./compaction";
 import { forgetChatDraft } from "./composer-drafts";
 import { endComputerChat } from "./computer-state";
@@ -77,6 +84,7 @@ interface RawSummary {
   preview?: string | null;
   workspace?: unknown;
   environment_id?: string | null;
+  extra_repositories?: unknown;
   activity?: unknown;
   last_seen_at?: string | null;
   background_running?: number;
@@ -131,7 +139,7 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
-    workspace: parseWorkspace(raw.workspace),
+    workspace: withExtras(parseWorkspace(raw.workspace), parseExtras(raw.extra_repositories)),
     ...(raw.environment_id !== undefined ? { environmentId: raw.environment_id } : {}),
     ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
       ? { activity: raw.activity }
@@ -346,6 +354,8 @@ export interface ConversationPatch {
   workspace?: ChatWorkspace | null;
   /** The chat's environment; null goes back to the default one. */
   environment_id?: string | null;
+  /** Replaces the repositories that the user added to the chat's own one. */
+  extra_repositories?: RawExtraRepository[];
   /** The chat pane's tabs (SKY-1150). */
   pane_tabs?: unknown;
 }

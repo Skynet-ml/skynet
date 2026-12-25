@@ -33,6 +33,7 @@ from typing import Any, cast
 import dspy
 
 from ...api.errors import DomainError
+from ...connectors.github_follow_up import is_current
 from ...connectors.github_publish import (
     BaseGoneError,
     RepoPublishError,
@@ -58,6 +59,7 @@ from ...storage.tree_store import encode_blob
 from ..optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..optimization.blackbox.repo_tree import MAX_PATCH_BYTES, patch_violations
 from .attachment_sandbox import SandboxCommandRunner, held_chat_runner
+from .chat_pull_requests import FollowedPull, approved_head, record_pull_request, record_push
 from .chat_repo import PULL_REQUEST_TOOL
 from .chat_workspace import (
     REPO_FOLDER,
@@ -108,6 +110,9 @@ _MOVING = "Skynet could not read the saved files. Stop running commands and try 
 _FAILED = "Skynet could not prepare the pull request, so nothing was sent. Try again."
 
 
+FOLLOW_UP_PUSH_TOOL = "push_pull_request_fix"
+
+
 class ChangeRefusedError(RuntimeError):
     """The edits cannot become a pull request; the text says why, for the agent and the user."""
 
@@ -128,6 +133,9 @@ class PreparedChange:
     # What the card shows: the target, each file with its counts and mode, the title, the body and the text diff.
     # Each is a field of its own, because the card wraps lines and one text could pass for the next part.
     card: dict[str, Any]
+    # The chat and the branch, tag or commit of its copy, so a later follow-up finds the same files.
+    ref: str = ""
+    conversation_id: str = ""
 
 
 # The approval gate sets the change it showed, so the tool can send nothing else.
@@ -530,6 +538,35 @@ def _refuse_gaps(changed: set[str], gaps: Iterable[str]) -> None:
             )
 
 
+def _edited_files(
+    store: WorkspaceStore, saved: SavedWorkspace, base: dict[str, tuple[str, str]]
+) -> tuple[dict[str, SavedFile], dict[str, tuple[str, str]]]:
+    """List the files that the edited copy holds.
+
+    Args:
+        store: The chat's store.
+        saved: The saved workspace.
+        base: The files of its commit, from :func:`_base_files`.
+
+    Returns:
+        The saved files of the repository, and all files of the copy with the ids and modes that ``base`` has.
+    """
+    prefix = f"{REPO_FOLDER}/"
+    tree, _ = store.tree(saved)
+    overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
+    removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
+    # The whole folder can be gone too. The repository can have its own entry with this name.
+    everything = REPO_FOLDER in saved.deleted
+    files = {
+        path: item
+        for path, item in base.items()
+        if not everything
+        and path not in removed
+        and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
+    }
+    return overlay, files | {path: (item.object_id, item.mode) for path, item in overlay.items()}
+
+
 def _compare(
     store: WorkspaceStore, saved: SavedWorkspace, archive: bytes, gaps: Iterable[str]
 ) -> tuple[str, dict[str, Any]]:
@@ -548,20 +585,7 @@ def _compare(
         ChangeRefusedError: When the edits cannot be sent.
     """
     base = _base_files(archive)
-    prefix = f"{REPO_FOLDER}/"
-    tree, _ = store.tree(saved)
-    overlay = {path.removeprefix(prefix): item for path, item in tree.items() if path.startswith(prefix)}
-    removed = {path.removeprefix(prefix) for path in saved.deleted if path.startswith(prefix)}
-    # The whole folder can be gone too. The repository can have its own entry with this name.
-    everything = REPO_FOLDER in saved.deleted
-    files = {
-        path: item
-        for path, item in base.items()
-        if not everything
-        and path not in removed
-        and not any(parent.as_posix() in removed for parent in PurePosixPath(path).parents)
-    }
-    files |= {path: (item.object_id, item.mode) for path, item in overlay.items()}
+    overlay, files = _edited_files(store, saved, base)
 
     def read(paths: set[str]) -> dict[str, bytes]:
         """Read changed files.
@@ -648,7 +672,7 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         engine: The SQLAlchemy engine.
         username: The chat's owner; only this user's own GitHub connection is used.
         conversation_id: The stored chat.
-        arguments: The tool call's title and body.
+        arguments: The tool call's title and body, and the repository when it is not the selected one.
 
     Returns:
         The change to approve.
@@ -667,12 +691,21 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
             f"Give a readable title of at most {MAX_TITLE_CHARS} characters and a body of at most {MAX_BODY_CHARS}."
         )
     runner = held_chat_runner(conversation_id)
-    choice = runner.selected_repo() if isinstance(runner, SandboxCommandRunner) else None
+    folders = runner.repo_folders() if isinstance(runner, SandboxCommandRunner) else {}
     store = workspace_store(engine, username, conversation_id)
-    if not isinstance(runner, SandboxCommandRunner) or choice is None or store is None:
+    if not isinstance(runner, SandboxCommandRunner) or not folders or store is None:
         raise ChangeRefusedError(_GONE)
+    asked = str(arguments.get("repository") or "").strip().lower()
+    folder = next(
+        (path for path, choice in folders.items() if asked in ("", choice.repository.lower())),
+        None,
+    )
+    if folder is None:
+        names = ", ".join(choice.repository for choice in folders.values())
+        raise ChangeRefusedError(f"This chat does not hold that repository. It holds {names}.")
+    choice = folders[folder]
     try:
-        skipped = [path for path in runner.save_workspace() if path == "repo" or path.startswith("repo/")]
+        skipped = [path for path in runner.save_workspace() if path == folder or path.startswith(f"{folder}/")]
     except SaveError as error:
         raise ChangeRefusedError(f"The last edits could not be saved, so they cannot be sent: {error}") from error
     if skipped:
@@ -691,7 +724,12 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         archive = checkout_fetcher(lambda: token, checkout.repository, checkout.commit, links=True)()
         gaps = checkout_gaps(archive, token, checkout.repository, checkout.commit, username)
         with git_turn(username):
-            patch, shown = _compare(store, checkout, archive, gaps)
+            try:
+                patch, shown = _compare(store, checkout, archive, gaps)
+            except ChangeRefusedError as error:
+                if folder == REPO_FOLDER:
+                    raise
+                raise ChangeRefusedError(f"In {folder.removesuffix(f'/{REPO_FOLDER}')}/: {error}") from error
         # The text is part of the name: a branch keeps its first commit message and an open pull request its first
         # text, so another title or body needs a branch of its own to arrive as the card shows it.
         content = json.dumps([checkout.commit, patch, title, body])
@@ -718,6 +756,8 @@ def prepare_change(engine: Any, username: str, conversation_id: str, arguments: 
         patch=patch,
         title=title,
         body=body,
+        ref=checkout.ref,
+        conversation_id=conversation_id,
         card={
             "repository": _visible(checkout.repository),
             "branch": head,
@@ -810,7 +850,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
             tip = resolve_commit(token, change.repository, f"heads/{change.base}")
             _check_base(token, change.repository, change.base, tip, change.commit)
         with git_turn(username):
-            push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
+            head = push_edits(change.repository, change.commit, change.patch, change.branch, change.title, token)
         pushed = True
         pull = open_pull_request(
             token,
@@ -825,6 +865,7 @@ def _publish(engine: Any, username: str, change: PreparedChange) -> dict[str, An
     except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
         where = f" The edits are on the branch {change.branch}." if pushed else ""
         return {"error": f"{error}{where}"}
+    record_pull_request(engine, change, pull, head)
     return {"url": pull.url, "number": pull.number, "branch": pull.branch, "base": change.base, "draft": pull.draft}
 
 
@@ -839,12 +880,13 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         The tool; the approval gate prepares its change and asks in every mode.
     """
 
-    async def open_draft_pull_request(title: str, body: str = "") -> dict[str, Any]:
+    async def open_draft_pull_request(title: str, body: str = "", repository: str = "") -> dict[str, Any]:
         """Send the approved change.
 
         Args:
             title: Not used here: the approved change holds it.
             body: Not used here: the approved change holds it.
+            repository: Not used here: the approved change holds it.
 
         Returns:
             The pull request, or an ``error``.
@@ -858,8 +900,8 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         open_draft_pull_request,
         name=PULL_REQUEST_TOOL,
         desc=(
-            f"Send every change in {REPO_FOLDER}/ to GitHub as a new branch and a draft pull request into the "
-            "selected branch. The user sees the changed files and must approve first. Files that .gitignore names "
+            f"Send every change of one repository, {REPO_FOLDER}/ or an added one, to GitHub as a new branch and a draft pull request into the "
+            "branch that the user selected for it. The user sees the changed files and must approve first. Files that .gitignore names "
             "stay out. A later call with other edits, or with another title or body, sends all edits as "
             "a new pull request. The earlier one stays open, so tell the user. Returns {url, number, branch, "
             "base, draft}, or {error}."
@@ -867,14 +909,99 @@ def pull_request_tool(engine: Any, username: str) -> dspy.Tool:
         arg_desc={
             "title": "The pull request's title, which is also the commit message.",
             "body": "The pull request's description in Markdown: what changed and why, and how it was tested.",
+            "repository": "owner/name of an added repository, to send its changes. Leave it out for repo/.",
         },
     )
 
 
+def _push_fix(engine: Any, pull: FollowedPull, message: str) -> dict[str, Any]:
+    """Push the chat's edits as one more commit on the branch of a followed pull request.
+
+    The user approved pushes to this one branch when they turned follow-up on, so
+    everything here comes from the stored pull request, and only the commit
+    message from the agent.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn.
+        message: The commit message.
+
+    Returns:
+        The branch and the new commit, or an ``error``.
+    """
+    stopped = {"error": "Follow-up is off for this pull request now, so nothing was sent. Stop here."}
+    if approved_head(engine, pull) is None:
+        return stopped
+    try:
+        change = prepare_change(
+            engine, pull.username, pull.conversation_id, {"title": message, "repository": pull.repository}
+        )
+        if (change.repository.lower(), change.ref, change.commit) != (pull.repository.lower(), pull.ref, pull.commit):
+            return {"error": "The chat works on another branch or commit than this pull request. Nothing was sent."}
+        token = github_token(engine, pull.username)
+        if change.on_branch:
+            tip = resolve_commit(token, change.repository, f"heads/{change.base}")
+            _check_base(token, change.repository, change.base, tip, change.commit)
+        # Read here, because the steps above take time and the user can turn follow-up off at any moment.
+        head = approved_head(engine, pull)
+        if head is None:
+            return stopped
+        if not is_current(token, pull.repository, pull.number, pull.branch, head):
+            return {"error": "The pull request is closed, or somebody changed its branch. Nothing was sent. Stop here."}
+        with git_turn(pull.username):
+            pushed = push_edits(
+                pull.repository, change.commit, change.patch, pull.branch, change.title, token, onto=head
+            )
+        record_push(engine, pull, pushed)
+    except BaseGoneError as error:
+        return {"error": str(error)}
+    except (RepoFetchError, RepoPublishError, ChangeRefusedError) as error:
+        return {"error": str(error)}
+    except DomainError:
+        return {"error": "GitHub did not answer. Nothing was sent. Try again."}
+    return {"branch": pull.branch, "commit": pushed}
+
+
+def follow_up_push_tool(engine: Any, pull: FollowedPull) -> dspy.Tool:
+    """Build the tool that pushes a follow-up turn's fix.
+
+    Args:
+        engine: The SQLAlchemy engine.
+        pull: The pull request of the turn. The agent cannot name another one.
+
+    Returns:
+        The tool.
+    """
+
+    async def push_pull_request_fix(message: str) -> dict[str, Any]:
+        """Push the fix.
+
+        Args:
+            message: The commit message.
+
+        Returns:
+            The branch and the commit, or an ``error``.
+        """
+        return await asyncio.to_thread(_push_fix, engine, pull, message)
+
+    return dspy.Tool(
+        push_pull_request_fix,
+        name=FOLLOW_UP_PUSH_TOOL,
+        desc=(
+            f"Push every change of this chat's copy of {pull.repository} as one commit to the branch of pull request "
+            f"#{pull.number}. The user approved this for this one branch. Call it once, after the fix is tested. "
+            "Returns {branch, commit}, or {error}."
+        ),
+        arg_desc={"message": "The commit message: one line that says what the fix does."},
+    )
+
+
 __all__ = [
+    "FOLLOW_UP_PUSH_TOOL",
     "ChangeRefusedError",
     "PreparedChange",
     "approved_change",
+    "follow_up_push_tool",
     "prepare_change",
     "prepare_for_approval",
     "pull_request_tool",

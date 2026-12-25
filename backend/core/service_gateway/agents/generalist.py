@@ -142,10 +142,20 @@ from .chat_network_request import (
     prepare_host,
     prepare_host_for_approval,
 )
-from .chat_repo import CHAT_FILES_PROMPT, CHAT_REPO_PROMPT, PULL_REQUEST_PROMPT, PULL_REQUEST_TOOL, choose_chat_repo
+from .chat_pull_requests import FollowedPull
+from .chat_repo import (
+    CHAT_FILES_PROMPT,
+    FOLLOW_UP_PROMPT,
+    PULL_REQUEST_PROMPT,
+    PULL_REQUEST_TOOL,
+    chat_repo_prompt,
+    choose_chat_repo,
+)
 from .chat_repo_publish import (
+    FOLLOW_UP_PUSH_TOOL,
     PreparedChange,
     approved_change,
+    follow_up_push_tool,
     prepare_change,
     prepare_for_approval,
     pull_request_tool,
@@ -6545,6 +6555,7 @@ async def _drive_generalist_agent(
     custom_instructions: str = "",
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
+    follow_up: FollowedPull | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -6619,6 +6630,8 @@ async def _drive_generalist_agent(
             screen's turn ignores it.
         todos: The chat's latest saved to-do list, or ``None``.
         todo_counts: How long the last turn left that list untouched, or ``None``.
+        follow_up: The pull request whose events started this turn, or None
+            for a turn that a message started.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6650,6 +6663,7 @@ async def _drive_generalist_agent(
         authoring_flag = _TurnAuthoringFlag()
         authoring_flag.away = (
             away
+            or follow_up is not None
             or (cli_settings is not None and cli_settings.wake)
             or (schedule is not None and schedule.run is not None)
         )
@@ -6860,9 +6874,15 @@ async def _drive_generalist_agent(
                 authoring_flag.checkout,
             )
             if repo_runner is not None:
-                file_tools = file_tools or command_tools(repo_runner)
-                files_prompt = f"{files_prompt}\n\n{CHAT_REPO_PROMPT}" if files_prompt else CHAT_REPO_PROMPT
-                publish_tools = [pull_request_tool(feedback_target.engine, feedback_target.username)]
+                # Other people wrote the text of a follow-up turn, so its commands get no saved variable.
+                file_tools = file_tools or command_tools(repo_runner, variables=follow_up is None)
+                repo_prompt = chat_repo_prompt(repo_runner)
+                files_prompt = f"{files_prompt}\n\n{repo_prompt}" if files_prompt else repo_prompt
+                publish_tools = [
+                    follow_up_push_tool(feedback_target.engine, follow_up)
+                    if follow_up is not None
+                    else pull_request_tool(feedback_target.engine, feedback_target.username)
+                ]
                 authoring_flag.prepare_pull_request = partial(
                     prepare_change, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
                 )
@@ -6871,23 +6891,26 @@ async def _drive_generalist_agent(
             elif await asyncio.to_thread(has_skill_files, feedback_target.engine, feedback_target.username):
                 # The scripts of a skill need the chat's box, also with no attached file (SKY-1404).
                 file_tools = command_tools(
-                    chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id)
+                    chat_runner(feedback_target.engine, feedback_target.username, feedback_target.conversation_id),
+                    variables=follow_up is None,
                 )
                 files_prompt = f"{SKILL_WORKSPACE_PROMPT}\n\n{CHAT_FILES_PROMPT}"
-            # A hosted server never reads its own home folder: the skills are the account's and the repository's.
-            web_skills = await asyncio.to_thread(
-                chat_skills,
-                feedback_target.engine,
-                feedback_target.username,
-                github_token,
-                repo_runner.selected_repo() if isinstance(repo_runner, SandboxCommandRunner) else None,
-            )
-            load_skill = chat_skill_loader(
-                feedback_target.engine, feedback_target.username, feedback_target.conversation_id
-            )
+            # A follow-up turn has no skill tool, and the text of other people must not pick a skill.
+            if follow_up is None:
+                # A hosted server never reads its own home folder: the skills are the account's and the repository's.
+                web_skills = await asyncio.to_thread(
+                    chat_skills,
+                    feedback_target.engine,
+                    feedback_target.username,
+                    github_token,
+                    repo_runner.selected_repo() if isinstance(repo_runner, SandboxCommandRunner) else None,
+                )
+                load_skill = chat_skill_loader(
+                    feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+                )
             if isinstance(box := held_chat_runner(feedback_target.conversation_id), SandboxCommandRunner):
                 box.set_step_listener(emit)
-            if file_tools:
+            if file_tools and follow_up is None:
                 network_tools = [allow_host_tool(feedback_target.engine, feedback_target.username)]
                 authoring_flag.prepare_host = partial(
                     prepare_host, feedback_target.engine, feedback_target.username, feedback_target.conversation_id
@@ -6903,7 +6926,10 @@ async def _drive_generalist_agent(
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
         subagent_files_prompt = files_prompt
         if publish_tools:
-            files_prompt = f"{files_prompt}\n\n{PULL_REQUEST_PROMPT}"
+            publish_prompt = (
+                PULL_REQUEST_PROMPT if follow_up is None else FOLLOW_UP_PROMPT.format(tool=FOLLOW_UP_PUSH_TOOL)
+            )
+            files_prompt = f"{files_prompt}\n\n{publish_prompt}"
         if network_tools:
             files_prompt = f"{files_prompt}\n\n{ALLOW_HOST_PROMPT}" if files_prompt else ALLOW_HOST_PROMPT
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
@@ -6934,6 +6960,7 @@ async def _drive_generalist_agent(
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
         subagent_notes = _subagent_notes(subagent_files_prompt, manage_secrets=bool(manage_tools))
+        follow_up_tools = {tool.name for tool in [*(file_tools or []), *publish_tools]}
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -6943,6 +6970,8 @@ async def _drive_generalist_agent(
                 outer_loop=outer_loop,
                 wizard_state=wizard_state,
                 authoring_flag=authoring_flag,
+                # The user approved a follow-up turn's commands and its pushes to one branch when they turned it on.
+                needs_approval=_never_ask if follow_up is not None and tool.name in follow_up_tools else None,
                 approval_owner=approval_owner,
             )
             for tool in [
@@ -7374,6 +7403,10 @@ async def _drive_generalist_agent(
         own_list = host_cli is not None and "todo_list" in host_cli[0].capabilities
         if not own_list:
             dspy_tools.append(todo_tool(emit, todo))
+        if follow_up is not None:
+            # The turn reads text of other people with no user there, so it gets the sandbox and the one branch only:
+            # no connector, no other repository, no setting and no paid work.
+            dspy_tools = [tool for tool in dspy_tools if tool.name in {*follow_up_tools, TODO_WRITE_TOOL}]
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
         # consumes this event and writes the recorded values into
@@ -7886,6 +7919,7 @@ async def run_generalist_agent(
     custom_instructions: str = "",
     todos: dict[str, Any] | None = None,
     todo_counts: dict[str, Any] | None = None,
+    follow_up: FollowedPull | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -7988,6 +8022,7 @@ async def run_generalist_agent(
         custom_instructions: What the user wrote for every chat, or ``""``.
         todos: The chat's latest saved to-do list, or ``None``.
         todo_counts: How long the last turn left that list untouched, or ``None``.
+        follow_up: The pull request whose events started this turn, or None.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -8123,6 +8158,7 @@ async def run_generalist_agent(
             away=away,
             hand_over=hand_over,
             asks_user=events.asks_user,
+            follow_up=follow_up,
         )
     )
     if turn_context is not None:

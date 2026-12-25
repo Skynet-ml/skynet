@@ -425,10 +425,10 @@ def test_an_unpaid_box_loses_its_network_before_the_save(
     box = chat.boxes[0]
     (box.root / "repo/late.txt").write_text("late\n")
 
-    def watched(copy: DurableCopy) -> Any:
+    def watched(copy: DurableCopy, **options: Any) -> Any:
         """Note whether the box has a network during the save."""
         seen.append(box.cut)
-        return save(copy)
+        return save(copy, **options)
 
     monkeypatch.setattr(DurableCopy, "save", watched)
     chat.now += DUE_SECONDS

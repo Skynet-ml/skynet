@@ -1,8 +1,8 @@
 """Rebuild from the database the chat history that the web client sends with a user's turn.
 
-A scheduled turn has no client. This is the server's side of ``chatWindow`` in
+A scheduled turn and a follow-up turn have no client. This is the server's side of ``chatWindow`` in
 ``frontend/src/features/agent-panel/lib/compaction.ts``; keep the two the same,
-so a scheduled turn reads the chat as the next user turn does.
+so these turns read the chat as the next user turn does.
 """
 
 from __future__ import annotations

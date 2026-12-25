@@ -90,6 +90,7 @@ from ..storage.tree_compactor import start_tree_compactor
 from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
+from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -129,8 +130,10 @@ from .routers.artifact_library_share import create_artifact_library_share_router
 from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
+from .routers.chat_changes import create_chat_changes_router
 from .routers.chat_environments import create_chat_environments_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_pull_requests import create_chat_pull_requests_router
 from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
@@ -844,6 +847,8 @@ def create_app(
     notification_hold_sweeper = None
     continuous_sweeper = None
     schedule_runner = ChatScheduleRunner(job_store)
+    # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
+    follow_up_runner = PullRequestFollowUpRunner(job_store)
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -923,6 +928,8 @@ def create_app(
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
         schedule_runner.start()
+        if not settings.local_mode:
+            follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -1027,8 +1034,8 @@ def create_app(
                     worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
             # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
-            runner_stop = loop.create_task(schedule_runner.stop())
-            await asyncio.wait({runner_stop, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            runner_stops = {loop.create_task(runner.stop()) for runner in (schedule_runner, follow_up_runner)}
+            await asyncio.wait({*runner_stops, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
             for sweeper in (
                 queue_metrics_refresher,
                 orphan_sweeper,
@@ -1502,7 +1509,10 @@ def create_app(
     app.include_router(create_docs_agent_router(), tags=["Docs"])
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(
-        create_generalist_agent_router(job_store=job_store, schedule_runner=schedule_runner), tags=["Optimizations"]
+        create_generalist_agent_router(
+            job_store=job_store, schedule_runner=schedule_runner, follow_up_runner=follow_up_runner
+        ),
+        tags=["Optimizations"],
     )
     app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
@@ -1548,6 +1558,8 @@ def create_app(
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_chat_environments_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_skills_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_chat_changes_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_chat_pull_requests_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])

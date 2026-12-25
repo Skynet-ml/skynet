@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "فشل بناء التطبيق. أرسل السجل إلى الوكيل لإصلاحه.",
     "artifacts.runtime.image_build_failed": "فشل بناء صورة التطبيق. أرسل السجل إلى الوكيل لإصلاحها.",
     "artifacts.runtime.image_unsupported": "لا يستطيع هذا الخادم بناء صورة مخصصة للتطبيق.",
-    "artifacts.runtime.network_unsupported": "لا يستطيع هذا الخادم منح التطبيق وصولًا إلى الشبكة."
+    "artifacts.runtime.network_unsupported": "لا يستطيع هذا الخادم منح التطبيق وصولًا إلى الشبكة.",
+    "agent.changes.branch": "تعذّرت مقارنة التغييرات بالفرع «{branch}». تحقق من الاسم.",
+    "agent.changes.github": "لم يقدّم GitHub ملفات {repository}. تحقق من اتصال GitHub وحاول مجددًا.",
+    "agent.changes.failed": "تعذّرت مقارنة الملفات التي تغيّرت. حاول مجددًا.",
+    "agent.conversation.extra_needs_github": "اربط المحادثة بمستودع GitHub قبل إضافة مستودع آخر.",
+    "agent.conversation.extra_twice": "يمكنك إضافة كل مستودع مرة واحدة فقط. {repository} موجود بالفعل في هذه المحادثة.",
+    "agent.follow_up.busy": "هناك دور آخر يعمل الآن في هذه المحادثة.",
+    "agent.follow_up.message": "حدث شيء في طلب السحب #{number} في {repository}. راجعه وأصلح الكود إذا لزم الأمر.",
+    "agent.follow_up.shared": "يمكن لشخص آخر الكتابة في هذه المحادثة، أو كان يمكنه ذلك سابقًا، لذلك تبقى المتابعة متوقفة."
   }
 }

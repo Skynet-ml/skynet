@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "ऐप का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
     "artifacts.runtime.image_build_failed": "ऐप की इमेज का बिल्ड विफल रहा। ठीक करने के लिए लॉग एजेंट को भेजें।",
     "artifacts.runtime.image_unsupported": "यह सर्वर ऐप के लिए कस्टम इमेज नहीं बना सकता।",
-    "artifacts.runtime.network_unsupported": "यह सर्वर ऐप को नेटवर्क की पहुँच नहीं दे सकता।"
+    "artifacts.runtime.network_unsupported": "यह सर्वर ऐप को नेटवर्क की पहुँच नहीं दे सकता।",
+    "agent.changes.branch": "बदलावों की तुलना ब्रांच “{branch}” से नहीं हो सकी। नाम जाँचें।",
+    "agent.changes.github": "GitHub ने {repository} की फ़ाइलें नहीं दीं। अपना GitHub कनेक्शन जाँचें और फिर कोशिश करें।",
+    "agent.changes.failed": "बदली हुई फ़ाइलों की तुलना नहीं हो सकी। फिर कोशिश करें।",
+    "agent.conversation.extra_needs_github": "दूसरी रिपॉज़िटरी जोड़ने से पहले चैट को किसी GitHub रिपॉज़िटरी से जोड़ें।",
+    "agent.conversation.extra_twice": "हर रिपॉज़िटरी सिर्फ़ एक बार जोड़ी जा सकती है। {repository} इस चैट में पहले से है।",
+    "agent.follow_up.busy": "इस चैट का दूसरा टर्न अभी चल रहा है।",
+    "agent.follow_up.message": "{repository} की पुल रिक्वेस्ट #{number} पर कुछ हुआ है। इसे देखें और ज़रूरत हो तो कोड ठीक करें।",
+    "agent.follow_up.shared": "कोई और व्यक्ति इस चैट में लिख सकता है, या पहले लिख सकता था, इसलिए फ़ॉलो-अप बंद रहता है।"
   }
 }

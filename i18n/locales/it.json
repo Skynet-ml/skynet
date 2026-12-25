@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "La build dell’app non è riuscita. Invia il log all’agente per correggerla.",
     "artifacts.runtime.image_build_failed": "La build dell’immagine dell’app non è riuscita. Invia il log all’agente per correggerla.",
     "artifacts.runtime.image_unsupported": "Questo server non può creare un’immagine personalizzata per l’app.",
-    "artifacts.runtime.network_unsupported": "Questo server non può dare all’app l’accesso alla rete."
+    "artifacts.runtime.network_unsupported": "Questo server non può dare all’app l’accesso alla rete.",
+    "agent.changes.branch": "Impossibile confrontare le modifiche con il branch “{branch}”. Controlla il nome.",
+    "agent.changes.github": "GitHub non ha fornito i file di {repository}. Controlla la connessione a GitHub e riprova.",
+    "agent.changes.failed": "Impossibile confrontare i file modificati. Riprova.",
+    "agent.conversation.extra_needs_github": "Collega la chat a un repository GitHub prima di aggiungerne un altro.",
+    "agent.conversation.extra_twice": "Puoi aggiungere ogni repository una sola volta. {repository} è già in questa chat.",
+    "agent.follow_up.busy": "Un altro turno di questa chat è in corso.",
+    "agent.follow_up.message": "È successo qualcosa nella pull request #{number} di {repository}. Controlla e correggi il codice se serve.",
+    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato."
   }
 }

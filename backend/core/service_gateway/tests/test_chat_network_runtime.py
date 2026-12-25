@@ -267,6 +267,31 @@ def test_a_removed_secret_leaves_the_open_box(tmp_path: Path) -> None:
     runner.close()
 
 
+def test_a_command_that_may_use_no_secret_keeps_the_level(tmp_path: Path) -> None:
+    """The box sends no header while the command of a follow-up turn runs, and its hosts stay the same (SKY-1409)."""
+    rig = level_rig(tmp_path, "limited", False)
+    runner = secret_runner(rig, lambda: (SECRET,))
+    run(runner, "true")
+    before = cast(NetworkPolicy, rig.boxes[0].network_policy)
+
+    runner.exec_command("sleep 2", yield_time_ms=250, variables=False)
+    alone = cast(NetworkPolicy, rig.boxes[0].network_policy)
+    run(runner, "true")
+    beside = cast(NetworkPolicy, rig.boxes[0].network_policy)
+    for call in list(runner._calls.values()):
+        run(runner, "sleep 3")
+        assert not call.running
+    run(runner, "true")
+
+    assert before.inject_headers
+    assert (alone.disabled, alone.allowed_hosts) == (before.disabled, before.allowed_hosts)
+    assert not alone.inject_headers
+    assert not beside.inject_headers
+    assert rig.boxes[0].network_policy == before
+    assert len(rig.boxes) == 1
+    runner.close()
+
+
 @pytest.mark.parametrize(
     "parts", [["Bearer tok-1234567890"], list("Bearer tok-1234567890"), ["x Bea", "rer tok-1", "234567890 y"]]
 )

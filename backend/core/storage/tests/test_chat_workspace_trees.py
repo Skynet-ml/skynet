@@ -17,6 +17,7 @@ from core.storage.models import (
     AgentMessageModel,
     AgentStepModel,
     Base,
+    ChatPullRequestModel,
     ChatWorkspaceModel,
     ConversationEmbeddingModel,
     JobEmbeddingModel,
@@ -178,10 +179,26 @@ def test_a_deleted_chat_takes_its_saved_files_with_it(engine: Engine, packs: Loc
     with Session(engine) as session:
         session.get_one(ChatWorkspaceModel, "ws-one").snapshot = {"id": "snap-one"}
         session.get_one(ChatWorkspaceModel, "ws-two").snapshot = {"id": "snap-two"}
+        for chat in ("chat-one", "chat-two"):
+            session.add(
+                ChatPullRequestModel(
+                    id=f"pull-{chat}",
+                    conversation_id=chat,
+                    repository="acme/shop",
+                    ref="dev",
+                    commit="a" * 40,
+                    number=1,
+                    url="https://github.com/acme/shop/pull/1",
+                    branch="skynet/fix",
+                    base="dev",
+                    head_sha="b" * 40,
+                )
+            )
         session.commit()
         rows, unused, snapshots = purge_chats(session, ["chat-one", "chat-gone"], grace_seconds=0)
         session.commit()
         assert session.scalars(select(ChatWorkspaceModel.id)).all() == ["ws-two"]
+        assert session.scalars(select(ChatPullRequestModel.conversation_id)).all() == ["chat-two"]
     assert (rows, len(unused)) == (3, 1)
     assert snapshots == [{"id": "snap-one"}]
     assert _owned(engine, "ws-one") == set()

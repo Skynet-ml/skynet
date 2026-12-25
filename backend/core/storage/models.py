@@ -2006,6 +2006,12 @@ class AgentConversationModel(Base):
     repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The owner's ``chat_environments`` row; NULL, or a row of another user, means the owner's default (SKY-1406).
     environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The repositories that the user added to ``repository``, as [{repository, repo_branch}] (SKY-1409).
+    extra_repositories: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_STORE, nullable=True)
+    # Never cleared: a message has no author, so the chat keeps what a former editor or owner wrote (SKY-1409).
+    had_other_writers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Never cleared: a command of the agent can have written a saved variable to a file of the box (SKY-1409).
+    had_variables: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -2065,6 +2071,49 @@ class ChatWorkspaceModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),)
+
+
+class ChatPullRequestModel(Base):
+    """A pull request that a web chat opened, and whether the agent follows it up (SKY-1409).
+
+    ``repository``, ``ref`` and ``commit`` name the chat's repository copy that
+    the pull request came from. ``head_sha`` is the last commit that Skynet
+    pushed to ``branch``: another one on GitHub means that someone else changed
+    the branch. ``follow_up`` is the user's approval for later pushes to that one
+    branch. ``stopped`` tells why Skynet turned it off. ``seen`` lists the checks
+    and comments that the agent already got, so one never starts two turns.
+    ``turns`` counts the turns since the user turned it on. ``options`` holds the
+    model, the effort and the language of these turns.
+    """
+
+    __tablename__ = "chat_pull_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    branch: Mapped[str] = mapped_column(String(255), nullable=False)
+    base: Mapped[str] = mapped_column(String(255), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String(64), nullable=False)
+    follow_up: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stopped: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    seen: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    options: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "repository", "number", name="uq_chat_pull_requests_number"),
+        Index("ix_chat_pull_requests_due", "follow_up", "next_check_at"),
+    )
 
 
 class ChatEnvironmentModel(Base):

@@ -233,16 +233,19 @@ class ChatBoxEnvironment:
         self._told = reach
         return f"Note: {reach}\n"
 
-    def network(self) -> tuple[NetworkPolicy, ChatEnvironment]:
+    def network(self, *, secrets: bool = True) -> tuple[NetworkPolicy, ChatEnvironment]:
         """Read the network rules that the chat's environment has now.
 
+        Args:
+            secrets: Whether the sandbox sends the owner's network secrets.
+
         Returns:
-            The rules with the owner's network secrets, and the environment.
+            The rules, and the environment.
         """
-        environment, secrets = self._setup.load(), self._secrets()
-        policy = environment.network(secrets)
+        environment, sent = self._setup.load(), self._secrets() if secrets else ()
+        policy = environment.network(sent)
         if policy.inject_headers:
-            values = {part for secret in secrets for part in credential_fragments(secret.value)}
+            values = {part for secret in sent for part in credential_fragments(secret.value)}
             self._values = tuple(sorted({*self._values, *values}, key=len, reverse=True))
         return policy, environment
 

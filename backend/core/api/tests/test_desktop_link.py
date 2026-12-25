@@ -674,6 +674,7 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/account/export", False),
     ("/account/delete", False),
     ("/agent/protected-settings", False),
+    ("/agent/pull-requests/{pull_request_id}/follow-up", False),
     ("/agent/environments", False),
     ("/agent/environments/{environment_id}", False),
     ("/agent/environments/{environment_id}/archive", False),

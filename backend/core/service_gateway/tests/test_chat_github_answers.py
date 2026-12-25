@@ -37,6 +37,7 @@ from core.connectors.github_publish import (
     COMMIT_AUTHOR,
     RepoPublishError,
     find_open_pull_request,
+    merge_base,
     open_pull_request,
     push_edits,
 )
@@ -151,9 +152,9 @@ def _prepare(monkeypatch: pytest.MonkeyPatch) -> None:
     class Runner:
         """The chat's runner with a selected repository and nothing left to save."""
 
-        def selected_repo(self) -> SimpleNamespace:
+        def repo_folders(self) -> dict[str, SimpleNamespace]:
             """Return the selected repository."""
-            return SimpleNamespace(repository=REPO, ref="")
+            return {"repo": SimpleNamespace(repository=REPO, ref="")}
 
         def save_workspace(self) -> list[str]:
             """Return the paths that were not saved."""
@@ -182,6 +183,12 @@ CALLS: dict[str, tuple[Callable[[pytest.MonkeyPatch], Any], str, str, str]] = {
         f"GitHub did not send {REPO} at dev.",
         f"GitHub did not send {REPO} at dev.",
         f"download {REPO} at dev",
+    ),
+    "compare with a branch": (
+        lambda _: merge_base("gho_t", REPO, "dev", "c" * 40),
+        f"GitHub could not compare {REPO} with the branch 'dev'.",
+        f"GitHub could not compare {REPO} with the branch 'dev'.",
+        f"compare {REPO}",
     ),
     "list the pull requests": (
         lambda _: find_open_pull_request("gho_t", REPO, head="skynet/x", base_branch="dev"),

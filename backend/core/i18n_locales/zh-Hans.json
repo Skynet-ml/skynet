@@ -567,6 +567,14 @@
     "artifacts.runtime.build_failed": "应用构建失败。请把日志发送给智能体来修复。",
     "artifacts.runtime.image_build_failed": "应用镜像构建失败。请把日志发送给智能体来修复。",
     "artifacts.runtime.image_unsupported": "此服务器无法为应用构建自定义镜像。",
-    "artifacts.runtime.network_unsupported": "此服务器无法为应用开启网络访问。"
+    "artifacts.runtime.network_unsupported": "此服务器无法为应用开启网络访问。",
+    "agent.changes.branch": "无法将更改与分支“{branch}”进行比较。请检查名称。",
+    "agent.changes.github": "GitHub 未提供 {repository} 的文件。请检查 GitHub 连接，然后重试。",
+    "agent.changes.failed": "无法比较已更改的文件。请重试。",
+    "agent.conversation.extra_needs_github": "请先将聊天连接到一个 GitHub 仓库，再添加其他仓库。",
+    "agent.conversation.extra_twice": "每个仓库只能添加一次。{repository} 已在此聊天中。",
+    "agent.follow_up.busy": "此聊天的另一轮正在运行。",
+    "agent.follow_up.message": "{repository} 的拉取请求 #{number} 有新情况。请查看，并在需要时修复代码。",
+    "agent.follow_up.shared": "其他人可以或以前可以在此聊天中写消息，因此跟进保持关闭。"
   }
 }

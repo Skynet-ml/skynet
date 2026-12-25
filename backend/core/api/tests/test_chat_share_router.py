@@ -408,6 +408,78 @@ def test_transfer_moves_ownership() -> None:
     assert alice.get(f"/agent/conversations/{chat_id}/sharing").status_code == 403
 
 
+def _other_writers(store: _MemStore, chat_id: str) -> bool:
+    """Read whether a chat can hold messages of a person other than its owner.
+
+    Args:
+        store: Backing store.
+        chat_id: The chat.
+
+    Returns:
+        The chat's permanent mark.
+    """
+    with Session(store.engine) as session:
+        return session.get_one(AgentConversationModel, chat_id).had_other_writers
+
+
+@pytest.mark.parametrize("first_role", ["editor", "viewer"])
+def test_a_chat_that_had_an_editor_stays_marked_after_the_removal(first_role: str) -> None:
+    """The editor's messages stay in the chat, so the mark outlives the grant; a viewer leaves none."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    members = f"/agent/conversations/{chat_id}/sharing/members"
+
+    alice.post(members, json={"username": "bob", "role": first_role})
+    assert _other_writers(store, chat_id) is (first_role == "editor")
+    assert alice.patch(f"{members}/bob", json={"role": "editor"}).status_code == 200
+    assert alice.patch(f"{members}/bob", json={"role": "viewer"}).status_code == 200
+    assert alice.delete(f"{members}/bob").status_code == 200
+
+    assert _other_writers(store, chat_id)
+
+
+def test_an_invite_that_changes_a_viewer_to_editor_marks_the_chat() -> None:
+    """A second invite of the same person replaces the role."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    for role in ("viewer", "editor"):
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": role})
+        assert _other_writers(store, chat_id) is (role == "editor")
+
+
+def test_a_transferred_chat_stays_marked_after_the_old_owner_goes() -> None:
+    """The new owner's chat holds the old owner's messages."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+    assert bob.delete(f"/agent/conversations/{chat_id}/sharing/members/alice").status_code == 200
+
+    assert _other_writers(store, chat_id)
+
+
+def test_a_fork_keeps_whether_another_person_wrote_in_it() -> None:
+    """A copy of another person's chat is marked; a copy of the own chat is as its source."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    own_fork = f"/agent/conversations/{chat_id}/fork"
+
+    assert _other_writers(store, carol.post(f"/agent/share/{token}/fork").json()["id"])
+    assert not _other_writers(store, alice.post(f"/agent/share/{token}/fork").json()["id"])
+    assert not _other_writers(store, alice.post(own_fork, json={"user_turns": 1}).json()["id"])
+
+    member = f"/agent/conversations/{chat_id}/sharing/members"
+    alice.post(member, json={"username": "bob", "role": "editor"})
+    alice.delete(f"{member}/bob")
+    assert _other_writers(store, alice.post(f"/agent/share/{token}/fork").json()["id"])
+    assert _other_writers(store, alice.post(own_fork, json={"user_turns": 1}).json()["id"])
+
+
 def test_transfer_drops_the_old_owner_environment() -> None:
     """Transfer clears the binding and the pane tabs, and deletes the scratch files and the script state."""
     store = _MemStore()
@@ -418,6 +490,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
         row.repo_path = "/Users/alice/private"
         row.repo_branch = "dev"
         row.environment_id = "alice-env"
+        row.extra_repositories = [{"repository": "alice/added", "repo_branch": None}]
         row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
         session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
         session.commit()
@@ -435,6 +508,7 @@ def test_transfer_drops_the_old_owner_environment() -> None:
             None,
         )
         assert row.environment_id is None
+        assert row.extra_repositories is None
         paths = session.scalars(
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
         ).all()
@@ -934,7 +1008,7 @@ def agent_turns(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda *a, **k: 0)
-    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, cid: ("runner", ["exec_command"]))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: ("runner", ["exec_command"]))
     monkeypatch.setattr(agent_mod, "chat_runner", lambda engine, username, cid: pytest.fail("checkout box opened"))
 
     async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:

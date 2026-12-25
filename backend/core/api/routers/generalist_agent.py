@@ -108,6 +108,7 @@ from ...service_gateway.agents.background_calls import (
     note_cli_ends,
     save_command_ends,
 )
+from ...service_gateway.agents.chat_pull_requests import FollowedPull
 from ...service_gateway.agents.chat_start_steps import START_STEPS_EVENT
 from ...service_gateway.agents.chat_stop import (
     TurnCause,
@@ -118,6 +119,7 @@ from ...service_gateway.agents.chat_stop import (
     stoppable_turn,
 )
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
+from ...service_gateway.agents.chat_workspace_group import MAX_EXTRA_REPOSITORIES
 from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
     AttachedFile,
@@ -197,6 +199,7 @@ from ...storage.code_state import CodeState, fold_calls, mark_rewound, restore_l
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ...worker.chat_schedule_runner import BUSY_CODE, ChatScheduleRunner, OnEvent
 from ...worker.chat_schedules import ClaimedRun, chat_has_run, note_user_turn, valid_timezone
+from ...worker.pull_request_follow_up import PullRequestFollowUpRunner
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user, is_api_token
 from ..chat_access import may_continue
@@ -217,6 +220,8 @@ from .agent_history import (
     ACTIVITY_WORKING,
     LOCAL_PROVIDER,
     ConversationWorkspace,
+    ExtraRepository,
+    add_repositories,
     bind_workspace,
     ends_on_question,
     is_steer,
@@ -631,6 +636,14 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "The environment that the chat's sandboxes start with; null means the default one. The server "
             "stores it only when this turn creates the conversation."
+        ),
+    )
+    extra_repositories: list[ExtraRepository] = Field(
+        default_factory=list,
+        max_length=MAX_EXTRA_REPOSITORIES,
+        description=(
+            "The GitHub repositories that the user added to the one in ``workspace``. The server stores "
+            "them only when this turn creates the conversation."
         ),
     )
 
@@ -1095,6 +1108,7 @@ def _turn_owner(
     trust_mode: str | None = None,
     scheduled: bool = False,
     known_ends: bool = False,
+    alone: bool = False,
 ) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
@@ -1121,6 +1135,8 @@ def _turn_owner(
             (:mod:`.chat_turns`). A turn that runs here then holds the chat
             until it ends, also when its mark is stale. Overlapped turns that
             all ended here do not hold it. False uses only the chat's row.
+        alone: True for a follow-up turn, which runs only in its owner's
+            chat and never beside another turn.
 
     Returns:
         The chat owner's username, with the mark's heartbeat and the activity
@@ -1131,7 +1147,8 @@ def _turn_owner(
         DomainError: 403 when the caller is neither the owner nor an editor,
             or when an editor attaches files, edits or regenerates a turn, or
             sends a turn to a chat bound to the owner's local folder; 409 when
-            a scheduled turn meets another turn, or a user's turn a scheduled one.
+            a scheduled turn meets another turn, or a user's turn a scheduled one;
+            404 or 409 when an ``alone`` turn cannot run now.
     """
     if job_store is None or not conversation_id:
         return TurnClaim(username)
@@ -1141,8 +1158,12 @@ def _turn_owner(
             .where(AgentConversationModel.id == conversation_id)
             .with_for_update(key_share=True)
         ).first()
+        if row is None and alone:
+            raise DomainError("agent.conversation.not_found", status=404)
         if row is None:
             return TurnClaim(username)
+        if alone and (row.username != username or turn_may_run(row)):
+            raise DomainError("agent.follow_up.busy", status=409)
         # A caller who may not send a turn must not mark the chat working:
         # that mark would block the owner's transfer.
         if not may_continue(session, row, username):
@@ -1159,7 +1180,7 @@ def _turn_owner(
         if (running or (row.activity_at is None and not scheduled)) and chat_has_run(
             session, conversation_id, datetime.now(UTC)
         ):
-            raise DomainError("agent.schedule.running", status=409)
+            raise DomainError("agent.follow_up.busy" if alone else "agent.schedule.running", status=409)
         if trust_mode is not None:
             note_user_turn(session, username, conversation_id, trust_mode)
         overlaps = (chat_turns.may_run if known_ends else turn_may_run)(row)
@@ -1542,6 +1563,8 @@ def _ensure_conversation(
     workspace: ConversationWorkspace | None = None,
     schedule_title: str | None = None,
     environment_id: str | None = None,
+    extra_repositories: Sequence[ExtraRepository] = (),
+    by_user: bool = True,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1561,6 +1584,8 @@ def _ensure_conversation(
         schedule_title: The schedule's title on a scheduled turn. It names a
             new chat, and the chat stays unread: the user did not write.
         environment_id: The caller's environment for a new conversation.
+        extra_repositories: The repositories added to a new conversation's own one.
+        by_user: False for a follow-up turn, which the user did not read.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1569,7 +1594,8 @@ def _ensure_conversation(
     Raises:
         DomainError: 403 when ``conversation_id`` exists and the caller is
             neither its owner nor an editor; 404 when an explicit id is unknown or the caller
-            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``).
+            has no such environment; 400 when a local folder binding is refused (see ``bind_workspace``)
+            or an added repository does not fit the chat.
     """
     now = datetime.now(UTC)
     with _write_session(job_store, session) as session:
@@ -1580,7 +1606,7 @@ def _ensure_conversation(
             if not may_continue(session, row, username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             row.updated_at = cast(Any, now)
-            if row.username == username and schedule_title is None:
+            if row.username == username and schedule_title is None and by_user:
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
@@ -1597,6 +1623,7 @@ def _ensure_conversation(
             last_seen_at=now if schedule_title is None else None,
         )
         bind_workspace(row, workspace)
+        add_repositories(row, extra_repositories)
         if environment_id is not None:
             row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
@@ -4795,7 +4822,12 @@ async def _followed_by_schedule(
             on_event({"event": "turn_stats", "data": {"stats": {"cents": cents(cli_cost_usd)}}})
 
 
-def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatScheduleRunner | None = None) -> APIRouter:
+def create_generalist_agent_router(
+    *,
+    job_store=None,
+    schedule_runner: ChatScheduleRunner | None = None,
+    follow_up_runner: PullRequestFollowUpRunner | None = None,
+) -> APIRouter:
     """Mount the ``/optimizations/generalist-agent`` SSE + confirm endpoints.
 
     Args:
@@ -4803,6 +4835,8 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             persistence. When ``None``, the SSE endpoint streams without
             writing anything (legacy behavior).
         schedule_runner: Gets this router's turn start, so a scheduled turn runs as a user's turn does.
+        follow_up_runner: Gets this router's turn start, so a follow-up turn
+            runs, is billed and is stored as a user's turn.
 
     Returns:
         A configured :class:`APIRouter` with the generalist-agent endpoints attached.
@@ -5019,6 +5053,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
         held: list[asyncio.Lock],
         schedule: ScheduledTurn | None = None,
         *,
+        follow_up: FollowedPull | None = None,
         away: bool = False,
         chained: bool = False,
     ) -> _TurnStreamingResponse:
@@ -5031,6 +5066,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             held: The turn-order locks that the caller frees when the turn ends. A CLI turn that
                 creates its chat adds the new chat's lock.
             schedule: The scheduled run that starts the turn, when no user message does.
+            follow_up: The pull request whose events started the turn, when no message did.
             away: Whether Skynet starts the turn by itself, for the results of late subagents.
             chained: Whether a turn that Skynet started by itself started all of these subagents.
 
@@ -5236,13 +5272,15 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                         workspace=req.workspace,
                         schedule_title=schedule.run.title if schedule else None,
                         environment_id=req.environment_id,
+                        extra_repositories=req.extra_repositories,
+                        by_user=follow_up is None,
                     )
                     # A scheduled turn runs without code mode, so it leaves a new chat's mode open.
                     if schedule is None and not is_host_cli_model(req.model):
                         req.code_mode = _chat_code_mode(session, cid, req.code_mode)
                     carried = None
                     # A wake turn sends no history: its CLI session holds the chat.
-                    guarded = schedule is None and req.user_message != _WAKE_MARK
+                    guarded = schedule is None and follow_up is None and req.user_message != _WAKE_MARK
                     seen = req.seen_message_id
                     # Before the discard, so an edit never deletes a run that the user did not see.
                     if guarded and seen is not None and misses_scheduled_turn(session, cid, seen):
@@ -5288,6 +5326,9 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     known = {turn.id for turn in req.chat_history}
                     if schedule is not None and misses_newest_turn(session, cid, known):
                         raise DomainError(BUSY_CODE, status=409)
+                    # The runner keeps the events, and the next sweep reads the chat again.
+                    if follow_up is not None and misses_newest_turn(session, cid, known):
+                        raise DomainError("agent.follow_up.busy", status=409)
                     # An older client sends only its cut history, so its check follows the discard. The
                     # summary of a replaced message covers every run before that message.
                     if guarded and seen is None and carried is None:
@@ -5362,9 +5403,10 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
             current_user.username,
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
-            None if schedule or req.user_message == _WAKE_MARK else req.trust_mode,
+            None if schedule or follow_up or req.user_message == _WAKE_MARK else req.trust_mode,
             schedule is not None,
             away and not is_host_cli_model(req.model),
+            alone=follow_up is not None,
         )
         if away and claim.overlaps:
             await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
@@ -5566,7 +5608,11 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                     _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
                 )
             file_runner, file_tools = (
-                (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+                (None, [])
+                if guest
+                else await asyncio.to_thread(
+                    chat_command_tools, engine, owner, conversation_id, variables=follow_up is None
+                )
             )
             if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
                 # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
@@ -5862,6 +5908,7 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
                 custom_instructions=custom_instructions,
                 todos=todos,
                 todo_counts=(last or {}).get("todo"),
+                follow_up=follow_up,
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))
@@ -6489,5 +6536,41 @@ def create_generalist_agent_router(*, job_store=None, schedule_runner: ChatSched
         """
         suggestion = await asyncio.to_thread(next_prompt_suggestion, job_store, current_user.username, req)
         return NextPromptResponse(suggestion=suggestion)
+
+    async def _start_follow_up_turn(pull: FollowedPull, message: str) -> _TurnStreamingResponse:
+        """Start the turn for a followed pull request's new events, as the chat's owner.
+
+        Args:
+            pull: The pull request.
+            message: The turn's message.
+
+        Returns:
+            The response. The turn runs while its body is read.
+        """
+
+        def read_window() -> tuple[list[dict[str, Any]], str | None]:
+            """Read the chat off the event loop.
+
+            Returns:
+                As in :func:`stored_window`.
+            """
+            with Session(engine) as session:
+                return stored_window(session, pull.conversation_id)
+
+        turns, summary = await asyncio.to_thread(read_window)
+        req = GeneralistAgentRequest.model_validate(
+            {
+                **pull.options,
+                "user_message": message,
+                "chat_history": turns,
+                "compaction_summary": summary,
+                "conversation_id": pull.conversation_id,
+            }
+        )
+        user = AuthenticatedUser(pull.username, "user", ())
+        return await _start_turn(req, user, _wake_authorization(pull.username, None), [], follow_up=pull)
+
+    if follow_up_runner is not None:
+        follow_up_runner.start_turn = _start_follow_up_turn
 
     return router
